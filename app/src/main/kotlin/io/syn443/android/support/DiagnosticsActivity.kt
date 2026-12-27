@@ -52,7 +52,7 @@ internal fun DiagnosticsRoute(
     var pendingExportDestination by rememberSaveable { mutableStateOf("") }
     val invoke: suspend (String, String?) -> JSONObject = rpc ?: { method, argument -> SupportBundleClient.call(context, method, argument) }
     fun operation(block: suspend () -> Unit) {
-        if (busy || pendingExportId.isNotEmpty()) return
+        if (busy || cancelling || pendingExportId.isNotEmpty()) return
         busy = true; message = ""
         scope.launch {
             try { block() }
@@ -64,9 +64,14 @@ internal fun DiagnosticsRoute(
     LaunchedEffect(Unit) {
         if (bundleId.matches(Regex("[a-f0-9]{32}"))) {
             busy = true
-            try { state = invoke("bundle-status", bundleId) }
+            try { state = invoke("bundle-status", bundleId).also { require(it.optString("id") == bundleId) } }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { message = "Состояние недоступно" }
+            catch (_: Exception) {
+                // A failed read must leave a retry for the reviewed job instead of
+                // silently resetting to an idle screen and inviting a new collection.
+                state = JSONObject().put("state", "unavailable").put("id", bundleId)
+                message = "Обновите состояние архива, чтобы повторить проверку."
+            }
             finally { busy = false }
         }
     }
@@ -94,7 +99,7 @@ internal fun DiagnosticsRoute(
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        DiagnosticBundleControls(state, busy || pendingExportId.isNotEmpty(), message,
+        DiagnosticBundleControls(state, busy || cancelling || pendingExportId.isNotEmpty(), message,
             collect = { operation {
                 val epoch = ++uiEpoch
                 val started = invoke("bundle-collect", null)
@@ -117,16 +122,21 @@ internal fun DiagnosticsRoute(
             refresh = { operation {
                 val epoch = uiEpoch
                 val next = invoke("bundle-status", bundleId)
-                if (epoch == uiEpoch) state = next
+                if (epoch == uiEpoch) {
+                    require(next.optString("id") == bundleId)
+                    state = next
+                }
             } },
             cancel = {
                 if (!cancelling && bundleId.matches(Regex("[a-f0-9]{32}"))) {
                     val captured = bundleId
                     ++uiEpoch
+                    message = ""
                     cancelling = true
                     scope.launch {
                         try {
                             val next = invoke("bundle-cancel", captured)
+                            require(next.optString("id") == captured)
                             if (bundleId == captured) state = next
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { message = "Отмена не подтверждена. Обновите состояние." }
@@ -135,7 +145,7 @@ internal fun DiagnosticsRoute(
                 }
             },
             export = {
-                if (!busy && pendingExportId.isEmpty() && validBundlePreview(state) && state.optString("id") == bundleId) {
+                if (!busy && !cancelling && pendingExportId.isEmpty() && validBundlePreview(state) && state.optString("id") == bundleId) {
                     pendingExportId = bundleId
                     pendingExportHash = state.getString("sha256")
                     pendingExportBytes = state.getInt("bytes")

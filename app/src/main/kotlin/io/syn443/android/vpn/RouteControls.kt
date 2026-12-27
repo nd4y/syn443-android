@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
@@ -146,12 +147,12 @@ import org.json.JSONObject
                 val cause=RouteFailureCause.fromWire(reason,row.optString("cause"))
                 Text(routeFailureLabel(reason,cause),Modifier.testTag("route-${i+1}-reason"))
             }
-            if(manual!=null && manual.optString("route")==row.getString("id")) TextButton(
+            if(manual!=null && manual.optString("route")==row.getString("id")) TextButton(shapes = ButtonDefaults.shapes(),
                 onClick={command("routes-cancel-manual",manual.getString("ticket"))},
                 enabled=!manual.getBoolean("cancelling"),
                 modifier=Modifier.testTag("route-${i+1}-cancel-manual"),
             ) {Text(if(manual.getBoolean("cancelling"))"Отмена проверки…" else "Отменить проверку маршрута")}
-            else if(row.optBoolean("individualCheck")) TextButton(
+            else if(row.optBoolean("individualCheck")) TextButton(shapes = ButtonDefaults.shapes(),
                 enabled=health?.optBoolean("running")!=true && status.optBoolean("desiredOn") &&
                     status.optBoolean("engineActive") && (manual==null || row.optString("type")!="syn443-adaptive"),
                 onClick={command("routes-check",row.getString("id"))},
@@ -159,8 +160,8 @@ import org.json.JSONObject
             ) {Text("Проверить этот маршрут")}
         }
         val enabled=status.optBoolean("desiredOn") && status.optBoolean("engineActive") && routes!=null && (0 until routes.length()).any {routes.getJSONObject(it).optBoolean("configured")}
-        Button(onClick={command("routes-check",null)},enabled=enabled && health?.optBoolean("running")!=true,modifier=Modifier.testTag("routes-check")){Text("Проверить маршруты")}
-        if(health?.optBoolean("running")==true)Button(onClick={command("routes-cancel",null)},modifier=Modifier.testTag("routes-cancel")){Text("Отменить проверку маршрутов")}
+        Button(shapes = ButtonDefaults.shapes(), onClick={command("routes-check",null)},enabled=enabled && health?.optBoolean("running")!=true,modifier=Modifier.testTag("routes-check")){Text("Проверить маршруты")}
+        if(health?.optBoolean("running")==true)Button(shapes = ButtonDefaults.shapes(), onClick={command("routes-cancel",null)},modifier=Modifier.testTag("routes-cancel")){Text("Отменить проверку маршрутов")}
         SystemVpnProtection(status.optJSONObject("osPolicy")) {
             context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
         }
@@ -184,7 +185,7 @@ internal fun SystemVpnProtection(policy: JSONObject?, openSettings: () -> Unit) 
             false -> "Блокировка соединений без VPN выключена в Android."
             null -> "Состояние блокировки соединений без VPN неизвестно. Его можно проверить в настройках Android."
         })
-        Button(onClick = {
+        Button(shapes = ButtonDefaults.shapes(), onClick = {
             settingsUnavailable = try {
                 openSettings()
                 false

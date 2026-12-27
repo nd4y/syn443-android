@@ -56,6 +56,10 @@ class LoginController private constructor(private val context:android.app.Applic
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
+        // An empty journal after logout still records a generation. It is not a never-bound phone.
+        internal fun canChangeRealm(login:LoginIntent,setup:Boolean,managed:Boolean,hasKey:Boolean,vpnOff:Boolean)=
+            login==LoginIntent() && !setup && !managed && !hasKey && vpnOff
+
         internal fun physicalRequestLimit(method:String,path:String):Int = when {
             method=="POST" && path==SupportArchiveDelivery.UPLOAD_PATH -> SupportArchiveDelivery.MAX_UPLOAD_BYTES
             method=="POST" && SupportArchiveDelivery.path(path) -> 2
@@ -87,6 +91,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private val routeFailureHistory = RouteFailureHistory.open(context, namespace)
     private val bootstrapTrust=BootstrapTrustStore(context,if(namespace=="device-login-v1")"installation-trust-v1" else "$namespace-trust",testTrustAnchor)
     private class InvitePreview(val id:String,val raw:String,val until:Long,var result:JSONObject?=null) {
+        var realm:BootstrapTrustStore.RealmChange?=null
         // A preview temporarily holds the full URI, including the invitation code.
         override fun toString() = "InvitePreview([redacted])"
     }
@@ -1360,14 +1365,31 @@ class LoginController private constructor(private val context:android.app.Applic
         require(id.matches(Regex("[0-9a-f]{32}")) && raw.length<=BootstrapTrust.MAX_LINK)
         return submitIfIdle(onAdmission={invitePreview=InvitePreview(id,raw,elapsed()+120_000)},admit={journal.snapshot().phase==LoginPhase.SIGNED_OUT}) {
             val profile=raw.startsWith(BootstrapTrust.SERVICE_PREFIX)
+            var realm:BootstrapTrustStore.RealmChange?=null
             val d=if(profile) {
                 require(!hasExplicitSetup())
-                bootstrapTrust.previewService(BootstrapTrust.serviceManifest(raw))
+                val manifest=BootstrapTrust.serviceManifest(raw)
+                try { bootstrapTrust.previewService(manifest) }
+                catch(_:IllegalArgumentException) {
+                    // Both signed profiles, including the current pin and floor, are verified again.
+                    val change=bootstrapTrust.previewRealmChange(manifest)
+                    requireNoDeviceKey()
+                    state().serialized {synchronized(commands){requireUnboundPhone()}}
+                    realm=change
+                    change.next
+                }
             } else bootstrapTrust.preview(raw).descriptor
             val result=JSONObject().put("serviceId",d.serviceId).put("origin",d.apiOrigin)
                 .put("issuer",d.issuer).put("revision",d.revision)
             if(profile)result.put("profile",true).put("panelOrigin",d.controlPanelOrigin)
-            synchronized(commands){if(invitePreview?.id==id && workerEpoch==commandEpoch)invitePreview?.result=result}
+            realm?.let {result.put("previousIssuer",it.previous.issuer).put("realmConfirmation",Identity.random())}
+            synchronized(commands) {
+                val entry=invitePreview
+                if(entry?.id==id && workerEpoch==commandEpoch) {
+                    entry.realm=realm
+                    entry.result=result
+                }
+            }
         }
     }
     fun invitationPreview(id:String):JSONObject=synchronized(commands) {
@@ -1405,10 +1427,48 @@ class LoginController private constructor(private val context:android.app.Applic
         selectedEntry=ServiceEntry(d.controlPanelOrigin.isNotEmpty(),d.expires,id)
         configured=true
     }
+    private fun requireNoDeviceKey() {
+        // Device enrollment has one writer. No new key can be created while its worker owns this command.
+        check(workingAlias.isEmpty() && (testExchange!=null || !DeviceKey.hasDeviceKey()))
+    }
+    private fun requireUnboundPhone() {
+        val stopped=testVpnStopped?.invoke() ?: state().read().let {
+            it.opt("desiredOn")==false && (!it.has("engineActive") || it.opt("engineActive")==false) &&
+                (!it.has("phase") || it.opt("phase")=="Off")
+        }
+        check(canChangeRealm(journal.snapshot(),hasExplicitSetup(),ManagedPolicyStore.get(context).managed(),
+            workingAlias.isNotEmpty(),stopped))
+    }
+    internal fun confirmRealmChange(id:String,confirmation:String):Boolean {
+        lateinit var reviewed:InvitePreview
+        return submitIfIdle(admit={
+            val entry=invitePreview
+            if(entry==null || entry.id!=id || entry.realm==null || entry.until<=elapsed() ||
+                entry.result?.opt("realmConfirmation")!=confirmation || journal.snapshot()!=LoginIntent())false
+            else {reviewed=entry;true}
+        },onAdmission={
+            commandEpoch++;portal=null;invitePreview=null;unlinkObservation=null
+        }) {
+            requireNoDeviceKey()
+            val manifest=BootstrapTrust.serviceManifest(reviewed.raw)
+            val descriptor=bootstrapTrust.confirmRealmChange(manifest,checkNotNull(reviewed.realm)) {publish->
+                state().serialized {synchronized(commands) {
+                    requireUnboundPhone()
+                    check(workerEpoch==commandEpoch && elapsed()<reviewed.until && pendingCommands.get()==1)
+                    publish()
+                }}
+            }
+            synchronized(commands) {
+                check(workerEpoch==commandEpoch)
+                selectEntry(descriptor,id)
+            }
+        }
+    }
     fun startInvitation(id:String,manual:Boolean=true,saveProfile:Boolean=false) {
         val entry=synchronized(commands) {
             val preview=checkNotNull(invitePreview);require(preview.id==id && preview.until>=elapsed() && preview.result!=null)
             require(journal.snapshot().phase==LoginPhase.SIGNED_OUT && pendingCommands.get()==0)
+            require(preview.realm==null)
             val profile=preview.raw.startsWith(BootstrapTrust.SERVICE_PREFIX)
             require(!saveProfile || profile)
             require(!profile || !manual)
@@ -1485,6 +1545,27 @@ class LoginController private constructor(private val context:android.app.Applic
             true
         }.getOrDefault(false)
         val s=journal.snapshot()
+        if(namespace=="device-login-v1" && transferFile.exists() && hasExplicitSetup() &&
+            context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            s.phase==LoginPhase.POLICY_CACHED && s.method=="oidc") {
+            val existing=payload(s)
+            if(s.reauthRevision>0)runCatching { completeRealmProfile(s,existing) }
+            // Only a signed request for this exact registration can offer
+            // an early sign-in. Invalid files have no effect on a working VPN.
+            val pending=LoginRecovery.needsReauthentication(s,s.generation)
+            val requested=runCatching {
+                val policy=checkNotNull(journal.readAssignment(s)).journal
+                policy.phase!="applying" && Identity.hash(checkNotNull(policy.desired).toByteArray(Charsets.UTF_8))==s.policyHash &&
+                    handoff(pending,existing.bootstrap)!=null
+            }.getOrDefault(false)
+            if(requested && state().serialized {
+                    synchronized(commands) {
+                        current(s)
+                        if(runCatching { noVpn() }.isFailure)false
+                        else { reauthenticate(s);true }
+                    }
+                })return@submit
+        }
         if(s.generation>0 && s.phase==LoginPhase.RETIRING)synchronized(commands) {
             current(s)
             if(unlinkObservation==null)unlinkObservation=UnlinkObservation(s.generation,UnlinkResult.UNKNOWN)
@@ -1514,6 +1595,96 @@ class LoginController private constructor(private val context:android.app.Applic
         }}
         prepareBrowser(s,b)
     }
+    // Only the local, operator-provisioned pilot accepts a signed handoff.
+    // The exported URI handler and the store build have no such entry point.
+    private val transferFile get() = File(loginBase, "registered-realm.jws")
+    private fun handoff(s:LoginIntent, old:Bootstrap):RegisteredRealm? {
+        if (namespace != "device-login-v1" || !hasExplicitSetup() || !transferFile.exists() ||
+            context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
+        require(transferFile.length() in 1L..8192L)
+        val (anchor, now) = bootstrapTrust.registeredRealmTrust()
+        val raw = transferFile.readText(Charsets.US_ASCII)
+        if (RegisteredRealm.alreadyCommitted(raw,anchor,s,old)) return null
+        return RegisteredRealm.verify(raw,anchor,old,s,now)
+    }
+    private fun browserProfile(s:LoginIntent, p:LoginPayload) =
+        if (p.registration == null) p.bootstrap else handoff(s,p.bootstrap)?.target(p.bootstrap) ?: p.bootstrap
+
+    private fun completeRealmProfile(committed:LoginIntent,persisted:LoginPayload) {
+        if (namespace != "device-login-v1" || !hasExplicitSetup() || !transferFile.exists() ||
+            context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val (anchor,_) = bootstrapTrust.registeredRealmTrust()
+        if (transferFile.length() !in 1L..8192L || !RegisteredRealm.alreadyCommitted(
+                transferFile.readText(Charsets.US_ASCII),anchor,committed,persisted.bootstrap)) return
+        // The authenticated journal is authoritative even if projecting the
+        // new public bootstrap for a future, unbound login is interrupted.
+        val profile = Canonical.encode(Canonical.parse(Canonical.json.encodeToString(persisted.bootstrap)))
+        synchronized(commands) {
+            current(committed)
+            val out = setup.startWrite()
+            try { out.write(profile.toByteArray(Charsets.UTF_8));setup.finishWrite(out) }
+            catch (e:Exception) { setup.failWrite(out);throw e }
+            require(Identity.bootstrapAuthority(bootstrap()) == committed.authority)
+            check(!transferFile.exists() || transferFile.delete())
+        }
+    }
+    private fun acceptRealm(s:LoginIntent, old:Bootstrap, ticket:RegisteredRealm, user:UserCredential,
+                            protocol:AuthProtocol, scope:IdentityScope) {
+        fun now() = System.currentTimeMillis()/1000
+        fun stillCurrent() {
+            current(s)
+            checkNotNull(handoff(s,old)).checkUser(old,s,user,now())
+            ticket.checkUser(old,s,user,now())
+        }
+        noVpn()
+        stillCurrent()
+        val previous = checkNotNull(journal.readRealmAssignment(s))
+        require(previous.journal.phase != "applying" && previous.identity ==
+            AssignmentIdentity(s.authority,s.generation,s.deviceId,s.thumbprint))
+        val declaration = protocol.existingEnrollmentDeclaration(user,scope)
+        val key = DeviceKey.open(s.keyAlias).publicKey
+        require(Identity.thumbprint(key) == s.thumbprint)
+        stillCurrent()
+        val session = protocol.enroll(IdentityOperation.enroll(key,declaration),user,scope)
+        val provision = ticket.provision(old,s,user,session,now())
+        val inventory = protocol.approvedInventory(session,scope,::stillCurrent)
+        require(!CapabilityNegotiation.hasRestrictedAvailability(inventory.capabilities))
+        val next = LoginPayload(ticket.target(old),session=session,registration=RegisteredLogin.from(provision),
+            advertisedCapabilities=inventory.capabilities).requireBound(provision)
+        val approval = CellularPolicyReadApproval.forCurrentSession(provision,next) {
+            runCatching { stillCurrent() }.isSuccess
+        }
+        val response = protocol.policy(session,scope,acceptMeasurementScope=true,cellularApproval=approval)
+        val bound = previous.copy(identity=AssignmentIdentity(provision.authority,s.generation,s.deviceId,s.thumbprint))
+        val accepted = Assignments.receive(bound,provision,next,response,boot(),elapsed())
+        val receipt = Assignments.receipt(accepted,provision,next,boot(),elapsed()) {
+            require(it.restrictedNetBird == null)
+        }
+        require(accepted.journal.desired == response.envelope)
+        val target = LoginRecovery.policyCached(provision,s.generation,receipt,s.protectedHash)
+        val committed = state().serialized {
+            synchronized(commands) {
+                stillCurrent()
+                noVpn()
+                journal.commitRealm(s,target,next,accepted).also {
+                    cached = null
+                    panelHint = null
+                    panelPoll = null
+                    clearOverlays()
+                }
+            }
+        }
+        val persisted = payload(committed)
+        completeRealmProfile(committed,persisted)
+        val result = assignedRuntime.prepare(committed,persisted,accepted,response)
+        state().serialized { synchronized(commands) {
+            current(committed)
+            noVpn()
+            assignedRuntime.publish(result)
+        }}
+        policyChanged()
+        prepareOverlays(committed,persisted,accepted,protocol,scope)
+    }
     fun startReauthentication(generation:Long,revision:Long):Boolean {
         lateinit var expected:LoginIntent
         // The ordinary browser cannot reach Keycloak through the blocked
@@ -1537,6 +1708,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 else LoginRecovery.renewFirstBrowser(expected,generation)
             val pending=Identity.newPending(generation,expected.thumbprint,boot(),elapsed())
             val protected=LoginPayload(old.bootstrap,pending=pending,registration=RegisteredLogin.from(next))
+            val loginProfile=browserProfile(next,protected)
             fun beginBrowser(stage: (LoginIntent) -> Unit) =
                 protect(expected,protected,beforeStoppedCommit=stage) {hash->next.copy(protectedHash=hash)}
             val ready=try {
@@ -1556,7 +1728,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 current(ready)
                 assignedRuntime.clear()
                 if (ready.reauthRevision != expected.reauthRevision) clearRouteFailureHistory()
-                browser=generation to Identity.authorization(old.bootstrap,pending,registered)
+                browser=generation to Identity.authorization(loginProfile,pending,registered)
             }
             policyChanged()
         }
@@ -1699,7 +1871,9 @@ class LoginController private constructor(private val context:android.app.Applic
         val expected=journal.snapshot();require(expected.phase==LoginPhase.BROWSER)
         submit {
             val payload=payload(expected);val pending=checkNotNull(payload.pending)
-            val callback=Identity.callback(raw,payload.bootstrap,pending,expected.generation,boot(),elapsed())
+            val migration=if(payload.registration==null)null else handoff(expected,payload.bootstrap)
+            val loginProfile=migration?.target(payload.bootstrap) ?: payload.bootstrap
+            val callback=Identity.callback(raw,loginProfile,pending,expected.generation,boot(),elapsed())
             val consumed=synchronized(commands) {
                 commit(expected,LoginRecovery.consumeCallback(expected,expected.generation)).also {
                     browser=null
@@ -1707,9 +1881,18 @@ class LoginController private constructor(private val context:android.app.Applic
                 }
             }
             if(callback.error!=null) {reauthenticate(consumed);return@submit}
-            withProtocol(consumed,payload.bootstrap) {protocol,scope->
+            withProtocol(consumed,loginProfile) {protocol,scope->
                 val issuer=protocol.discover(scope)
                 val user=protocol.exchangeCode(checkNotNull(callback.code),pending,issuer,scope)
+                if(migration!=null) {
+                    try {
+                        acceptRealm(consumed,payload.bootstrap,migration,user,protocol,scope)
+                    } catch (e:Exception) {
+                        if(journal.isCurrent(consumed))reauthenticate(consumed)
+                        throw e
+                    }
+                    return@withProtocol
+                }
                 if(payload.registration!=null && LoginRecovery.ownerTag(payload.bootstrap,user.subject)!=consumed.ownerTag) {
                     reauthenticate(consumed)
                     throw AuthException(AuthFailure.ACCESS_DENIED)
@@ -3135,7 +3318,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         when(LoginRecovery.resume(s,true,true,boot(),elapsed(),p.pending,p.user?.time?.boot?:p.session?.time?.boot?: -1)) {
             LoginResume.RETRY_INVITATION->resumeInvitation(s,p)
-            LoginResume.BROWSER->synchronized(commands) {current(s);browser=s.generation to Identity.authorization(p.bootstrap,checkNotNull(p.pending),p.registration!=null)}
+            LoginResume.BROWSER->synchronized(commands) {current(s);browser=s.generation to Identity.authorization(browserProfile(s,p),checkNotNull(p.pending),p.registration!=null)}
             LoginResume.AUTHENTICATED,LoginResume.RETRY_CLEANUP,LoginResume.RETRY_ENROLLMENT->withProtocol(s,p.bootstrap) {protocol,scope->provision(s,p,protocol,scope)}
             LoginResume.SESSION,LoginResume.REANCHOR_SESSION,LoginResume.RETRY_REFRESH->withProtocol(s,p.bootstrap) {protocol,scope->
                 resumeSession(s,p,protocol,scope,retryPath=retryPath,observeOverlay=observeOverlay)

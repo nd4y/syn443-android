@@ -1110,7 +1110,7 @@ class TunnelService : VpnService() {
         manager.createNotificationChannel(NotificationChannel("vpn", "VPN", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 2, Intent(this, TunnelService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        val notification = android.app.Notification.Builder(this, "vpn").setSmallIcon(R.drawable.ic_launcher)
+        val notification = android.app.Notification.Builder(this, "vpn").setSmallIcon(R.drawable.ic_vpn_status)
             .setContentTitle("SYN443").setContentText(text).setContentIntent(open).setOngoing(true)
             .addAction(android.app.Notification.Action.Builder(null, "Отключить", stop).build()).build()
         startForeground(443, notification)

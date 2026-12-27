@@ -46,6 +46,8 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "identity":
+    assert ("io.syn443.identity.BootstrapTrustTest", "registeredTransferPinsTheDeviceAndRequiresBothLoginAndNewSession") in identities
 if mode == "host":
     from native_dispatch_owner import verify as verify_native_dispatch_owner
     verify_native_dispatch_owner(root, identities)
@@ -64,6 +66,55 @@ if mode == "root-rotation":
     assert raw.tag == 'testsuite' and len(list(raw.iter('testcase'))) == 1, "Unexpected root migration report cases"
     assert {key: raw.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
         'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
+if mode == "emulator":
+    codec_cleanup = {
+        ("io.syn443.android.ChatCodecShutdownTest", "terminalCompletionOrErrorIsNeverCancelledAgain"),
+        ("io.syn443.android.ChatCodecShutdownTest", "startupCancellationYieldsToTerminalCallbackWithoutChangingTheJobResult"),
+        ("io.syn443.android.ChatCodecShutdownTest", "stalledStartupAndActiveExportAreEachCancelledOnce"),
+    }
+    assert codec_cleanup <= set(identities), "Missing video cancellation cleanup outcomes"
+
+if mode == "emulator":
+    realm_journal = {
+        ("io.syn443.android.RealmLoginJournalTest", "realmReceiptSwitchesBothSlotsAndRecreatesOnlyApprovedCapabilities"),
+        ("io.syn443.android.RealmLoginJournalTest", "interruptedRealmSwitchKeepsOldOwnerAndBothOldFilesAcrossRestartAndRetry"),
+        ("io.syn443.android.RealmLoginJournalTest", "realmTransferRejectsWrongIdentityBindingRootsFloorAndReplayBeforeWrites"),
+        ("io.syn443.android.RealmLoginJournalTest", "corruptNewSlotNeverFallsBackToTheOldOwnerOrAnotherNamespace"),
+        ("io.syn443.android.RealmLoginJournalTest", "oldApprovalCannotAuthorizeTheNewRealmWhenReceiptStorageFails"),
+    }
+    assert realm_journal <= set(identities), "Missing registered transfer or recovery outcomes"
+
+if mode == "emulator":
+    expressive_controls = {
+        ("io.syn443.android.AccountNavigationTest", "restartingCannotLaunchThePreviousBrowserRequest"),
+        ("io.syn443.android.AccountNavigationTest", "stalledLoginReleasesBothActionsWithoutSubmittingTwice"),
+        ("io.syn443.android.ExpressiveNavigationTest", "expressiveDarkThemeAndBackButtonRespectTheNavigationGuard"),
+        ("io.syn443.android.ExpressiveNavigationTest", "compactHomeLinksTargetDistinctActivitiesAndNeverStartIncidentOrPairing"),
+        ("io.syn443.android.ExpressiveNavigationTest", "scannerPreviewAndBackRemainReachableWhileInstructionsWrap"),
+        ("io.syn443.android.ExpressiveNavigationTest", "compactUpdatesExposeOnlyPermittedStepsAndRecoverAfterCancellation"),
+        ("io.syn443.android.HomeDestinationRoundTripTest", "homeDestinationsOpenRealScreensAndBackReturnsToTheSameHome"),
+        ("io.syn443.android.MobileDestinationsTest", "selectedDeviceIsInViewAndBackReturnsToTheInventory"),
+        ("io.syn443.android.MobileDestinationsTest", "invalidSearchExplainsWhySubmissionIsDisabled"),
+        ("io.syn443.android.MobileDestinationsTest", "chatBackProtectsTextAndReturnsToTheInbox"),
+        ("io.syn443.android.MobileDestinationsTest", "compactChatKeepsHistoryAndSendReachable"),
+        ("io.syn443.android.MobileDestinationsTest", "queuedMessageRemovalRequiresCurrentConfirmation"),
+        ("io.syn443.android.MobileDestinationsTest", "restoredArchiveCanRetryWithoutCollectingOrExporting"),
+        ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
+        ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
+    }
+    assert expressive_controls <= set(identities), "Missing Material 3 navigation and action outcomes"
+
+if mode == "emulator":
+    realm_transitions = {
+        ("io.syn443.android.ServiceEnrollmentTest", "changedRealmShowsBothIssuersAndOnlyExplicitConfirmation"),
+        ("io.syn443.android.ServiceEnrollmentTest", "realmConfirmationCannotUseAnOrdinaryOrStaleReview"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "realmChangeRequiresAnExactNewerSignatureAndCannotUseNormalSelection"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "realmChangeExpiryAtCommitDoesNotAdvanceTheFloor"),
+        ("io.syn443.android.InvitationControllerTest", "realmEligibilityRejectsAnyDeviceHistoryOrActivePolicy"),
+        ("io.syn443.android.InvitationControllerTest", "signedRealmSwitchUsesOneFreshApprovalWithoutEnrollingOrOpeningTheBrowser"),
+    }
+    assert realm_transitions <= set(identities), "Missing signed realm transition checks"
+
 if mode == "emulator":
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",

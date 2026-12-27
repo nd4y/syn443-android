@@ -12,6 +12,9 @@ import io.syn443.identity.LoginRecovery
 import io.syn443.identity.AssignmentState
 import io.syn443.identity.AssignmentIdentity
 import io.syn443.identity.OfflineReauthContinuation
+import io.syn443.identity.LoginPayload
+import io.syn443.identity.CapabilityNegotiation
+import java.nio.ByteBuffer
 import io.syn443.policy.Policy
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.decodeFromStream
@@ -28,13 +31,14 @@ class LoginStorageException(val reason:LoginStorageFailure):Exception(reason.nam
 
 /**
  * Public intent is the cancellation fence. Crypto runs outside its short lock; only bounded
- * AtomicFile writes hold it. Intent is committed before its referenced ciphertext. An interrupted
- * pair therefore fails closed, rather than replaying a credential from the previous revision.
+ * AtomicFile writes hold it. A normal new login commits the intent first. Reauthentication
+ * and realm changes stage both old and new ciphertexts until the intent selects the new one.
  * One process owns this journal, like StateStore; it must not be opened by a native host process.
  */
 @OptIn(ExperimentalSerializationApi::class)
 class LoginJournal private constructor(context:Context,private val namespace:String,
-    private val testBeforeOfflineReauthWrite:((LoginPhase)->Unit)?) {
+    private val testBeforeOfflineReauthWrite:((LoginPhase)->Unit)?,
+    private val testBeforeRealmIntent:(()->Unit)?=null) {
     constructor(context:Context,namespace:String="device-login-v1"):this(context,namespace,null)
 
     companion object {
@@ -43,8 +47,15 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
             return LoginJournal(context,namespace,beforeWrite)
         }
 
+        internal fun isolatedWithRealmWriteFault(context:Context,namespace:String,beforeIntent:()->Unit):LoginJournal {
+            require(io.syn443.android.BuildConfig.DEBUG && namespace.matches(Regex("test-[a-z0-9-]{1,40}")))
+            return LoginJournal(context,namespace,null,beforeIntent)
+        }
+
         private const val maximum=65_536
         private const val assignmentMaximum=2_097_152
+        private const val assignmentLimit=assignmentMaximum+29
+        private const val pairHeader=1+4+43+43
         private const val approvalWireBytes=30
         private const val keyAlias="syn443-auth-store-v1"
         private val intentLock=Any()
@@ -350,6 +361,141 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
         check(!exists(offlineReauth))
     } }
 
+    /** Only an already registered OIDC device, with its callback consumed, may migrate.
+     * The browser attempt still belongs to the old authority until the public intent CAS. */
+    private fun realmIdentity(expected:LoginIntent):AssignmentIdentity {
+        LoginRecovery.validate(expected)
+        require(expected.phase==LoginPhase.EXCHANGING && expected.method=="oidc" &&
+            expected.reauthRevision>0 && expected.maybeRegistered && expected.deviceId.isNotEmpty())
+        return AssignmentIdentity(expected.authority,expected.generation,expected.deviceId,expected.thumbprint)
+    }
+
+    internal fun readRealmAssignment(expected:LoginIntent):AssignmentState? = guarded {
+        readAssignment(expected,realmIdentity(expected))?.also {require(matchesReceipt(expected,it))}
+    }
+
+    private fun matchesReceipt(s:LoginIntent,state:AssignmentState):Boolean {
+        val desired=state.journal.desired ?: return false
+        return desired.isNotEmpty() && s.policyHash==Identity.hash(desired.toByteArray(Charsets.UTF_8))
+    }
+
+    /** Caller stopped the runtime and checked the identity transfer, session and signed policy.
+     * No key is created here. Both prior slots survive every write up to the final intent.
+     * The next ordinary assignment write naturally drops the unused transition slot. */
+    internal fun commitRealm(expected:LoginIntent,next:LoginIntent,value:LoginPayload,state:AssignmentState):LoginIntent = guarded {
+        worker()
+        realmIdentity(expected)
+        require(next.phase==LoginPhase.POLICY_CACHED && next.sessionGeneration==0L &&
+            next.revision==Math.addExact(expected.revision,1L) && next.authority!=expected.authority &&
+            next.ownerTag!=expected.ownerTag && next==expected.copy(phase=next.phase,revision=next.revision,
+                authority=next.authority,ownerTag=next.ownerTag,sessionGeneration=0,policyHash=next.policyHash,
+                protectedHash=next.protectedHash))
+        val old=LoginPayload.decode(readProtected(expected),expected)
+        require(old.pending!=null && old.bootstrap.copy(issuer=value.bootstrap.issuer)==value.bootstrap &&
+            BootstrapTrustStore.sameOriginRealmChange(old.bootstrap.issuer,value.bootstrap.issuer))
+        val caps=checkNotNull(value.advertisedCapabilities)
+        require(!CapabilityNegotiation.hasRestrictedAvailability(caps))
+        val sidecars=setOf(Policy.ROUTE_XHTTP_XMUX,CapabilityNegotiation.CELLULAR_DETECTION,Policy.ROUTE_HTTPS_BODY)
+        val durable=value.copy(advertisedCapabilities=caps.filterNot {it in sidecars}.sorted())
+        var priorCipherHash=""
+        val prior=checkNotNull(readAssignment(expected,realmIdentity(expected)){priorCipherHash=Identity.hash(it)})
+        require(matchesReceipt(expected,prior) && matchesReceipt(next,state))
+        val before=prior.journal
+        val after=state.journal
+        require(after.floor>=before.floor && after.epoch>=before.epoch && after.maxRevision>=before.maxRevision &&
+            after.floor<=after.maxRevision && (after.maxRevision>before.maxRevision || after.desired==before.desired))
+
+        val plain=durable.encode().toByteArray(Charsets.UTF_8)
+        val wire=try {
+            Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.ENCRYPT_MODE,key(false))
+                updateAAD(aad(next.generation,next.authority))
+                byteArrayOf(1)+iv+doFinal(plain)
+            }
+        }finally {plain.fill(0)}
+        val target=next.copy(protectedHash=Identity.hash(wire))
+        try {
+            value.requireBound(target)
+            durable.requireBound(target)
+            require(state.identity==assignmentIdentity(target) && state.time!=null)
+            val raw=LoginRecovery.encode(target).toByteArray(Charsets.UTF_8)
+            require(raw.size<=maximum)
+            sealAssignment(target,state,create=false).use {staged->
+                synchronized(intentLock) {
+                    requireCurrent(expected)
+                    diagnosticFence=Any()
+                    stageRealmAssignment(expected,target,staged.data,priorCipherHash)
+                    val previous=encrypted(expected.protectedHash)
+                    try {
+                        // A prior interrupted attempt can already have its only old copy here.
+                        val backup=encrypted(previousProtected,expected.protectedHash)
+                        if(backup==null)write(previousProtected,previous) else backup.fill(0)
+                        (encrypted(previousProtected,expected.protectedHash)
+                            ?: throw LoginStorageException(LoginStorageFailure.CORRUPT)).fill(0)
+                    }finally {previous.fill(0)}
+                    write(protected,wire)
+                    (encrypted(protected,target.protectedHash)
+                        ?: throw LoginStorageException(LoginStorageFailure.CORRUPT)).fill(0)
+                    testBeforeRealmIntent?.invoke()
+                    write(intent,raw)
+                    if(snapshotLocked()!=target)throw LoginStorageException(LoginStorageFailure.CORRUPT)
+                    previousProtected.delete()
+                }
+            }
+        }finally {wire.fill(0)}
+        // Recreate only approvals observed in this session. Old receipts cannot pass
+        // their AAD check. A missed optional write requires normal renegotiation.
+        if(Policy.ROUTE_XHTTP_XMUX in caps)retainAdaptiveXMux(target)
+        if(CapabilityNegotiation.CELLULAR_DETECTION in caps)retainCellularDetection(target)
+        if(Policy.ROUTE_HTTPS_BODY in caps)retainHTTPSBody(target)
+        synchronized(intentLock) {requireCurrent(target)}
+        target
+    }
+
+    // v2 = tag, old length, two fixed-width AAD hashes, two ordinary v1 AEAD records.
+    // The hashes select a single slot. Only its original authenticated AAD authorizes it.
+    private fun assignmentSelector(login:LoginIntent)=Identity.hash(assignmentAad(login)).toByteArray(Charsets.US_ASCII)
+    private fun stageRealmAssignment(old:LoginIntent,next:LoginIntent,newBytes:ByteArray,expectedHash:String) {
+        val oldBytes=selectedAssignment(old)
+        try {
+            require(Identity.hash(oldBytes)==expectedHash)
+            val pair=ByteBuffer.allocate(pairHeader+oldBytes.size+newBytes.size)
+                .put(2.toByte()).putInt(oldBytes.size).put(assignmentSelector(old)).put(assignmentSelector(next))
+                .put(oldBytes).put(newBytes).array()
+            try {write(assignment,pair)} finally {pair.fill(0)}
+            for((s,want) in listOf(old to oldBytes,next to newBytes)) {
+                val actual=selectedAssignment(s)
+                try {
+                    if(!actual.contentEquals(want))throw LoginStorageException(LoginStorageFailure.CORRUPT)
+                }finally {actual.fill(0)}
+            }
+        }finally {oldBytes.fill(0)}
+    }
+    private fun selectedAssignment(expected:LoginIntent):ByteArray {
+        val wire=read(assignment,pairHeader+2*assignmentLimit)
+        if(wire.size in 30..assignmentLimit && wire[0]==1.toByte())return wire
+        try {
+            if(wire.size<pairHeader+60 || wire[0]!=2.toByte())throw LoginStorageException(LoginStorageFailure.CORRUPT)
+            val buffer=ByteBuffer.wrap(wire)
+            buffer.get()
+            val oldSize=buffer.int
+            if(oldSize !in 30..assignmentLimit || wire.size-pairHeader-oldSize !in 30..assignmentLimit)
+                throw LoginStorageException(LoginStorageFailure.CORRUPT)
+            val first=ByteArray(43)
+            val second=ByteArray(43)
+            buffer.get(first).get(second)
+            val selector=assignmentSelector(expected)
+            val split=pairHeader+oldSize
+            if(first.contentEquals(second) || wire[pairHeader]!=1.toByte() || wire[split]!=1.toByte())
+                throw LoginStorageException(LoginStorageFailure.CORRUPT)
+            return when {
+                selector.contentEquals(first)->wire.copyOfRange(pairHeader,split)
+                selector.contentEquals(second)->wire.copyOfRange(split,wire.size)
+                else->throw LoginStorageException(LoginStorageFailure.CORRUPT)
+            }
+        }finally {wire.fill(0)}
+    }
+
     class PreparedAssignment internal constructor(internal val identity:AssignmentIdentity,
         internal val namespace:String,internal val data:ByteArray):AutoCloseable {
         internal var closed=false
@@ -368,14 +514,16 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     fun prepareAssignment(expected:LoginIntent,value:AssignmentState):PreparedAssignment = guarded {
         worker();val identity=assignmentIdentity(expected);require(value.identity==identity && value.time!=null)
         synchronized(intentLock) {requireCurrent(expected)}
+        sealAssignment(expected,value,create=true)
+    }
+    private fun sealAssignment(expected:LoginIntent,value:AssignmentState,create:Boolean):PreparedAssignment =
         AssignmentJsonBuffer(assignmentMaximum).use {plain->
             AssignmentJsonEncoder.encode(value,plain)
             val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE,key(true));updateAAD(assignmentAad(expected))
+                init(Cipher.ENCRYPT_MODE,key(create));updateAAD(assignmentAad(expected))
             }
-            PreparedAssignment(identity,namespace,plain.encrypt(cipher))
+            PreparedAssignment(assignmentIdentity(expected),namespace,plain.encrypt(cipher))
         }
-    }
     /** Caller holds its command fence; the login receipt is committed only after this readback. */
     fun commitAssignment(expected:LoginIntent,prepared:PreparedAssignment) = guarded {synchronized(intentLock) {
         requireCurrent(expected)
@@ -396,7 +544,8 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
         readAssignment(expected, AssignmentIdentity(expected.authority, expected.generation, expected.deviceId, expected.thumbprint))
     }
 
-    private fun readAssignment(expected: LoginIntent, identity: AssignmentIdentity): AssignmentState? = guarded {
+    private fun readAssignment(expected: LoginIntent, identity: AssignmentIdentity,
+                               observe:((ByteArray)->Unit)?=null): AssignmentState? = guarded {
         worker()
         val bytes=synchronized(intentLock) {
             requireCurrent(expected)
@@ -404,14 +553,15 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
                 if(expected.policyHash.isNotEmpty())throw LoginStorageException(LoginStorageFailure.CORRUPT)
                 return@guarded null
             }
-            read(assignment,assignmentMaximum+29).also {
-                if(it.size !in 30..assignmentMaximum+29 || it[0]!=1.toByte())throw LoginStorageException(LoginStorageFailure.CORRUPT)
-            }
+            selectedAssignment(expected)
         }
-        val plain=try {Cipher.getInstance("AES/GCM/NoPadding").run {
-            init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes.copyOfRange(1,13)))
-            updateAAD(assignmentAad(expected));doFinal(bytes,13,bytes.size-13)
-        }} catch(_:Exception) {throw LoginStorageException(LoginStorageFailure.CORRUPT)} finally {bytes.fill(0)}
+        val plain=try {
+            observe?.invoke(bytes)
+            Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes.copyOfRange(1,13)))
+                updateAAD(assignmentAad(expected));doFinal(bytes,13,bytes.size-13)
+            }
+        } catch(_:Exception) {throw LoginStorageException(LoginStorageFailure.CORRUPT)} finally {bytes.fill(0)}
         try {
             val value=try {ByteArrayInputStream(plain).use {Policy.json.decodeFromStream(AssignmentState.serializer(),it)}.also {
                 require(it.identity==identity && it.time!=null)

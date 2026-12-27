@@ -5,6 +5,9 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
@@ -166,6 +169,7 @@ internal fun AdminAdvisoryReset(generation: Long, bridge: AdvisoryResetBridge, e
 
     Column {
         OutlinedButton(
+            shapes = ButtonDefaults.shapes(),
             onClick = {
                 if (visible && review == null) {
                     val owner = AdvisoryScreen()
@@ -181,7 +185,7 @@ internal fun AdminAdvisoryReset(generation: Long, bridge: AdvisoryResetBridge, e
             "preview" -> {
                 Text("Выберите текущий путь на этом устройстве.")
                 view.rows.forEach { row ->
-                    TextButton(onClick = { if (visible) choice = row },
+                    TextButton(shapes = ButtonDefaults.shapes(), onClick = { if (visible) choice = row },
                         modifier = Modifier.testTag("admin-advisory-route-${row.index}")) {
                         Column {
                             Text(row.label)
@@ -198,7 +202,7 @@ internal fun AdminAdvisoryReset(generation: Long, bridge: AdvisoryResetBridge, e
                 Modifier.testTag("admin-advisory-unavailable"))
         }
         if (review != null) {
-            TextButton(onClick = { close(); view = AdvisoryView("idle") },
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { close(); view = AdvisoryView("idle") },
                 modifier = Modifier.testTag("admin-advisory-cancel")) { Text("Отменить сброс") }
         }
     }
@@ -206,9 +210,9 @@ internal fun AdminAdvisoryReset(generation: Long, bridge: AdvisoryResetBridge, e
     if (row != null) AlertDialog(
         onDismissRequest = { choice = null },
         title = { Text("Сбросить оценку пути?") },
-        text = { Text("${row.label}\n${row.hops}\nОчищается оценка стабильности этого пути. VPN продолжит работать.") },
+        text = { Text("${row.label}\n${row.hops}\nОчищается оценка стабильности этого пути. VPN продолжит работать.", Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
-            Button(onClick = {
+            Button(shapes = ButtonDefaults.shapes(), onClick = {
                 val owner = review
                 if (visible && owner != null && view.state == "preview" && choice === row) {
                     choice = null
@@ -216,6 +220,6 @@ internal fun AdminAdvisoryReset(generation: Long, bridge: AdvisoryResetBridge, e
                 }
             }, modifier = Modifier.testTag("admin-advisory-confirm")) { Text("Подтвердить сброс") }
         },
-        dismissButton = { TextButton(onClick = { choice = null }) { Text("Назад") } },
+        dismissButton = { TextButton(shapes = ButtonDefaults.shapes(), onClick = { choice = null }) { Text("Назад") } },
     )
 }

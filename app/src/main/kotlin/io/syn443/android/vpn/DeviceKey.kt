@@ -18,6 +18,9 @@ class DeviceKey private constructor(val alias: String):ProofKey {
         private val lock=Any()
         private fun store()=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
         fun newAlias()="syn443-dpop-"+Identity.random()
+        internal fun hasDeviceKey():Boolean = synchronized(lock) {
+            store().aliases().asSequence().any {pattern.matches(it)}
+        }
         fun create(alias:String=newAlias()):DeviceKey = checkNotNull(createIfCurrent(alias) {true})
         /** The predicate takes only the short public-intent lock, never crypto/network locks. */
         fun createIfCurrent(alias:String,current:()->Boolean):DeviceKey? = synchronized(lock) {

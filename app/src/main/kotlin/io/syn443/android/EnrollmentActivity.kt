@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -30,6 +35,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
+import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.identity.BootstrapTrust
 import io.syn443.identity.Identity
 import kotlinx.coroutines.*
@@ -57,7 +63,7 @@ class EnrollmentActivity:ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val review=checkNotNull(model.review)
                     key(review) {
-                        EnrollmentScreen(review,model.viewModelScope,lifecycle,model.keycloakSetup) { browser ->
+                        EnrollmentScreen(review,model.viewModelScope,lifecycle,model.keycloakSetup,onExit={ finish() }) { browser ->
                             startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
                             if(browser!=null)startActivity(Intent(Intent.ACTION_VIEW,browser.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                             finish()
@@ -173,9 +179,11 @@ internal class EnrollmentModel:ViewModel() {
 internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Long=SystemClock::elapsedRealtime) {
     class Ticket(val id:String,val created:Long)
     class Verified(val ticket:Ticket,val service:String,val origin:String,val issuer:String,val revision:Long,
-                   val profile:Boolean=false,val panelOrigin:String="") {
+                   val profile:Boolean=false,val panelOrigin:String="",val previousIssuer:String="",
+                   val realmConfirmation:String="") {
         fun matches(other:Verified)=ticket===other.ticket && service==other.service && origin==other.origin &&
-            issuer==other.issuer && revision==other.revision && profile==other.profile && panelOrigin==other.panelOrigin
+            issuer==other.issuer && revision==other.revision && profile==other.profile && panelOrigin==other.panelOrigin &&
+            previousIssuer==other.previousIssuer && realmConfirmation==other.realmConfirmation
     }
     class Handoff(val manual:Boolean,val created:Long,val profileTicket:String?=null) {
         /** An earlier profile can already be ready. Only this save can acknowledge this review. */
@@ -245,19 +253,24 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
         }
         if(service.isBlank() || origin.isBlank() || issuer.isBlank() || number<=0)return null
         val profile=link.startsWith(BootstrapTrust.SERVICE_PREFIX)
+        val change=result.has("previousIssuer") || result.has("realmConfirmation")
         if(!profile) {
-            if(result.has("profile") || result.has("panelOrigin"))return null
+            if(change || result.has("profile") || result.has("panelOrigin"))return null
             return Verified(t,service,origin,issuer,number)
         }
         if(result.opt("profile")!=true)return null
         val panel=result.opt("panelOrigin") as? String ?:return null
+        val previous=if(change) (result.opt("previousIssuer") as? String ?:return null) else ""
+        val confirmation=if(change) (result.opt("realmConfirmation") as? String ?:return null) else ""
         try {
             BootstrapTrust.serviceManifest(link)
             Identity.controlOrigin(origin)
             Identity.https(issuer)
             if(panel.isNotEmpty())Identity.controlOrigin(panel)
+            if(change && (!confirmation.matches(Regex("[A-Za-z0-9_-]{43}")) ||
+                !BootstrapTrustStore.sameOriginRealmChange(previous,issuer)))return null
         } catch(_:Exception){return null}
-        return Verified(t,service,origin,issuer,number,true,panel)
+        return Verified(t,service,origin,issuer,number,true,panel,previous,confirmation)
     }
     /** A verified review is checked once on return. Only initial verification polls. */
     suspend fun verify(t:Ticket,lookup:suspend (String)->JSONObject?) {
@@ -293,11 +306,16 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
         commit(expected,manual,false,lookup) {id->start(id,manual)}
 
     suspend fun save(expected:Verified,lookup:suspend (String)->JSONObject?,saveProfile:suspend (String)->Boolean) =
-        commit(expected,false,true,lookup,saveProfile)
+        commit(expected,false,true,lookup,start=saveProfile)
+
+    suspend fun changeRealm(expected:Verified,lookup:suspend (String)->JSONObject?,
+                            confirm:suspend (String,String)->Boolean) =
+        commit(expected,false,true,lookup,changingRealm=true) {id->confirm(id,expected.realmConfirmation)}
 
     private suspend fun commit(expected:Verified,manual:Boolean,saveOnly:Boolean,lookup:suspend (String)->JSONObject?,
-                               start:suspend (String)->Boolean) {
+                               changingRealm:Boolean=false,start:suspend (String)->Boolean) {
         if(retired || busy || preview!==expected || ticket!==expected.ticket)return
+        if(changingRealm!=expected.previousIssuer.isNotEmpty())return
         if((manual && expected.profile) || (saveOnly && !expected.profile))return
         val t=expected.ticket
         if(!current(t))return expired()
@@ -336,14 +354,17 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     suspend fun admit(id:String,link:String)=command("auth-invite-preview",id,Bundle().apply {putString("link",link)})?.getBoolean("admitted")==true
     suspend fun start(id:String,manual:Boolean)=command(if(manual)"auth-invite-start" else "auth-service-start",id)?.getBoolean("ok")==true
     suspend fun save(id:String)=command("auth-profile-save",id)?.getBoolean("ok")==true
+    suspend fun changeRealm(id:String,confirmation:String)=command("auth-profile-change-realm",id,
+        Bundle().apply {putString("confirmation",confirmation)})?.getBoolean("ok")==true
 }
 
-@Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onStarted:(String?)->Unit) {
+@Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onExit:()->Unit,onStarted:(String?)->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val calls=remember(review){EnrollmentCalls(context,review)}
     var decoding by remember {mutableStateOf(false)}
-    val busy=review.busy || decoding
+    var rotating by remember { mutableStateOf(false) }
+    val busy=review.busy || decoding || rotating
     var rotation by remember {mutableStateOf("")}
     var showRotation by remember {mutableStateOf(false)}
     // Older versions captured a photo here. A process death could outlive its cleanup.
@@ -414,10 +435,24 @@ private class EnrollmentCalls(context:android.content.Context,private val review
             }
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    val scroll = rememberScrollState()
+    fun goBack() {
+        when {
+            showRotation -> { showRotation=false; rotation="" }
+            review.preview != null && !busy -> review.edit(review.link)
+            else -> onExit()
+        }
+    }
+    BackHandler { goBack() }
+    // A verified service replaces the input form. A large font or keyboard
+    // must not leave the verified origin scrolled off the top of the screen.
+    LaunchedEffect(review.preview) { if (review.preview != null) scroll.scrollTo(0) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(scroll).padding(20.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Syn443BackButton(onClick=::goBack, modifier=Modifier.testTag("enrollment-back"))
         val service=review.link.startsWith(BootstrapTrust.SERVICE_PREFIX)
         Text(if(keycloakSetup) "Вход через Keycloak" else if(service)"Сервис SYN443" else "Привязка SYN443",
-            style=MaterialTheme.typography.headlineMedium, modifier=Modifier.testTag("invite-title"))
+            style=MaterialTheme.typography.headlineMediumEmphasized, modifier=Modifier.testTag("invite-title").semantics { heading() })
         if(review.handoff?.profileTicket!=null) {
             Text("Сохраняем сервис…", Modifier.testTag("service-saving"))
         } else if (review.preview == null) {
@@ -428,13 +463,16 @@ private class EnrollmentCalls(context:android.content.Context,private val review
                 Modifier.testTag("invite-network-help"), style=MaterialTheme.typography.bodySmall)
             OutlinedTextField(value=review.link,onValueChange={review.edit(it)},label={Text("Ссылка syn443://")},
                 visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),modifier=Modifier.fillMaxWidth().testTag("invite-link"),enabled=!busy,maxLines=3)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
-                Button(enabled=!busy,onClick={camera.launch(Intent(context,InvitationScannerActivity::class.java))},modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick={
+                    runCatching { camera.launch(Intent(context,InvitationScannerActivity::class.java)) }
+                        .onFailure { review.message="Камера недоступна. Выберите QR из фото или вставьте ссылку." }
+                },modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
             }
-            OutlinedButton(enabled=!busy,onClick={runCatching {file.launch("*/*")}.onFailure {review.message="Не удалось открыть выбор файла."}},
+            OutlinedButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick={runCatching {file.launch("*/*")}.onFailure {review.message="Не удалось открыть выбор файла."}},
                 modifier=Modifier.fillMaxWidth().testTag("service-file")){Text("Выбрать файл сервиса")}
-            Button(enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
+            Button(shapes = ButtonDefaults.shapes(), enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
                 modifier=Modifier.fillMaxWidth().testTag("invite-preview")){Text(when {
                     busy -> "Проверка…"
                     service || keycloakSetup -> "Проверить сервис"
@@ -445,22 +483,32 @@ private class EnrollmentCalls(context:android.content.Context,private val review
             EnrollmentVerifiedActions(verified,busy,keycloakSetup,
                 login={owner.launch {review.confirm(verified,false,calls::lookup,calls::start)}},
                 save={owner.launch {review.save(verified,calls::lookup,calls::save)}},
+                changeRealm={owner.launch {review.changeRealm(verified,calls::lookup,calls::changeRealm)}},
                 manual={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}})
         }
-        if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message"))
+        if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message").semantics { liveRegion=LiveRegionMode.Polite })
         if (review.preview != null) {
-            TextButton(enabled=!busy, onClick={review.edit("")}, modifier=Modifier.testTag("invite-change")) {
+            TextButton(shapes = ButtonDefaults.shapes(), enabled=!busy, onClick={review.edit("")}, modifier=Modifier.testTag("invite-change")) {
                 Text(if(service || keycloakSetup)"Другой сервис" else "Другое приглашение")
             }
         }
-        TextButton(onClick={showRotation=!showRotation}){Text("Смена корня доверия")}
+        TextButton(shapes = ButtonDefaults.shapes(), enabled=!busy, onClick={showRotation=!showRotation; if(!showRotation) rotation=""},
+            modifier=Modifier.testTag("rotation-toggle")) {
+            Text(if(showRotation) "Скрыть смену корня доверия" else "Смена корня доверия")
+        }
         if(showRotation){
             Text("Только сертификат перехода с подписями прежнего и нового корня. Новый ключ из ссылки сам по себе не принимается.")
-            OutlinedTextField(rotation,{if(it.length<=16384)rotation=it},label={Text("Сертификат перехода")},modifier=Modifier.fillMaxWidth())
-            Button(enabled=!busy && rotation.isNotBlank(),onClick={scope.launch {
-                val result=runCatching {calls.command("auth-trust-rotation",rotation)}.getOrNull()
+            OutlinedTextField(rotation,{if(it.length<=16384)rotation=it},enabled=!busy,maxLines=3,label={Text("Сертификат перехода")},modifier=Modifier.fillMaxWidth())
+            Button(shapes = ButtonDefaults.shapes(), enabled=!busy && rotation.isNotBlank(),onClick={
+                if (rotating) return@Button
+                rotating=true
+                scope.launch {
+                val result=try { calls.command("auth-trust-rotation",rotation) }
+                    catch (e:CancellationException) { throw e }
+                    catch (_:Exception) { null }
+                    finally { rotating=false }
                 review.message=if(result?.getBoolean("ok")==true)"Проверка сертификата запущена. Результат появится в статусе входа." else "Не удалось принять сертификат."
-                rotation=""
+                if(result?.getBoolean("ok")==true)rotation=""
             }}){Text("Проверить переход")}
         }
     }
@@ -468,27 +516,41 @@ private class EnrollmentCalls(context:android.content.Context,private val review
 
 @Composable internal fun EnrollmentVerifiedActions(
     verified:EnrollmentReview.Verified,busy:Boolean,keycloakSetup:Boolean,
-    login:()->Unit,save:()->Unit,manual:()->Unit,
+    login:()->Unit,save:()->Unit,manual:()->Unit,changeRealm:(()->Unit)?=null,
 ) {
-    Text("Сервис: "+verified.service,Modifier.testTag("invite-service"))
+    Text("Сервис: "+verified.service,Modifier.testTag("invite-service"),style=MaterialTheme.typography.titleLargeEmphasized)
     Text("Сервер: "+verified.origin)
-    Text("Сервер входа: "+verified.issuer,Modifier.testTag("invite-issuer"))
+    val changingRealm=verified.previousIssuer.isNotEmpty()
+    if(changingRealm) {
+        Text("Изменение входа через Keycloak",style=MaterialTheme.typography.titleMediumEmphasized)
+        Text("Прежний адрес входа: "+verified.previousIssuer,Modifier.testTag("service-previous-issuer"))
+    }
+    val issuerLabel=if(changingRealm)"Новый адрес входа" else "Сервер входа"
+    Text("$issuerLabel: "+verified.issuer,Modifier.testTag("invite-issuer"))
     if(verified.profile && verified.panelOrigin.isNotEmpty())
         Text("Панель управления: "+verified.panelOrigin,Modifier.testTag("service-panel-origin"))
     Text("Подпись проверена. Продолжайте, только если узнаёте адреса.")
-    Button(enabled=!busy,onClick=login,modifier=Modifier.fillMaxWidth().testTag("service-keycloak")) {
+    if(changingRealm) {
+        Text("Изменится только адрес входа в сервис. Вход в аккаунт и подключение VPN не начнутся.")
+        Button(shapes=ButtonDefaults.shapes(),enabled=!busy && changeRealm!=null,onClick={changeRealm?.invoke()},
+            modifier=Modifier.fillMaxWidth().testTag("service-change-realm")) {
+            Text("Подтвердить смену адреса входа")
+        }
+        return
+    }
+    Button(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=login,modifier=Modifier.fillMaxWidth().testTag("service-keycloak")) {
         Text(if(verified.profile)"Войти через Keycloak" else "Войти в сервис через Keycloak")
     }
     if(verified.profile) {
         Text(if(verified.panelOrigin.isNotEmpty())
             "Для администрирования сохраните сервис и откройте панель с главного экрана. Привязывать это устройство к VPN не нужно."
             else "Можно сохранить сервис и войти позже. Ссылка на панель управления в этом профиле отсутствует.")
-        OutlinedButton(enabled=!busy,onClick=save,modifier=Modifier.fillMaxWidth().testTag("service-save")) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=save,modifier=Modifier.fillMaxWidth().testTag("service-save")) {
             Text("Сохранить сервис")
         }
     } else if(!keycloakSetup) {
         Text("Без Keycloak привязку должен подтвердить администратор.")
-        OutlinedButton(enabled=!busy,onClick=manual,modifier=Modifier.fillMaxWidth().testTag("invite-confirm")) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=manual,modifier=Modifier.fillMaxWidth().testTag("invite-confirm")) {
             Text("Привязать это устройство")
         }
     }

@@ -1820,6 +1820,22 @@ class VpnLifecycleTest {
             notifications.activeNotifications.firstOrNull { it.id == 443 }?.notification?.extras
                 ?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString() == "Работает"
         }
+        val icon = checkNotNull(notifications.activeNotifications.first { it.id == 443 }.notification.smallIcon)
+        assertEquals(android.graphics.drawable.Icon.TYPE_RESOURCE, icon.type)
+        assertEquals(R.drawable.ic_vpn_status, icon.resId)
+        @Suppress("DEPRECATION")
+        val tile = context.packageManager.getServiceInfo(
+            ComponentName(context, io.syn443.android.vpn.VpnTileService::class.java), 0,
+        )
+        assertEquals(icon.resId, tile.icon)
+        // Android tints the whole alpha mask. Both an empty glyph and a solid launcher square fail.
+        val glyph = checkNotNull(icon.loadDrawable(context)).mutate()
+        val mask = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+        glyph.setBounds(0, 0, mask.width, mask.height)
+        glyph.draw(android.graphics.Canvas(mask))
+        val pixels = IntArray(mask.width * mask.height)
+        mask.getPixels(pixels, 0, mask.width, 0, 0, mask.width, mask.height)
+        assertTrue(pixels.count { android.graphics.Color.alpha(it) > 0 } in 20..(pixels.size / 2))
         shell("content call --uri content://io.syn443.control --method fault-hang")
         await {
             pid() == owned && runCatching {

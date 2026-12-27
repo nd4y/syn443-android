@@ -51,7 +51,7 @@ internal fun AdminIncidentLookup(fetch: suspend (String) -> JSONObject) {
             reference = value.take(64)
             result = ""
         }, label = { Text("Номер обращения") }, singleLine = true, modifier = Modifier.testTag("incident-reference"))
-        TextButton(enabled = !busy && incidentReference.matches(reference), onClick = {
+        TextButton(shapes = ButtonDefaults.shapes(), enabled = !busy && incidentReference.matches(reference), onClick = {
             val expected = reference
             val attempt = ++generation
             result = ""

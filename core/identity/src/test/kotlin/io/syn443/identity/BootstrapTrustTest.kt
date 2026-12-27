@@ -104,6 +104,62 @@ class BootstrapTrustTest {
             fail {accepted.copy(controlPanelOrigin=bad).validate()}
         }
     }
+    @Test fun registeredTransferPinsTheDeviceAndRequiresBothLoginAndNewSession() {
+        val original = AuthenticatedInvite(descriptor(),ServiceFloor(),"").bootstrap()
+        val login = LoginIntent(generation=4,revision=9,phase=LoginPhase.EXCHANGING,
+            authority=Identity.bootstrapAuthority(original),serviceId=original.serviceId,
+            keyAlias="syn443-dpop-"+Identity.random(),thumbprint=Identity.random(),
+            ownerTag=LoginRecovery.ownerTag(original,"first"),protectedHash=Identity.random(),
+            maybeRegistered=true,deviceId=Identity.random(),sessionGeneration=2,
+            policyHash=Identity.random(),reauthRevision=8)
+        val issuer = original.issuer.substringBeforeLast('/') + "/next"
+        val target = original.copy(issuer=issuer)
+        val owner = LoginRecovery.ownerTag(target,"second")
+        fun permit(url:String=issuer,until:Long=now+600)=signed(buildJsonObject {
+            put("sourceAuthority",login.authority);put("sourceOwner",login.ownerTag)
+            put("deviceId",login.deviceId);put("thumbprint",login.thumbprint);put("generation",login.generation)
+            put("targetIssuer",url);put("targetOwner",owner);put("issuedAt",now);put("expires",until)
+        },"syn443-registered-realm+jws")
+        val raw=permit()
+        val cached=login.copy(phase=LoginPhase.POLICY_CACHED,reauthRevision=0)
+        fail { RegisteredRealm.verify(raw,anchor,original,cached,now) }
+        val pending=LoginRecovery.needsReauthentication(cached,cached.generation)
+        assertEquals(target,RegisteredRealm.verify(raw,anchor,original,pending,now).target(original))
+        fail { RegisteredRealm.verify(raw,anchor,original,pending.copy(deviceId=Identity.random()),now) }
+        val request=RegisteredRealm.verify(raw,anchor,original,login,now)
+        assertEquals(target,request.target(original))
+        for(other in listOf(login.copy(deviceId=Identity.random()),login.copy(thumbprint=Identity.random()),
+            login.copy(generation=5),login.copy(ownerTag=Identity.random()),
+            login.copy(tombstones=listOf(RegistrationTombstone(owner,Identity.random()))))) {
+            fail { RegisteredRealm.verify(raw,anchor,original,other,now) }
+        }
+        fail { RegisteredRealm.verify(raw,anchor,original,login,now+600) }
+        fail { RegisteredRealm.verify(raw,anchor,original,login,now-1) }
+        fail { RegisteredRealm.verify(permit(until=now+901),anchor,original,login,now) }
+        fail { RegisteredRealm.verify(raw,nextAnchor,original,login,now) }
+        fail { RegisteredRealm.verify(manifest(),anchor,original,login,now) }
+        for(url in listOf(original.issuer,issuer+"/sub",issuer.substringBeforeLast('/')+"/..",
+            "https://another.example.invalid/realms/next")) {
+            fail { RegisteredRealm.verify(permit(url),anchor,original,login,now) }
+        }
+        val clock=TrustedTime(1,1000,now*1000,now*1000+100)
+        val authority=Identity.bootstrapAuthority(target)
+        fun loginAs(subject:String)=UserCredential(Identity.random(),subject,login.thumbprint,clock,authority)
+        val user=loginAs("second")
+        fail { request.checkUser(original,login,loginAs("first"),now) }
+        fail { request.checkUser(original,login,user,now+600) }
+        val session=DeviceSession(login.deviceId,Identity.random(),Identity.random(),
+            (now+120)*1000,(now+300)*1000,0,Identity.random())
+        val reply=SessionReply(session,clock,authority,login.thumbprint)
+        fail { request.provision(original,login,user,reply.copy(session=session.copy(deviceId=Identity.random())),now) }
+        fail { request.provision(original,login,user,reply.copy(keyThumbprint=Identity.random()),now) }
+        val bound=request.provision(original,login,user,reply,now)
+        assertEquals(login.copy(authority=authority,ownerTag=owner,phase=LoginPhase.PROVISIONING,sessionGeneration=0),bound)
+        assertTrue(RegisteredRealm.alreadyCommitted(raw,anchor,bound,target))
+        assertFalse(RegisteredRealm.alreadyCommitted(raw,anchor,login,original))
+        assertFalse(RegisteredRealm.alreadyCommitted(raw,anchor,bound.copy(thumbprint=Identity.random()),target))
+        assertFalse(request.toString().contains(owner))
+    }
     companion object {
         private const val now=1_800_000_000L
         private fun key()=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()

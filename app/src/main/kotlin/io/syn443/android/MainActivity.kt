@@ -1,8 +1,10 @@
 package io.syn443.android
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,14 +12,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import io.syn443.android.chat.SupportActivity
 import io.syn443.android.support.DiagnosticsActivity
+import io.syn443.android.update.UpdateActivity
 import io.syn443.android.vpn.LoginControls
 import io.syn443.android.vpn.VpnControls
 import io.syn443.decision.Coordinator
@@ -30,7 +36,42 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             Syn443Theme {
-                Surface(Modifier.fillMaxSize()) { Home(intent.getLongExtra("syn443.consentGeneration", -1)) }
+                Surface(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+                        Home(intent.getLongExtra("syn443.consentGeneration", -1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal enum class HomeDestination(
+    val title: String, val tag: String, val activity: Class<out ComponentActivity>,
+) {
+    Enrollment("Привязать по приглашению или QR", "manual-enrollment", EnrollmentActivity::class.java),
+    Chat("Чат с администратором", "support-chat", SupportActivity::class.java),
+    Update("Обновление приложения", "application-update", UpdateActivity::class.java);
+
+    fun intent(context: Context): Intent = Intent(context, activity).apply {
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (this@HomeDestination == Chat) addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+    }
+}
+
+@Composable
+internal fun HomeNavigation(onOpen: (HomeDestination) -> Unit) {
+    Text("Приложение", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+        val destinations = HomeDestination.entries
+        destinations.forEachIndexed { index, destination ->
+            SegmentedListItem(
+                onClick = { onOpen(destination) },
+                shapes = ListItemDefaults.segmentedShapes(index, destinations.size),
+                modifier = Modifier.fillMaxWidth().testTag(destination.tag),
+                trailingContent = { Icon(painterResource(R.drawable.ic_next), contentDescription = null) },
+            ) {
+                Text(destination.title)
             }
         }
     }
@@ -40,37 +81,33 @@ class MainActivity : ComponentActivity() {
 private fun Home(consentGeneration: Long) {
     val context = LocalContext.current
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.widthIn(max = 640.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("SYN443", style = MaterialTheme.typography.headlineLarge)
-        Text("Secure Your Network")
+        Column {
+            Text("SYN443", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLargeEmphasized)
+            Text("Secure Your Network", style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         VpnControls(consentGeneration) { vpnStopped, connection ->
             LoginControls(vpnStopped, connection = {
                 connection()
                 // Diagnostics stay above changing session and administrator details.
-                TextButton(
-                    onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
-                    modifier = Modifier.testTag("support-diagnostics"),
+                OutlinedButton(
+                    onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)) },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth().testTag("support-diagnostics"),
                 ) { Text("Диагностический архив") }
             })
-            TextButton(
-                onClick = { context.startActivity(Intent(context, EnrollmentActivity::class.java)) },
-                modifier = Modifier.testTag("manual-enrollment"),
-            ) { Text("Привязать по приглашению или QR") }
-            TextButton(
-                onClick = { context.startActivity(Intent(context, SupportActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) },
-                modifier = Modifier.testTag("support-chat"),
-            ) { Text("Чат с администратором") }
-            TextButton(
-                onClick = { context.startActivity(Intent(context, io.syn443.android.update.UpdateActivity::class.java)) },
-                modifier = Modifier.testTag("application-update"),
-            ) { Text("Обновление приложения") }
+            HomeNavigation { context.startActivity(it.intent(context)) }
         }
         if (BuildConfig.DEBUG) {
             var demoOpen by rememberSaveable { mutableStateOf(false) }
+            BackHandler(enabled = demoOpen) { demoOpen = false }
             TextButton(
                 onClick = { demoOpen = !demoOpen },
+                shapes = ButtonDefaults.shapes(),
                 modifier = Modifier.testTag("developer-tools").semantics {
                     stateDescription = if (demoOpen) "Раскрыто" else "Свёрнуто"
                 },
@@ -108,24 +145,24 @@ private fun RoutePrototype(request: Request) {
             )
             state = coordinator.snapshot()
             outcome = "Результат ожидает применения"
-        }, modifier = Modifier.testTag("start")) { Text("Запустить проверку") }
+        }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("start")) { Text("Запустить проверку") }
         Button(onClick = {
             coordinator.networkChanged()
             state = coordinator.snapshot()
             outcome = "Сеть изменена"
-        }, modifier = Modifier.testTag("network")) { Text("Сменить сеть в модели") }
+        }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("network")) { Text("Сменить сеть в модели") }
         Button(onClick = {
             val job = pending
             val selected = job?.let { Decision.select(it).selectedPathId }
             val accepted = if (job != null && selected != null) coordinator.tryApply(job.context, selected) else false
             state = coordinator.snapshot()
             outcome = if (accepted) "Выбран тестовый маршрут: " + selected else "Устаревший результат отклонён"
-        }, modifier = Modifier.testTag("apply")) { Text("Применить результат") }
+        }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("apply")) { Text("Применить результат") }
         Button(onClick = {
             coordinator.stop()
             state = coordinator.snapshot()
             outcome = "Остановлено пользователем"
-        }, modifier = Modifier.testTag("stop")) { Text("Стоп") }
+        }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("stop")) { Text("Стоп") }
     }
 }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -193,6 +194,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
                 else -> Unit
             }
             OutlinedButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = {
                     if (visible && owner == null) {
                         review = WindowReview(WindowState.PENDING)
@@ -213,11 +215,13 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
                 Text("Согласие действует, пока этот экран открыт и срок не истёк.", Modifier.testTag("diagnostic-window-accepted"))
                 review.counters?.let { DiagnosticWindowCounterSummary(it) }
                 OutlinedButton(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = { if (review.state == WindowState.ACCEPTED) updateAccepted("diagnostic-window-status") },
                     enabled = !updating && visible,
                     modifier = Modifier.testTag("diagnostic-window-counter-refresh"),
                 ) { Text("Обновить счётчики") }
                 OutlinedButton(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = { updateAccepted("diagnostic-window-prepare-send") },
                     enabled = !updating && visible,
                     modifier = Modifier.testTag("diagnostic-window-prepare-send"),
@@ -226,12 +230,14 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
                 Text("Сбор завершён. Будут отправлены показанные значения по Wi-Fi без тарификации.")
                 review.counters?.let { DiagnosticWindowCounterSummary(it) }
                 Button(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = { updateAccepted("diagnostic-window-send") },
                     enabled = !updating && visible,
                     modifier = Modifier.testTag("diagnostic-window-send"),
                 ) { Text(if (updating) "Отправка…" else "Отправить счётчики") }
             } else {
                 Button(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = { if (review.state == WindowState.OFFER) updateAccepted("diagnostic-window-accept") },
                     enabled = !updating && visible,
                     modifier = Modifier.testTag("diagnostic-window-accept"),
@@ -240,7 +246,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
         }
     }
     if (owner != null) {
-        OutlinedButton(onClick = { clear() }, modifier = Modifier.testTag("diagnostic-window-revoke")) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = { clear() }, modifier = Modifier.testTag("diagnostic-window-revoke")) {
             Text(if (review.state in setOf(WindowState.ACCEPTED, WindowState.PREVIEW)) "Отозвать согласие" else "Закрыть запрос")
         }
     }

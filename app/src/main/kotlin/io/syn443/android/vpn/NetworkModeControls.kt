@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -44,7 +45,7 @@ internal fun NetworkModeControls(report: JSONObject?, choose: (String, String, I
     val maximum = report.optInt("maxMinutes")
     if (allowed.isEmpty() || maximum !in 1..1440 || stamp.length != 36) return
     var open by remember(stamp, effective, source, allowed, maximum) { mutableStateOf(false) }
-    TextButton(onClick={open=true}, modifier=Modifier.testTag("choose-network-mode")) { Text("Изменить режим сети") }
+    TextButton(shapes = ButtonDefaults.shapes(), onClick={open=true}, modifier=Modifier.testTag("choose-network-mode")) { Text("Изменить режим сети") }
     if (!open) return
     // Drafts live only while the dialog is open. A duration edit must never switch paths.
     var selection by remember { mutableStateOf(effective.takeIf { it in allowed }) }
@@ -59,7 +60,7 @@ internal fun NetworkModeControls(report: JSONObject?, choose: (String, String, I
             Text("Выбор действует до смены сети или окончания срока.")
             if (choice == null) Text("Сейчас действует режим «$name». Выберите временный режим.")
             for (mode in allowed) {
-                TextButton(onClick={selection=mode}, modifier=Modifier.testTag("mode-choice-$mode")
+                TextButton(shapes = ButtonDefaults.shapes(), onClick={selection=mode}, modifier=Modifier.testTag("mode-choice-$mode")
                     .semantics { selected = choice == mode }) {
                     Text(if (choice == mode) "✓ ${networkModeLabels.getValue(mode)}" else networkModeLabels.getValue(mode))
                 }
@@ -67,12 +68,12 @@ internal fun NetworkModeControls(report: JSONObject?, choose: (String, String, I
             OutlinedTextField(value=minutes, onValueChange={ if(it.length<=4 && it.all { c->c in '0'..'9' }) minutes=it },
                 label={Text("Срок в минутах (1-$maximum)")}, isError=duration==null,
                 keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), singleLine=true, modifier=Modifier.testTag("mode-duration"))
-            if (source=="manual") TextButton(onClick={open=false;choose(stamp,"AUTO",0)},
+            if (source=="manual") TextButton(shapes = ButtonDefaults.shapes(), onClick={open=false;choose(stamp,"AUTO",0)},
                 modifier=Modifier.testTag("mode-clear")) { Text("Снять ручной выбор") }
         }
-    }, dismissButton={TextButton(onClick={open=false}, modifier=Modifier.testTag("mode-cancel")) {Text("Отмена")}},
+    }, dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={open=false}, modifier=Modifier.testTag("mode-cancel")) {Text("Отмена")}},
     confirmButton={
-        TextButton(enabled=duration != null && choice != null, onClick={
+        TextButton(shapes = ButtonDefaults.shapes(), enabled=duration != null && choice != null, onClick={
             if (duration != null && choice != null) {
                 open = false
                 choose(stamp, choice, duration)

@@ -1,5 +1,7 @@
 package io.syn443.android.chat
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -86,9 +88,9 @@ internal fun IncidentPreview(report: SupportIncident?, saving: Boolean, error: S
         onDismissRequest = { if (!saving) dismiss() },
         title = { Text("Сообщить о проблеме") },
         text = { Text(listOfNotNull(report?.message ?: if (error == null) "Получаем состояние устройства" else null, error).joinToString("\n\n"),
-            Modifier.testTag("incident-preview")) },
-        confirmButton = { TextButton(enabled = report != null && !saving && canSubmit, onClick = submit,
+            Modifier.verticalScroll(rememberScrollState()).testTag("incident-preview")) },
+        confirmButton = { TextButton(shapes = ButtonDefaults.shapes(), enabled = report != null && !saving && canSubmit, onClick = submit,
             modifier = Modifier.testTag("incident-submit")) { Text("Отправить администратору") } },
-        dismissButton = { TextButton(enabled = !saving, onClick = dismiss, modifier = Modifier.testTag("incident-cancel")) { Text("Отмена") } },
+        dismissButton = { TextButton(shapes = ButtonDefaults.shapes(), enabled = !saving, onClick = dismiss, modifier = Modifier.testTag("incident-cancel")) { Text("Отмена") } },
     )
 }

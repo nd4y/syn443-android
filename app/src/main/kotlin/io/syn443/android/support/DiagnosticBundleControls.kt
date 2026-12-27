@@ -1,11 +1,14 @@
 package io.syn443.android.support
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import io.syn443.android.Syn443BackButton
 import org.json.JSONObject
 
 /** Closed presentation only. No raw JSON, names, paths, grant IDs, or free text. */
@@ -18,7 +21,12 @@ internal fun DiagnosticBundleControls(
     val ready = validBundlePreview(value)
     val active = state in setOf("collecting", "busy")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Диагностика", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("bundle-title"))
+        val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Syn443BackButton(onClick = { dispatcher?.onBackPressed() }, modifier = Modifier.testTag("bundle-back"))
+            Text("Диагностика", style = MaterialTheme.typography.headlineSmallEmphasized,
+                modifier = Modifier.weight(1f).testTag("bundle-title"))
+        }
         Text("Сбор использует сохранённое состояние. Новые сетевые проверки не запускаются.")
         Text(when (state) {
             "collecting", "busy" -> "Сбор продолжается"
@@ -27,6 +35,7 @@ internal fun DiagnosticBundleControls(
             "expired" -> "Срок доступа к архиву истёк"
             "failed" -> "Не удалось собрать архив"
             "not_found" -> "Архив больше недоступен"
+            "unavailable" -> "Состояние архива недоступно"
             else -> "Архив ещё не собран"
         }, Modifier.testTag("bundle-state"))
         if (ready) {
@@ -52,12 +61,12 @@ internal fun DiagnosticBundleControls(
         Text("В SYN443 не отправлен", Modifier.testTag("bundle-not-sent"))
         Text("Очищенный архив всё ещё может содержать сведения о работе сети. Экспорт выполняется отдельно.")
         if (message.isNotEmpty()) Text(message, Modifier.testTag("bundle-message"))
-        Button(onClick = collect, enabled = !busy && !active, modifier = Modifier.testTag("bundle-collect")) { Text("Собрать архив") }
-        TextButton(onClick = refresh, enabled = !busy && state != null && state != "idle", modifier = Modifier.testTag("bundle-refresh")) { Text("Обновить состояние") }
-        TextButton(onClick = cancel, enabled = !cancelling && (active || (!busy && ready)), modifier = Modifier.testTag("bundle-cancel")) {
+        Button(shapes = ButtonDefaults.shapes(), onClick = collect, enabled = !busy && !active, modifier = Modifier.testTag("bundle-collect")) { Text("Собрать архив") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = refresh, enabled = !busy && state != null && state != "idle", modifier = Modifier.testTag("bundle-refresh")) { Text("Обновить состояние") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = cancel, enabled = !cancelling && (active || (!busy && ready)), modifier = Modifier.testTag("bundle-cancel")) {
             Text(if (active) "Отменить сбор" else "Удалить доступ к архиву")
         }
-        Button(onClick = export, enabled = !busy && ready, modifier = Modifier.testTag("bundle-export")) { Text("Экспортировать ZIP") }
+        Button(shapes = ButtonDefaults.shapes(), onClick = export, enabled = !busy && ready, modifier = Modifier.testTag("bundle-export")) { Text("Экспортировать ZIP") }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("bundle-working"))
     }
 }

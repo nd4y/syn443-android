@@ -1,6 +1,7 @@
 package io.syn443.android.support
 
 import android.os.SystemClock
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -65,7 +66,7 @@ internal fun LocalOperatorReadControls() {
     Text("Компьютер с разрешённой отладкой сможет прочитать состояние входа, VPN и каждого маршрута, способ подключения NetBird и очищенные технические события.")
     if (deadline > 0) Text("Доступ разрешён на ограниченное время.")
     if (message.isNotEmpty()) Text(message)
-    OutlinedButton(enabled = !busy, onClick = {
+    OutlinedButton(shapes = ButtonDefaults.shapes(), enabled = !busy, onClick = {
         val action = if (!loaded) "inspect" else if (deadline > 0) "revoke" else "grant"
         scope.launch { refresh(action) }
     }) { Text(if (!loaded) "Проверить доступ" else if (deadline > 0) "Отозвать доступ" else "Разрешить на 15 минут") }

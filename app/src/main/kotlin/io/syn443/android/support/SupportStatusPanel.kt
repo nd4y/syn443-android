@@ -3,6 +3,7 @@ package io.syn443.android.support
 import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -193,6 +194,7 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, reconnect: Boolean = false
                 else -> Unit
             }
             OutlinedButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = {
                     if (!visible || owner != null) return@OutlinedButton
                     val fresh = DiagnosticWindowScreenOwner()
@@ -222,6 +224,7 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, reconnect: Boolean = false
                 if (review.state == StatusView.OFFER) {
                     Text("Снимок включает версию приложения, состояние VPN, версию политики, состояние движка и тип сети.")
                     Button(
+                        shapes = ButtonDefaults.shapes(),
                         onClick = { owner?.let { request("support-status-preview", StatusView.PREPARING, it) } },
                         enabled = visible && work == null,
                         modifier = Modifier.testTag("support-status-preview"),
@@ -229,6 +232,7 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, reconnect: Boolean = false
                 } else {
                     review.snapshot?.let { SupportStatusSummary(it) }
                     Button(
+                        shapes = ButtonDefaults.shapes(),
                         onClick = { owner?.let { request("support-status-submit", StatusView.SENDING, it) } },
                         enabled = visible && work == null,
                         modifier = Modifier.testTag("support-status-submit"),
@@ -238,7 +242,7 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, reconnect: Boolean = false
         }
     }
     if (owner != null) {
-        OutlinedButton(onClick = { clear() }, modifier = Modifier.testTag("$prefix-cancel")) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = { clear() }, modifier = Modifier.testTag("$prefix-cancel")) {
             Text(if (reconnect) "Закрыть предложения" else "Закрыть запрос статуса")
         }
     }

@@ -62,6 +62,8 @@ class InvitationControllerTest {
         private val manifest=signService(descriptor)
         val portalLink=BootstrapTrust.SERVICE_PREFIX+signService(descriptor.copy(controlPanelOrigin="https://panel.example.invalid"))
         val serviceLink=BootstrapTrust.SERVICE_PREFIX+manifest
+        val updatedRealmLink=BootstrapTrust.SERVICE_PREFIX+signService(descriptor.copy(
+            revision=2,issuer="https://id.example.invalid/realms/member",controlPanelOrigin="https://panel.example.invalid"))
         private inner class Recipient(pairCode:String) {
             val link="syn443://enroll/v1?service=synthetic&origin="+URLEncoder.encode(descriptor.apiOrigin,"UTF-8")+"&code="+Identity.random()+"&bootstrap="+URLEncoder.encode(manifest,"UTF-8")
             val state=InvitationState(Identity.random(),2,"pending_approval",pairCode,Identity.random(),"",now+600,Identity.random())
@@ -546,6 +548,57 @@ class InvitationControllerTest {
         assertEquals("oidc",state.method)
         assertTrue(controller.browserUrl(state.generation).startsWith("https://id.example.invalid/realms/test/protocol/openid-connect/auth?"))
         assertFalse(controller.previewInvitation(id,server.serviceLink))
+        assertTrue(server.paths.isEmpty())
+    }
+
+    @Test fun realmEligibilityRejectsAnyDeviceHistoryOrActivePolicy() {
+        fun eligible(login:LoginIntent=LoginIntent(),setup:Boolean=false,managed:Boolean=false,
+                     key:Boolean=false,off:Boolean=true)=LoginController.canChangeRealm(login,setup,managed,key,off)
+        assertTrue(eligible())
+        for(login in listOf(LoginIntent(phase=LoginPhase.NEEDS_REAUTH),LoginIntent(maybeRegistered=true),
+            LoginIntent(keyAlias="existing"),LoginIntent(deviceId="existing"),LoginIntent(thumbprint="existing"),
+            LoginIntent(generation=2,revision=4),LoginIntent(tombstones=listOf(RegistrationTombstone("old","key"))))) {
+            assertFalse(eligible(login))
+        }
+        assertFalse(eligible(setup=true))
+        assertFalse(eligible(managed=true))
+        assertFalse(eligible(key=true))
+        assertFalse(eligible(off=false))
+    }
+
+    @Test fun signedRealmSwitchUsesOneFreshApprovalWithoutEnrollingOrOpeningTheBrowser()=fixture {server,controller,journal,_->
+        fun ticket()=UUID.randomUUID().toString().replace("-","")
+        fun idle()=until{!controller.status().getBoolean("busy")}
+        val first=ticket()
+        assertTrue(controller.previewInvitation(first,server.portalLink));idle()
+        assertFalse(controller.invitationPreview(first).has("previousIssuer"))
+        controller.startInvitation(first,false,true);idle()
+        val id=ticket()
+        assertTrue(controller.previewInvitation(id,server.updatedRealmLink));idle()
+        val proof=controller.invitationPreview(id)
+        assertEquals("https://id.example.invalid/realms/test",proof.getString("previousIssuer"))
+        assertEquals("https://id.example.invalid/realms/member",proof.getString("issuer"))
+        val firstApproval=proof.getString("realmConfirmation")
+        assertTrue(runCatching {controller.startInvitation(id,false,true)}.isFailure)
+        assertTrue(runCatching {controller.startInvitation(id,false)}.isFailure)
+        assertFalse(controller.confirmRealmChange(ticket(),firstApproval))
+        assertFalse(controller.confirmRealmChange(id,Identity.random()))
+        // Even a duplicate client ticket cannot make a former review current.
+        assertTrue(controller.previewInvitation(id,server.updatedRealmLink));idle()
+        assertFalse(controller.confirmRealmChange(id,firstApproval))
+        val current=controller.invitationPreview(id).getString("realmConfirmation")
+        assertTrue(controller.confirmRealmChange(id,current));idle()
+        assertFalse(controller.confirmRealmChange(id,current))
+        val saved=controller.accountStatus()
+        assertEquals(id,saved.getString("profileTicket"))
+        assertTrue(saved.getBoolean("profilePanel"))
+        assertFalse(saved.getBoolean("browserReady"))
+        assertEquals(LoginIntent(),journal.snapshot())
+        controller.recover();idle()
+        val same=ticket()
+        assertTrue(controller.previewInvitation(same,server.updatedRealmLink));idle()
+        assertFalse(controller.invitationPreview(same).has("previousIssuer"))
+        assertTrue(controller.invitationPreview(same).getBoolean("profile"))
         assertTrue(server.paths.isEmpty())
     }
 

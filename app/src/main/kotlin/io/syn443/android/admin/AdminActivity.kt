@@ -1,14 +1,18 @@
 package io.syn443.android.admin
 
 import io.syn443.android.Syn443Theme
+import io.syn443.android.Syn443BackButton
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -62,7 +66,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
     val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={},
     val filterIssues:(Boolean)->Unit={},
-    val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={})
+    val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
+    val closeSelection:()->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null) {
     val context=LocalContext.current
@@ -239,7 +244,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     // foreground restart, even if an old composable callback is still queued.
     val favoriteOwner = model.status.generation
     val favoriteVisit = foregroundSession
-    fun favoriteActionAllowed() = visible && favoriteVisit == foregroundSession &&
+    fun inventoryActionAllowed() = visible && favoriteVisit == foregroundSession &&
         favoriteOwner == model.status.generation && model.status.phase == AdminUiPhase.AUTHENTICATED &&
         !model.status.busy && !model.working && model.editor == null
 
@@ -277,18 +282,25 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    val selectedDevice = model.selected
     val actions=AdminUiActions(
+        closeSelection = {
+            if (inventoryActionAllowed() && selectedDevice == model.selected) model = model.copy(
+                selected = "", configuration = null, runtime = null, publication = null, message = "",
+                showConfiguration = false, showRuntime = false,
+            )
+        },
         markFavorite = { device, checked ->
-            if (favoriteActionAllowed()) model = model.markFavorite(device, checked)
+            if (inventoryActionAllowed()) model = model.markFavorite(device, checked)
         },
         expandFavorites = {
-            if (favoriteActionAllowed() && model.favorites.isNotEmpty()) {
+            if (inventoryActionAllowed() && model.favorites.isNotEmpty()) {
                 focusManager.clearFocus()
                 model = model.copy(favoritesOpen = !model.favoritesOpen)
             }
         },
         openFavorite = { device ->
-            if (favoriteActionAllowed() && model.favoritesOpen && device in model.favorites) {
+            if (inventoryActionAllowed() && model.favoritesOpen && device in model.favorites) {
                 focusManager.clearFocus()
                 execute { ticket -> loadFavorite(ticket, device) }
             }
@@ -335,7 +347,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 }
             }
         },
-        select={device->val generation=model.status.generation;execute {ticket->
+        select={device->focusManager.clearFocus();val generation=model.status.generation;execute {ticket->
             model=model.copy(selected=device,configuration=null,runtime=null,showConfiguration=false,showRuntime=false,publication=null)
             val configuration=bridge.document(generation,AdminReadAction.CONFIGURATION,device)
             if(!current(ticket,generation))throw CancellationException()
@@ -423,9 +435,28 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val status=model.status
     val busy=model.working || status.busy
     val authenticated=status.phase==AdminUiPhase.AUTHENTICATED
-    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=20.dp).testTag("admin-content"),
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val selected = authenticated && model.selected.isNotEmpty()
+    val inventory = rememberLazyListState()
+    // A card opened from the bottom of a long page must immediately be visible.
+    // Scrolling only on navigation keeps document expansion and polling in place.
+    LaunchedEffect(model.selected, model.after, model.activePrefix) {
+        inventory.scrollToItem(0)
+    }
+    BackHandler(enabled = selected) { if (!busy) actions.closeSelection() }
+    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp).testTag("admin-content"),
+        state = inventory,
         verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {
-        item {Text("Администрирование",Modifier.testTag("admin-title"),style=MaterialTheme.typography.headlineMedium)}
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Syn443BackButton(onClick = { dispatcher?.onBackPressed() }, enabled = !selected || !busy,
+                    modifier = Modifier.testTag("admin-back"))
+                Text("Администрирование",Modifier.weight(1f).testTag("admin-title"),style=MaterialTheme.typography.headlineSmallEmphasized)
+            }
+        }
+        if (selected) item {
+            Text("Устройство: "+model.selected,Modifier.testTag("admin-selected"),style=MaterialTheme.typography.titleMediumEmphasized)
+        }
         item {Text(when(status.phase) {
             AdminUiPhase.INITIALIZING->"Проверка административной сессии"
             AdminUiPhase.SIGNED_OUT->"Нужен отдельный вход администратора"
@@ -436,19 +467,56 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             AdminUiPhase.UNAVAILABLE->"Административная сессия недоступна"
         },Modifier.testTag("admin-status"))}
         if(status.phase in setOf(AdminUiPhase.SIGNED_OUT,AdminUiPhase.REAUTHENTICATE))
-            item {Button(actions.login,enabled=!busy,modifier=Modifier.testTag("admin-login")) {Text("Войти как администратор")}}
+            item {Button(shapes = ButtonDefaults.shapes(), onClick=actions.login,enabled=!busy,modifier=Modifier.testTag("admin-login")) {Text("Войти как администратор")}}
         if(status.phase==AdminUiPhase.BROWSER)
-            item {Button(actions.browser,enabled=!busy,modifier=Modifier.testTag("admin-browser")) {Text("Продолжить вход в браузере")}}
+            item {Button(shapes = ButtonDefaults.shapes(), onClick=actions.browser,enabled=!busy,modifier=Modifier.testTag("admin-browser")) {Text("Продолжить вход в браузере")}}
         if(status.phase !in setOf(AdminUiPhase.INITIALIZING,AdminUiPhase.SIGNED_OUT))
-            item {TextButton(actions.logout,modifier=Modifier.testTag("admin-logout")) {Text("Выйти из административной сессии")}}
-        item {Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            TextButton(actions.refresh,enabled=!model.working,modifier=Modifier.testTag("admin-refresh")) {Text("Обновить")}
-            TextButton(actions.web,enabled=!busy,modifier=Modifier.testTag("admin-full-web")) {Text("Полная веб-панель")}
+            item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.logout,modifier=Modifier.testTag("admin-logout")) {Text("Выйти из административной сессии")}}
+        item {FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.refresh,enabled=!model.working,modifier=Modifier.testTag("admin-refresh")) {Text("Обновить")}
+            TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.web,enabled=!busy,modifier=Modifier.testTag("admin-full-web")) {Text("Полная веб-панель")}
         }}
         if(busy)item {LinearProgressIndicator(Modifier.fillMaxWidth().testTag("admin-progress"))}
         if(model.message.isNotEmpty())item {Text(model.message,Modifier.testTag("admin-error"),color=MaterialTheme.colorScheme.error)}
         else if(status.reason.isNotEmpty())item {Text(adminErrorText(status.reason),Modifier.testTag("admin-reason"))}
         if(authenticated) {
+            if(model.selected.isNotEmpty()) {
+                item {HorizontalDivider()}
+                item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick=actions.edit,enabled=!busy,modifier=Modifier.testTag("admin-edit-configuration")) {Text("Редактировать конфигурацию")}}
+                item {Text("Конфигурация",style=MaterialTheme.typography.titleMedium)}
+                if(model.configuration==null)item {Text("Конфигурация ещё не получена.",Modifier.testTag("admin-config-unknown"))}
+                else {
+                    item {Text(model.configuration.summary,Modifier.testTag("admin-config-summary"))}
+                    model.configuration.publicationRef?.takeIf {it.device==model.selected}?.let {reference->
+                        item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick=actions.publication,enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-publication-load")) {
+                            Text("Сведения о публикации")
+                        }}
+                        model.publication?.takeIf {it.reference==reference}?.let {facts->
+                            item {Column(Modifier.fillMaxWidth().testTag("admin-publication-facts"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text("Ревизия ${reference.revision}")
+                                Text("Автор публикации",style=MaterialTheme.typography.labelLarge)
+                                Text(facts.authorRef,Modifier.fillMaxWidth().testTag("admin-publication-author"),fontFamily=FontFamily.Monospace)
+                                Text("Время публикации",style=MaterialTheme.typography.labelLarge)
+                                Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM)
+                                    .format(java.util.Date(facts.publishedAtMs)),Modifier.testTag("admin-publication-time"))
+                            }}
+                        }
+                    }
+                    item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.toggleConfiguration,modifier=Modifier.testTag("admin-config-toggle")) {Text(if(model.showConfiguration)"Скрыть конфигурацию" else "Показать конфигурацию целиком")}}
+                    if(model.showConfiguration)itemsIndexed(model.configuration.chunks) {index,chunk->
+                        SelectionContainer {Text(chunk,Modifier.testTag("admin-config-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}
+                    }
+                }
+                item {Text("Последний отчёт устройства",style=MaterialTheme.typography.titleMedium)}
+                if(model.runtime==null)item {Text("Текущее состояние неизвестно: отчёт ещё не получен.",Modifier.testTag("admin-runtime-unknown"))}
+                else {
+                    item {Text(model.runtime.summary,Modifier.testTag("admin-runtime-summary"))}
+                    item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.toggleRuntime,modifier=Modifier.testTag("admin-runtime-toggle")) {Text(if(model.showRuntime)"Скрыть отчёт" else "Показать последний отчёт")}}
+                    if(model.showRuntime)itemsIndexed(model.runtime.chunks) {index,chunk->
+                        SelectionContainer {Text(chunk,Modifier.testTag("admin-runtime-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}
+                    }
+                }
+            }
             if (advisory != null) item(key = "advisory-reset") {
                 key(status.generation) { AdminAdvisoryReset(status.generation, advisory, enabled = !busy) }
             }
@@ -456,16 +524,19 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             adminFavoriteShortcuts(model, actions)
             item {Text("Показаны последние полученные данные. Для нового чтения нажмите «Обновить». Права проверяются сервером. Отчёт о применении политики не является проверкой соединения.")}
             item {
+                val invalid = model.searchText.isNotEmpty() && !AdminWire.id.matches(model.searchText)
                 OutlinedTextField(model.searchText,actions.typePrefix,singleLine=true,enabled=!busy,
+                    isError=invalid,
+                    supportingText=if(invalid) {{ Text("Проверьте начало ID устройства.",Modifier.testTag("admin-prefix-error")) }} else null,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Ascii,imeAction=ImeAction.Search),
                     keyboardActions=KeyboardActions(onSearch={
                         if(!busy && AdminWire.id.matches(model.searchText))actions.search(model.searchText)
                     }),label={Text("Начало ID устройства")},modifier=Modifier.fillMaxWidth().testTag("admin-prefix"))
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Button(onClick={actions.search(model.searchText)},enabled=!busy && AdminWire.id.matches(model.searchText),
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Button(shapes = ButtonDefaults.shapes(), onClick={actions.search(model.searchText)},enabled=!busy && AdminWire.id.matches(model.searchText),
                         modifier=Modifier.testTag("admin-search")) {Text("Найти")}
                     if(model.activePrefix.isNotEmpty() || model.searchText.isNotEmpty())
-                        TextButton(onClick={actions.search("")},enabled=!busy,modifier=Modifier.testTag("admin-search-reset")) {
+                        TextButton(shapes = ButtonDefaults.shapes(), onClick={actions.search("")},enabled=!busy,modifier=Modifier.testTag("admin-search-reset")) {
                             Text("Все устройства")
                         }
                 }
@@ -488,7 +559,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             }
             itemsIndexed(if(model.issuesOnly)issues else rows,key={_,row->"device-"+row.id}) {index,device->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    OutlinedButton(onClick={actions.select(device.id)},enabled=!busy,modifier=Modifier.weight(1f).testTag("admin-device-"+device.id)) {
+                    OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={actions.select(device.id)},enabled=!busy,modifier=Modifier.weight(1f).testTag("admin-device-"+device.id)) {
                         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                             Text(device.id,fontFamily=FontFamily.Monospace)
                             Text("Выданная политика: ${device.policyRevision}; желаемая ревизия: ${device.desiredRevision}")
@@ -506,47 +577,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     AdminFavoriteToggle(device.id, model, actions, "admin-favorite-mark-$index")
                 }
             }
-            if(model.page!=null)item {Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                if(model.after.isNotEmpty())TextButton(onClick={actions.page("")},enabled=!busy,modifier=Modifier.testTag("admin-devices-first")) {Text("В начало списка")}
-                if(model.page.next.isNotEmpty())Button(onClick={actions.page(model.page.next)},enabled=!busy,modifier=Modifier.testTag("admin-devices-next")) {Text("Следующие устройства")}
+            if(model.page!=null)item {FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                if(model.after.isNotEmpty())TextButton(shapes = ButtonDefaults.shapes(), onClick={actions.page("")},enabled=!busy,modifier=Modifier.testTag("admin-devices-first")) {Text("В начало списка")}
+                if(model.page.next.isNotEmpty())Button(shapes = ButtonDefaults.shapes(), onClick={actions.page(model.page.next)},enabled=!busy,modifier=Modifier.testTag("admin-devices-next")) {Text("Следующие устройства")}
             }}
-            if(model.selected.isNotEmpty()) {
-                item {HorizontalDivider();Text("Устройство: "+model.selected,Modifier.testTag("admin-selected"),style=MaterialTheme.typography.titleMedium)}
-                item {OutlinedButton(actions.edit,enabled=!busy,modifier=Modifier.testTag("admin-edit-configuration")) {Text("Редактировать конфигурацию")}}
-                item {Text("Конфигурация",style=MaterialTheme.typography.titleMedium)}
-                if(model.configuration==null)item {Text("Конфигурация ещё не получена.",Modifier.testTag("admin-config-unknown"))}
-                else {
-                    item {Text(model.configuration.summary,Modifier.testTag("admin-config-summary"))}
-                    model.configuration.publicationRef?.takeIf {it.device==model.selected}?.let {reference->
-                        item {OutlinedButton(actions.publication,enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-publication-load")) {
-                            Text("Сведения о публикации")
-                        }}
-                        model.publication?.takeIf {it.reference==reference}?.let {facts->
-                            item {Column(Modifier.fillMaxWidth().testTag("admin-publication-facts"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                                Text("Ревизия ${reference.revision}")
-                                Text("Автор публикации",style=MaterialTheme.typography.labelLarge)
-                                Text(facts.authorRef,Modifier.fillMaxWidth().testTag("admin-publication-author"),fontFamily=FontFamily.Monospace)
-                                Text("Время публикации",style=MaterialTheme.typography.labelLarge)
-                                Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM)
-                                    .format(java.util.Date(facts.publishedAtMs)),Modifier.testTag("admin-publication-time"))
-                            }}
-                        }
-                    }
-                    item {TextButton(actions.toggleConfiguration,modifier=Modifier.testTag("admin-config-toggle")) {Text(if(model.showConfiguration)"Скрыть конфигурацию" else "Показать конфигурацию целиком")}}
-                    if(model.showConfiguration)itemsIndexed(model.configuration.chunks) {index,chunk->
-                        SelectionContainer {Text(chunk,Modifier.testTag("admin-config-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}
-                    }
-                }
-                item {Text("Последний отчёт устройства",style=MaterialTheme.typography.titleMedium)}
-                if(model.runtime==null)item {Text("Текущее состояние неизвестно: отчёт ещё не получен.",Modifier.testTag("admin-runtime-unknown"))}
-                else {
-                    item {Text(model.runtime.summary,Modifier.testTag("admin-runtime-summary"))}
-                    item {TextButton(actions.toggleRuntime,modifier=Modifier.testTag("admin-runtime-toggle")) {Text(if(model.showRuntime)"Скрыть отчёт" else "Показать последний отчёт")}}
-                    if(model.showRuntime)itemsIndexed(model.runtime.chunks) {index,chunk->
-                        SelectionContainer {Text(chunk,Modifier.testTag("admin-runtime-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}
-                    }
-                }
-            }
         }
     }
 }

@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,7 +34,7 @@ private val fields = listOf("domain" to "Домен", "address" to "IP-адре�
 @Composable
 internal fun ManualRouteControl(health: JSONObject? = null, explain: suspend (String) -> ManualRouteAnswer?) {
     var open by remember { mutableStateOf(false) }
-    TextButton(onClick = { open = true }, modifier = Modifier.testTag("manual-route-open")) {
+    TextButton(shapes = ButtonDefaults.shapes(), onClick = { open = true }, modifier = Modifier.testTag("manual-route-open")) {
         Text("Объяснить маршрут")
     }
     if (!open) return
@@ -46,7 +47,7 @@ internal fun ManualRouteControl(health: JSONObject? = null, explain: suspend (St
                 ManualRouteFields(health, explain)
             }
         },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("Закрыть") } },
+        confirmButton = { TextButton(shapes = ButtonDefaults.shapes(), onClick = { open = false }) { Text("Закрыть") } },
     )
 }
 
@@ -75,7 +76,7 @@ private fun ManualRouteFields(health: JSONObject?, explain: suspend (String) -> 
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             )
         }
-        Button(onClick = {
+        Button(shapes = ButtonDefaults.shapes(), onClick = {
             val query = JSONObject()
             inputs.forEach { (key, value) -> if (value.isNotBlank()) query.put(key, value.trim()) }
             val raw = query.toString()
