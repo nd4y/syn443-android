@@ -46,6 +46,8 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "identity":
+    assert ("io.syn443.identity.BootstrapTrustTest", "registeredTransferPinsTheDeviceAndRequiresBothLoginAndNewSession") in identities
 if mode == "host":
     from native_dispatch_owner import verify as verify_native_dispatch_owner
     verify_native_dispatch_owner(root, identities)
@@ -66,6 +68,11 @@ if mode == "root-rotation":
         'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
 if mode == "emulator":
     expressive_controls = {
+        ("io.syn443.android.RealmLoginJournalTest", "realmReceiptSwitchesBothSlotsAndRecreatesOnlyApprovedCapabilities"),
+        ("io.syn443.android.RealmLoginJournalTest", "interruptedRealmSwitchKeepsOldOwnerAndBothOldFilesAcrossRestartAndRetry"),
+        ("io.syn443.android.RealmLoginJournalTest", "realmTransferRejectsWrongIdentityBindingRootsFloorAndReplayBeforeWrites"),
+        ("io.syn443.android.RealmLoginJournalTest", "corruptNewSlotNeverFallsBackToTheOldOwnerOrAnotherNamespace"),
+        ("io.syn443.android.RealmLoginJournalTest", "oldApprovalCannotAuthorizeTheNewRealmWhenReceiptStorageFails"),
         ("io.syn443.android.AccountNavigationTest", "stalledLoginReleasesBothActionsWithoutSubmittingTwice"),
         ("io.syn443.android.ExpressiveNavigationTest", "expressiveDarkThemeAndBackButtonRespectTheNavigationGuard"),
         ("io.syn443.android.ExpressiveNavigationTest", "compactHomeLinksTargetDistinctActivitiesAndNeverStartIncidentOrPairing"),

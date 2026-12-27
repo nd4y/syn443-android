@@ -97,6 +97,13 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         record.floors.forEach {(id,floor)->require(id==floor.serviceId && id.matches(Regex("[A-Za-z0-9_-]{1,64}")) &&
             floor.revision in 1..9_007_199_254_740_991L && floor.hash.matches(Regex("[A-Za-z0-9_-]{43}")))}
     }
+    internal fun registeredRealmTrust():Pair<TrustAnchor,Long> {
+        worker()
+        return synchronized(lock) {
+            val record=read()
+            record.anchor to maxOf(record.timeFloor,System.currentTimeMillis()/1000)
+        }
+    }
     private fun read():TrustRecord {
         val installation=installed().also(BootstrapTrust::validateAnchor)
         val record=readRecord()?:return TrustRecord(anchor=installation)
