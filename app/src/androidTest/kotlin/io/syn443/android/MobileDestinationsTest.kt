@@ -62,12 +62,16 @@ class MobileDestinationsTest {
         compose.setContent {
             Syn443Theme { AdminScreen(model.value, AdminUiActions(search = { requests.add(it) })) }
         }
-        reveal("admin-prefix-error")
-        compose.onNodeWithTag("admin-prefix-error").assertIsDisplayed()
+        // The text field merges its label and supporting text for accessibility.
+        compose.onNodeWithTag("admin-content", useUnmergedTree = true)
+            .performScrollToNode(hasTestTag("admin-prefix-error"))
+        compose.onNodeWithTag("admin-prefix-error", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextEquals("Проверьте начало ID устройства.")
         reveal("admin-search")
         compose.onNodeWithTag("admin-search").assertIsNotEnabled()
         compose.runOnIdle { model.value = model.value.copy(searchText = "device-1") }
         reveal("admin-search")
+        compose.onNodeWithTag("admin-prefix-error", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("admin-search").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("device-1"), requests) }
     }

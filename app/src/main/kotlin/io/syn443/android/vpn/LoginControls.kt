@@ -4,6 +4,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import android.content.ContentResolver
+import androidx.activity.compose.LocalActivity
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +47,7 @@ internal fun LoginControls(
     var message by remember {mutableStateOf("")}
     var launchGeneration by remember {mutableStateOf<Long?>(null)}
     var launchAfterRevision by remember {mutableStateOf<Long?>(null)}
+    val activity = LocalActivity.current
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
     var panelForeground by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
@@ -160,7 +162,7 @@ internal fun LoginControls(
                             if(!active())return@launch
                             val origin=command("auth-portal-result",ticket)?.getString("origin")
                             if(origin!=null) {
-                                if(active())AdminPanelBrowser.openService(context as android.app.Activity,origin)
+                                if(active())AdminPanelBrowser.openService(checkNotNull(activity),origin)
                                 return@launch
                             }
                             delay(100)

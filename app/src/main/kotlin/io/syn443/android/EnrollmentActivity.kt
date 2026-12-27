@@ -62,7 +62,7 @@ class EnrollmentActivity:ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val review=checkNotNull(model.review)
                     key(review) {
-                        EnrollmentScreen(review,model.viewModelScope,lifecycle,model.keycloakSetup) { browser ->
+                        EnrollmentScreen(review,model.viewModelScope,lifecycle,model.keycloakSetup,onExit={ finish() }) { browser ->
                             startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
                             if(browser!=null)startActivity(Intent(Intent.ACTION_VIEW,browser.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                             finish()
@@ -343,7 +343,7 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     suspend fun save(id:String)=command("auth-profile-save",id)?.getBoolean("ok")==true
 }
 
-@Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onStarted:(String?)->Unit) {
+@Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onExit:()->Unit,onStarted:(String?)->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val calls=remember(review){EnrollmentCalls(context,review)}
@@ -420,13 +420,12 @@ private class EnrollmentCalls(context:android.content.Context,private val review
             }
         }
     }
-    val activity = context as ComponentActivity
     val scroll = rememberScrollState()
     fun goBack() {
         when {
             showRotation -> { showRotation=false; rotation="" }
             review.preview != null && !busy -> review.edit(review.link)
-            else -> activity.finish()
+            else -> onExit()
         }
     }
     BackHandler { goBack() }
