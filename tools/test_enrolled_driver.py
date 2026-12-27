@@ -412,7 +412,8 @@ class DiagnosticEntryTest(unittest.TestCase):
         self.assertLess(int(up[6])-int(up[4]), int(down[4])-int(down[6]))
 
     def test_account_controls_below_archive_move_back_towards_the_header(self):
-        for label in ('Вход в SYN443', 'Выйти и отвязать устройство', 'Привязать по приглашению или QR',
+        for label in ('Вход в SYN443', 'Конфигурация VPN', 'Выйти и отвязать устройство',
+                      'Привязать по приглашению или QR',
                       'Чат с администратором', 'Обновление приложения'):
             with self.subTest(label=label):
                 self.adb.reset_mock()

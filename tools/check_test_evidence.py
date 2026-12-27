@@ -99,6 +99,7 @@ if mode == "emulator":
         ("io.syn443.android.MobileDestinationsTest", "compactChatKeepsHistoryAndSendReachable"),
         ("io.syn443.android.MobileDestinationsTest", "queuedMessageRemovalRequiresCurrentConfirmation"),
         ("io.syn443.android.MobileDestinationsTest", "restoredArchiveCanRetryWithoutCollectingOrExporting"),
+        ("io.syn443.android.AccountNavigationTest", "cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized"),
         ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
@@ -493,6 +494,7 @@ if mode=="emulator":
         ("io.syn443.android.PrototypeTest", "darkThemeByDefault"),
         ("io.syn443.android.PrototypeTest", "launchWindowUsesTheSameDarkSurfaceInBothSystemModes"),
         ("io.syn443.android.VpnPrimaryActionTest", "startRequiresKnownReadyStateAndStopDoesNotRequireReadiness"),
+        ("io.syn443.android.VpnPrimaryActionTest", "homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess"),
         ("io.syn443.android.VpnPrimaryActionTest", "portalGuidanceTracksLivePortalAndRespectsAndroidLockdown"),

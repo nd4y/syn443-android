@@ -251,12 +251,7 @@ fun VpnControls(
         val accountPolicyBlocked = status.hasBlockedAccountPolicy()
         val waitingForPolicy = statusAvailable == true && status.pendingPolicyConnectId() != null
         account(status.vpnStoppedForAccount(statusAvailable)) {
-            Text(when (desiredOn) {
-                true -> "VPN включён"
-                false -> "VPN выключен"
-                null -> "VPN"
-            }, Modifier.testTag("vpn-intent"), style = MaterialTheme.typography.titleMedium)
-            VpnStatusSummary(status, statusAvailable, accountPolicyBlocked)
+            VpnStatusSummary(status, statusAvailable, accountPolicyBlocked, showIntent = true)
             if (statusAvailable==true && desiredOn==true) NetworkModeControls(status.optJSONObject("physicalLink")?.optJSONObject("modeSelection")) { stamp, mode, minutes ->
                 command("network-mode","$stamp|$mode|$minutes")
             }
@@ -477,12 +472,27 @@ internal fun VpnPortalGuidance(status: JSONObject, available: Boolean?) {
 }
 
 @Composable
-internal fun VpnStatusSummary(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean) {
+internal fun VpnStatusSummary(
+    status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean, showIntent: Boolean = false,
+) {
     val known = status.optBoolean("engineStateKnown")
     val active = status.optBoolean("engineActive")
     val phase = status.optString("phase")
-    val label = vpnStatusLabel(status, available, accountPolicyBlocked)
-    Text(label, Modifier.testTag("vpn-status").semantics { liveRegion = LiveRegionMode.Polite })
+    val label = if (showIntent) vpnStatusDetail(status, available, accountPolicyBlocked)
+        else vpnStatusLabel(status, available, accountPolicyBlocked)
+    if (showIntent) {
+        val heading = when (status.opt("desiredOn")) {
+            true -> "VPN включён"
+            false -> "VPN выключен"
+            else -> "VPN"
+        }
+        Text(heading, Modifier.testTag("vpn-intent").semantics {
+            if (label == null) liveRegion = LiveRegionMode.Polite
+        }, style = MaterialTheme.typography.titleMedium)
+    }
+    if (label != null) {
+        Text(label, Modifier.testTag("vpn-status").semantics { liveRegion = LiveRegionMode.Polite })
+    }
     if (available == true && status.opt("desiredOn") == true && known && active &&
         phase in setOf("Online", "Degraded", "Recovering")) {
         val overlay = status.optJSONObject("netbird")

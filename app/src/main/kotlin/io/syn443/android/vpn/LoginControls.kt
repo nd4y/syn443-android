@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import io.syn443.android.EnrollmentActivity
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -202,7 +205,14 @@ internal fun LoginControls(
     // consent request is in flight.
     connection()
     if(phase.isNotEmpty())Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        if(!signedOut) Text("Вход в SYN443",Modifier.testTag("auth-title"),style=MaterialTheme.typography.titleLargeEmphasized)
+        val updateOffline = phase == "POLICY_CACHED" && cachedPermit &&
+            (reason == "TRANSPORT" || reason == "UNAVAILABLE")
+        if (!signedOut) Text(
+            if (phase == "POLICY_CACHED" || phase == "REFRESHING" && cachedPermit)
+                "Конфигурация VPN" else "Вход в SYN443",
+            Modifier.testTag("auth-title").semantics { heading() },
+            style = MaterialTheme.typography.titleLargeEmphasized,
+        )
         if(phase=="INVITING" && status.optString("pairCode").isNotEmpty())Text("Код сверки с администратором: "+status.optString("pairCode"),Modifier.testTag("invite-pair-code"))
         if(!signedOut) Text(when(phase) {
             "RESERVED"->"Подготовка защищённого входа"
@@ -210,8 +220,12 @@ internal fun LoginControls(
             "BROWSER"->if(browserExpired) "Срок ссылки для входа истёк. Начните вход заново." else "Вход продолжается в браузере"
             "EXCHANGING","AUTHENTICATED","CLEANUP","ENROLLING"->"Проверка доступа и регистрация устройства"
             "PROVISIONING"->"Устройство зарегистрировано. Ожидается конфигурация от сервера."
-            "POLICY_CACHED"->if(status.optJSONObject("assignedPolicy")?.let {it.optBoolean("candidateValidated") || it.optBoolean("runtimeAuthorized")}==true)
-                "Конфигурация получена и проверена." else "Ожидаем действующую конфигурацию."
+            "POLICY_CACHED" -> when {
+                updateOffline -> "Действует сохранённая конфигурация."
+                cachedPermit || status.optJSONObject("assignedPolicy")?.opt("candidateValidated") == true ->
+                    "Конфигурация получена и проверена."
+                else -> "Ожидаем действующую конфигурацию."
+            }
             "REFRESHING"->if(cachedPermit) "Сохранённая политика VPN ещё действует." else "Обновление защищённой сессии"
             "NEEDS_REAUTH"->when {
                 status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true ->
@@ -223,7 +237,11 @@ internal fun LoginControls(
             "RETIRING"->"Завершение сессии и удаление локальных ключей"
             else->"Данные входа недоступны. VPN заблокирован до восстановления."
         },Modifier.testTag("auth-phase"))
-        if(reason.isNotEmpty() && (phase!="NEEDS_REAUTH" || canReauthenticate && reason!="SESSION_EXPIRED"))Text(when(reason) {
+        if (updateOffline) Text(
+            "Не удалось проверить обновления. Проверьте сеть и повторите попытку.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        ) else if(reason.isNotEmpty() && (phase!="NEEDS_REAUTH" || canReauthenticate && reason!="SESSION_EXPIRED"))Text(when(reason) {
             "PENDING"->"Сервер ещё готовит конфигурацию."
             "TRANSPORT"->if(phase=="INVITING")
                 "Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено."
@@ -269,7 +287,13 @@ internal fun LoginControls(
             TextButton(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
             if(command("auth-retry",generation.toString())?.getBoolean("ok")!=true)message="Не удалось повторить операцию."
             else message=""
-        }},modifier=Modifier.testTag("auth-retry")) {Text(if(awaitingPermit)"Обновить конфигурацию" else "Повторить")}
+        }},modifier=Modifier.testTag("auth-retry")) {
+            Text(when {
+                awaitingPermit -> "Обновить конфигурацию"
+                updateOffline -> "Проверить обновления"
+                else -> "Повторить"
+            })
+        }
         key(foregroundVisit) {
             val visit = foregroundVisit
             RestrictedInventoryControls(panelForeground, vpnStopped, phase, loginBusy, generation, revision,
@@ -309,8 +333,18 @@ internal fun LoginControls(
             },onFailure={message="Не удалось открыть панель. Проверьте доступ и повторите попытку."})
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
-            Text("Техническая телеметрия помогает разбирать сбои VPN. Отправляются коды событий, состояние VPN, версия приложения и тип сети без истории сайтов, адресов и учётных данных. Сводка состояния доступна вашему администратору. Её можно отключить этой кнопкой.")
-            Button(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
+            Text(
+                if (telemetryEnabled) "Телеметрия включена" else "Телеметрия выключена",
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMediumEmphasized,
+            )
+            Text(
+                "Для диагностики сбоев можно передавать коды событий, состояние VPN, версию приложения и тип сети. " +
+                    "Администратор видит сводку. История сайтов, адреса и учётные данные не отправляются.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
                 val reply=command("auth-telemetry","$generation:${!telemetryEnabled}")
                 if(reply?.getBoolean("ok")!=true)message="Не удалось изменить настройку телеметрии."
             }},modifier=Modifier.testTag("auth-technical-telemetry")) {

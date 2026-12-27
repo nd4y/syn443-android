@@ -23,6 +23,52 @@ import org.junit.Test
 class AccountNavigationTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized() {
+        fun snapshot(reason: String, authorized: Boolean) = JSONObject()
+            .put("phase", "POLICY_CACHED").put("reason", reason).put("generation", 7)
+            // A renewal is already in progress when the permit expires. The fixture
+            // never starts a real foreground poll or touches the account provider.
+            .put("busy", !authorized)
+            .put("assignedPolicy", JSONObject().put("phase", "committed")
+                .put("runtimeAuthorized", authorized).put("candidateValidated", false))
+            .toString()
+        val account = java.util.concurrent.atomic.AtomicReference(snapshot("", true))
+        compose.setContent {
+            Syn443Theme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    LoginControls(vpnStopped = false) { Bundle().apply { putString("json", account.get()) } }
+                }
+            }
+        }
+        val verified = "Конфигурация получена и проверена."
+        val cached = "Действует сохранённая конфигурация."
+        val warning = "Не удалось проверить обновления. Проверьте сеть и повторите попытку."
+        fun awaitPhase(text: String) {
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasTestTag("auth-phase") and hasText(text)).fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithTag("auth-title").assertTextEquals("Конфигурация VPN")
+            compose.onNodeWithTag("auth-phase").assertTextEquals(text)
+            compose.onNodeWithTag("auth-reauth").assertDoesNotExist()
+        }
+        awaitPhase(verified)
+        for (reason in listOf("TRANSPORT", "UNAVAILABLE")) {
+            account.set(snapshot(reason, true))
+            awaitPhase(cached)
+            compose.onNodeWithText(warning).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("auth-retry").performScrollTo().assertIsDisplayed().assertIsEnabled()
+
+            account.set(snapshot(reason, false))
+            awaitPhase("Ожидаем действующую конфигурацию.")
+            compose.onNodeWithText(cached).assertDoesNotExist()
+            compose.onNodeWithText(verified).assertDoesNotExist()
+        }
+        account.set(snapshot("", true))
+        awaitPhase(verified)
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        compose.onNodeWithTag("auth-retry").assertDoesNotExist()
+    }
+
     @Test fun signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut() {
         val portal = java.util.concurrent.atomic.AtomicBoolean(true)
         compose.setContent {

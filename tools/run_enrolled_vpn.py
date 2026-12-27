@@ -1486,7 +1486,8 @@ def diagnostic_entry(root, width, height):
         # Home places the archive before the account actions and VPN details.
         # A layout change can move the entry back above the current viewport.
         visible = {node.get('text') for node in nodes if node.get('visible-to-user') != 'false'}
-        if visible & {'Вход в SYN443', 'Выйти и отвязать устройство', 'Привязать по приглашению или QR',
+        if visible & {'Вход в SYN443', 'Конфигурация VPN', 'Выйти и отвязать устройство',
+                      'Привязать по приглашению или QR',
                       'Чат с администратором', 'Обновление приложения',
                       'Маршруты и диагностика', 'Скрыть диагностику',
                       'Модель маршрутизации для разработчиков', 'Скрыть модель маршрутизации'}:

@@ -255,6 +255,8 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
 
     def test_recognized_scroll_and_consent_require_the_matching_activity(self):
         for label, anchor, activity, down in (
+                ("Диагностический архив", "Вход в SYN443", b".MainActivity", False),
+                ("Диагностический архив", "Конфигурация VPN", b".MainActivity", False),
                 ("Диагностический архив", "Чат с администратором", b".MainActivity", False),
                 ("Разрешить на 15 минут", "Собрать архив", b"io.syn443.android.support.DiagnosticsActivity", True),
                 ("Отозвать доступ", "Доступ разрешён на ограниченное время.", b".support.DiagnosticsActivity", True),
