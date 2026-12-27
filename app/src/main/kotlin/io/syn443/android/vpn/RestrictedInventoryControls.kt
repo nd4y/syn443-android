@@ -1,5 +1,7 @@
 package io.syn443.android.vpn
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import android.os.Bundle
 import android.os.SystemClock
@@ -144,7 +146,7 @@ private fun InventoryForSession(
     AlertDialog(
         onDismissRequest = { review = null },
         title = { Text("Сообщить серверу о поддержке резерва?") },
-        text = { Text("SYN443 предложит серверу резервное подключение NetBird через VLESS для этого устройства. Привязка и ключи сохранятся. Для выбора маршрута потребуется отдельная политика.") },
+        text = { Text("SYN443 предложит серверу резервное подключение NetBird через VLESS для этого устройства. Привязка и ключи сохранятся. Для выбора маршрута потребуется отдельная политика.", Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             TextButton(shapes = ButtonDefaults.shapes(), onClick = {
                 if (review === captured) {

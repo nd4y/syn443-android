@@ -8,10 +8,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.syn443.android.R
 
 // Deliberately scoped to the foreground visit. IDs never enter saved state,
 // preferences or links. A shortcut is neither a cached device nor authority.
@@ -41,10 +43,14 @@ internal fun AdminFavoriteToggle(
     IconToggleButton(
         checked = checked,
         onCheckedChange = { actions.markFavorite(device, it) },
+        shapes = IconButtonDefaults.toggleableShapes(),
         enabled = available && !model.working && !model.status.busy,
         modifier = Modifier.size(48.dp).testTag(tag).semantics { contentDescription = description },
     ) {
-        Text(if (checked) "★" else "☆", style = MaterialTheme.typography.headlineSmall)
+        Icon(
+            painterResource(if (checked) R.drawable.ic_favorite_filled else R.drawable.ic_favorite_outline),
+            contentDescription = null,
+        )
     }
 }
 

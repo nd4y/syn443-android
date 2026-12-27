@@ -671,7 +671,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     if (review) AlertDialog(
         onDismissRequest = { review = false },
         title = { Text("Выйти из диалога?") },
-        text = { Text("Введённый текст и выбранные файлы не сохранятся. Сообщения в очереди останутся.") },
+        text = { Text("Введённый текст и выбранные файлы не сохранятся. Сообщения в очереди останутся.", Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             TextButton(shapes = ButtonDefaults.shapes(), onClick = { if (review && enabled) { review = false; leave() } }, enabled = enabled,
                 modifier = Modifier.testTag("chat-leave-confirm")) { Text("Выйти без сохранения") }
@@ -738,7 +738,7 @@ internal fun LazyListScope.chatDeliveryRows(
     if (review) AlertDialog(
         onDismissRequest = { review = false },
         title = { Text("Удалить локальную попытку?") },
-        text = { Text("Повторить отправку из очереди будет нельзя. Уже отправленное сообщение останется в чате.") },
+        text = { Text("Повторить отправку из очереди будет нельзя. Уже отправленное сообщение останется в чате.", Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             TextButton(shapes = ButtonDefaults.shapes(), onClick = { if (review && enabled) { review = false; discard() } }, enabled = enabled,
                 modifier = Modifier.testTag("chat-discard-confirm")) { Text("Удалить") }

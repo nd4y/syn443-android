@@ -264,7 +264,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         AlertDialog(
             onDismissRequest = { pageInputError = "" },
             title = { Text("Ввод на странице") },
-            text = { Text(pageInputError, Modifier.testTag("editor-page-error")) },
+            text = { Text(pageInputError, Modifier.verticalScroll(rememberScrollState()).testTag("editor-page-error")) },
             confirmButton = {
                 if (split != null) TextButton(
                     shapes = ButtonDefaults.shapes(),
@@ -280,12 +280,12 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         )
     }
     if(leaveConfirmation)AlertDialog(onDismissRequest={leaveConfirmation=false},
-        title={Text("Оставить несохранённый ввод?")},text={Text("Изменения после последнего локального сохранения будут потеряны. Сохранённый черновик останется на устройстве.")},
+        title={Text("Оставить несохранённый ввод?")},text={Text("Изменения после последнего локального сохранения будут потеряны. Сохранённый черновик останется на устройстве.", Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={if(!editorBusy(latestModel)){leaveConfirmation=false;proceed(leaveTarget)}},
             enabled=!activeBusy,modifier=Modifier.testTag("editor-leave-confirm")) {Text("Выйти без сохранения")}},
         dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={leaveConfirmation=false}) {Text("Продолжить редактирование")}})
     if(closeConfirmation)AlertDialog(onDismissRequest={closeConfirmation=false},
-        title={Text("Закрыть локальную копию?")},text={Text("Локальный ввод будет удалён. Серверный черновик и опубликованная конфигурация сохранятся. После этого можно открыть редактор другого устройства.")},
+        title={Text("Закрыть локальную копию?")},text={Text("Локальный ввод будет удалён. Серверный черновик и опубликованная конфигурация сохранятся. После этого можно открыть редактор другого устройства.", Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={if(closeConfirmation && !editorBusy(latestModel)){closeConfirmation=false;latestActions.close()}},
             enabled=!activeBusy,modifier=Modifier.testTag("editor-close-confirm")) {Text("Закрыть копию")}},
         dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={closeConfirmation=false}) {Text("Продолжить работу")}})
@@ -308,7 +308,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             text = {
                 Text("Сервер проверит запрос на сохранение черновика назначения. Если запрос ещё не зарегистрирован, " +
                     "сервер запретит его запоздалое выполнение. Уже сохранённый черновик останется на сервере. " +
-                    "Ничего не будет опубликовано или удалено.")
+                    "Ничего не будет опубликовано или удалено.", Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = {
                 Button(
@@ -328,7 +328,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         val valid=model.phase==AdminEditorPhase.UNCERTAIN && model.canSeal && model.operationBinding==captured && !activeBusy && !sealSubmitted
         AlertDialog(onDismissRequest={sealConfirmation=null},modifier=Modifier.testTag("editor-seal-dialog"),
             title={Text("Зафиксировать отсутствие операции?")},
-            text={Text("Сервер проверит прежний запрос и запретит его запоздалое выполнение, если он ещё не зарегистрирован. Локальная копия сохранится. Уже зарегистрированная операция будет проверена без новой публикации.")},
+            text={Text("Сервер проверит прежний запрос и запретит его запоздалое выполнение, если он ещё не зарегистрирован. Локальная копия сохранится. Уже зарегистрированная операция будет проверена без новой публикации.", Modifier.verticalScroll(rememberScrollState()))},
             confirmButton={Button(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel
                 sealConfirmation=null
                 if(current.phase==AdminEditorPhase.UNCERTAIN && current.canSeal && current.operationBinding==captured && !editorBusy(current) && !sealSubmitted) {
@@ -384,38 +384,38 @@ private fun AdminPromotionDialog(
         text = {
             when (preview) {
                 AdminPromotionView.Unsupported ->
-                    Text("Просмотр переноса сейчас недоступен.", Modifier.testTag("editor-promotion-unsupported"))
+                    Text("Просмотр переноса сейчас недоступен.", Modifier.verticalScroll(rememberScrollState()).testTag("editor-promotion-unsupported"))
                 is AdminPromotionView.Prepared -> if (expired) {
-                    Text("Срок проверки истёк. Запросите её заново.", Modifier.testTag("editor-promotion-expired"))
-                } else Column {
-                    Text(promotionTargetLabel(preview.kind.wire, preview.target))
-                    Text("Стратегия DNS: ${dnsStrategyLabel(preview.strategy)}")
-                    LazyColumn(Modifier.heightIn(max = 260.dp).testTag("editor-promotion-recipients")) {
-                        itemsIndexed(preview.recipients, key = { _, row -> row.device }) { _, row ->
-                            Text(row.device, style = MaterialTheme.typography.labelMedium)
-                            Text(if (row.before == row.after) "${dnsStrategyLabel(row.after)} · без изменений"
-                                else "${dnsStrategyLabel(row.before)} → ${dnsStrategyLabel(row.after)}")
-                        }
+                    Text("Срок проверки истёк. Запросите её заново.", Modifier.verticalScroll(rememberScrollState()).testTag("editor-promotion-expired"))
+                } else LazyColumn(Modifier.testTag("editor-promotion-recipients")) {
+                    item {
+                        Text(promotionTargetLabel(preview.kind.wire, preview.target))
+                        Text("Стратегия DNS: ${dnsStrategyLabel(preview.strategy)}")
                     }
-                    if(draftStatus!=null)Text(promotionDraftStatusText(draftStatus),Modifier.testTag("editor-promotion-draft-status"))
-                    if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error)
+                    if (error.isNotEmpty()) item { Text(error, color = MaterialTheme.colorScheme.error) }
+                    if (draftStatus != null) item {
+                        Text(promotionDraftStatusText(draftStatus), Modifier.testTag("editor-promotion-draft-status"))
+                    }
+                    itemsIndexed(preview.recipients, key = { _, row -> row.device }) { _, row ->
+                        Text(row.device, style = MaterialTheme.typography.labelMedium)
+                        Text(if (row.before == row.after) "${dnsStrategyLabel(row.after)} · без изменений"
+                            else "${dnsStrategyLabel(row.before)} → ${dnsStrategyLabel(row.after)}")
+                    }
                 }
-                null -> Column {
-                    Text("Выберите слой, чтобы проверить изменения для его устройств.")
-                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
-                        itemsIndexed(targets, key = { _, parent -> parent.kind + "/" + parent.id }) { index, parent ->
-                            val active = selected == (parent.kind to parent.id)
-                            OutlinedButton(
-                                shapes = ButtonDefaults.shapes(),
-                                onClick = { selected = parent.kind to parent.id }, enabled = !busy,
-                                modifier = Modifier.fillMaxWidth().testTag("editor-promotion-target-$index")
-                            ) {
-                                val label = promotionTargetLabel(parent.kind, parent.id)
-                                Text(if (active) "Выбрано: $label" else label)
-                            }
+                null -> LazyColumn {
+                    item { Text("Выберите слой, чтобы проверить изменения для его устройств.") }
+                    if (error.isNotEmpty()) item { Text(error, color = MaterialTheme.colorScheme.error) }
+                    itemsIndexed(targets, key = { _, parent -> parent.kind + "/" + parent.id }) { index, parent ->
+                        val active = selected == (parent.kind to parent.id)
+                        OutlinedButton(
+                            shapes = ButtonDefaults.shapes(),
+                            onClick = { selected = parent.kind to parent.id }, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().testTag("editor-promotion-target-$index")
+                        ) {
+                            val label = promotionTargetLabel(parent.kind, parent.id)
+                            Text(if (active) "Выбрано: $label" else label)
                         }
                     }
-                    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 }
             }
         },

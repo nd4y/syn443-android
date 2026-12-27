@@ -1,5 +1,7 @@
 package io.syn443.android.vpn
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import android.content.ContentResolver
 import android.content.Intent
@@ -372,7 +374,7 @@ internal fun AccountExitControls(
     if (reviewing) AlertDialog(
         onDismissRequest={reviewing=false},
         title={Text("Отвязать это устройство?")},
-        text={Text("VPN отключится. SYN443 удалит с телефона сессию и ключи этой привязки. Для нового подключения потребуется регистрация. Отзыв регистрации не гарантирует отключения профилей прокси или узла NetBird у провайдеров.")},
+        text={Text("VPN отключится. SYN443 удалит с телефона сессию и ключи этой привязки. Для нового подключения потребуется регистрация. Отзыв регистрации не гарантирует отключения профилей прокси или узла NetBird у провайдеров.", Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={ TextButton(shapes = ButtonDefaults.shapes(), onClick={reviewing=false; onExit()}, modifier=Modifier.testTag("auth-confirm-unlink")) {
             Text("Отвязать устройство")
         } },
