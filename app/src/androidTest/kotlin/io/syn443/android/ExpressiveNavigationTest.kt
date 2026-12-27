@@ -88,7 +88,7 @@ class ExpressiveNavigationTest {
         for ((tag, activity) in targets) {
             val link = compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().assertHasClickAction()
             val bounds = link.getUnclippedBoundsInRoot()
-            assertTrue(bounds.height >= 48.dp && bounds.width >= 48.dp)
+            assertTrue(bounds.bottom - bounds.top >= 48.dp && bounds.right - bounds.left >= 48.dp)
             link.performClick()
             compose.runOnIdle {
                 val intent = opened.single()
@@ -125,7 +125,7 @@ class ExpressiveNavigationTest {
             val back = compose.onNodeWithTag("scanner-back").assertIsDisplayed()
             val backBounds = back.getUnclippedBoundsInRoot()
             val preview = compose.onNodeWithTag("test-camera").getUnclippedBoundsInRoot()
-            assertTrue(preview.height > 64.dp && preview.width > 64.dp)
+            assertTrue(preview.bottom - preview.top > 64.dp && preview.right - preview.left > 64.dp)
             if (wide) assertTrue(preview.left >= backBounds.right)
             else assertTrue(preview.top >= backBounds.bottom)
             back.performClick()
