@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import android.content.ContentResolver
 import android.content.Intent
 import android.os.Bundle
@@ -32,6 +33,7 @@ import org.json.JSONObject
 internal fun LoginControls(
     vpnStopped: Boolean,
     connection: @Composable () -> Unit = {},
+    startLogin: (suspend (Long) -> Boolean)? = null,
     readAccount: (ContentResolver) -> Bundle? = { resolver ->
         resolver.withControllerReader { it.accountStatus() }
     },
@@ -104,10 +106,24 @@ internal fun LoginControls(
             delay(if(admitted)60_000 else 5_000)
         }
     }
+    // An accepted command can still fail before it reserves a browser session.
+    // Bound the local wait. Do not retry the command or change the device binding.
+    val superseded = launchGeneration?.let { generation > it } == true
+    LaunchedEffect(launchGeneration, superseded) {
+        val expected = launchGeneration ?: return@LaunchedEffect
+        if (!superseded) delay(15_000)
+        if (launchGeneration == expected) {
+            launchGeneration=null
+            launchAfterRevision=null
+            if (!superseded) message="Вход не открылся. Проверьте подключение и повторите попытку."
+        }
+    }
     LaunchedEffect(visible,generation,revision,status.optBoolean("browserReady"),launchGeneration,launchAfterRevision) {
         if(visible && launchGeneration==generation && status.optBoolean("browserReady") &&
             (launchAfterRevision?.let {revision>it} ?: true)) {
             val url=command("auth-browser",generation.toString())?.getString("url")
+            if(url==null && launchGeneration==generation)
+                message="Не удалось получить ссылку. Нажмите «Продолжить вход»."
             if(url!=null && launchGeneration==generation)runCatching {context.startActivity(Intent(Intent.ACTION_VIEW,url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))}
                 .onFailure {message="Не удалось открыть браузер. Нажмите «Продолжить вход»."}
             launchGeneration=null;launchAfterRevision=null
@@ -116,26 +132,15 @@ internal fun LoginControls(
     // A deployment profile is reusable by the whole organization. It carries
     // no invitation or session. The portal has a separate browser identity.
     var openingPortal by remember(generation,foregroundVisit) {mutableStateOf(false)}
+    var startingLogin by remember(generation,foregroundVisit) { mutableStateOf(false) }
     val signedOut = phase == "SIGNED_OUT"
     val configured = status.opt("configured") as? Boolean
     val current = visible && panelForeground && statusVisit == foregroundVisit
     if (signedOut && configured != null && generation >= 0) {
-        SignInEntry(configured, vpnStopped, current && !status.optBoolean("busy", true),
-            onLogin = {
-                scope.launch {
-                    message = ""
-                    launchAfterRevision = null
-                    if (command("auth-start", generation.toString())?.getBoolean("ok") == true)
-                        launchGeneration = generation + 1
-                    else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
-                }
-            },
-            onInvitation = {
-                context.startActivity(Intent(context, EnrollmentActivity::class.java)
-                    .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
-            })
         if(configured && status.optBoolean("profilePanel")) {
-            ServicePortalEntry(current && !loginBusy && !openingPortal) {
+            Text("Управление", style=MaterialTheme.typography.titleLargeEmphasized)
+            ServicePortalEntry(current && !loginBusy && !openingPortal && !startingLogin && launchGeneration==null) {
+                if (openingPortal || startingLogin) return@ServicePortalEntry
                 val visit=foregroundVisit
                 openingPortal=true
                 message=""
@@ -165,14 +170,34 @@ internal fun LoginControls(
                     } finally {openingPortal=false}
                 }
             }
+            Text("VPN на этом телефоне", style=MaterialTheme.typography.titleMediumEmphasized)
         }
+        SignInEntry(configured, vpnStopped, current && !status.optBoolean("busy", true) && !openingPortal && !startingLogin && launchGeneration==null,
+            onLogin = {
+                if (!startingLogin && !openingPortal) scope.launch {
+                    startingLogin=true
+                    try {
+                        message = ""
+                        launchAfterRevision = null
+                        val admitted = startLogin?.invoke(generation)
+                            ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
+                        if (admitted)
+                            launchGeneration = generation + 1
+                        else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
+                    } finally { startingLogin=false }
+                }
+            },
+            onInvitation = {
+                context.startActivity(Intent(context, EnrollmentActivity::class.java)
+                    .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
+            })
         if (message.isNotEmpty()) Text(message)
     }
     // Keep this slot stable when the account changes, including while a VPN
     // consent request is in flight.
     connection()
     if(phase.isNotEmpty())Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        if(!signedOut) Text("Вход в SYN443",Modifier.testTag("auth-title"))
+        if(!signedOut) Text("Вход в SYN443",Modifier.testTag("auth-title"),style=MaterialTheme.typography.titleLargeEmphasized)
         if(phase=="INVITING" && status.optString("pairCode").isNotEmpty())Text("Код сверки с администратором: "+status.optString("pairCode"),Modifier.testTag("invite-pair-code"))
         if(!signedOut) Text(when(phase) {
             "RESERVED"->"Подготовка защищённого входа"
@@ -214,17 +239,17 @@ internal fun LoginControls(
         })
         if(canRestartLogin && !vpnStopped)
             Text("Отключите VPN, чтобы открыть Keycloak. После входа подключите VPN снова.",Modifier.testTag("auth-reauth-stop-required"))
-        if(canRestartLogin)Button(enabled=vpnStopped && !status.optBoolean("busy"),onClick={scope.launch {
+        if(canRestartLogin)Button(shapes = ButtonDefaults.shapes(), enabled=vpnStopped && !status.optBoolean("busy"),onClick={scope.launch {
             if(command("auth-reauth","$generation:$revision")?.getBoolean("ok")==true) {
                 launchAfterRevision=revision;launchGeneration=generation;message=""
             } else message="Не удалось начать повторный вход. Повторите попытку."
         }},modifier=Modifier.testTag("auth-reauth")) {Text(if(phase=="BROWSER")"Начать вход заново" else "Войти снова через Keycloak")}
-        if(phase=="BROWSER" && !browserExpired)Button(enabled=status.optBoolean("browserReady") && (!canReauthenticate || vpnStopped),onClick={
+        if(phase=="BROWSER" && !browserExpired)Button(shapes = ButtonDefaults.shapes(), enabled=status.optBoolean("browserReady") && (!canReauthenticate || vpnStopped),onClick={
             launchAfterRevision=null;launchGeneration=generation
         },modifier=Modifier.testTag("auth-open")) {Text("Продолжить вход")}
         val awaitingPermit=needsForegroundRenewal(phase,reason,status.optJSONObject("assignedPolicy"))
         if(phase !in setOf("SIGNED_OUT","BLOCKED","BROWSER","NEEDS_REAUTH") && (phase!="POLICY_CACHED" || reason.isNotEmpty() || awaitingPermit))
-            TextButton(enabled=!status.optBoolean("busy"),onClick={scope.launch {
+            TextButton(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
             if(command("auth-retry",generation.toString())?.getBoolean("ok")!=true)message="Не удалось повторить операцию."
             else message=""
         }},modifier=Modifier.testTag("auth-retry")) {Text(if(awaitingPermit)"Обновить конфигурацию" else "Повторить")}
@@ -268,7 +293,7 @@ internal fun LoginControls(
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
             Text("Техническая телеметрия помогает разбирать сбои VPN. Отправляются коды событий, состояние VPN, версия приложения и тип сети без истории сайтов, адресов и учётных данных. Сводка состояния доступна вашему администратору. Её можно отключить этой кнопкой.")
-            Button(enabled=!status.optBoolean("busy"),onClick={scope.launch {
+            Button(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
                 val reply=command("auth-telemetry","$generation:${!telemetryEnabled}")
                 if(reply?.getBoolean("ok")!=true)message="Не удалось изменить настройку телеметрии."
             }},modifier=Modifier.testTag("auth-technical-telemetry")) {
@@ -281,7 +306,7 @@ internal fun LoginControls(
 
 @Composable
 internal fun ServicePortalEntry(enabled:Boolean,onOpen:()->Unit) {
-    androidx.compose.material3.OutlinedButton(
+    androidx.compose.material3.FilledTonalButton(shapes = ButtonDefaults.shapes(),
         onClick=onOpen,enabled=enabled,modifier=Modifier.fillMaxWidth().testTag("auth-service-panel")
     ) { Text("Панель администратора") }
     Text("Отдельный вход через Keycloak. Подключать этот телефон к VPN не нужно.",
@@ -302,7 +327,7 @@ internal fun SignInEntry(
             configured -> "Войдите в браузере, чтобы получить настройки VPN."
             else -> "Выберите сервис один раз по ссылке, файлу или QR-коду. Персональное приглашение не требуется."
         }, modifier = Modifier.testTag("auth-sign-in-help"), style = MaterialTheme.typography.bodyMedium)
-        Button(
+        Button(shapes = ButtonDefaults.shapes(),
             enabled = ready && vpnStopped,
             onClick = if (configured) onLogin else onInvitation,
             modifier = Modifier.fillMaxWidth().testTag(if (configured) "auth-start" else "auth-setup"),
@@ -340,7 +365,7 @@ internal fun AccountExitControls(
 ) {
     if (!visible || generation < 0 || revision < 0 || phase in setOf("", "SIGNED_OUT", "RETIRING", "BLOCKED")) return
     var reviewing by remember(generation, revision, registrationMayExist) { mutableStateOf(false) }
-    TextButton(
+    TextButton(shapes = ButtonDefaults.shapes(),
         onClick={ if (registrationMayExist) reviewing=true else onExit() },
         modifier=Modifier.testTag("auth-cancel")
     ) { Text(if (registrationMayExist) "Выйти и отвязать устройство" else "Отменить вход") }
@@ -348,10 +373,10 @@ internal fun AccountExitControls(
         onDismissRequest={reviewing=false},
         title={Text("Отвязать это устройство?")},
         text={Text("VPN отключится. SYN443 удалит с телефона сессию и ключи этой привязки. Для нового подключения потребуется регистрация. Отзыв регистрации не гарантирует отключения профилей прокси или узла NetBird у провайдеров.")},
-        confirmButton={ TextButton(onClick={reviewing=false; onExit()}, modifier=Modifier.testTag("auth-confirm-unlink")) {
+        confirmButton={ TextButton(shapes = ButtonDefaults.shapes(), onClick={reviewing=false; onExit()}, modifier=Modifier.testTag("auth-confirm-unlink")) {
             Text("Отвязать устройство")
         } },
-        dismissButton={ TextButton(onClick={reviewing=false}, modifier=Modifier.testTag("auth-keep-binding")) {
+        dismissButton={ TextButton(shapes = ButtonDefaults.shapes(), onClick={reviewing=false}, modifier=Modifier.testTag("auth-keep-binding")) {
             Text("Оставить привязку")
         } }
     )

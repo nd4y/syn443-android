@@ -8,18 +8,23 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.zxing.BarcodeFormat
@@ -100,10 +105,8 @@ class InvitationScannerActivity : ComponentActivity() {
         setContent {
             Syn443Theme {
                 Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.safeDrawingPadding().padding(16.dp)) {
-                        Text(hint, Modifier.padding(bottom = 12.dp))
-                        AndroidView(factory = { camera }, modifier = Modifier.weight(1f).fillMaxWidth())
-                        Button(onClick = { finish() }) { Text("Отмена") }
+                    InvitationScannerScreen(hint, onBack = { finish() }) {
+                        AndroidView(factory = { camera }, modifier = Modifier.fillMaxSize())
                     }
                 }
             }
@@ -146,5 +149,38 @@ class InvitationScannerActivity : ComponentActivity() {
             camera.pause()
         }
         super.onPause()
+    }
+}
+
+@Composable
+internal fun InvitationScannerScreen(hint: String, onBack: () -> Unit, preview: @Composable () -> Unit) {
+    // Keep a finite preview when the hint wraps at large font scales. A
+    // landscape view puts instructions alongside the camera, never on top.
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+        if (maxWidth > maxHeight && maxWidth >= 400.dp) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ScannerInstructions(hint, onBack, Modifier.weight(1f).fillMaxHeight())
+                Box(Modifier.weight(1f).fillMaxHeight(), propagateMinConstraints = true) { preview() }
+            }
+        } else {
+            val hintLimit = maxHeight * 0.45f
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ScannerInstructions(hint, onBack, Modifier.fillMaxWidth().heightIn(max = hintLimit))
+                Box(Modifier.fillMaxWidth().weight(1f), propagateMinConstraints = true) { preview() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScannerInstructions(hint: String, onBack: () -> Unit, modifier: Modifier) {
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Syn443BackButton(onBack, Modifier.testTag("scanner-back"))
+            Text("QR-код", Modifier.weight(1f).semantics { heading() },
+                style = MaterialTheme.typography.titleLargeEmphasized)
+        }
+        Text(hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.material3.AlertDialog
@@ -103,7 +104,7 @@ private fun InventoryForSession(
     val item = offer
     if (item == null) {
         // The worker may still own the just-admitted operation. No network retry here.
-        if (admitted) TextButton(enabled = !working, onClick = { runOnce { readLocal() } },
+        if (admitted) TextButton(shapes = ButtonDefaults.shapes(), enabled = !working, onClick = { runOnce { readLocal() } },
             modifier = Modifier.testTag("netbird-inventory-refresh")) { Text("Обновить статус запроса NetBird") }
         return
     }
@@ -118,7 +119,7 @@ private fun InventoryForSession(
     if (notice.isNotEmpty()) Text(notice)
     if (item.state == "APPROVED") return
     val pending = item.state == "PENDING"
-    Button(enabled = !working && review == null, onClick = {
+    Button(shapes = ButtonDefaults.shapes(), enabled = !working && review == null, onClick = {
         runOnce {
             val fresh = readLocal()
             if (fresh != null && fresh.state == item.state && fresh.fresh(elapsed())) {
@@ -145,7 +146,7 @@ private fun InventoryForSession(
         title = { Text("Сообщить серверу о поддержке резерва?") },
         text = { Text("SYN443 предложит серверу резервное подключение NetBird через VLESS для этого устройства. Привязка и ключи сохранятся. Для выбора маршрута потребуется отдельная политика.") },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = {
                 if (review === captured) {
                     review = null
                     if (captured.fresh(elapsed())) runOnce { submit(captured, request = true) }
@@ -154,7 +155,7 @@ private fun InventoryForSession(
             }, modifier = Modifier.testTag("netbird-inventory-confirm")) { Text("Отправить запрос") }
         },
         dismissButton = {
-            TextButton(onClick = { review = null }, modifier = Modifier.testTag("netbird-inventory-cancel")) { Text("Отмена") }
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { review = null }, modifier = Modifier.testTag("netbird-inventory-cancel")) { Text("Отмена") }
         },
     )
 }

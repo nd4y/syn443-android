@@ -105,11 +105,11 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             expired=true
         }
     }
-    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=20.dp).testTag("editor-content"),
+    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp).testTag("editor-content"),
         verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {
-        item {Text("Редактор конфигурации",Modifier.testTag("editor-title"),style=MaterialTheme.typography.headlineMedium)}
-        item {TextButton(onClick={navigate("BACK")},enabled=!activeBusy,
-            modifier=Modifier.testTag("editor-back")) {Text("К устройствам")}}
+        item {Text("Редактор конфигурации",Modifier.testTag("editor-title"),style=MaterialTheme.typography.headlineSmallEmphasized)}
+        item {TextButton(shapes = ButtonDefaults.shapes(), onClick={navigate("BACK")},enabled=!activeBusy,
+            modifier=Modifier.testTag("editor-back")) {Text("К карточке устройства")}}
         item {Text("Устройство: ${model.device.ifEmpty {"не выбрано"}}",Modifier.testTag("editor-device"),fontFamily=FontFamily.Monospace)}
         item {
             val revisions=if(model.phase==AdminEditorPhase.LOCAL_OFFLINE) "Локальная ревизия: ${model.localRevision}"
@@ -123,7 +123,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         }
         if(dirty)item {Text("Есть несохранённый локальный ввод. Предыдущая проверка больше не подходит для публикации.",Modifier.testTag("editor-dirty"))}
         if(model.phase==AdminEditorPhase.NEEDS_REAUTH)item {
-            Button(onClick={navigate("LOGIN")},enabled=!activeBusy,modifier=Modifier.testTag("editor-login")) {Text("Подтвердить доступ, сохранив черновик")}
+            Button(shapes = ButtonDefaults.shapes(), onClick={navigate("LOGIN")},enabled=!activeBusy,modifier=Modifier.testTag("editor-login")) {Text("Подтвердить доступ, сохранив черновик")}
         }
         if(model.unassigned)item {
             Text("Устройство ещё не имеет конфигурации. Первую конфигурацию пока создайте в полной веб-панели.",Modifier.testTag("editor-unassigned"))
@@ -134,10 +134,10 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("${parent.kind} / ${parent.id} / ревизия ${parent.revision} (только чтение)",
                     Modifier.testTag("editor-parent-$index"),style=MaterialTheme.typography.bodySmall)
             }
-            item {Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick={if(page>0)page--},enabled=page>0,modifier=Modifier.testTag("editor-page-previous")) {Text("Предыдущая")}
+            item {FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                TextButton(shapes = ButtonDefaults.shapes(), onClick={if(page>0)page--},enabled=page>0,modifier=Modifier.testTag("editor-page-previous")) {Text("Предыдущая")}
                 Text("${page+1} / ${pages.size}",Modifier.testTag("editor-page-number"))
-                TextButton(onClick={if(page<pages.lastIndex)page++},enabled=page<pages.lastIndex,modifier=Modifier.testTag("editor-page-next")) {Text("Следующая")}
+                TextButton(shapes = ButtonDefaults.shapes(), onClick={if(page<pages.lastIndex)page++},enabled=page<pages.lastIndex,modifier=Modifier.testTag("editor-page-next")) {Text("Следующая")}
             }}
             item {OutlinedTextField(value=pages[page],onValueChange={value->
                 if(editable && value!=pages[page]) {
@@ -159,7 +159,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 val index = page
                 val split = editorPageSplitPoint(originalPage)
                 if (split != null && pages.size < EDITOR_MAX_PAGES) item {
-                    OutlinedButton(onClick={splitPage(index,originalPage,split)},modifier=Modifier.testTag("editor-split-page")) {Text("Разделить страницу для ввода")}
+                    OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={splitPage(index,originalPage,split)},modifier=Modifier.testTag("editor-split-page")) {Text("Разделить страницу для ввода")}
                 } else if (pages.size == EDITOR_MAX_PAGES) item {
                     Text("Достигнут предел в 64 страницы. Чтобы освободить место, сократите текст.",
                         Modifier.testTag("editor-page-limit"))
@@ -167,18 +167,18 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             }
             if(model.readOnly)item {Text("Для этой конфигурации доступно только чтение.",Modifier.testTag("editor-read-only"))}
             if(model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.CONFLICT,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LIMITED,AdminEditorPhase.UNAVAILABLE)) {
-                item {Button(onClick={if(dirty && editable)actions.saveLocal(Collections.unmodifiableList(ArrayList(pages)))},
+                item {Button(shapes = ButtonDefaults.shapes(), onClick={if(dirty && editable)actions.saveLocal(Collections.unmodifiableList(ArrayList(pages)))},
                     enabled=dirty && editable,modifier=Modifier.fillMaxWidth().testTag("editor-save-local")) {Text("Сохранить локальную копию")}}
                 if(model.phase!=AdminEditorPhase.LOCAL_OFFLINE) {
-                    item {OutlinedButton(onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.saveDraft()},
+                    item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.saveDraft()},
                         enabled=editorMutationAllowed(model) && !dirty,modifier=Modifier.fillMaxWidth().testTag("editor-save-draft")) {Text("Сохранить черновик на сервере")}}
-                    item {OutlinedButton(onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.preview()},
+                    item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.preview()},
                         enabled=editorMutationAllowed(model) && !dirty,modifier=Modifier.fillMaxWidth().testTag("editor-preview")) {Text("Проверить предложение")}}
                 }
             }
         } else if(!model.unassigned)item {Text("Предложение ещё не загружено.",Modifier.testTag("editor-no-document"))}
         if (model.canPreparePromotion) item {
-            OutlinedButton(onClick = {
+            OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = {
                 if (latestModel.canPreparePromotion && !dirty && !editorBusy(latestModel)) {
                     latestActions.clearPromotion()
                     promotionOpen = true
@@ -188,7 +188,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             }
         }
         if(checkDraft)item {
-            OutlinedButton(onClick = {
+            OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = {
                 if (latestPendingCheck === pendingCheck && pendingCheck.value && !editorBusy(latestModel))
                     latestActions.checkPromotionDraft()
             }, enabled = !activeBusy,
@@ -198,6 +198,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(promotionDraftStatusText(promotionDraftStatus),Modifier.testTag("editor-promotion-draft-status"))
                 if (canSealDestination && !destinationSubmitted) OutlinedButton(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = {
                         if (latestSealScope === sealScope && !dirty && !destinationSubmitted && destinationPrompt == null)
                             destinationPrompt = Any()
@@ -210,44 +211,44 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             Text(promotionError,color=MaterialTheme.colorScheme.error)
         }
         if(model.phase==AdminEditorPhase.LOCAL_OFFLINE)item {
-            OutlinedButton(onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
+            OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
                 enabled=!dirty && !activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-revalidate")) {Text("Перепроверить на сервере")}
         }
         if(model.phase==AdminEditorPhase.REVIEW && !model.unassigned) {
             item {Text("Проверьте получателей и изменения перед публикацией.",Modifier.testTag("editor-review"))}
             if(model.comparisonBinding.isNotEmpty())item {
-                OutlinedButton(onClick={if(!dirty && !editorBusy(latestModel))latestActions.viewComparison()},enabled=!activeBusy && !dirty,
+                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(!dirty && !editorBusy(latestModel))latestActions.viewComparison()},enabled=!activeBusy && !dirty,
                     modifier=Modifier.fillMaxWidth().testTag("editor-full-comparison")) {Text("Показать полное сравнение изменений")}
             }
             if(expired)item {Text(adminEditorErrorText("REVIEW_EXPIRED"),Modifier.testTag("editor-review-expired"))}
-            item {Button(onClick={val current=latestModel;val now=latestElapsed()
+            item {Button(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel;val now=latestElapsed()
                 if(reviewAllowed(current,now))confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now)
                 else localError="REVIEW_EXPIRED"
             },enabled=reviewAllowed(model,elapsed()),modifier=Modifier.fillMaxWidth().testTag("editor-publish")) {Text("Опубликовать после подтверждения")}}
         }
         if(model.phase==AdminEditorPhase.UNCERTAIN) {
             item {Text("Ответ предыдущей операции неизвестен. Повтор использует только её прежние тело и ID; новая публикация не создаётся.",Modifier.testTag("editor-uncertain"))}
-            if(model.operationBinding.isNotEmpty())item {Button(onClick={if(!editorBusy(latestModel))latestActions.checkOutcome()},
+            if(model.operationBinding.isNotEmpty())item {Button(shapes = ButtonDefaults.shapes(), onClick={if(!editorBusy(latestModel))latestActions.checkOutcome()},
                 enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-check-outcome")) {Text("Узнать результат на сервере")}}
-            if(model.canSeal)item {OutlinedButton(onClick={val current=latestModel
+            if(model.canSeal)item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel
                 if(current.canSeal && !editorBusy(current) && !sealSubmitted)sealConfirmation=current.operationBinding},
                 enabled=!activeBusy && !sealSubmitted,modifier=Modifier.fillMaxWidth().testTag("editor-seal-pending")) {Text("Зафиксировать отсутствие операции")}}
-            item {Button(onClick={actions.poll()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-poll")) {Text("Проверить предыдущую операцию")}}
-            item {OutlinedButton(onClick={actions.retryExact()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-retry-exact")) {Text("Повторить ту же операцию")}}
+            item {Button(shapes = ButtonDefaults.shapes(), onClick={actions.poll()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-poll")) {Text("Проверить предыдущую операцию")}}
+            item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={actions.retryExact()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-retry-exact")) {Text("Повторить ту же операцию")}}
         }
         if(model.phase==AdminEditorPhase.CONFLICT) {
             item {Text("Конфликт не устранён. Загрузите сравнение версий и подготовьте новое предложение.",Modifier.testTag("editor-conflict"))}
-            item {Button(onClick={actions.comparison()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-comparison")) {Text("Загрузить сравнение")}}
-            item {OutlinedButton(onClick={actions.rebase()},enabled=!activeBusy && !model.readOnly,modifier=Modifier.fillMaxWidth().testTag("editor-rebase")) {Text("Подготовить перенос изменений")}}
+            item {Button(shapes = ButtonDefaults.shapes(), onClick={actions.comparison()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-comparison")) {Text("Загрузить сравнение")}}
+            item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={actions.rebase()},enabled=!activeBusy && !model.readOnly,modifier=Modifier.fillMaxWidth().testTag("editor-rebase")) {Text("Подготовить перенос изменений")}}
         }
         if(model.phase==AdminEditorPhase.PUBLISHED)item {
             Text("Желаемая конфигурация опубликована. Применение на устройстве и работа VPN проверяются отдельно.",Modifier.testTag("editor-published"))
         }
         if(model.phase!=AdminEditorPhase.LOCAL_OFFLINE)item {
-            TextButton(onClick={navigate("WEB")},enabled=!activeBusy,modifier=Modifier.testTag("editor-full-web")) {Text("Полная веб-панель")}
+            TextButton(shapes = ButtonDefaults.shapes(), onClick={navigate("WEB")},enabled=!activeBusy,modifier=Modifier.testTag("editor-full-web")) {Text("Полная веб-панель")}
         }
         if(model.localRevision>0 && model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LOCAL_OFFLINE))item {
-            TextButton(onClick={closeConfirmation=true},enabled=!activeBusy,modifier=Modifier.testTag("editor-close")) {Text("Закрыть локальную копию")}
+            TextButton(shapes = ButtonDefaults.shapes(), onClick={closeConfirmation=true},enabled=!activeBusy,modifier=Modifier.testTag("editor-close")) {Text("Закрыть локальную копию")}
         }
     }
     if (promotionOpen && model.canPreparePromotion && !dirty) {
@@ -266,12 +267,13 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             text = { Text(pageInputError, Modifier.testTag("editor-page-error")) },
             confirmButton = {
                 if (split != null) TextButton(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = { splitPage(index, original, split) },
                     modifier = Modifier.testTag("editor-error-split"),
                 ) { Text("Разделить страницу") }
             },
             dismissButton = {
-                TextButton(onClick = { pageInputError = "" }, modifier = Modifier.testTag("editor-error-dismiss")) {
+                TextButton(shapes = ButtonDefaults.shapes(), onClick = { pageInputError = "" }, modifier = Modifier.testTag("editor-error-dismiss")) {
                     Text("Вернуться к вводу")
                 }
             },
@@ -279,13 +281,14 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     }
     if(leaveConfirmation)AlertDialog(onDismissRequest={leaveConfirmation=false},
         title={Text("Оставить несохранённый ввод?")},text={Text("Изменения после последнего локального сохранения будут потеряны. Сохранённый черновик останется на устройстве.")},
-        confirmButton={TextButton(onClick={if(!editorBusy(latestModel)){leaveConfirmation=false;proceed(leaveTarget)}},
-            enabled=!activeBusy,modifier=Modifier.testTag("editor-leave-confirm")) {Text("Оставить ввод")}},
-        dismissButton={TextButton(onClick={leaveConfirmation=false}) {Text("Продолжить редактирование")}})
+        confirmButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={if(!editorBusy(latestModel)){leaveConfirmation=false;proceed(leaveTarget)}},
+            enabled=!activeBusy,modifier=Modifier.testTag("editor-leave-confirm")) {Text("Выйти без сохранения")}},
+        dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={leaveConfirmation=false}) {Text("Продолжить редактирование")}})
     if(closeConfirmation)AlertDialog(onDismissRequest={closeConfirmation=false},
         title={Text("Закрыть локальную копию?")},text={Text("Локальный ввод будет удалён. Серверный черновик и опубликованная конфигурация сохранятся. После этого можно открыть редактор другого устройства.")},
-        confirmButton={TextButton(onClick={closeConfirmation=false;latestActions.close()},modifier=Modifier.testTag("editor-close-confirm")) {Text("Закрыть копию")}},
-        dismissButton={TextButton(onClick={closeConfirmation=false}) {Text("Продолжить работу")}})
+        confirmButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={if(closeConfirmation && !editorBusy(latestModel)){closeConfirmation=false;latestActions.close()}},
+            enabled=!activeBusy,modifier=Modifier.testTag("editor-close-confirm")) {Text("Закрыть копию")}},
+        dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={closeConfirmation=false}) {Text("Продолжить работу")}})
     destinationPrompt?.let { prompt ->
         fun dismiss() {
             if (destinationPrompt === prompt) destinationPrompt = null
@@ -309,12 +312,13 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             },
             confirmButton = {
                 Button(
+                    shapes = ButtonDefaults.shapes(),
                     onClick = confirm,
                     modifier = Modifier.testTag("editor-promotion-seal-confirm")
                 ) { Text("Проверить и зафиксировать") }
             },
             dismissButton = {
-                TextButton(onClick = { dismiss() }, modifier = Modifier.testTag("editor-promotion-seal-cancel")) {
+                TextButton(shapes = ButtonDefaults.shapes(), onClick = { dismiss() }, modifier = Modifier.testTag("editor-promotion-seal-cancel")) {
                     Text("Отмена")
                 }
             }
@@ -325,13 +329,13 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         AlertDialog(onDismissRequest={sealConfirmation=null},modifier=Modifier.testTag("editor-seal-dialog"),
             title={Text("Зафиксировать отсутствие операции?")},
             text={Text("Сервер проверит прежний запрос и запретит его запоздалое выполнение, если он ещё не зарегистрирован. Локальная копия сохранится. Уже зарегистрированная операция будет проверена без новой публикации.")},
-            confirmButton={Button(onClick={val current=latestModel
+            confirmButton={Button(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel
                 sealConfirmation=null
                 if(current.phase==AdminEditorPhase.UNCERTAIN && current.canSeal && current.operationBinding==captured && !editorBusy(current) && !sealSubmitted) {
                     sealSubmitted=true;latestActions.sealPending(captured)
                 }
             },enabled=valid,modifier=Modifier.testTag("editor-seal-confirm")) {Text("Проверить и зафиксировать")}},
-            dismissButton={TextButton(onClick={sealConfirmation=null},modifier=Modifier.testTag("editor-seal-cancel")) {Text("Отмена")}})
+            dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={sealConfirmation=null},modifier=Modifier.testTag("editor-seal-cancel")) {Text("Отмена")}})
     }
     confirmation?.let {captured->
         val current=model
@@ -345,13 +349,13 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Изменения",style=MaterialTheme.typography.titleSmall)
                 if(current.diffSummaries.isEmpty())Text("Краткое описание отсутствует; сверяйте полное предложение.")
                 current.diffSummaries.forEachIndexed {index,text->Text(text,Modifier.testTag("editor-confirm-diff-$index"))}
-            }},confirmButton={Button(onClick={
+            }},confirmButton={Button(shapes = ButtonDefaults.shapes(), onClick={
                 val latest=latestModel;val now=latestElapsed()
                 val allowed=reviewAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
                 confirmation=null
                 if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
             },enabled=valid,modifier=Modifier.testTag("editor-confirm-publish")) {Text("Опубликовать желаемую конфигурацию")}},
-            dismissButton={TextButton(onClick={confirmation=null},modifier=Modifier.testTag("editor-confirm-cancel")) {Text("Отмена")}})
+            dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={confirmation=null},modifier=Modifier.testTag("editor-confirm-cancel")) {Text("Отмена")}})
     }
 }
 
@@ -402,6 +406,7 @@ private fun AdminPromotionDialog(
                         itemsIndexed(targets, key = { _, parent -> parent.kind + "/" + parent.id }) { index, parent ->
                             val active = selected == (parent.kind to parent.id)
                             OutlinedButton(
+                                shapes = ButtonDefaults.shapes(),
                                 onClick = { selected = parent.kind to parent.id }, enabled = !busy,
                                 modifier = Modifier.fillMaxWidth().testTag("editor-promotion-target-$index")
                             ) {
@@ -416,6 +421,7 @@ private fun AdminPromotionDialog(
         },
         confirmButton = {
             if (preview == null) TextButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = {
                     val (kind, target) = selected ?: return@TextButton
                     if (!busy && targets.any { it.kind == kind && it.id == target }) {
@@ -427,6 +433,7 @@ private fun AdminPromotionDialog(
             if(preview is AdminPromotionView.Prepared && preview.saveBinding.isNotEmpty() && !expired &&
                 draftStatus !in setOf(AdminPromotionDraftStatus.SAVED,AdminPromotionDraftStatus.NO_EFFECT,
                     AdminPromotionDraftStatus.RESULT_UNAVAILABLE,AdminPromotionDraftStatus.OTHER_PENDING)) TextButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick={
                     if(!busy && elapsed() in 0 until preview.expiresElapsedMs)
                         onSave(preview.saveBinding,preview.expiresElapsedMs)
@@ -435,7 +442,7 @@ private fun AdminPromotionDialog(
             ) {Text(if(draftStatus==AdminPromotionDraftStatus.UNKNOWN)"Повторить сохранение" else "Сохранить черновик назначения")}
         },
         dismissButton = {
-            TextButton(onClick = onClose, enabled = !busy, modifier = Modifier.testTag("editor-promotion-close")) { Text("Закрыть") }
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = onClose, enabled = !busy, modifier = Modifier.testTag("editor-promotion-close")) { Text("Закрыть") }
         }
     )
 }

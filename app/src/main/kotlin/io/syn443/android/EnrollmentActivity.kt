@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -343,7 +348,8 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     val scope=rememberCoroutineScope()
     val calls=remember(review){EnrollmentCalls(context,review)}
     var decoding by remember {mutableStateOf(false)}
-    val busy=review.busy || decoding
+    var rotating by remember { mutableStateOf(false) }
+    val busy=review.busy || decoding || rotating
     var rotation by remember {mutableStateOf("")}
     var showRotation by remember {mutableStateOf(false)}
     // Older versions captured a photo here. A process death could outlive its cleanup.
@@ -414,10 +420,25 @@ private class EnrollmentCalls(context:android.content.Context,private val review
             }
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    val activity = context as ComponentActivity
+    val scroll = rememberScrollState()
+    fun goBack() {
+        when {
+            showRotation -> { showRotation=false; rotation="" }
+            review.preview != null && !busy -> review.edit(review.link)
+            else -> activity.finish()
+        }
+    }
+    BackHandler { goBack() }
+    // A verified service replaces the input form. A large font or keyboard
+    // must not leave the verified origin scrolled off the top of the screen.
+    LaunchedEffect(review.preview) { if (review.preview != null) scroll.scrollTo(0) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(scroll).padding(20.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Syn443BackButton(onClick=::goBack, modifier=Modifier.testTag("enrollment-back"))
         val service=review.link.startsWith(BootstrapTrust.SERVICE_PREFIX)
         Text(if(keycloakSetup) "Вход через Keycloak" else if(service)"Сервис SYN443" else "Привязка SYN443",
-            style=MaterialTheme.typography.headlineMedium, modifier=Modifier.testTag("invite-title"))
+            style=MaterialTheme.typography.headlineMediumEmphasized, modifier=Modifier.testTag("invite-title").semantics { heading() })
         if(review.handoff?.profileTicket!=null) {
             Text("Сохраняем сервис…", Modifier.testTag("service-saving"))
         } else if (review.preview == null) {
@@ -428,13 +449,16 @@ private class EnrollmentCalls(context:android.content.Context,private val review
                 Modifier.testTag("invite-network-help"), style=MaterialTheme.typography.bodySmall)
             OutlinedTextField(value=review.link,onValueChange={review.edit(it)},label={Text("Ссылка syn443://")},
                 visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),modifier=Modifier.fillMaxWidth().testTag("invite-link"),enabled=!busy,maxLines=3)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
-                Button(enabled=!busy,onClick={camera.launch(Intent(context,InvitationScannerActivity::class.java))},modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick={
+                    runCatching { camera.launch(Intent(context,InvitationScannerActivity::class.java)) }
+                        .onFailure { review.message="Камера недоступна. Выберите QR из фото или вставьте ссылку." }
+                },modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
             }
-            OutlinedButton(enabled=!busy,onClick={runCatching {file.launch("*/*")}.onFailure {review.message="Не удалось открыть выбор файла."}},
+            OutlinedButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick={runCatching {file.launch("*/*")}.onFailure {review.message="Не удалось открыть выбор файла."}},
                 modifier=Modifier.fillMaxWidth().testTag("service-file")){Text("Выбрать файл сервиса")}
-            Button(enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
+            Button(shapes = ButtonDefaults.shapes(), enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
                 modifier=Modifier.fillMaxWidth().testTag("invite-preview")){Text(when {
                     busy -> "Проверка…"
                     service || keycloakSetup -> "Проверить сервис"
@@ -447,20 +471,29 @@ private class EnrollmentCalls(context:android.content.Context,private val review
                 save={owner.launch {review.save(verified,calls::lookup,calls::save)}},
                 manual={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}})
         }
-        if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message"))
+        if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message").semantics { liveRegion=LiveRegionMode.Polite })
         if (review.preview != null) {
-            TextButton(enabled=!busy, onClick={review.edit("")}, modifier=Modifier.testTag("invite-change")) {
+            TextButton(shapes = ButtonDefaults.shapes(), enabled=!busy, onClick={review.edit("")}, modifier=Modifier.testTag("invite-change")) {
                 Text(if(service || keycloakSetup)"Другой сервис" else "Другое приглашение")
             }
         }
-        TextButton(onClick={showRotation=!showRotation}){Text("Смена корня доверия")}
+        TextButton(shapes = ButtonDefaults.shapes(), enabled=!busy, onClick={showRotation=!showRotation; if(!showRotation) rotation=""},
+            modifier=Modifier.testTag("rotation-toggle")) {
+            Text(if(showRotation) "Скрыть смену корня доверия" else "Смена корня доверия")
+        }
         if(showRotation){
             Text("Только сертификат перехода с подписями прежнего и нового корня. Новый ключ из ссылки сам по себе не принимается.")
-            OutlinedTextField(rotation,{if(it.length<=16384)rotation=it},label={Text("Сертификат перехода")},modifier=Modifier.fillMaxWidth())
-            Button(enabled=!busy && rotation.isNotBlank(),onClick={scope.launch {
-                val result=runCatching {calls.command("auth-trust-rotation",rotation)}.getOrNull()
+            OutlinedTextField(rotation,{if(it.length<=16384)rotation=it},enabled=!busy,maxLines=3,label={Text("Сертификат перехода")},modifier=Modifier.fillMaxWidth())
+            Button(shapes = ButtonDefaults.shapes(), enabled=!busy && rotation.isNotBlank(),onClick={
+                if (rotating) return@Button
+                rotating=true
+                scope.launch {
+                val result=try { calls.command("auth-trust-rotation",rotation) }
+                    catch (e:CancellationException) { throw e }
+                    catch (_:Exception) { null }
+                    finally { rotating=false }
                 review.message=if(result?.getBoolean("ok")==true)"Проверка сертификата запущена. Результат появится в статусе входа." else "Не удалось принять сертификат."
-                rotation=""
+                if(result?.getBoolean("ok")==true)rotation=""
             }}){Text("Проверить переход")}
         }
     }
@@ -470,25 +503,25 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     verified:EnrollmentReview.Verified,busy:Boolean,keycloakSetup:Boolean,
     login:()->Unit,save:()->Unit,manual:()->Unit,
 ) {
-    Text("Сервис: "+verified.service,Modifier.testTag("invite-service"))
+    Text("Сервис: "+verified.service,Modifier.testTag("invite-service"),style=MaterialTheme.typography.titleLargeEmphasized)
     Text("Сервер: "+verified.origin)
     Text("Сервер входа: "+verified.issuer,Modifier.testTag("invite-issuer"))
     if(verified.profile && verified.panelOrigin.isNotEmpty())
         Text("Панель управления: "+verified.panelOrigin,Modifier.testTag("service-panel-origin"))
     Text("Подпись проверена. Продолжайте, только если узнаёте адреса.")
-    Button(enabled=!busy,onClick=login,modifier=Modifier.fillMaxWidth().testTag("service-keycloak")) {
+    Button(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=login,modifier=Modifier.fillMaxWidth().testTag("service-keycloak")) {
         Text(if(verified.profile)"Войти через Keycloak" else "Войти в сервис через Keycloak")
     }
     if(verified.profile) {
         Text(if(verified.panelOrigin.isNotEmpty())
             "Для администрирования сохраните сервис и откройте панель с главного экрана. Привязывать это устройство к VPN не нужно."
             else "Можно сохранить сервис и войти позже. Ссылка на панель управления в этом профиле отсутствует.")
-        OutlinedButton(enabled=!busy,onClick=save,modifier=Modifier.fillMaxWidth().testTag("service-save")) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=save,modifier=Modifier.fillMaxWidth().testTag("service-save")) {
             Text("Сохранить сервис")
         }
     } else if(!keycloakSetup) {
         Text("Без Keycloak привязку должен подтвердить администратор.")
-        OutlinedButton(enabled=!busy,onClick=manual,modifier=Modifier.fillMaxWidth().testTag("invite-confirm")) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=manual,modifier=Modifier.fillMaxWidth().testTag("invite-confirm")) {
             Text("Привязать это устройство")
         }
     }

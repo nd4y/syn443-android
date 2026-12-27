@@ -54,6 +54,7 @@ internal fun LazyListScope.adminFavoriteShortcuts(model: AdminUiModel, actions: 
     item(key = "favorites-heading") {
         Column {
             TextButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = actions.expandFavorites,
                 enabled = enabled,
                 modifier = Modifier.testTag("admin-favorites"),
@@ -70,6 +71,7 @@ internal fun LazyListScope.adminFavoriteShortcuts(model: AdminUiModel, actions: 
     itemsIndexed(model.favorites, key = { _, id -> "favorite-$id" }) { index, id ->
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = { actions.openFavorite(id) },
                 enabled = enabled,
                 modifier = Modifier.weight(1f).testTag("admin-favorite-open-$index"),

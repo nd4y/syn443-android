@@ -65,6 +65,23 @@ if mode == "root-rotation":
     assert {key: raw.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
         'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
 if mode == "emulator":
+    expressive_controls = {
+        ("io.syn443.android.AccountNavigationTest", "stalledLoginReleasesBothActionsWithoutSubmittingTwice"),
+        ("io.syn443.android.ExpressiveNavigationTest", "expressiveDarkThemeAndBackButtonRespectTheNavigationGuard"),
+        ("io.syn443.android.ExpressiveNavigationTest", "compactHomeLinksTargetDistinctActivitiesAndNeverStartIncidentOrPairing"),
+        ("io.syn443.android.ExpressiveNavigationTest", "scannerPreviewAndBackRemainReachableWhileInstructionsWrap"),
+        ("io.syn443.android.ExpressiveNavigationTest", "compactUpdatesExposeOnlyPermittedStepsAndRecoverAfterCancellation"),
+        ("io.syn443.android.HomeDestinationRoundTripTest", "homeDestinationsOpenRealScreensAndBackReturnsToTheSameHome"),
+        ("io.syn443.android.MobileDestinationsTest", "selectedDeviceIsInViewAndBackReturnsToTheInventory"),
+        ("io.syn443.android.MobileDestinationsTest", "invalidSearchExplainsWhySubmissionIsDisabled"),
+        ("io.syn443.android.MobileDestinationsTest", "chatBackProtectsTextAndReturnsToTheInbox"),
+        ("io.syn443.android.MobileDestinationsTest", "compactChatKeepsHistoryAndSendReachable"),
+        ("io.syn443.android.MobileDestinationsTest", "queuedMessageRemovalRequiresCurrentConfirmation"),
+        ("io.syn443.android.MobileDestinationsTest", "restoredArchiveCanRetryWithoutCollectingOrExporting"),
+        ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
+        ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
+    }
+    assert expressive_controls <= set(identities), "Missing Material 3 navigation and action outcomes"
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",
         "adminInventoryAtLargeTextKeepsExplicitNavigationReachable",

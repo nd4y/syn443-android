@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import android.app.Activity
 import android.app.KeyguardManager
 import android.Manifest
@@ -20,7 +21,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -263,17 +267,17 @@ fun VpnControls(
                 onStop = { command("disconnect")?.let(::updateIntent) },
                 waitingForPolicy = waitingForPolicy,
             )
-            TextButton(onClick = {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = {
                 context.startActivity(android.content.Intent(context, io.syn443.android.chat.SupportActivity::class.java)
                     .putExtra(io.syn443.android.chat.SupportActivity.REPORT_PROBLEM, true)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }, modifier = Modifier.testTag("report-problem")) { Text("Сообщить о проблеме") }
             if (statusAvailable == true && desiredOn == true) {
-                if (phase == "NeedsPermission") TextButton(onClick = {
+                if (phase == "NeedsPermission") TextButton(shapes = ButtonDefaults.shapes(), onClick = {
                     status.vpnIntentGeneration()?.let(::requestConsent)
                 }) { Text("Разрешить VPN") }
                 if (phase == "NeedsAction" && (status.optBoolean("resumeRequired") || reason == "os_start_restricted"))
-                    TextButton(onClick = ::requestConnect) { Text("Возобновить подключение") }
+                    TextButton(shapes = ButtonDefaults.shapes(), onClick = ::requestConnect) { Text("Возобновить подключение") }
             }
             VpnPortalGuidance(status, statusAvailable)
             val next = maxOf(status.optLong("nextWallMs"), status.optLong("policyRetryAt"))
@@ -281,7 +285,14 @@ fun VpnControls(
                 Text("Повтор не ранее чем через ${(next - System.currentTimeMillis()) / 1_000} с, при доступной сети")
             if (message.isNotEmpty()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        TextButton(
+        fun closeDetails() {
+            detailsOpen = false
+            revealOnOpen = false
+            historyView = Any()
+            currentHistoryView = null
+        }
+        BackHandler(enabled = detailsOpen, onBack = ::closeDetails)
+        TextButton(shapes = ButtonDefaults.shapes(),
             onClick = {
                 revealOnOpen = !detailsOpen
                 detailsOpen = !detailsOpen
@@ -316,7 +327,7 @@ fun VpnControls(
                     }
                 }
             }
-            Button(onClick = {
+            Button(shapes = ButtonDefaults.shapes(), onClick = {
                 resourcesBusy = true
                 scope.launch {
                     resources = withContext(Dispatchers.IO) { runCatching {
@@ -344,7 +355,7 @@ fun VpnControls(
                     }
                 }
             }
-            Button(onClick = {
+            Button(shapes = ButtonDefaults.shapes(), onClick = {
                 if (Build.VERSION.SDK_INT < 30) {
                     exits = EngineExitDiagnostics.snapshot(context)
                 } else {
@@ -383,7 +394,10 @@ fun VpnControls(
                     Text("$date: $reason")
                 }
             }
-            Button(onClick = { importer.launch(arrayOf("application/json", "text/plain")) }, enabled = statusAvailable == true && desiredOn == false && policy?.optBoolean("managed") != true) { Text("Импорт конфигурации движка") }
+            Button(shapes = ButtonDefaults.shapes(), onClick = {
+                runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
+                    .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
+            }, enabled = statusAvailable == true && desiredOn == false && policy?.optBoolean("managed") != true) { Text("Импорт конфигурации движка") }
         }
     }
 }
@@ -445,7 +459,7 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
             }
             Text(failure, Modifier.testTag("policy-rollback-result"))
         } else if (policyReason.isNotEmpty()) Text("Политика: $policyReason")
-        Button(enabled = status.optBoolean("desiredOn") || accountPolicy,
+        Button(shapes = ButtonDefaults.shapes(), enabled = status.optBoolean("desiredOn") || accountPolicy,
             onClick = { command("policy-refresh", null) }) { Text("Проверить обновление политики") }
     }
     val cancel = NetBirdCancellation.shared(LocalContext.current).action(status)
@@ -484,11 +498,11 @@ internal fun VpnStatusSummary(status: JSONObject, available: Boolean?, accountPo
 internal fun VpnPrimaryAction(desiredOn: Boolean?, connectEnabled: Boolean, onConnect: () -> Unit, onStop: () -> Unit,
     waitingForPolicy: Boolean = false) {
     if (desiredOn == true || waitingForPolicy) {
-        Button(onClick = onStop, modifier = Modifier.fillMaxWidth().testTag("vpn-disconnect")) {
+        FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = onStop, modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("vpn-disconnect")) {
             Text(if (waitingForPolicy) "Отменить подключение" else "Отключить")
         }
     } else {
-        Button(onClick = onConnect, enabled = desiredOn == false && connectEnabled,
-            modifier = Modifier.fillMaxWidth().testTag("vpn-connect")) { Text("Подключиться") }
+        Button(shapes = ButtonDefaults.shapes(), onClick = onConnect, enabled = desiredOn == false && connectEnabled,
+            modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("vpn-connect")) { Text("Подключиться") }
     }
 }

@@ -1,14 +1,19 @@
 package io.syn443.android.chat
 
 import io.syn443.android.Syn443Theme
+import io.syn443.android.Syn443BackButton
 import android.content.Intent
 import io.syn443.identity.ChatRefreshGate
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -16,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -494,8 +500,25 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 }
             }, dismiss = closeIncident)
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text("Чат с администратором",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.testTag("chat-title"))
+    val activity = LocalActivity.current
+    val toInbox = admin && displayed != null
+    val unsent = text.text.isNotEmpty() || text.composition != null || files.isNotEmpty()
+    ChatWorkspace(owner = displayed, header = {
+        key(displayed) {
+            ChatNavigation(
+                title = if (admin) if (toInbox) "Диалог" else "Диалоги" else "Чат с администратором",
+                toInbox = toInbox, unsent = unsent,
+                enabled = visible && !incidentRequested && !savingDraft && picker == null &&
+                    (!(toInbox || unsent) || (!busy && !refreshRunning)),
+            ) {
+                if (!visible || dialog !== displayed || savingDraft || displayed?.picker != null) return@ChatNavigation
+                if (toInbox) {
+                    if (!admin || operations.busy || refreshRunning) return@ChatNavigation
+                    selectConversation("")
+                    run { if (!inbox.historical) refreshInbox(false) }
+                } else activity?.finish()
+            }
+        }
         ChatSendStatus(status, savingDraft)
         if (visible && selfOwner.isEmpty() && (unconfirmed ?: 0) > 0) {
             Text("Сообщений без подтверждения отправки: $unconfirmed", Modifier.testTag("chat-unconfirmed-count"))
@@ -507,6 +530,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         }
 
         if(connectionProblem)TextButton(
+            shapes = ButtonDefaults.shapes(),
             onClick={manualRefresh=true;refreshNonce++},
             enabled=retryReady && !busy && !refreshRunning,
             modifier=Modifier.testTag("chat-retry"),
@@ -515,24 +539,13 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         if (visible && admin && conversation.isEmpty()) client?.let { api -> key(api) {
             AdminIncidentLookup { ref -> api.objectCall("incident/lookup", JSONObject().put("reference", ref)) }
         } }
-        if(admin) {
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(onClick={
-                    if (displayed == null || dialog !== displayed || operations.busy || displayed.picker != null ||
-                        refreshRunning || text.text.isNotBlank() || text.composition != null || files.isNotEmpty()) return@Button
-                    selectConversation("")
-                    run { if (!inbox.historical) refreshInbox(false) }
-                },
-                    enabled=conversation.isNotEmpty() && !busy && !refreshRunning && text.text.isBlank() && text.composition == null && files.isEmpty()) {Text("Все диалоги")}
-                Text("Администратор")
-            }
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = historyList, verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    }, history = {
+        LazyColumn(Modifier.fillMaxSize().testTag("chat-history"), state = historyList, verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(admin && conversation.isEmpty()) {
-                if(inbox.historical)item {TextButton(onClick={run {refreshInbox(false)}},enabled=!busy && !refreshRunning) {Text("К началу списка диалогов")}}
+                if(inbox.historical)item {TextButton(shapes = ButtonDefaults.shapes(), onClick={run {refreshInbox(false)}},enabled=!busy && !refreshRunning) {Text("К началу списка диалогов")}}
                 val page = inbox
                 items(page.rows,key={it.getString("id")}) {row->
-                    Button(onClick={
+                    Button(shapes = ButtonDefaults.shapes(), onClick={
                         if (!admin || dialog != null || inbox !== page || operations.busy || refreshRunning) return@Button
                         selectConversation(row.getString("id"), row.getLong("readSeq"))
                         run {
@@ -543,9 +556,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                         Text("Пользователь ${row.getString("owner").take(10)}"+if(row.getLong("lastSeq")>row.getLong("readSeq"))" - новые сообщения" else "")
                     }
                 }
-                if(inbox.olderAvailable)item {Button(onClick={run {refreshInbox(true)}},enabled=!busy && !refreshRunning) {Text("Следующие диалоги")}}
+                if(inbox.olderAvailable)item {Button(shapes = ButtonDefaults.shapes(), onClick={run {refreshInbox(true)}},enabled=!busy && !refreshRunning) {Text("Следующие диалоги")}}
             } else {
-                if(messages.olderAvailable)item {TextButton(onClick={run {refresh(HistoryMove.OLDER)}},enabled=!busy && !refreshRunning) {Text("Предыдущие сообщения")}}
+                if(messages.olderAvailable)item {TextButton(shapes = ButtonDefaults.shapes(), onClick={run {refresh(HistoryMove.OLDER)}},enabled=!busy && !refreshRunning) {Text("Предыдущие сообщения")}}
                 chatDeliveryRows(messages, selfOwner, peerRead, pending, downloadEnabled = !busy,
                     download = { file ->
                         if (dialog === displayed && !operations.busy) displayed?.open(download = file)
@@ -565,9 +578,10 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 }
             }
         }
+    }, composer = {
         if(client!=null && displayed != null) {
             val attachments = files
-            for(file in attachments)TextButton(onClick={run {
+            for(file in attachments)TextButton(shapes = ButtonDefaults.shapes(), onClick={run {
                 if (!current(displayed) || file !in files) return@run
                 val db = requireNotNull(store)
                 displayed.removePickedFile(file, { dialog }, db::removeFile) {
@@ -614,16 +628,67 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 else if (operations.busy) operations.cancel() else refreshNonce++
             }
         }
+    })
+}
+
+// Constrain the two variable-height regions separately. An open keyboard, long
+// filenames or large type must not consume the entire message viewport.
+@Composable internal fun ChatWorkspace(
+    owner: ChatDialogOwner? = null,
+    header: @Composable ColumnScope.() -> Unit,
+    history: @Composable () -> Unit,
+    composer: @Composable ColumnScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+        val headerLimit = maxHeight * 0.36f
+        val composerLimit = maxHeight * 0.42f
+        val headerScroll = key(owner) { rememberScrollState() }
+        val composerScroll = key(owner) { rememberScrollState() }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = headerLimit).verticalScroll(headerScroll),
+                verticalArrangement = Arrangement.spacedBy(6.dp), content = header)
+            Box(Modifier.weight(1f).fillMaxWidth()) { history() }
+            Column(Modifier.fillMaxWidth().heightIn(max = composerLimit).verticalScroll(composerScroll),
+                verticalArrangement = Arrangement.spacedBy(4.dp), content = composer)
+        }
     }
 }
 
+@Composable internal fun ChatNavigation(
+    title: String, toInbox: Boolean, unsent: Boolean, enabled: Boolean, leave: () -> Unit,
+) {
+    var review by remember(toInbox, unsent) { mutableStateOf(false) }
+    fun requestBack() {
+        if (enabled && !review) {
+            if (unsent) review = true else leave()
+        }
+    }
+    BackHandler(enabled = toInbox || unsent, onBack = ::requestBack)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Syn443BackButton(onClick = ::requestBack, enabled = enabled, modifier = Modifier.testTag("chat-back"))
+        Text(title, style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.weight(1f).testTag("chat-title"))
+    }
+    if (review) AlertDialog(
+        onDismissRequest = { review = false },
+        title = { Text("Выйти из диалога?") },
+        text = { Text("Введённый текст и выбранные файлы не сохранятся. Сообщения в очереди останутся.") },
+        confirmButton = {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { if (review && enabled) { review = false; leave() } }, enabled = enabled,
+                modifier = Modifier.testTag("chat-leave-confirm")) { Text("Выйти без сохранения") }
+        },
+        dismissButton = {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { review = false }, modifier = Modifier.testTag("chat-leave-cancel")) { Text("Остаться") }
+        },
+    )
+}
+
 @Composable internal fun ChatCancelOperation(onClick: () -> Unit) {
-    TextButton(onClick = onClick) { Text("Отменить операцию") }
+    TextButton(shapes = ButtonDefaults.shapes(), onClick = onClick) { Text("Отменить операцию") }
 }
 
 @Composable internal fun ChatPauseAction(stage: ChatSend.Stage, pause: () -> Unit) {
     when (stage) {
-        ChatSend.Stage.UPLOADING -> TextButton(onClick = pause, modifier = Modifier.testTag("chat-pause")) {
+        ChatSend.Stage.UPLOADING -> TextButton(shapes = ButtonDefaults.shapes(), onClick = pause, modifier = Modifier.testTag("chat-pause")) {
             Text("Приостановить")
         }
         ChatSend.Stage.PAUSING -> Text("Сохраняем паузу…")
@@ -653,6 +718,7 @@ internal fun LazyListScope.chatDeliveryRows(
                 style = MaterialTheme.typography.labelMedium)
             SelectionContainer { Text(msg.getString("text")) }
             for (file in msg.getJSONArray("attachments").objects()) TextButton(
+                shapes = ButtonDefaults.shapes(),
                 onClick = { download(file) }, enabled = downloadEnabled,
             ) { Text("Сохранить: ${attachmentDisplayName(file)} (${file.getLong("size") / 1024} КБ)") }
             ChatMessageStamp(msg, selfOwner, peerRead)
@@ -668,12 +734,25 @@ internal fun LazyListScope.chatDeliveryRows(
 @Composable internal fun ChatQueuedMessage(
     draft: JSONObject, enabled: Boolean, retry: () -> Unit, discard: () -> Unit, inHistory: Boolean = false,
 ) {
+    var review by remember(draft, inHistory) { mutableStateOf(false) }
+    if (review) AlertDialog(
+        onDismissRequest = { review = false },
+        title = { Text("Удалить локальную попытку?") },
+        text = { Text("Повторить отправку из очереди будет нельзя. Уже отправленное сообщение останется в чате.") },
+        confirmButton = {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { if (review && enabled) { review = false; discard() } }, enabled = enabled,
+                modifier = Modifier.testTag("chat-discard-confirm")) { Text("Удалить") }
+        },
+        dismissButton = {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { review = false }, modifier = Modifier.testTag("chat-discard-cancel")) { Text("Отмена") }
+        },
+    )
     if (inHistory) {
         FlowRow {
-            TextButton(onClick = retry, enabled = enabled, modifier = Modifier.testTag("chat-retry-draft")) {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = retry, enabled = enabled, modifier = Modifier.testTag("chat-retry-draft")) {
                 Text("Проверить отправку")
             }
-            TextButton(onClick = discard, enabled = enabled) { Text("Удалить локальную попытку") }
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { review = true }, enabled = enabled) { Text("Удалить локальную попытку") }
         }
         return
     }
@@ -689,10 +768,10 @@ internal fun LazyListScope.chatDeliveryRows(
         if (text.isNotBlank()) Text(text.take(80))
         for (file in draft.getJSONArray("files").objects()) Text(file.getString("name").take(160))
         FlowRow {
-            TextButton(onClick = retry, enabled = enabled, modifier = Modifier.testTag("chat-retry-draft")) {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = retry, enabled = enabled, modifier = Modifier.testTag("chat-retry-draft")) {
                 Text(if (state == Delivery.PAUSED) "Продолжить" else "Повторить")
             }
-            TextButton(onClick = discard, enabled = enabled) { Text("Удалить попытку") }
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { review = true }, enabled = enabled) { Text("Удалить попытку") }
         }
     } }
 }
@@ -719,9 +798,10 @@ internal fun ChatComposer(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        TextButton(onClick = pickMedia, enabled = !busy && fileCount < 4) { Text("Фото / видео") }
-        TextButton(onClick = pickDocument, enabled = !busy && fileCount < 4) { Text("Файл") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = pickMedia, enabled = !busy && fileCount < 4) { Text("Фото / видео") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = pickDocument, enabled = !busy && fileCount < 4) { Text("Файл") }
         Button(
+            shapes = ButtonDefaults.shapes(),
             onClick = { send(value.text) },
             enabled = !busy && !composing && valid && (value.text.isNotBlank() || fileCount > 0),
             modifier = Modifier.testTag("chat-send"),
@@ -736,7 +816,7 @@ internal fun ChatComposer(
 
 @Composable internal fun ChatHistoryNavigation(enabled: Boolean, onMove: (HistoryMove) -> Unit) {
     Column {
-        TextButton(onClick = { onMove(HistoryMove.NEWER) }, enabled = enabled) { Text("Следующие сообщения") }
-        TextButton(onClick = { onMove(HistoryMove.LATEST) }, enabled = enabled) { Text("К последним сообщениям") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = { onMove(HistoryMove.NEWER) }, enabled = enabled) { Text("Следующие сообщения") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = { onMove(HistoryMove.LATEST) }, enabled = enabled) { Text("К последним сообщениям") }
     }
 }

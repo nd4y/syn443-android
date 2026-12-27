@@ -1,8 +1,9 @@
 package io.syn443.android.vpn
 
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,7 +133,7 @@ internal fun NetBirdControls(
         model.reason?.let { Text("NetBird: $it") }
         model.failure?.let { Text("Ошибка NetBird: $it") }
         if (model.failureTruncated == true) Text("Сообщение об ошибке ограничено", Modifier.testTag("netbird-failure-truncated"))
-        TextButton(onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
             Text("Обновить статус NetBird")
         }
         NetBirdSection("peers", "Пиры", model.peers, peerPending != null, peerTimeout,
@@ -156,7 +157,7 @@ internal fun NetBirdControls(
                 Modifier.testTag("netbird-continue"))
         }
         val canRequest = model.canDiagnose && model.cancellableJob == null
-        Button(onClick = { if (canRequest) start?.submit?.invoke() },
+        Button(shapes = ButtonDefaults.shapes(), onClick = { if (canRequest) start?.submit?.invoke() },
             enabled = canRequest && start?.enabled == true,
             modifier = Modifier.testTag("netbird-diagnose")) { Text(if (model.hasMore) "Продолжить проверку пиров" else "Проверить пиры NetBird") }
         if (canRequest) {
@@ -166,7 +167,7 @@ internal fun NetBirdControls(
             }
         }
         cancel?.takeIf { it.job == model.cancellableJob }?.let { action ->
-            TextButton(onClick = action.submit, enabled = action.enabled, modifier = Modifier.testTag("netbird-cancel")) {
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = action.submit, enabled = action.enabled, modifier = Modifier.testTag("netbird-cancel")) {
                 Text("Отменить проверку пиров")
             }
             action.notice?.let {
@@ -264,10 +265,10 @@ private fun NetBirdSection(section: String, title: String, value: NetBirdPresent
             Modifier.testTag("netbird-$section-window"))
     }
     if (view != null) Text("Страница ${if (view.pages == 0) 0 else view.page + 1} из ${view.pages}")
-    Row {
-        TextButton(onClick = { request(checkNotNull(view).page - 1) },
+    FlowRow {
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = { request(checkNotNull(view).page - 1) },
             enabled = !pending && view != null && view.page > 0, modifier = Modifier.testTag("netbird-$section-prev")) { Text("Назад") }
-        TextButton(onClick = { request(checkNotNull(view).page + 1) },
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = { request(checkNotNull(view).page + 1) },
             enabled = !pending && view != null && view.page + 1 < view.pages, modifier = Modifier.testTag("netbird-$section-next")) { Text("Далее") }
     }
     if (pending) Text("Ожидание страницы", Modifier.testTag("netbird-$section-pending"))

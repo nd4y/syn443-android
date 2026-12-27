@@ -1,5 +1,8 @@
 package io.syn443.android.support
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,14 +72,14 @@ internal fun SupportReconnectDialogContent(remaining: Long, cancel: () -> Unit,
         text = {
             Text("Администратор предлагает вручную переподключить VPN. " +
                 "Используйте обычную кнопку VPN в приложении.\n\n" +
-                "Предложение активно: ${(remaining + 999) / 1000} сек.")
+                "Предложение активно: ${(remaining + 999) / 1000} сек.", Modifier.verticalScroll(rememberScrollState()))
         },
         confirmButton = {
-            TextButton(onClick = { choose(SupportReconnectDisposition.ACKNOWLEDGED) },
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { choose(SupportReconnectDisposition.ACKNOWLEDGED) },
                 modifier = Modifier.testTag("support-reconnect-acknowledge")) { Text("Понятно") }
         },
         dismissButton = {
-            TextButton(onClick = { choose(SupportReconnectDisposition.DISMISSED) },
+            TextButton(shapes = ButtonDefaults.shapes(), onClick = { choose(SupportReconnectDisposition.DISMISSED) },
                 modifier = Modifier.testTag("support-reconnect-dismiss")) { Text("Отклонить") }
         },
     )

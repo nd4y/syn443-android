@@ -1,0 +1,110 @@
+package io.syn443.android
+
+import android.os.Bundle
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import io.syn443.android.vpn.LoginControls
+import io.syn443.android.vpn.VpnPrimaryAction
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class AccountNavigationTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut() {
+        val portal = java.util.concurrent.atomic.AtomicBoolean(true)
+        compose.setContent {
+            Syn443Theme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    LoginControls(vpnStopped = false) {
+                        Bundle().apply {
+                            putString("json", JSONObject().put("phase", "SIGNED_OUT")
+                                .put("generation", 0).put("configured", true).put("profilePanel", portal.get())
+                                .put("busy", false).toString())
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("auth-service-panel") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithTag("auth-start").assertIsNotEnabled()
+        val panel = compose.onNodeWithTag("auth-service-panel").performScrollTo().assertIsDisplayed()
+        val device = compose.onNodeWithTag("auth-start")
+        assertTrue(panel.fetchSemanticsNode().boundsInWindow.top < device.fetchSemanticsNode().boundsInWindow.top)
+        portal.set(false)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("auth-service-panel").fetchSemanticsNodes().isEmpty()
+        }
+        device.assertIsNotEnabled()
+        compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
+    }
+
+    @Test fun stalledLoginReleasesBothActionsWithoutSubmittingTwice() {
+        var requests = 0
+        compose.setContent {
+            Syn443Theme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    LoginControls(vpnStopped = true, startLogin = { requests++; true }) {
+                        Bundle().apply {
+                            putString("json", JSONObject().put("phase", "SIGNED_OUT")
+                                .put("generation", 0).put("configured", true).put("profilePanel", true)
+                                .put("busy", false).toString())
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("auth-start") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        val login = compose.onNodeWithTag("auth-start")
+        val portal = compose.onNodeWithTag("auth-service-panel")
+        login.performScrollTo().performClick()
+        login.assertIsNotEnabled()
+        portal.assertIsNotEnabled()
+        compose.mainClock.advanceTimeBy(16_000)
+        login.assertIsEnabled()
+        portal.assertIsEnabled()
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
+    @Test fun largeTypePreservesStartCancelAndDisconnectActions() {
+        var starts = 0
+        var stops = 0
+        val desired = mutableStateOf<Boolean?>(null)
+        val waiting = mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                Syn443Theme {
+                    Column(Modifier.size(260.dp, 280.dp).verticalScroll(rememberScrollState())) {
+                        VpnPrimaryAction(desired.value, true, { starts++ }, { stops++ }, waiting.value)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("vpn-connect").assertIsNotEnabled()
+        compose.runOnIdle { desired.value = false }
+        compose.onNodeWithTag("vpn-connect").assertIsEnabled().performClick()
+        compose.runOnIdle { waiting.value = true }
+        compose.onNodeWithTag("vpn-connect").assertDoesNotExist()
+        val stop = compose.onNodeWithTag("vpn-disconnect")
+        stop.assertTextEquals("Отменить подключение").assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { desired.value = true; waiting.value = false }
+        stop.assertTextEquals("Отключить").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, starts); assertEquals(2, stops) }
+    }
+}

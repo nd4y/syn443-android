@@ -2,6 +2,7 @@ package io.syn443.android.support
 
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -101,7 +102,7 @@ private class ArchiveReview(
 }
 
 internal val ArchiveSubmitButton: @Composable (Boolean, () -> Unit) -> Unit = { enabled, submit ->
-    Button(onClick = submit, enabled = enabled,
+    Button(shapes = ButtonDefaults.shapes(), onClick = submit, enabled = enabled,
         modifier = Modifier.testTag("support-archive-submit")) { Text("Отправить") }
 }
 
@@ -240,7 +241,7 @@ internal fun SupportArchivePanel(
                 Modifier.testTag("support-archive-deadline"))
             if (shown.state == StatusView.OFFER) {
                 Text("Отчёт включает версию приложения и Android, состояние VPN и движка. Сначала вы сможете проверить эти данные. Для отправки потребуется отдельное подтверждение.")
-                Button(onClick = { request(shown, StatusView.PREPARING) }, enabled = visible && focused && work == null,
+                Button(shapes = ButtonDefaults.shapes(), onClick = { request(shown, StatusView.PREPARING) }, enabled = visible && focused && work == null,
                     modifier = Modifier.testTag("support-archive-preview")) { Text("Подготовить отчёт") }
             } else shown.summary?.let { summary ->
                 ArchiveContents(summary)
@@ -256,12 +257,12 @@ internal fun SupportArchivePanel(
                 StatusView.DELIVERY_UNKNOWN -> Text("Доставка отчёта не подтверждена.", Modifier.testTag("support-archive-unknown"))
                 else -> Unit
             }
-            OutlinedButton(onClick = { request(shown, StatusView.PENDING) }, enabled = visible && focused,
+            OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = { request(shown, StatusView.PENDING) }, enabled = visible && focused,
                 modifier = Modifier.testTag("support-archive-start")) { Text("Проверить запрос отчёта") }
         }
     }
     if (owner != null) {
-        OutlinedButton(onClick = {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = {
             if (review === shown) clear(if (shown.state == StatusView.SENDING) ArchiveReview(StatusView.DELIVERY_UNKNOWN) else ArchiveReview())
         }, modifier = Modifier.testTag("support-archive-cancel")) { Text("Отменить") }
     }
