@@ -37,6 +37,7 @@ internal fun LoginControls(
     vpnStopped: Boolean,
     connection: @Composable () -> Unit = {},
     startLogin: (suspend (Long) -> Boolean)? = null,
+    restartLogin: (suspend (Long,Long) -> Boolean)? = null,
     readAccount: (ContentResolver) -> Bundle? = { resolver ->
         resolver.withControllerReader { it.accountStatus() }
     },
@@ -243,12 +244,24 @@ internal fun LoginControls(
         })
         if(canRestartLogin && !vpnStopped)
             Text("Отключите VPN, чтобы открыть Keycloak. После входа подключите VPN снова.",Modifier.testTag("auth-reauth-stop-required"))
-        if(canRestartLogin)Button(shapes = ButtonDefaults.shapes(), enabled=vpnStopped && !status.optBoolean("busy"),onClick={scope.launch {
-            if(command("auth-reauth","$generation:$revision")?.getBoolean("ok")==true) {
-                launchAfterRevision=revision;launchGeneration=generation;message=""
-            } else message="Не удалось начать повторный вход. Повторите попытку."
-        }},modifier=Modifier.testTag("auth-reauth")) {Text(if(phase=="BROWSER")"Начать вход заново" else "Войти снова через Keycloak")}
-        if(phase=="BROWSER" && !browserExpired)Button(shapes = ButtonDefaults.shapes(), enabled=status.optBoolean("browserReady") && (!canReauthenticate || vpnStopped),onClick={
+        val loginReady=current && generation>=0 && !loginBusy && !startingLogin && launchGeneration==null
+        if(canRestartLogin)Button(shapes = ButtonDefaults.shapes(), enabled=vpnStopped && loginReady && revision>=0,onClick={
+            if(startingLogin || launchGeneration!=null)return@Button
+            val visit=foregroundVisit
+            startingLogin=true
+            scope.launch {
+                try {
+                    val accepted=restartLogin?.invoke(generation,revision)
+                        ?: (command("auth-reauth","$generation:$revision")?.getBoolean("ok")==true)
+                    if(visit!=foregroundVisit || !panelForeground || status.optLong("generation",-1)!=generation)return@launch
+                    if(accepted) {
+                        launchAfterRevision=revision;launchGeneration=generation;message=""
+                    } else message="Не удалось начать повторный вход. Повторите попытку."
+                } finally { startingLogin=false }
+            }
+        },modifier=Modifier.testTag("auth-reauth")) {Text(if(phase=="BROWSER")"Начать вход заново" else "Войти снова через Keycloak")}
+        if(phase=="BROWSER" && !browserExpired)Button(shapes = ButtonDefaults.shapes(), enabled=loginReady && status.optBoolean("browserReady") && (!canReauthenticate || vpnStopped),onClick={
+            if(startingLogin || launchGeneration!=null)return@Button
             launchAfterRevision=null;launchGeneration=generation
         },modifier=Modifier.testTag("auth-open")) {Text("Продолжить вход")}
         val awaitingPermit=needsForegroundRenewal(phase,reason,status.optJSONObject("assignedPolicy"))

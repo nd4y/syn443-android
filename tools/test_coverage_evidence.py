@@ -1497,7 +1497,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             code = (tests / (suite + '.kt')).read_text(encoding='utf-8')
             cases.update(('io.syn443.android.' + suite, name)
                          for name in re.findall(r'@Test\s+fun\s+(\w+)', code))
-        self.assertEqual(len(cases), 14)
+        self.assertEqual(len(cases), 15)
         scope = {'mode': 'emulator', 'identities': list(cases)}
         exec(gate, scope)
         self.assertEqual(scope['expressive_controls'], cases)

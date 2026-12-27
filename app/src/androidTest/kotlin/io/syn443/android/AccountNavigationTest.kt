@@ -53,6 +53,42 @@ class AccountNavigationTest {
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
     }
 
+    @Test fun restartingCannotLaunchThePreviousBrowserRequest() {
+        val accepted=kotlinx.coroutines.CompletableDeferred<Boolean>()
+        var attempts=0
+        compose.setContent {
+            Syn443Theme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    LoginControls(vpnStopped=true,restartLogin={ g,r ->
+                        assertEquals(7L,g);assertEquals(11L,r)
+                        attempts++
+                        accepted.await()
+                    }) {
+                        Bundle().apply {
+                            putString("json",JSONObject().put("phase","BROWSER").put("generation",7)
+                                .put("intentRevision",11).put("browserReady",true).put("configured",true)
+                                .put("canReauthenticate",true).put("registrationMayExist",true)
+                                .put("busy",false).toString())
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("auth-reauth") and isEnabled()).fetchSemanticsNodes().size==1
+        }
+        val again=compose.onNodeWithTag("auth-reauth")
+        val resume=compose.onNodeWithTag("auth-open")
+        resume.assertIsEnabled()
+        again.performScrollTo().performClick()
+        again.assertIsNotEnabled()
+        resume.assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(1,attempts);accepted.complete(true) }
+        compose.waitForIdle()
+        resume.assertIsNotEnabled()
+        again.assertIsNotEnabled()
+    }
+
     @Test fun stalledLoginReleasesBothActionsWithoutSubmittingTwice() {
         var requests = 0
         compose.setContent {

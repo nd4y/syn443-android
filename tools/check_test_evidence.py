@@ -78,6 +78,7 @@ if mode == "emulator":
 
 if mode == "emulator":
     expressive_controls = {
+        ("io.syn443.android.AccountNavigationTest", "restartingCannotLaunchThePreviousBrowserRequest"),
         ("io.syn443.android.AccountNavigationTest", "stalledLoginReleasesBothActionsWithoutSubmittingTwice"),
         ("io.syn443.android.ExpressiveNavigationTest", "expressiveDarkThemeAndBackButtonRespectTheNavigationGuard"),
         ("io.syn443.android.ExpressiveNavigationTest", "compactHomeLinksTargetDistinctActivitiesAndNeverStartIncidentOrPairing"),
