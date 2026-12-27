@@ -1,0 +1,162 @@
+package io.syn443.android
+
+import io.syn443.android.vpn.LocalRoutePlan
+import java.io.File
+import java.util.Base64
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalRoutePlanTest {
+    private val root = File("/test-app/private")
+    private fun array(vararg values: Any) = JSONArray(values.toList())
+    private fun key(seed: Int) = Base64.getEncoder().encodeToString(ByteArray(32) { (it + seed).toByte() })
+    private fun local(last: Int) = listOf(10, 250, 0, last).joinToString(".")
+    private fun node(type: String, tag: String) = JSONObject().put("type", type).put("tag", tag)
+
+    private fun document(): JSONObject {
+        val wifi = JSONObject().put("network_type", array("wifi")).put("protocol", array("netbird")).put("outbound", "lan")
+        val mobile = JSONObject().put("network_type", array("cellular")).put("protocol", array("netbird")).put("outbound", "pool")
+        val overlay = node("netbird", "mesh").put("hostname", "test-device").put("connection_mode", "routing")
+            .put("setup_key", UUID(1, 2).toString()).put("management_url", "https://management.example.invalid")
+            .put("routing_rules", array(wifi, mobile))
+        fun hop(id: Int) = node("vless", "hop$id").put("server", "192.0.2.$id").put("server_port", 443)
+            .put("tls", JSONObject().put("enabled", true).put("server_name", "proxy.example.invalid"))
+            .put("uuid", UUID(2, id.toLong()).toString()).put("packet_encoding", "")
+        val outer = hop(1).put("detour", "pool").put("transport", JSONObject().put("type", "ws")
+            .put("path", "/example").put("headers", JSONObject().put("Host", "ws.example.invalid")))
+        val pool = node("urltest", "pool").put("outbounds", array("hop2", "hop3"))
+            .put("url", "https://probe.example.invalid/ok").put("udp_url", "udp://192.0.2.53:53?name=probe.example.invalid")
+            .put("interval", "3m").put("idle_timeout", "3m").put("tolerance", 100)
+        val selector = node("selector", "pick").put("outbounds", array("pool", "lan")).put("default", "pool")
+        val peer = JSONObject().put("address", "192.0.2.98").put("port", 51820)
+            .put("public_key", key(2)).put("pre_shared_key", key(3)).put("persistent_keepalive_interval", 25)
+            .put("allowed_ips", array("0.0.0.0/0", "::/0"))
+        val tunnel = node("wireguard", "home").put("detour", "pool").put("private_key", key(1)).put("mtu", 1420)
+            .put("address", array("198.51.100.1/24")).put("peers", array(peer))
+        val tun = node("tun", "tun-in").put("auto_route", true).put("strict_route", true)
+            .put("address", array(local(1) + "/28")).put("stack", "gvisor").put("mtu", 1500)
+            .put("endpoint_independent_nat", true)
+        val pin = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
+        val proof = JSONObject().put("hostname", "home.example.invalid").put("address", local(10))
+            .put("spkiSha256", pin).put("port", 443)
+        val options = JSONObject().put("version", 1).put("source_sha256", "a".repeat(64)).put("tun", tun)
+            .put("metered", false).put("block_inbound", true).put("home_mode", "ssid").put("proof", proof)
+            .put("applications", array(JSONObject().put("index", 6).put("packages", array("example.one", "example.two"))))
+        fun host() = JSONObject().put("domain", array("device.example.invalid"))
+        fun lan() = host().put("wifi_ssid", array("Example")).put("network_type", array("wifi"))
+        val rules = array(JSONObject().put("action", "sniff").put("inbound", array("tun-in")),
+            JSONObject().put("action", "hijack-dns").put("port", array(53)), wifi, mobile,
+            lan().put("outbound", "lan"), host().put("outbound", "home"),
+            JSONObject().put("user_id", array(12001)).put("outbound", "pick"),
+            JSONObject().put("rule_set", array("list")).put("outbound", "pick"))
+        val remote = node("remote", "list").put("format", "binary").put("download_detour", "hop1")
+            .put("url", "https://rules.example.invalid/example.srs").put("update_interval", "24h")
+        val route = JSONObject().put("rules", rules).put("rule_set", array(remote)).put("auto_detect_interface", true)
+            .put("concurrent_dial", false).put("override_android_vpn", true)
+        val servers = array(JSONObject().put("tag", "physical").put("address", "local").put("detour", "lan"),
+            node("udp", "inner").put("server", "198.51.100.53").put("server_port", 53).put("detour", "home"),
+            node("netbird", "overlay").put("outbound", "mesh"))
+        val dns = JSONObject().put("servers", servers).put("final", "physical").put("independent_cache", true)
+            .put("reverse_mapping", true).put("rules", array(lan().put("server", "physical"), host().put("server", "inner"),
+                JSONObject().put("domain_suffix", array("mesh.example.invalid")).put("server", "overlay")))
+        return JSONObject().put("outbounds", array(outer, pool, hop(2), hop(3), overlay, node("direct", "lan"), selector))
+            .put("local_routes", options).put("endpoints", array(tunnel)).put("route", route).put("dns", dns)
+    }
+
+    private fun plan() = LocalRoutePlan.parse(document().toString())
+    private fun LocalRoutePlan.view(cellular: Boolean = false, verified: Boolean = false) =
+        render(root, cellular, verified, resolve({ 12001 }))
+
+    @Test fun preservesOrderAndBothPaths() {
+        val source = document()
+        val p = LocalRoutePlan.parse(source.toString())
+        assertEquals(local(1), p.tun.address)
+        assertEquals(local(2), p.tun.dns)
+        assertEquals(1500, p.tun.mtu)
+        assertFalse(p.tun.metered)
+        for (mobile in listOf(false, true)) {
+            val value = p.view(cellular = mobile)
+            assertFalse(value.has("local_routes"))
+            assertEquals(source.getJSONObject("route").toString(), value.getJSONObject("route").toString())
+            assertEquals("hop1", value.getJSONArray("outbounds").getJSONObject(0).getString("tag"))
+            val mesh = value.getJSONArray("outbounds").getJSONObject(4)
+            assertEquals(if (mobile) "vless" else "direct", mesh.getString("connection_mode"))
+            assertEquals(if (mobile) "pool" else "", mesh.optString("detour"))
+            assertFalse(mesh.has("routing_rules"))
+            assertTrue(mesh.getString("state_directory").startsWith(root.path + "/netbird/"))
+            assertFalse(value.getJSONObject("experimental").has("clash_api"))
+            assertFalse(value.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).has("detour"))
+        }
+        assertFalse(p.describe().toString().contains("example.invalid"))
+        assertEquals(source.toString(), p.raw)
+    }
+
+    @Test fun bindsOnlyConfiguredPackages() {
+        val p = plan()
+        val seen = mutableSetOf<String>()
+        val shared = p.resolve({ seen.add(it); 12001 }, importing = true)
+        assertEquals(setOf("example.one", "example.two"), seen)
+        assertEquals(setOf(12001), shared[6])
+        assertThrows(LocalRoutePlan.PackageMismatch::class.java) { p.resolve({ 12003 }, importing = true) }
+        val value = p.render(root, false, false, p.resolve({ if (it == "example.two") 12005 else null }))
+        assertEquals(12005, value.getJSONObject("route").getJSONArray("rules").getJSONObject(6).getJSONArray("user_id").getInt(0))
+        val removed = p.render(root, false, false, p.resolve({ null })).getJSONObject("route").getJSONArray("rules")
+        assertEquals(7, removed.length())
+        assertTrue(removed.getJSONObject(6).has("rule_set"))
+    }
+
+    @Test fun protectsHomeAndKeepsWireGuardFallback() {
+        val p = plan()
+        assertTrue(p.matches("Example"))
+        assertFalse(p.matches("example"))
+        assertFalse(p.matches(null))
+        val strict = p.home("tls")
+        val denied = strict.view()
+        assertEquals("home", denied.getJSONObject("route").getJSONArray("rules").getJSONObject(4).getString("outbound"))
+        assertEquals("inner", denied.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getString("server"))
+        for (enabled in listOf(strict.view(verified = true), strict.home("ssid").view(), p.view())) {
+            assertEquals("lan", enabled.getJSONObject("route").getJSONArray("rules").getJSONObject(4).getString("outbound"))
+            assertEquals("physical", enabled.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getString("server"))
+        }
+    }
+
+    @Test fun onlySelectorsAcceptChanges() {
+        val p = plan()
+        val next = p.select(6, 1)
+        assertNotEquals(p.digest, next.digest)
+        assertEquals(0, p.describe().getJSONArray("groups").getJSONObject(1).getInt("selected"))
+        assertEquals(1, next.describe().getJSONArray("groups").getJSONObject(1).getInt("selected"))
+        val report = array(JSONObject().put("index", 1).put("manual", false).put("size", 2)
+            .put("selected", 1).put("udp", 0))
+        val live = next.describe(report).getJSONArray("groups").getJSONObject(0)
+        assertEquals(1, live.getInt("selected"))
+        assertEquals(0, live.getInt("udp"))
+        assertThrows(IllegalArgumentException::class.java) { p.select(1, 0) }
+        assertThrows(IndexOutOfBoundsException::class.java) { p.select(6, 2) }
+    }
+
+    @Test fun refusesUntrustedOptionsAndMalformedInput() {
+        val input = document()
+        val raw = input.toString()
+        val bad = listOf(raw.replaceFirst("{", "{\"route\":{},"),
+            raw.replaceFirst("{", "{\"LOCAL_ROUTES\":{},"),
+            raw.replace("\"version\":1", "\"version\":\"1\""), raw + " {}",
+            raw.replace("\"block_inbound\":true", "\"block_inbound\":false"),
+            JSONObject(raw).put("experimental", JSONObject()).toString(),
+            JSONObject(raw).put("inbounds", JSONArray()).toString(),
+            JSONObject(raw).apply { getJSONArray("outbounds").getJSONObject(4).put("state_directory", "/test") }.toString(),
+            JSONObject(raw).apply { getJSONObject("route").getJSONArray("rule_set").getJSONObject(0).put("url", "file:///test") }.toString())
+        for (text in bad) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(text) }
+            assertEquals("invalid_local_route_document", failure.message)
+            assertEquals(null, failure.cause)
+        }
+    }
+}

@@ -42,7 +42,16 @@ jobs:
           persist-credentials: false
       - run: python3 tools/check_documents.py
       - run: python3 tools/check_contracts.py
-      - run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - name: Run tool tests including local route sealing and verify Python to JCA interoperability
+        run: |
+          # Only this step needs the Ubuntu image's cryptography package.
+          if ! python3 -c 'import cryptography' 2>/dev/null; then
+            export PYTHONPATH="${PYTHONPATH:+${PYTHONPATH}:}/usr/lib/python3/dist-packages"
+          fi
+          python3 -c 'from cryptography import __version__; print("Route envelope cryptography", __version__)'
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
+          cd tools
+          PATH="${JAVA_HOME_17_X64:?}/bin:$PATH" python3 -c 'from test_seal_local_routes import verify_jca_interop; verify_jca_interop(); print("Python to JCA route envelope verified")'
       - run: |
           bash -n tools/run_emulator_tests.sh
           bash -n tools/prepare_android_tools.sh

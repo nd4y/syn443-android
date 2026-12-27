@@ -41,6 +41,7 @@ class ControlProvider : ContentProvider() {
     private class ForegroundPolicyRenewalRequired : IllegalStateException()
 
     private val resources by lazy { ResourceDiagnostics(checkNotNull(context).applicationContext) }
+    private val localRoutes by lazy { LocalRouteController(checkNotNull(context).applicationContext) }
     private val bundleShell = io.syn443.android.support.BundleShellConnection()
     private var explicitConnectGeneration = -1L
     private var initialized=false
@@ -138,6 +139,11 @@ class ControlProvider : ContentProvider() {
             // An availability read must not start account recovery. These commands
             // belong only to the app, including on builds with debug shell access.
             when (method) {
+                "local-routes" -> {
+                    require(caller == Process.myUid())
+                    initializeUnlocked()
+                    return localRoutes.call(arg, extras)
+                }
                 "auth-netbird-availability" -> {
                     require(caller == Process.myUid() && extras == null)
                     val owner = requireNotNull(arg)

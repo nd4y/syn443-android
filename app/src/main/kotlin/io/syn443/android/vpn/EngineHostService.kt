@@ -43,6 +43,8 @@ class EngineHostService : Service() {
     }
 
     @Volatile private var engine: Runtime? = null
+    private var routingPlatform: AndroidRoutingPlatform? = null // native worker only
+    private var localGroupsEnabled = false // controlLock only
     @Volatile private var token: String? = null
     private val controlLock = Any()
     private var peerBoundary = Any() // controlLock only
@@ -223,7 +225,21 @@ class EngineHostService : Service() {
         workerThread.start()
         worker = Handler(workerThread.looper)
     }
+    private fun <T> localGroupOperation(session: String, denied: T, perform: (Runtime) -> T): T =
+        synchronized(controlLock) {
+            val current = engine
+            if (android.os.Binder.getCallingUid() != Process.myUid() || session != token || !localGroupsEnabled ||
+                desiredLease != 0L || !assignedReady || assignedNetworkPending || current == null) denied
+            else runCatching { perform(current) }.getOrDefault(denied)
+        }
+
     private val binder = object : IEngineHost.Stub() {
+        override fun localGroups(session: String): String =
+            localGroupOperation(session, "[]") { it.localGroups() }
+
+        override fun selectLocalGroup(session: String, index: Int, member: Int): Boolean =
+            localGroupOperation(session, false) { it.selectLocalGroup(index, member) }
+
         override fun pid() = Process.myPid()
         override fun invalidateAdaptiveContext(session:String):Long {
             if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid())return -1L
@@ -244,7 +260,7 @@ class EngineHostService : Service() {
                 }.getOrDefault(-1L)
             }
         }
-        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform) {
+        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, localRouteSession: Boolean, platform: IPlatform) {
             synchronized(controlLock) {
                 if (token != null || !launch.acceptStart(this@EngineHostService)) {
                     fd.close()
@@ -292,6 +308,8 @@ class EngineHostService : Service() {
                         return@post
                     }
                     val outbounds=org.json.JSONObject(config).getJSONArray("outbounds")
+                    val local = localRouteSession && leaseDeadline == 0L && routeSelection.isEmpty() &&
+                        (0 until outbounds.length()).none { outbounds.getJSONObject(it).has("managed_namespace") }
                     managedProofEnabled=(0 until outbounds.length()).any {
                         val outbound=outbounds.getJSONObject(it)
                         outbound.optString("managed_namespace").isNotEmpty() &&
@@ -300,13 +318,21 @@ class EngineHostService : Service() {
                     lockFile = RandomAccessFile(File(noBackupFilesDir, "engine-owner.lock"), "rw")
                     lock = lockFile!!.channel.tryLock() ?: error("identity already owned")
                     tun = fd
-                    val created = Bridge.newRuntime(config, routeSelection, fd.fd, object : Protector {
+                    val routing = AndroidRoutingPlatform(applicationContext, platform, session) { observed ->
+                        worker.post {
+                            if (token == session && routingPlatform === observed && !assignedNetworkPending) {
+                                engine?.refreshRouteIdentity()
+                            }
+                        }
+                    }
+                    routingPlatform = routing
+                    val created = Bridge.newRoutedRuntime(config, routeSelection, fd.fd, object : Protector {
                         override fun protect(socket: Int) {
                             ParcelFileDescriptor.fromFd(socket).use { if (!platform.protect(it, session)) error("socket protection rejected") }
                         }
                         override fun exchangeDNS(query: ByteArray): ByteArray = platform.exchangeDNS(query, session)
                         override fun physicalInterfaces(): String = platform.physicalInterfaces(session)
-                    }, name, index, desiredLease)
+                    }, routing, name, index, desiredLease, local)
                     synchronized(controlLock) {
                         engine = created
                         // Revocation received during construction must precede the first packet.
@@ -323,11 +349,16 @@ class EngineHostService : Service() {
                                 latestNetwork = NetworkUpdate(session, name, index, initialGeneration, initialEpoch, false)
                             }
                             assignedReady = true
+                            localGroupsEnabled = local && desiredLease == 0L
                         }
                     }
                     platform.event(session, READY)
                     publishAdaptive(session,created)
-                } catch (_: Exception) { platform.event(session, if (engine == null) INVALID else FAILED) }
+                } catch (_: Exception) {
+                    routingPlatform?.close()
+                    routingPlatform = null
+                    platform.event(session, if (engine == null) INVALID else FAILED)
+                }
             }
         }
         override fun leaseDeadline(session: String, deadline: Long) {
@@ -338,6 +369,7 @@ class EngineHostService : Service() {
                     assignedOwner
                 } else null
                 desiredLease = deadline
+                if (deadline != 0L) localGroupsEnabled = false
                 // Buffer even before Go exists. This setter never enters the SDK worker.
                 runCatching { engine?.setLeaseDeadline(deadline) }.onFailure {
                     if (deadline != 1L) callback?.event(session, LEASE_RESTART)
@@ -357,6 +389,9 @@ class EngineHostService : Service() {
             if (session != token) return
             worker.post { if (session == token && engine?.pulse() == 1L) {
                 callback?.event(session, PULSE)
+                // Permission and location-service changes do not always
+                // deliver a network callback. Recheck only SSID-aware rules.
+                if (!assignedNetworkPending) engine?.refreshRouteIdentity()
                 if (io.syn443.android.BuildConfig.DEBUG) {
                     val owner = assignedEpoch.get()
                     val runtime = engine
@@ -689,9 +724,11 @@ class EngineHostService : Service() {
     override fun onBind(intent: Intent): IBinder = object : IEngineHost.Stub() {
         override fun pid() = binder.pid()
         override fun invalidateAdaptiveContext(token:String)=binder.invalidateAdaptiveContext(token)
-        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, token: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform) {
-            binder.start(fd, config, routeSelection, token, name, index, leaseDeadline, initialGeneration, initialEpoch, platform)
+        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, token: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, localRouteSession: Boolean, platform: IPlatform) {
+            binder.start(fd, config, routeSelection, token, name, index, leaseDeadline, initialGeneration, initialEpoch, localRouteSession, platform)
         }
+        override fun localGroups(session: String) = binder.localGroups(session)
+        override fun selectLocalGroup(session: String, index: Int, member: Int) = binder.selectLocalGroup(session, index, member)
         override fun leaseDeadline(token: String, deadline: Long) = binder.leaseDeadline(token, deadline)
         override fun stop(token: String) = binder.stop(token)
         override fun pulse(token: String) = binder.pulse(token)
@@ -722,6 +759,8 @@ class EngineHostService : Service() {
             binder.networkChanged(token, name, index, generation, epoch, measure)
     }
     private fun finishHost() {
+        routingPlatform?.close()
+        routingPlatform = null
         invalidateAssignedOwner(notReady = true)
         runCatching { tun?.close() }; runCatching { lock?.release() }; runCatching { lockFile?.close() }
         Process.killProcess(Process.myPid())

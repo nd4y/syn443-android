@@ -72,7 +72,8 @@ type probeOutbound struct {
 }
 
 type routeProbeConfig struct {
-	Outbounds []probeOutbound `json:"outbounds"`
+	Outbounds []probeOutbound  `json:"outbounds"`
+	Endpoints []wireGuardProbe `json:"endpoints"`
 	Checks    []struct {
 		Outbound string             `json:"outbound"`
 		Required bool               `json:"required"`
@@ -103,6 +104,9 @@ func (cfg *routeProbeConfig) admit(wire *privateAdaptiveWire) bool {
 		nodes[node.Tag] = node
 	}
 	exits := routeProbeExits{}
+	if len(cfg.Endpoints) > 0 && (wire != nil || !cfg.admitEndpoints(nodes, exits)) {
+		return false
+	}
 	if wire != nil {
 		ipv4Only, noTCP := map[string]bool{}, map[string]bool{}
 		for id, raw := range wire.catalogue {

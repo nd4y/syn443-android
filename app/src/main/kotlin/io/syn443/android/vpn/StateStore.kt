@@ -235,7 +235,28 @@ class StateStore private constructor(private val application: Application) {
         require(!policyStore.managed()) { "managed_policy_locked" }
         require(!checkpoint().desiredOn) { "stop before importing" }
         require(raw.toByteArray().size <= 262_144) { "configuration too large" }
+        require(!LocalRoutePlan.isLocal(raw) && !LocalRoutePlan.isLocal(originalConfig()))
         EngineConfig.validate(raw)
+        writeLocalConfig(raw)
+    }
+
+    /** Selector commits are the only live edits and may change just one checked group. */
+    @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long,
+                                               selection: Pair<Int, Int>? = null) {
+        require(!policyStore.managed())
+        val current = originalConfig()
+        val cp = checkpoint()
+        require(cp.generation == generation && (current?.let(::revision) ?: "none") == previous)
+        if (cp.desiredOn || read().optBoolean("engineActive")) {
+            require(cp.desiredOn && LifecycleAccess.ownsReadyEngine(generation))
+            val (index, member) = requireNotNull(selection)
+            require(LocalRoutePlan.parse(requireNotNull(current)).select(index, member).digest == plan.digest)
+        }
+        if (previous != plan.digest) writeLocalConfig(plan.raw)
+        require(revision(requireNotNull(originalConfig())) == plan.digest)
+    }
+
+    private fun writeLocalConfig(raw: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val ciphertext = cipher.doFinal(raw.toByteArray())
         val output = config.startWrite()
@@ -250,6 +271,7 @@ class StateStore private constructor(private val application: Application) {
         require(!policyStore.managed() && !checkpoint().desiredOn && !read().optBoolean("engineActive"))
         val previous=originalConfig()?.let(::revision) ?: "none"
         require(previous==expected && revision(raw)==candidate)
+        require(!LocalRoutePlan.isLocal(raw) && !LocalRoutePlan.isLocal(originalConfig()))
         EngineConfig.validate(raw)
         val changed=previous!=candidate
         if(apply && changed) {

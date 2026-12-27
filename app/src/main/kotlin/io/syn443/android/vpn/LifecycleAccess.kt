@@ -11,6 +11,9 @@ object LifecycleAccess {
         .put("desiredOn",JSONObject.NULL).put("desiredOnKnown",false).put("generation",JSONObject.NULL)
         .put("engineActive",false).put("osPolicy",JSONObject().put("unlocked",false).put("known",false))
     @Volatile private var service:java.lang.ref.WeakReference<TunnelService>?=null
+    internal fun localRouteOwner(generation: Long): TunnelService? =
+        service?.get()?.takeIf { generation >= 0 && it.ownsReadyEngine(generation) }
+
     internal fun invalidatePeerStarts() { service?.get()?.invalidatePeerStarts() }
     internal fun requestPeerStart(generation: Long, epoch: Long, requestedAt: Long): Boolean {
         val owner = service?.get() ?: return false

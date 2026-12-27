@@ -124,6 +124,9 @@ func (e *Runtime) SetLeaseDeadline(deadline int64) error {
 	if err := e.platform.lease.set(deadline); err != nil {
 		return err
 	}
+	if deadline > 0 {
+		e.retireLocalGroups()
+	}
 	if e.routes != nil {
 		// The proof belongs to a particular lease, including renewals
 		// that happen to retain the same numeric deadline.

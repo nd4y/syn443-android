@@ -3086,3 +3086,75 @@ if mode == 'emulator':
         ('io.syn443.android.TransportPathsTest', 'explicitRoutesBlockUnsupportedPacketsAndLocalKeyFiles'),
     }
     assert transport_paths <= set(identities), 'Missing mandatory Android transport path checks'
+
+if mode == 'emulator':
+    # One packaged instrumentation run already executes every source method.
+    # Pin this feature's source and successful XML outcomes independently of totals.
+    from run_packaged_instrumentation import source_inventory
+    local_route_tests = {
+        'LocalOrderedDnsTest': {
+            'checksBootstrapBindingOrderCyclesAndResolverOptions',
+            'checksNumericAddressesPortsAndHttpsAuthorityAndPath',
+            'keepsWifiExceptionsBeforeFallbackAndRequiresAnExactHomeSubset',
+            'rejectsCoercionUnsupportedOptionsAndOversizedDocuments',
+            'requiresDistinctTagsAndRealTargetsOfTheExpectedKind',
+            'requiresExplicitArrayMatchersAndKnownRuleSets',
+            'validatesMixedServersAndKeepsOrderedSourceUnchanged',
+        },
+        'LocalProxyOptionsTest': {
+            'validatesDirectAndSelectorWithoutCoercion',
+            'validatesRealityAndEncryptionWire',
+            'validatesTlsWebSocketAndResolver',
+            'validatesUrlTestTargetsAndIntervals',
+            'validatesXhttpStringRangesAndBounds',
+        },
+        'LocalRouteControlsTest': {
+            'bindsPreviewAndErasesEachCopy',
+            'distinguishesManualGroupsAndAutomaticSelections',
+            'limitsWifiAccessToExplicitSteps',
+            'pickerBoundsAndSafeErrors',
+            'showsPublicRecipientAndRequiresReviewedDigest',
+        },
+        'LocalRouteEnvelopeTest': {
+            'admitsOnlyOneConcurrentOpen',
+            'enforcesBoundsClosureAndMonotonicExpiry',
+            'opensMaximumOnceAndPreservesOnlyPublicIdentity',
+            'rejectsForeignOrTamperedEnvelopeWithoutDetail',
+        },
+        'LocalRoutePlanTest': {
+            'bindsOnlyConfiguredPackages',
+            'onlySelectorsAcceptChanges',
+            'preservesOrderAndBothPaths',
+            'protectsHomeAndKeepsWireGuardFallback',
+            'refusesUntrustedOptionsAndMalformedInput',
+        },
+        'LocalWireGuardTest': {
+            'addressesAndAllowedNetworksBothConstrainWireGuardFamilies',
+            'detouredVlessResolvesItsNameLocallyOnlyWithAnExplicitBinding',
+            'endpointAndPeerAllowOnlyBoundedUserspaceOptions',
+            'legacyDnsUsesFirstOutboundAndRequiresAnEarlierBootstrapTransport',
+            'legacySuccessIsAnAnswerOnlyAndCannotOwnAnOutboundOrResolver',
+            'localDnsChecksReferencesAndRealTransportsInBothFormats',
+            'namedAndLiteralPeersDistinguishDnsReferencesFromLookups',
+            'reviewedEndpointDoesNotBecomeAnOrdinaryOrAssignedOutbound',
+            'wireGuardUsesEveryUdpCarrierAndSharesTheHopAndCycleBudget',
+        },
+        'RoutingPlatformTest': {
+            'connectionOwnerUsesOriginalTupleAndNeverResolvesNames',
+            'inactiveBinderDoesNotGrantLocalGroupControl',
+            'onlySelectedWifiCanRefreshOrClearAnExactMatch',
+            'packagedBridgeRequestsNetworkIdentityOnStartupAndHandover',
+        },
+    }
+    local_route_package = 'io.syn443.android.'
+    expected_routes = {(local_route_package + owner, name)
+                       for owner, names in local_route_tests.items() for name in names}
+
+    def local_route_cases(cases):
+        return {(owner, name) for owner, name in cases
+                if owner.startswith(local_route_package + 'LocalRoute')
+                or owner.removeprefix(local_route_package) in local_route_tests}
+
+    assert local_route_cases(source_inventory(root)) == expected_routes, 'Local route source inventory drift'
+    assert local_route_cases(identities) == expected_routes, 'Missing or unexpected local route outcomes'
+    print(f'Local routes verified in {len(local_route_tests)} Android classes with {len(expected_routes)} outcomes')

@@ -6,7 +6,7 @@ import io.syn443.android.vpn.IRestrictedManagementCheck;
 interface IEngineHost {
     int pid();
     long invalidateAdaptiveContext(String token);
-    oneway void start(in ParcelFileDescriptor tun, String config, String routeSelection, String token, String interfaceName, int interfaceIndex, long leaseDeadline, long initialGeneration, long initialEpoch, IPlatform platform);
+    oneway void start(in ParcelFileDescriptor tun, String config, String routeSelection, String token, String interfaceName, int interfaceIndex, long leaseDeadline, long initialGeneration, long initialEpoch, boolean localRouteSession, IPlatform platform);
     oneway void leaseDeadline(String token, long deadline);
     oneway void stop(String token);
     oneway void pulse(String token);
@@ -23,4 +23,6 @@ interface IEngineHost {
     oneway void recheckFinalTcp(String token, long intentGeneration, long networkEpoch, long issuedAt, String targetHash, boolean armOnly);
     IRestrictedManagementCheck beginRestrictedManagement(String token, IBinder owner, String tag, String namespace, String detour, long nativeEpoch, String scope, long deadline, long latestStartMs);
     IRestrictedManagementCheck beginDirectReturn(String token, IBinder owner, String tag, String namespace, String origin, String address, long nativeEpoch, String scope, long deadline, long latestStartMs, in ParcelFileDescriptor connected);
+    String localGroups(String session);
+    boolean selectLocalGroup(String session, int index, int member);
 }

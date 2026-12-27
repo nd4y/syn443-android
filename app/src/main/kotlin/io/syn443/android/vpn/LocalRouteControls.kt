@@ -1,0 +1,555 @@
+package io.syn443.android.vpn
+
+import android.Manifest
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val routeDigest = Regex("[0-9a-f]{64}")
+private fun digestOf(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value)
+    .joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+internal fun localRouteError(code: String): String = when (code) {
+    "invalid_document" -> "В файле есть неподдерживаемые настройки. Проверьте исходные правила."
+    "package_mismatch" -> "Список приложений на телефоне не совпадает с файлом. Проверьте приложения и повторите импорт."
+    "managed" -> "Маршруты назначает администратор. Локальные изменения недоступны."
+    "busy" -> "VPN или настройки ещё меняются. Дождитесь завершения операции."
+    "stale" -> "Настройки изменились. Обновите данные и повторите действие."
+    "unavailable" -> "Локальные маршруты сейчас недоступны. Обновите данные."
+    "selection_failed" -> "Не удалось переключить маршрут. Проверьте текущий выбор в группе."
+    "operation_failed" -> "Не удалось подтвердить изменение. Обновите данные и проверьте настройки."
+    else -> "Не удалось проверить настройки маршрутов. Попробуйте ещё раз."
+}
+
+internal object LocalRoutePicker : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+}
+
+internal fun readLocalRouteFile(input: InputStream): ByteArray {
+    val limit = LocalRouteEnvelope.MAX_BLOB_BYTES
+    val buffer = ByteArray(limit + 1)
+    var size = 0
+    while (size <= limit) {
+        val count = input.read(buffer, size, buffer.size - size)
+        if (count < 0) break
+        require(count > 0)
+        size += count
+    }
+    require(size in 1..limit)
+    return buffer.copyOf(size)
+}
+
+// No plaintext, recipient or pending confirmation enters saved state. Closing a screen
+// also retires work that is still in the picker, key generator or preview provider.
+internal class LocalRouteTransfer : AutoCloseable {
+    private var recipient: LocalRouteEnvelope? = null
+    private var pending: ByteArray? = null
+    private var closed = false
+
+    fun createRecipient(): String {
+        val candidate = LocalRouteEnvelope()
+        synchronized(this) {
+            if (closed || recipient != null || pending != null) {
+                candidate.close()
+                error("transfer_closed")
+            }
+            recipient = candidate
+            return candidate.publicKey
+        }
+    }
+
+    fun preview(blob: ByteArray, call: (String, Bundle) -> JSONObject): JSONObject {
+        val key = synchronized(this) { checkNotNull(recipient) }
+        return review(key.open(blob), call)
+    }
+
+    internal fun review(raw: ByteArray, call: (String, Bundle) -> JSONObject): JSONObject {
+        var kept = false
+        try {
+            synchronized(this) { check(!closed && pending == null) }
+            val digest = digestOf(raw)
+            // The controller clears its input on return. Do not rely on Binder having copied it.
+            val sent = raw.copyOf()
+            val reply = try { call("preview", Bundle().apply { putByteArray("data", sent) }) }
+                finally { sent.fill(0) }
+            if (reply.opt("ok") != true) return reply
+            require(reply.opt("digest") == digest)
+            synchronized(this) {
+                check(!closed && pending == null)
+                pending = raw
+                kept = true
+            }
+            return reply
+        } finally {
+            if (!kept) raw.fill(0)
+        }
+    }
+
+    fun install(digest: String, call: (String, Bundle) -> JSONObject): JSONObject {
+        val raw = synchronized(this) { checkNotNull(pending).also { pending = null } }
+        try {
+            require(digest == digestOf(raw))
+            return call("install", Bundle().apply { putByteArray("data", raw); putString("digest", digest) })
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    @Synchronized override fun close() {
+        closed = true
+        recipient?.close()
+        recipient = null
+        pending?.fill(0)
+        pending = null
+    }
+}
+
+private fun ContentResolver.localRoutes(uri: Uri, action: String, extras: Bundle?): JSONObject {
+    return try {
+        JSONObject(checkNotNull(call(uri, "local-routes", action, extras)?.getString("json")))
+    } catch (_: Exception) {
+        JSONObject().put("ok", false).put("error", if (action == "state") "unavailable" else "operation_failed")
+    } finally {
+        extras?.remove("data")
+    }
+}
+
+@Composable
+internal fun LocalRouteControls(
+    uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String, legacyImport: () -> Unit,
+) {
+    val resolver = LocalContext.current.contentResolver
+    val scope = rememberCoroutineScope()
+    var state by remember(generation, desiredOn, revision) { mutableStateOf<JSONObject?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var transfer by remember { mutableStateOf<LocalRouteTransfer?>(null) }
+    var waiting by remember { mutableStateOf<LocalRouteTransfer?>(null) }
+    var recipient by remember { mutableStateOf("") }
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
+
+    fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
+    fun cancel() {
+        transfer?.close()
+        transfer = null
+        recipient = ""
+        preview = null
+    }
+    DisposableEffect(Unit) { onDispose { transfer?.close() } }
+    LaunchedEffect(transfer) {
+        val owner = transfer ?: return@LaunchedEffect
+        delay(600_000L)
+        if (owner === transfer) {
+            cancel()
+            notice = "Время переноса истекло. Создайте новый ключ и подготовьте файл заново."
+        }
+    }
+    LaunchedEffect(current, generation, desiredOn, revision, refresh, busy) {
+        if (!current || busy) return@LaunchedEffect
+        do {
+            val reply = withContext(Dispatchers.IO) { resolver.localRoutes(uri, "state", null) }
+            state = reply
+            if (reply.opt("ok") != true || !desiredOn && reply.opt("writable") == true ||
+                desiredOn && reply.opt("installed") != true) break
+            // The native owner may appear after the first observation of a new VPN generation.
+            delay(if (reply.opt("active") == true) 10_000L else 3_000L)
+        } while (true)
+    }
+    val snapshot = state
+    val available = snapshot != null && snapshot.opt("ok") == true && snapshot.opt("available") == true
+    val writable = available && current && !desiredOn && !busy && snapshot?.opt("writable") == true
+    val installed = snapshot?.opt("installed") == true
+    val digest = snapshot?.optString("digest")?.takeIf(routeDigest::matches)
+
+    fun runOnce(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        notice = ""
+        scope.launch {
+            try { block() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                cancel()
+                notice = "Не удалось открыть файл. Проверьте файл и срок действия ключа, затем начните перенос заново."
+            } finally { busy = false }
+        }
+    }
+    fun completed(reply: JSONObject, message: String) {
+        if (reply.opt("ok") == true) {
+            state = reply
+            notice = message
+        } else notice = localRouteError(reply.optString("error"))
+    }
+
+    val picker = rememberLauncherForActivityResult(LocalRoutePicker) { result ->
+        val owner = waiting
+        waiting = null
+        if (owner == null || owner !== transfer) return@rememberLauncherForActivityResult
+        if (result == null) {
+            cancel()
+            return@rememberLauncherForActivityResult
+        }
+        runOnce {
+            val reply = withContext(Dispatchers.IO) {
+                require(result.scheme == ContentResolver.SCHEME_CONTENT)
+                val file = checkNotNull(resolver.openInputStream(result)).use(::readLocalRouteFile)
+                owner.preview(file, ::call)
+            }
+            if (transfer === owner) {
+                if (reply.opt("ok") == true) preview = reply
+                else {
+                    cancel()
+                    notice = localRouteError(reply.optString("error"))
+                }
+            }
+        }
+    }
+    val owner = transfer
+    if (owner != null) {
+        LocalRouteImportDialog(recipient, preview, installed, writable && waiting == null, busy, ::cancel,
+            choose = {
+                if (writable && waiting == null && transfer === owner) {
+                    waiting = owner
+                    try { picker.launch(arrayOf("*/*")) }
+                    catch (_: Exception) {
+                        waiting = null
+                        cancel()
+                        notice = "Не удалось открыть выбор файла на устройстве."
+                    }
+                }
+            },
+            confirm = { reviewed ->
+                if (writable && transfer === owner && preview?.opt("digest") == reviewed) runOnce {
+                    val reply = withContext(Dispatchers.IO) { owner.install(reviewed, ::call) }
+                    cancel()
+                    completed(reply, "Маршруты сохранены. Для подключения включите VPN.")
+                }
+            })
+    }
+
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Локальные маршруты", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
+            if (snapshot == null || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (snapshot != null && !available) Text(localRouteError(snapshot.optString("error", "unavailable")))
+            if (available && installed && digest != null && snapshot != null) {
+                Text(if (snapshot.opt("active") == true) "Маршруты используются" else "Настройки сохранены")
+                RouteCounts(snapshot)
+                LocalHomeMode(snapshot, writable) { mode ->
+                    if (writable) runOnce {
+                        val reply = withContext(Dispatchers.IO) {
+                            call("home", Bundle().apply { putString("digest", digest); putString("mode", mode) })
+                        }
+                        completed(reply, "Способ определения домашней сети сохранён.")
+                    }
+                }
+                val canSelect = writable || current && !busy && snapshot.opt("active") == true
+                snapshot.optJSONArray("groups")?.let { groups ->
+                    key(digest) {
+                        LocalRouteGroups(groups, canSelect) { index, member ->
+                            if (canSelect) runOnce {
+                                val reply = withContext(Dispatchers.IO) {
+                                    call("select", Bundle().apply {
+                                        putString("digest", digest)
+                                        putInt("index", index)
+                                        putInt("member", member)
+                                    })
+                                }
+                                completed(reply, "Выбор маршрута сохранён.")
+                            }
+                        }
+                    }
+                }
+            }
+            if (available && !writable && current && !busy) Text("Остановите VPN для импорта и смены домашнего режима.")
+            if (available) {
+                Button(onClick = {
+                    if (writable && transfer == null) runOnce {
+                        val created = LocalRouteTransfer()
+                        transfer = created
+                        val spki = withContext(Dispatchers.IO) { created.createRecipient() }
+                        if (transfer === created) recipient = spki
+                    }
+                }, shapes = ButtonDefaults.shapes(), enabled = writable && transfer == null,
+                    modifier = Modifier.fillMaxWidth().testTag("local-routes-receive")) {
+                    Text("Принять зашифрованный файл")
+                }
+                if (snapshot?.opt("installed") == false) {
+                    TextButton(onClick = legacyImport, shapes = ButtonDefaults.shapes(), enabled = writable) {
+                        Text("Импорт конфигурации движка")
+                    }
+                }
+            }
+            if (notice.isNotEmpty()) Text(notice, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            TextButton(onClick = { refresh++; notice = "" }, enabled = current && !busy,
+                shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-routes-refresh")) { Text("Обновить данные") }
+        }
+    }
+}
+
+@Composable
+private fun RouteCounts(state: JSONObject) {
+    val labels = listOf("routes" to "Правил маршрутизации", "dnsRules" to "Правил DNS", "applications" to "Приложений")
+    val counts = labels.mapNotNull { (key, title) ->
+        state.optInt(key, -1).takeIf { it >= 0 }?.let { "$title - $it" }
+    }
+    if (counts.isNotEmpty()) Text(counts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+internal fun LocalRouteImportDialog(
+    recipient: String, preview: JSONObject?, installed: Boolean, enabled: Boolean, busy: Boolean,
+    cancel: () -> Unit, choose: () -> Unit, confirm: (String) -> Unit,
+) {
+    val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
+    var checked by remember(digest) { mutableStateOf(false) }
+    AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        onDismissRequest = { if (!busy) cancel() },
+        title = { Text(if (preview == null) "Перенос маршрутов" else "Проверка файла") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (preview == null && recipient.isNotEmpty()) {
+                    // This is the public SPKI only. Keep the receiver's private material out of UI state.
+                    Text("Открытый ключ получателя", Modifier.testTag("local-routes-public-key")
+                        .semantics { contentDescription = recipient }, style = MaterialTheme.typography.titleSmall)
+                    Text("Сверьте отпечаток ключа на компьютере перед шифрованием.")
+                    val fingerprint = remember(recipient) { digestOf(Base64.getUrlDecoder().decode(recipient)) }
+                    Text(fingerprint, Modifier.testTag("local-routes-key-digest"), fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Ключ действует 10 минут для одного файла. Выберите зашифрованный файл на этом телефоне.")
+                }
+                if (preview != null && digest != null) {
+                    Text("Сверьте SHA-256 исходного файла с отпечатком на компьютере.")
+                    Text(digest, Modifier.testTag("local-routes-file-digest"), fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall)
+                    RouteCounts(preview)
+                    Text(if (installed) "При установке текущие локальные маршруты будут заменены. VPN останется выключенным."
+                        else "Настройки сохранятся на телефоне. VPN останется выключенным.")
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("local-routes-reviewed")
+                        .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
+                            onValueChange = { checked = it }), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Я сверил отпечаток файла")
+                    }
+                }
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(when {
+                        preview != null -> "Сохраняем настройки…"
+                        recipient.isEmpty() -> "Создаём одноразовый ключ…"
+                        else -> "Проверяем файл…"
+                    }, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = cancel, enabled = !busy, shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.testTag("local-routes-cancel")) { Text("Отмена") }
+        },
+        confirmButton = {
+            if (preview == null) {
+                Button(onClick = choose, enabled = enabled && !busy && recipient.isNotEmpty(), shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag("local-routes-pick")) { Text("Выбрать файл") }
+            } else {
+                Button(onClick = { if (digest != null && checked) confirm(digest) },
+                    enabled = enabled && !busy && checked && digest != null, shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag("local-routes-install")) { Text("Установить") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun LocalHomeMode(state: JSONObject, writable: Boolean, choose: (String) -> Unit) {
+    val mode = state.optString("homeMode")
+    if (state.opt("hasHome") == false || mode !in setOf("tls", "ssid")) return
+    val context = LocalContext.current
+    var showWifi by remember(mode) { mutableStateOf(mode == "ssid") }
+    var version by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    val lifecycle = (context as LifecycleOwner).lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) { version++; failed = false }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val precise = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { version++ }
+    val background = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { version++ }
+    Text("Домашняя сеть", style = MaterialTheme.typography.titleMediumEmphasized)
+    Text(if (mode == "ssid") "Определение по имени Wi-Fi" else "Проверка домашнего сервера по TLS")
+    if (mode == "ssid" && state.opt("tlsAvailable") == true) {
+        TextButton(onClick = { choose("tls") }, enabled = writable, shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.testTag("local-routes-tls")) { Text("Перейти на проверку по TLS") }
+    }
+    if (mode != "ssid") {
+        TextButton(onClick = { showWifi = !showWifi }, enabled = writable, shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.testTag("local-routes-ssid-setup")) {
+            Text(if (showWifi) "Отмена настройки Wi-Fi" else "Настроить по имени Wi-Fi")
+        }
+    }
+    if (!showWifi) return
+    val access = remember(context, version) {
+        fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        LocalWifiAccess(granted(Manifest.permission.ACCESS_FINE_LOCATION),
+            granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+            context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true)
+    }
+    LocalWifiAccessPrompt(access, mode == "ssid", writable) { action ->
+        fun appSettings() = context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)))
+        failed = false
+        try {
+            when (action) {
+                WifiAccessAction.PRECISE -> precise.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION))
+                WifiAccessAction.BACKGROUND -> if (Build.VERSION.SDK_INT == 29) {
+                    background.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                } else appSettings()
+                WifiAccessAction.SETTINGS -> appSettings()
+                WifiAccessAction.LOCATION -> context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                WifiAccessAction.ENABLE -> if (writable) choose("ssid")
+            }
+        } catch (_: Exception) { failed = true }
+    }
+    if (failed) Text("Откройте настройки Android и проверьте разрешения SYN443.")
+}
+
+internal data class LocalWifiAccess(val precise: Boolean, val background: Boolean, val location: Boolean)
+internal enum class WifiAccessAction { PRECISE, BACKGROUND, SETTINGS, LOCATION, ENABLE }
+
+@Composable
+internal fun LocalWifiAccessPrompt(
+    access: LocalWifiAccess, selected: Boolean, writable: Boolean, act: (WifiAccessAction) -> Unit,
+) {
+    val next = when {
+        !access.precise -> WifiAccessAction.PRECISE
+        !access.background -> WifiAccessAction.BACKGROUND
+        !access.location -> WifiAccessAction.LOCATION
+        !selected -> WifiAccessAction.ENABLE
+        else -> null
+    }
+    if (next == null) {
+        Text("Доступ к имени Wi-Fi в фоне разрешён.", style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+    Text(when (next) {
+        WifiAccessAction.PRECISE -> "Для чтения имени Wi-Fi Android требует доступ к точному местоположению. Выберите «Точное» и разрешите доступ при использовании приложения."
+        WifiAccessAction.BACKGROUND -> "Чтобы VPN узнавал домашнюю сеть в фоне, в разрешениях SYN443 откройте «Местоположение» и выберите «Разрешить в любом режиме»."
+        WifiAccessAction.LOCATION -> "Включите геолокацию Android, чтобы система передавала VPN имя сети Wi-Fi."
+        else -> "Доступ к имени Wi-Fi в фоне разрешён. Теперь можно сменить способ определения домашней сети."
+    }, style = MaterialTheme.typography.bodyMedium)
+    FilledTonalButton(onClick = { act(next) }, enabled = next != WifiAccessAction.ENABLE || writable,
+        shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-routes-wifi-${next.name}")) {
+        Text(when (next) {
+            WifiAccessAction.PRECISE -> "Разрешить точное местоположение"
+            WifiAccessAction.BACKGROUND -> "Настроить доступ в фоне"
+            WifiAccessAction.LOCATION -> "Настройки геолокации"
+            else -> "Включить определение по Wi-Fi"
+        })
+    }
+    if (next == WifiAccessAction.PRECISE || next == WifiAccessAction.BACKGROUND && Build.VERSION.SDK_INT == 29) {
+        TextButton(onClick = { act(WifiAccessAction.SETTINGS) }, shapes = ButtonDefaults.shapes()) {
+            Text("Открыть разрешения приложения")
+        }
+    }
+}
+
+@Composable
+internal fun LocalRouteGroups(groups: JSONArray, enabled: Boolean, choose: (Int, Int) -> Unit) {
+    if (groups.length() !in 1..64) return
+    var open by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Int?>(null) }
+    fun dismiss() { open = false; editing = null }
+    FilledTonalButton(onClick = { open = true }, shapes = ButtonDefaults.shapes(),
+        modifier = Modifier.fillMaxWidth().testTag("local-routes-groups")) {
+        Text("Группы маршрутов · ${groups.length()}")
+    }
+    if (!open) return
+    AlertDialog(onDismissRequest = ::dismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text("Группы маршрутов") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (i in 0 until groups.length()) {
+                    val group = groups.optJSONObject(i) ?: continue
+                    val index = group.optInt("index", -1)
+                    val members = group.optJSONArray("members") ?: continue
+                    if (index < 0 || members.length() !in 1..64) continue
+                    val manual = group.opt("manual") == true
+                    val current = group.optInt("selected", -1)
+                    val udp = group.optInt("udp", -1)
+                    fun member(at: Int) = (members.opt(at) as? String) ?: "не определён"
+                    if (i > 0) HorizontalDivider()
+                    Text(group.optString("name"), style = MaterialTheme.typography.titleMediumEmphasized)
+                    if (manual) Text("Выбран маршрут · ${member(current)}")
+                    else Text("Автоматический выбор\nTCP · ${member(current)}\nUDP · ${member(udp)}")
+                    TextButton(onClick = { editing = if (editing == index) null else index },
+                        shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-routes-group-$index")) {
+                        Text(if (editing == index) "Скрыть список" else if (manual && enabled) "Изменить выбор" else "Показать список")
+                    }
+                    if (editing != index) continue
+                    for (n in 0 until members.length()) {
+                        val name = member(n)
+                        if (!manual || !enabled) {
+                            Text(name, style = MaterialTheme.typography.bodyMedium)
+                            continue
+                        }
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .testTag("local-routes-member-$index-$n")
+                            .selectable(selected = n == current, role = Role.RadioButton, onClick = {
+                                if (n != current) { dismiss(); choose(index, n) }
+                            }), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = n == current, onClick = null)
+                            Spacer(Modifier.width(10.dp))
+                            Text(name)
+                        }
+                    }
+                }
+            }
+        }, confirmButton = {
+            TextButton(onClick = ::dismiss, shapes = ButtonDefaults.shapes()) { Text("Закрыть") }
+        })
+}

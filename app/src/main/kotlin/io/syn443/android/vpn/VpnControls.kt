@@ -308,6 +308,14 @@ fun VpnControls(
             }
             // Only the tap requests a reveal. Polls and restored scroll positions keep their place.
             if (revealOnOpen && headingPlaced) LaunchedEffect(Unit) { heading.bringIntoView() }
+            // Keep the receiver composed while the local document picker covers this Activity.
+            if (policy?.opt("managed") == false && phase != "NeedsUnlock") {
+                LocalRouteControls(controlUri, visible && statusAvailable == true, status.vpnIntentGeneration(),
+                    desiredOn == true, status.optString("configRevision")) {
+                    runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
+                        .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
+                }
+            }
             if (visible && statusAvailable == true && phase != "NeedsUnlock") {
                 key(status.optString("configRevision"), status.optLong("generation"), status.optLong("networkEpoch"),
                     policy?.optString("source"), policy?.optString("phase"), policy?.optString("activeRevision"),
@@ -389,10 +397,6 @@ fun VpnControls(
                     Text("$date: $reason")
                 }
             }
-            Button(shapes = ButtonDefaults.shapes(), onClick = {
-                runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
-                    .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
-            }, enabled = statusAvailable == true && desiredOn == false && policy?.optBoolean("managed") != true) { Text("Импорт конфигурации движка") }
         }
     }
 }
