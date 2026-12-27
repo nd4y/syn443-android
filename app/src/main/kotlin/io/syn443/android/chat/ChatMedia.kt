@@ -82,8 +82,26 @@ object ChatMedia {
                 withContext(Handler(looper).asCoroutineDispatcher()) { block(looper) }
             } finally {
                 worker.quitSafely()
+                // We are back on Dispatchers.IO. Never join the codec's own looper.
+                worker.join(1_000)
             }
         }
+
+    /**
+     * The owner has already cancelled delivery. Keep the application looper
+     * responsive to terminal callbacks while the first surface buffers drain.
+     * A completed or failed transformer has already released its encoder.
+     */
+    internal suspend fun closeExport(done:CompletableDeferred<Unit>, cancellingStartup:Boolean,
+                                     cancel:()->Unit) {
+        if (done.isCompleted) return
+        withContext(NonCancellable) {
+            if (cancellingStartup) withTimeoutOrNull(1_500) { done.join() }
+            if (!done.isCompleted) {
+                try { cancel() } finally { done.cancel() }
+            }
+        }
+    }
 
     suspend fun prepare(context:Context,uri:Uri,compress:Boolean,progress:(String)->Unit):PreparedMedia =
         prepare(context, uri, compress, progress) { transformer, item, output ->
@@ -167,11 +185,14 @@ object ChatMedia {
                             }
                         }).build()
                     var failed = false
+                    var exportRequested = false
+                    var frameProgress = false
                     try {
                         val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(raw)))
                             .setEffects(Effects(emptyList(), listOf(BoundedVideoFrame(),
                                 FrameDropEffect.createDefaultFrameDropEffect(30f)))).build()
                         ensureActive()
+                        exportRequested = true
                         startExport(transformer, edited, output)
                         // Cancellation may have arrived during synchronous codec startup.
                         ensureActive()
@@ -181,6 +202,7 @@ object ChatMedia {
                         while (withTimeoutOrNull(250) { done.await() } == null) {
                             if (!done.isCompleted && transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE &&
                                 holder.progress in (reported + 1)..99) {
+                                frameProgress = true
                                 reported = holder.progress
                                 withContext(caller) { progress("Сжатие видео: $reported%") }
                             }
@@ -189,10 +211,15 @@ object ChatMedia {
                         failed = true
                         throw failure
                     } finally {
-                        done.cancel()
                         // Cleanup must not mask cancellation or storage exhaustion.
-                        try { transformer.cancel() } catch (cleanup: Exception) {
-                            if (!failed) throw cleanup
+                        if (exportRequested) {
+                            try {
+                                closeExport(done, !frameProgress && !currentCoroutineContext().isActive) {
+                                    transformer.cancel()
+                                }
+                            } catch (cleanup: Exception) {
+                                if (!failed) throw cleanup
+                            }
                         }
                     }
                     require(output.length() in 1..ChatLimits.file.toLong())

@@ -67,6 +67,14 @@ if mode == "root-rotation":
     assert {key: raw.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
         'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
 if mode == "emulator":
+    codec_cleanup = {
+        ("io.syn443.android.ChatCodecShutdownTest", "terminalCompletionOrErrorIsNeverCancelledAgain"),
+        ("io.syn443.android.ChatCodecShutdownTest", "startupCancellationYieldsToTerminalCallbackWithoutChangingTheJobResult"),
+        ("io.syn443.android.ChatCodecShutdownTest", "stalledStartupAndActiveExportAreEachCancelledOnce"),
+    }
+    assert codec_cleanup <= set(identities), "Missing video cancellation cleanup outcomes"
+
+if mode == "emulator":
     realm_journal = {
         ("io.syn443.android.RealmLoginJournalTest", "realmReceiptSwitchesBothSlotsAndRecreatesOnlyApprovedCapabilities"),
         ("io.syn443.android.RealmLoginJournalTest", "interruptedRealmSwitchKeepsOldOwnerAndBothOldFilesAcrossRestartAndRetry"),
