@@ -67,12 +67,17 @@ if mode == "root-rotation":
     assert {key: raw.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
         'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
 if mode == "emulator":
-    expressive_controls = {
+    realm_journal = {
         ("io.syn443.android.RealmLoginJournalTest", "realmReceiptSwitchesBothSlotsAndRecreatesOnlyApprovedCapabilities"),
         ("io.syn443.android.RealmLoginJournalTest", "interruptedRealmSwitchKeepsOldOwnerAndBothOldFilesAcrossRestartAndRetry"),
         ("io.syn443.android.RealmLoginJournalTest", "realmTransferRejectsWrongIdentityBindingRootsFloorAndReplayBeforeWrites"),
         ("io.syn443.android.RealmLoginJournalTest", "corruptNewSlotNeverFallsBackToTheOldOwnerOrAnotherNamespace"),
         ("io.syn443.android.RealmLoginJournalTest", "oldApprovalCannotAuthorizeTheNewRealmWhenReceiptStorageFails"),
+    }
+    assert realm_journal <= set(identities), "Missing registered transfer or recovery outcomes"
+
+if mode == "emulator":
+    expressive_controls = {
         ("io.syn443.android.AccountNavigationTest", "stalledLoginReleasesBothActionsWithoutSubmittingTwice"),
         ("io.syn443.android.ExpressiveNavigationTest", "expressiveDarkThemeAndBackButtonRespectTheNavigationGuard"),
         ("io.syn443.android.ExpressiveNavigationTest", "compactHomeLinksTargetDistinctActivitiesAndNeverStartIncidentOrPairing"),
