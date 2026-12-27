@@ -41,6 +41,7 @@ internal class LocalRouteController(private val context: Context) {
             "state" -> emptySet()
             "preview" -> setOf("data")
             "install" -> setOf("data", "digest")
+            "subscription" -> setOf("digest", "index", "mode")
             "home" -> setOf("digest", "mode")
             "select" -> setOf("digest", "index", "member")
             else -> throw Failure("unavailable")
@@ -59,7 +60,11 @@ internal class LocalRouteController(private val context: Context) {
         fun response(plan: LocalRoutePlan?, pending: Boolean = false): JSONObject {
             val snapshot = if (pending || writable || plan == null) null else JSONArray(owner?.localGroupStatus() ?: "[]")
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
-            return (plan?.describe(snapshot) ?: JSONObject()).put("available", true).put("ok", true)
+            val description = plan?.describe(snapshot) ?: JSONObject()
+            if (plan != null && !pending && plan.subscriptions.isNotEmpty()) {
+                description.put("subscriptions", store.subscriptionStatus(plan))
+            }
+            return description.put("available", true).put("ok", true)
                 .put("writable", writable).put("active", snapshot != null && snapshot.length() > 0)
                 .put("installed", if (pending) current != null else plan != null)
         }
@@ -77,6 +82,7 @@ internal class LocalRouteController(private val context: Context) {
                 throw Failure("invalid_document")
             }
             candidate.resolve(LocalRoutePlan.packages(context), importing = true)
+            if (candidate.subscriptions.any { !it.isPanel }) throw Failure("invalid_document")
             val now = SystemClock.elapsedRealtime()
             if (action == "preview") {
                 review = Preview(candidate.digest, previous, generation, now)
@@ -86,10 +92,21 @@ internal class LocalRouteController(private val context: Context) {
                 now - accepted.at !in 0L..600_000L || accepted.digest != candidate.digest ||
                 args.getString("digest") != accepted.digest) throw Failure("stale")
             store.saveLocalRoutes(candidate, previous, generation)
+            if (candidate.subscriptions.isEmpty()) LocalSubscriptionWork.cancel(context)
+            else LocalSubscriptionWork.schedule(context, restart = true)
             RouteSnapshot.configure(candidate.raw, candidate.digest)
             return response(candidate)
         }
         if (current == null || args.getString("digest") != current.digest) throw Failure("stale")
+        if (action == "subscription") {
+            val next = current.subscription(args.getInt("index", -1), requireNotNull(args.getString("mode")))
+            if (next !== current) {
+                store.saveLocalRoutes(next, previous, generation)
+                RouteSnapshot.configure(next.raw, next.digest)
+                LocalSubscriptionWork.schedule(context, restart = true)
+            }
+            return response(next)
+        }
         if (action == "home") {
             val next = current.home(requireNotNull(args.getString("mode")))
             store.saveLocalRoutes(next, previous, generation)

@@ -1,6 +1,5 @@
 package io.syn443.android
 
-import android.net.wifi.WifiManager
 import android.system.OsConstants
 import bridge.Bridge
 import bridge.Protector
@@ -49,7 +48,7 @@ class RoutingPlatformTest {
         assertFalse(sample.toString().contains("Lab"))
         assertFalse(sample.update(7, " Lab, A "))
         assertTrue(sample.update(7, " lab, A "))
-        assertTrue(sample.update(7, WifiManager.UNKNOWN_SSID))
+        assertTrue(sample.update(7, "<unknown ssid>"))
         assertEquals("", sample.current(0))
         assertTrue(sample.update(7, "Second"))
         assertFalse(sample.update(8, null))

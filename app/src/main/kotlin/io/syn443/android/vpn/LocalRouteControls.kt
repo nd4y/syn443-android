@@ -10,11 +10,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -33,6 +35,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import java.io.InputStream
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -276,6 +281,7 @@ internal fun LocalRouteControls(
             if (available && installed && digest != null && snapshot != null) {
                 Text(if (snapshot.opt("active") == true) "Маршруты используются" else "Настройки сохранены")
                 RouteCounts(snapshot)
+                LocalNetworkPermission(current && !busy)
                 LocalHomeMode(snapshot, writable) { mode ->
                     if (writable) runOnce {
                         val reply = withContext(Dispatchers.IO) {
@@ -298,6 +304,14 @@ internal fun LocalRouteControls(
                                 }
                                 completed(reply, "Выбор маршрута сохранён.")
                             }
+                        }
+                    }
+                }
+                snapshot.optJSONArray("subscriptions")?.let { sources ->
+                    LocalSubscriptionControls(sources, digest, writable) { change ->
+                        if (writable) runOnce {
+                            val reply = withContext(Dispatchers.IO) { call("subscription", change) }
+                            completed(reply, "Способ обновления подписки сохранён.")
                         }
                     }
                 }
@@ -365,6 +379,12 @@ internal fun LocalRouteImportDialog(
                     Text(digest, Modifier.testTag("local-routes-file-digest"), fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
                     RouteCounts(preview)
+                    val planned = preview.optJSONArray("subscriptions")?.length() ?: 0
+                    if (planned > 0) Text(
+                        "Источников подписок - $planned. После установки SYN443 обратится к панели за обновлениями. " +
+                            "Прямую загрузку с устройства можно выбрать после импорта для каждого источника отдельно.",
+                        Modifier.testTag("local-subscriptions-preview"),
+                    )
                     Text(if (installed) "При установке текущие локальные маршруты будут заменены. VPN останется выключенным."
                         else "Настройки сохранятся на телефоне. VPN останется выключенным.")
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("local-routes-reviewed")
@@ -400,6 +420,153 @@ internal fun LocalRouteImportDialog(
             }
         },
     )
+}
+
+@Composable
+private fun LocalNetworkPermission(enabled: Boolean) {
+    if (Build.VERSION.SDK_INT < 37) return
+    val context = LocalContext.current
+    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle ?: return
+    val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
+    var pending by remember { mutableStateOf(false) }
+    var responses by remember { mutableIntStateOf(0) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pending = false
+        responses++
+    }
+    LocalNetworkPermissionPrompt(Build.VERSION.SDK_INT, lifecycle, enabled && !pending, responses,
+        granted = { context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED },
+        request = {
+            if (!pending) {
+                pending = true
+                try { launcher.launch(permission) }
+                catch (failure: Exception) { pending = false; throw failure }
+            }
+        },
+        settings = {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)))
+        })
+}
+
+@Composable
+internal fun LocalNetworkPermissionPrompt(
+    sdk: Int, lifecycle: Lifecycle, enabled: Boolean, responses: Int,
+    granted: () -> Boolean, request: () -> Unit, settings: () -> Unit,
+) {
+    if (sdk < 37) return
+    var revision by remember(lifecycle) { mutableIntStateOf(0) }
+    var unavailable by remember(lifecycle) { mutableStateOf(false) }
+    var settingsFailed by remember(lifecycle) { mutableStateOf(false) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) revision++
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    Text("Локальная сеть", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
+    if (remember(lifecycle, revision, responses) { granted() }) {
+        Text("Доступ к локальной сети разрешён.", Modifier.testTag("local-network-granted")
+            .semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+    Text("Для подключения к домашним серверам и другим устройствам в локальной сети нужен доступ. " +
+        "Без него эти адреса могут быть недоступны. VPN можно включить и без разрешения.",
+        style = MaterialTheme.typography.bodyMedium)
+    if (!unavailable) FilledTonalButton(onClick = {
+        // The permission may have changed between composition and this explicit tap.
+        if (granted()) revision++
+        else try { request() } catch (_: Exception) { unavailable = true }
+    }, enabled = enabled, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-network-request")) {
+        Text("Разрешить доступ к локальной сети")
+    }
+    if (responses > 0 || unavailable) {
+        Text(if (settingsFailed) "Откройте настройки Android, выберите SYN443 и проверьте разрешения приложения."
+            else "Доступ не предоставлен. Его можно включить позже в разделе «Разрешения» приложения SYN443.",
+            Modifier.testTag("local-network-denied").semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = {
+            try { settings(); settingsFailed = false } catch (_: Exception) { settingsFailed = true }
+        }, enabled = enabled, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-network-settings")) {
+            Text("Открыть настройки SYN443")
+        }
+    }
+}
+
+private val subscriptionTime = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
+
+@Composable
+internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean, save: (Bundle) -> Unit) {
+    if (sources.length() == 0) return
+    Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
+    Text("Обновлённые адреса вступят в силу при следующем подключении VPN.",
+        style = MaterialTheme.typography.bodyMedium)
+    if (!writable) Text("Способ обновления можно изменить, когда VPN выключен и настройки доступны.",
+        Modifier.testTag("local-subscriptions-locked"), style = MaterialTheme.typography.bodyMedium)
+    for (position in 0 until sources.length()) {
+        val source = sources.optJSONObject(position)
+        val index = source?.opt("index") as? Int
+        val mode = if (source?.has("mode") == false) "panel" else source?.opt("mode")
+        if (source == null || index == null || index !in 0 until Int.MAX_VALUE || mode != "panel" && mode != "direct") {
+            Text("Настройки источника недоступны. Нажмите «Обновить данные».")
+            continue
+        }
+        val size = source.optInt("size", -1)
+        val minutes = source.optInt("minutes", -1)
+        val updated = source.optLong("updatedAt", -1L)
+        val result = source.opt("result")
+        val tag = "local-subscription-$index"
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Источник №${index + 1}", Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall)
+                Text(if (size >= 0 && minutes > 0) "Выходов - $size · Период - $minutes мин" else "Нет данных о выходах или периоде",
+                    Modifier.testTag("$tag-summary"), style = MaterialTheme.typography.bodyMedium)
+                Text(when (result) {
+                    "waiting" -> "Ожидает обновления"
+                    "ok" -> "Подписка обновлена"
+                    "failed" -> "Не удалось обновить подписку"
+                    "changed" -> "Параметры выходов изменились. Сохранены прежние адреса."
+                    "denied" -> "Доступ к подписке запрещён"
+                    else -> "Статус подписки неизвестен"
+                }, Modifier.testTag("$tag-result"), style = MaterialTheme.typography.bodyMedium,
+                    color = if (result == "failed" || result == "denied" || result == "changed")
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                Text(when {
+                    updated == 0L -> "Обновлений ещё не было"
+                    updated > 0L -> "Последнее обновление " +
+                        subscriptionTime.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(updated))
+                    else -> "Время обновления неизвестно"
+                }, Modifier.testTag("$tag-time"), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxWidth().selectableGroup()) {
+                    for (option in listOf("panel", "direct")) {
+                        val selected = mode == option
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-$option")
+                            .selectable(selected = selected, enabled = writable, role = Role.RadioButton, onClick = {
+                                if (writable && !selected) save(Bundle().apply {
+                                    putString("digest", digest)
+                                    putInt("index", index)
+                                    putString("mode", option)
+                                })
+                            }).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = selected, onClick = null, enabled = writable)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(if (option == "panel") "Через панель" else "Напрямую с устройства",
+                                    style = MaterialTheme.typography.labelLarge)
+                                Text(if (option == "panel") "Телефон получает сохранённую копию с панели."
+                                    else "Телефон сам отправляет запрос провайдеру подписки.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

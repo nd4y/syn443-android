@@ -284,7 +284,8 @@ internal object LocalRouteExplanation {
                 if (missingPort == null && missingProtocol == null) return text
                 val limits = listOfNotNull(missingPort?.let { "правило №$it требует порт назначения" },
                     missingProtocol?.let { "правило №$it требует распознанный протокол" })
-                return "Перехват DNS не определён, " + limits.joinToString(", ") + ".\nЕсли перехвата нет, $text"
+                return "Перехват DNS не определён, " + limits.joinToString(", ") +
+                    ".\nЕсли DNS ещё не перехвачен, " + text.replaceFirstChar { it.lowercase() }
             }
             for (i in 0 until rules.length()) {
                 val row = rules.getJSONObject(i)
@@ -305,7 +306,7 @@ internal object LocalRouteExplanation {
                 if (row.opt("action") == "hijack-dns") {
                     if (row.has("port")) {
                         when (port(row, q.port)) {
-                            Match.YES -> return "$source · перехват DNS"
+                            Match.YES -> return result("$source · перехват DNS")
                             Match.UNKNOWN -> if (missingPort == null) missingPort = i + 1
                             Match.NO -> Unit
                         }

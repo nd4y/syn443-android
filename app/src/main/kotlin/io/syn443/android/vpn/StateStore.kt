@@ -108,6 +108,7 @@ class StateStore private constructor(private val application: Application) {
     private val policyStore = RuntimePolicies(application)
     private val state = AtomicFile(File(directory, "vpn-intent.json"))
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
+    private val localAddresses = LocalSubscriptionJournal(directory, ::key)
     private val localSelectorState = LocalSelectorState(directory, ::key)
     @Synchronized fun read(): JSONObject = if (!state.baseFile.exists()) JSONObject().put("desiredOn", false).put("generation", 0) else
         JSONObject(state.openRead().bufferedReader().use { it.readText() })
@@ -250,6 +251,43 @@ class StateStore private constructor(private val application: Application) {
     @Synchronized internal fun localRoutePlan(raw: String): LocalRoutePlan {
         require(!policyStore.managed())
         return localSelectorState.apply(LocalRoutePlan.parse(raw))
+    }
+
+    @Synchronized internal fun localEnginePlan(raw: String): LocalRoutePlan {
+        val plan = localRoutePlan(raw)
+        if (plan.subscriptions.isEmpty()) return plan
+        LocalSubscriptionWork.schedule(application)
+        // The authorized document is still usable if the optional local cache
+        // is missing or damaged. Never pass an unverified patch to the engine.
+        return try { localAddresses.project(plan) } catch (_: Exception) { plan }
+    }
+
+    @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan) = localAddresses.describe(plan)
+
+    @Synchronized internal fun subscriptionTarget(): LocalSubscriptionTarget? {
+        if (policyStore.managed()) return null
+        val raw = originalConfig() ?: return null
+        if (!LocalRoutePlan.isLocal(raw)) return null
+        val plan = LocalRoutePlan.parse(raw)
+        if (plan.subscriptions.isEmpty()) return null
+        return LocalSubscriptionTarget(plan, checkpoint().generation)
+    }
+
+    @Synchronized internal fun subscriptionDue(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): Long? {
+        require(ownsSubscription(target))
+        return localAddresses.due(source, now)
+    }
+
+    @Synchronized internal fun ownsSubscription(target: LocalSubscriptionTarget): Boolean {
+        val state = read()
+        return !policyStore.managed() && checkpoint(state).generation == target.generation &&
+            state.optString("configRevision") == target.plan.digest
+    }
+
+    @Synchronized internal fun storeSubscription(target: LocalSubscriptionTarget, index: Int, result: String, now: Long,
+                                                expiry: Long = 0, patch: Map<String, String>? = null) {
+        require(ownsSubscription(target) && originalConfig() == target.plan.raw)
+        localAddresses.record(target.plan, index, result, now, expiry, patch)
     }
 
     @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long) {

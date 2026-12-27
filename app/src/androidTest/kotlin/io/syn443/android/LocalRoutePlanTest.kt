@@ -25,7 +25,7 @@ class LocalRoutePlanTest {
     private fun local(last: Int) = listOf(10, 250, 0, last).joinToString(".")
     private fun node(type: String, tag: String) = JSONObject().put("type", type).put("tag", tag)
 
-    private fun document(): JSONObject {
+    internal fun document(): JSONObject {
         val wifi = JSONObject().put("network_type", array("wifi")).put("protocol", array("netbird")).put("outbound", "lan")
         val mobile = JSONObject().put("network_type", array("cellular")).put("protocol", array("netbird")).put("outbound", "pool")
         val overlay = node("netbird", "mesh").put("hostname", "test-device").put("connection_mode", "routing")

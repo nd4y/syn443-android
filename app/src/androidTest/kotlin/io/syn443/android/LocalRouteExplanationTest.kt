@@ -53,10 +53,13 @@ class LocalRouteExplanationTest {
         assertTrue(describe(rules, query).contains("правило №2 требует порт назначения"))
         val ordinary = describe(rules, query.put("port", "443"))
         assertTrue(ordinary.contains("правило №3 требует распознанный протокол"))
-        assertTrue(ordinary.contains("Если перехвата нет, Правило №4"))
+        assertTrue(ordinary.contains("Если DNS ещё не перехвачен, правило №4"))
         val intercepted = describe(rules, query.put("port", "53"))
         assertTrue(intercepted.startsWith("Маршрут: Правило №2 · перехват DNS\n"))
         assertFalse(intercepted.contains("выход №"))
+        val ordered = rules.getJSONObject("route").getJSONArray("rules")
+        val reversed = plan(ordered.getJSONObject(0), ordered.getJSONObject(2), ordered.getJSONObject(1))
+        assertTrue(describe(reversed, query).contains("Если DNS ещё не перехвачен, правило №3 · перехват DNS"))
     }
 
     @Test fun bindsApplicationsByCurrentUidIncludingSharedPackages() {

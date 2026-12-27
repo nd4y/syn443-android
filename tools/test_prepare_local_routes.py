@@ -71,6 +71,31 @@ class PreparedTransfer(unittest.TestCase):
                 prepare(**value)
             self.assertIsNone(caught.exception.__context__)
 
+    def test_address_sources_are_panel_first_scoped_and_hidden_from_report(self):
+        value = example()
+        config = value["render"]["config"]
+        config["outbounds"][2]["type"] = "vless"
+        value["event"]["configSha256"] = fingerprint(config)
+        row = {"panel": {"url": "https://panel.example/v1/local/addresses", "token": "A" * 43},
+               "direct": {"url": "https://source.example/test", "clientId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+               "minutes": 60, "slots": [{"index": 2, "key": "b" * 64}]}
+        raw, report = prepare(**value, subscriptions=[row])
+        self.assertEqual(json.loads(raw)["local_routes"]["subscriptions"], [row])
+        self.assertEqual(report["subscriptions"], 1)
+        self.assertFalse(any(s in json.dumps(report) for s in ("example", "A" * 43, "aaaa-", "b" * 64)))
+        for mutation in (
+                lambda r: r.update(mode="direct"),
+                lambda r: r["panel"].update(url="https://panel.example/other"),
+                lambda r: r["panel"].update(networks=[".".join(map(str, (10, 0, 0, 0))) + "/8"]),
+                lambda r: r["direct"].update(clientId=""),
+                lambda r: r["direct"].update(url="http://source.example"),
+                lambda r: r["slots"][0].update(index=1),
+                lambda r: r["slots"].append(r["slots"][0])):
+            item = copy.deepcopy(row)
+            mutation(item)
+            with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
+                prepare(**value, subscriptions=[item])
+
     def test_rejects_duplicate_names_and_non_finite_values(self):
         with self.assertRaises(ValueError):
             json.loads('{"key":1,"KEY":2}', object_pairs_hook=distinct)

@@ -650,6 +650,20 @@ if mode=="identity":
         ('io.syn443.identity.BoundedHttpTest','emptyProviderTlsReportsExpiryAndRejectsPayloadOnNoContent'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
+        ('io.syn443.identity.SubscriptionDownloadTest','strictOriginStopsBeforeAnyRedirectAndClearsItsBody'),
+        ('io.syn443.identity.SubscriptionDownloadTest','subscriptionResponsePreservesJsonAndRejectsDuplicateQuotaInStrictMode'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientLeasePreservesLegacyEncodingAndRedactsIdentity'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientRedirectsDropIdentityAndCustomAcceptPermanently'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientRefusalNeverRetriesWithAnotherIdentity'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientRejectsMalformedIdsAndHeaderOverridesBeforeDispatch'),
+        ('io.syn443.identity.SubscriptionLimitsTest','ambiguousMalformedAndOverflowingLimitsNeverDiscloseInput'),
+        ('io.syn443.identity.SubscriptionLimitsTest','confirmedExhaustionUsesUnsignedCountersAndZeroMeansUnlimited'),
+        ('io.syn443.identity.SubscriptionLimitsTest','missingOrZeroExpiryKeepsTheLastDeadlineUntilExplicitRenewal'),
+        ('io.syn443.identity.SubscriptionProjectionTest','bothRejectPrivateAddressesAndAmbiguousNames'),
+        ('io.syn443.identity.SubscriptionProjectionTest','cachedRequiresExactTypedUniqueExitSet'),
+        ('io.syn443.identity.SubscriptionProjectionTest','directKeepsAllNonHostBytesAndSupportsBothBase64Alphabets'),
+        ('io.syn443.identity.SubscriptionProjectionTest','directRejectsMissingChangedOrDuplicateSlots'),
+        ('io.syn443.identity.SubscriptionProjectionTest','projectionBoundsUtf8AndSlotCountWithoutLeakingInput'),
         ('io.syn443.identity.SubscriptionDownloadTest','privateAddressesRequireExplicitScopeAndNeverAllowMetadataOrLoopback'),
         ('io.syn443.identity.SubscriptionDownloadTest','validatorsAreScopedToTheOriginalRepresentationEvenOnSameOriginRedirect'),
         ('io.syn443.identity.SubscriptionDownloadTest','redirectRechecksResolvedAddressesAndNeverRestoresRemovedCredentials')} <= {
@@ -3130,6 +3144,31 @@ if mode == 'emulator':
             'honorsRuleAndMatcherBoundsWithoutFallingThrough',
             'preservesOrdinaryProfilesAndRedactsImportedAliases',
         },
+        'LocalSubscriptionControlsTest': {
+            'disablesModeChangesWhileVpnIsActive',
+            'distinguishesSourcesAndOnlySavesModeChanges',
+            'previewsPanelRefreshBeforeInstallation',
+            'rendersSafeResultsAndRefreshesFromState',
+        },
+        'LocalSubscriptionJournalTest': {
+            'addressRotationIsSealedAndOnlyAffectsNextEngine',
+            'failureKeepsKnownAddressesAndDenialNeverFallsBack',
+            'onlyScopedEgressAndSingleVlessAssignmentsAreAdmitted',
+            'panelFirstAndDirectAreExplicitAndPrivate',
+            'panelRejectsNonJsonAndCredentialDenialBeforeParsing',
+        },
+        'LocalSubscriptionWorkTest': {
+            'doesNotRetireANewerSchedule',
+            'mapsControllerUnlockAndRefreshOutcomes',
+            'serializesRemoteCompletionAndKeepsLatestIntent',
+            'usesPrivateControllerAndOnlyRoutingMetadata',
+        },
+        'LocalNetworkPermissionTest': {
+            'declaresPermissionOnAndroid17',
+            'hidesUnsupportedAndGrantedActions',
+            'refreshesOnResumeWithoutRequesting',
+            'requestsOnlyOnTapAndExplainsDenial',
+        },
         'LocalRoutePlanTest': {
             'bindsOnlyConfiguredPackages',
             'onlySelectorsAcceptChanges',
@@ -3164,6 +3203,7 @@ if mode == 'emulator':
     def local_route_cases(cases):
         return {(owner, name) for owner, name in cases
                 if owner.startswith(local_route_package + 'LocalRoute')
+                or owner.startswith(local_route_package + 'LocalSubscription')
                 or owner.removeprefix(local_route_package) in local_route_tests}
 
     assert local_route_cases(source_inventory(root)) == expected_routes, 'Local route source inventory drift'

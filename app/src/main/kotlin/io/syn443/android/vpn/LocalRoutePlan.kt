@@ -62,6 +62,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     private val rules = route.array("rules", 512)
     private val dns = input.getJSONObject("dns")
     private val outputs = input.array("outbounds", 64)
+    val subscriptions = LocalSubscription.read(options, outputs)
     private val branches = LinkedHashMap<String, JSONObject>()
     private val applications = LinkedHashMap<Int, List<String>>()
     private val home = linkedSetOf<String>()
@@ -103,7 +104,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
 
     private fun validate() {
         input.fields("local_routes", "outbounds", "endpoints", "route", "dns")
-        options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof", "block_inbound")
+        options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof", "block_inbound", "subscriptions")
         options.number("version", 1..1)
         require(isLocal(raw))
         require(hex.matches(options.text("source_sha256")) && options.flag("block_inbound"))
@@ -308,6 +309,22 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         return config
     }
 
+    fun withAddresses(addresses: Map<Int, Map<String, String>>): LocalRoutePlan {
+        if (addresses.isEmpty()) return this
+        val copy = JSONObject(raw)
+        val exits = copy.getJSONArray("outbounds")
+        addresses.forEach { (index, patch) -> subscriptions[index].apply(exits, patch) }
+        return if (exits.toString() == outputs.toString()) this else parse(copy.toString())
+    }
+
+    fun subscription(index: Int, mode: String): LocalRoutePlan {
+        require(mode in setOf(LocalSubscription.PANEL, LocalSubscription.DIRECT))
+        if (subscriptions[index].mode == mode) return this
+        val copy = JSONObject(raw)
+        copy.getJSONObject("local_routes").getJSONArray("subscriptions").getJSONObject(index).put("mode", mode)
+        return parse(copy.toString())
+    }
+
     fun home(mode: String): LocalRoutePlan {
         require(mode == "ssid" || mode == "tls" && proof != null)
         if (mode == homeMode) return this
@@ -369,6 +386,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                 .put("selected", selected).put("udp", position("udp")).put("members", JSONArray(members)))
         }
         return JSONObject().put("digest", digest).put("groups", groups).put("homeMode", homeMode)
+            .put("subscriptions", JSONArray().apply { subscriptions.forEach { put(it.describe()) } })
             .put("tlsAvailable", proof != null).put("hasHome", hasHome)
             .put("routes", rules.length()).put("dnsRules", dns.getJSONArray("rules").length())
             .put("applications", applications.values.flatten().distinct().size)

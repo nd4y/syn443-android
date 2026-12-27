@@ -62,8 +62,61 @@ def _mapping(bindings, resolved, rules):
     return sorted(out, key=lambda group: group["index"])
 
 
+def _subscriptions(values, outputs):
+    import base64
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    def inspect_endpoint(spec):
+        target = urlsplit(spec["url"])
+        require(target.scheme == "https" and target.hostname and "." in target.hostname)
+        require(target.username is None and target.password is None and target.port in (None, 443))
+        require(not target.fragment and all(33 <= ord(c) <= 126 for c in spec["url"]))
+        if "networks" in spec:
+            networks = spec["networks"]
+            require(type(networks) is list and 1 <= len(networks) <= 4 and len(set(networks)) == len(networks))
+            for network in networks:
+                ip = ipaddress.ip_network(network)
+                require(ip.num_addresses == 1 and str(ip) == network and
+                        any(ip.subnet_of(space) for space in private if space.version == ip.version))
+        return target
+
+    # Only RFC 1918 private space and IPv6 unique-local addresses are eligible.
+    private = (ipaddress.IPv4Network((10 << 24, 8)), ipaddress.IPv4Network(((172 << 24) + (16 << 16), 12)),
+               ipaddress.IPv4Network(((192 << 24) + (168 << 16), 16)), ipaddress.IPv6Network("fc00::/7"))
+    require(type(values) is list and 1 <= len(values) <= 16)
+    keys, positions, readers, providers, clients = set(), set(), set(), set(), set()
+    for entry in values:
+        require(set(entry) == {"minutes", "panel", "direct", "slots"})
+        require(type(entry["minutes"]) is int and 60 <= entry["minutes"] <= 10080)
+        panel, owner = entry["panel"], entry["direct"]
+        require(set(panel) <= {"url", "networks", "token"} and set(owner) <= {"url", "networks", "clientId"})
+        endpoint, provider = inspect_endpoint(panel), inspect_endpoint(owner)
+        require(endpoint.path == "/v1/local/addresses" and not endpoint.query and endpoint.hostname != provider.hostname)
+        require(owner["url"] not in providers)
+        providers.add(owner["url"])
+        token = panel["token"]
+        require(re.fullmatch(r"[a-zA-Z0-9_-]{43}", token) and token not in readers)
+        require(base64.urlsafe_b64encode(base64.urlsafe_b64decode(token + "=")).decode() == token + "=")
+        readers.add(token)
+        if "clientId" in owner:
+            uid = owner["clientId"]
+            require(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", uid))
+            require(uid not in clients)
+            clients.add(uid)
+        require(type(entry["slots"]) is list and 1 <= len(entry["slots"]) <= 64)
+        for binding in entry["slots"]:
+            require(set(binding) == {"index", "key"})
+            i, key = binding["index"], binding["key"]
+            require(type(i) is int and 0 <= i < len(outputs) and outputs[i]["type"] == "vless" and i not in positions)
+            require(re.fullmatch("[0-9a-f]{64}", key) and key not in keys)
+            keys.add(key)
+            positions.add(i)
+    return copy.deepcopy(values)
+
+
 def prepare(*, render, status, event, selected, groups, resolved, preferences, metered, registration,
-            home_mode, proof=None):
+            home_mode, proof=None, subscriptions=None):
     """No network access and no mutation of the caller's input. Return (bytes, safe preview)."""
     try:
         require(status["state"] == "Connected" and status["desiredConnected"] is True)
@@ -113,6 +166,8 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
         if proof is not None:
             require(set(proof) == {"address", "port", "hostname", "spkiSha256"})
             options["proof"] = proof
+        if subscriptions is not None:
+            options["subscriptions"] = _subscriptions(subscriptions, outputs)
         copied["local_routes"] = options
         raw = encode(copied)
         require(0 < len(raw) <= 262144)
@@ -122,7 +177,7 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
             "dnsServers": len(copied["dns"]["servers"]), "outbounds": len(outputs),
             "endpoints": len(copied["endpoints"]), "selectors": sum(n["type"] == "selector" for n in outputs),
             "apps": len({name for group in groups for name in group}), "installed": len(resolved),
-            "homeMode": home_mode, "tlsAvailable": proof is not None, "blockInbound": True,
+            "subscriptions": len(options.get("subscriptions", [])), "homeMode": home_mode, "tlsAvailable": proof is not None, "blockInbound": True,
         }
     except Exception:
         pass

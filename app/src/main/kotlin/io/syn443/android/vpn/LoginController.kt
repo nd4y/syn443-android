@@ -1043,6 +1043,13 @@ class LoginController private constructor(private val context:android.app.Applic
         val path=setup.baseFile
         return path.exists() || File(path.path+".bak").exists() || File(path.path+".new").exists()
     }
+    internal fun localSubscriptionBlockedOrigins(): Set<String> = synchronized(commands) {
+        require(journal.snapshot().phase == LoginPhase.SIGNED_OUT)
+        if (!hasExplicitSetup() && runCatching { bootstrapTrust.defaultBootstrap() }.isFailure) return@synchronized emptySet()
+        val p = bootstrap()
+        setOf(p.apiOrigin, p.issuer, p.controlPanelOrigin).filter(String::isNotEmpty).toSet()
+    }
+
     private fun bootstrap():Bootstrap {
         if(!hasExplicitSetup())return bootstrapTrust.defaultBootstrap()
         val raw=setup.openRead().use {stream->

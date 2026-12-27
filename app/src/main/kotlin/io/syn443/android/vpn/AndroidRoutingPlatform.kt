@@ -48,8 +48,9 @@ internal class RouteWifiSample(private val handle: Long) {
     @Synchronized fun update(observed: Long, raw: String?): Boolean {
         if (retired || observed != handle) return false
         // Android quotes UTF-8 SSIDs. Spaces, punctuation and case inside them are significant.
+        val unknown = if (Build.VERSION.SDK_INT >= 30) WifiManager.UNKNOWN_SSID else "<unknown ssid>"
         val next = raw.orEmpty().removeSurrounding("\"")
-            .takeUnless { it.equals(WifiManager.UNKNOWN_SSID, ignoreCase = true) }.orEmpty()
+            .takeUnless { it.equals(unknown, ignoreCase = true) }.orEmpty()
         val changed = next != value
         value = next
         first.countDown()

@@ -1,0 +1,132 @@
+package io.syn443.android
+
+import android.os.Bundle
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
+import io.syn443.android.vpn.LocalRouteImportDialog
+import io.syn443.android.vpn.LocalSubscriptionControls
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class LocalSubscriptionControlsTest {
+    @get:Rule val ui = createComposeRule()
+    private val digest = "d".repeat(64)
+    private val sources = mutableStateOf(JSONArray())
+    private val writable = mutableStateOf(true)
+    private val changes = mutableListOf<Bundle>()
+
+    private fun source(index: Int, mode: String = "panel", result: String = "waiting", at: Long = 0L) =
+        JSONObject().put("index", index).put("mode", mode).put("minutes", 60).put("size", 3)
+            .put("updatedAt", at).put("result", result).put("name", "private-source")
+            .put("url", "https://private.example.invalid/")
+
+    private fun render(rows: JSONArray) {
+        sources.value = rows
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    LocalSubscriptionControls(sources.value, digest, writable.value) { changes.add(it) }
+                }
+            }
+        }
+    }
+
+    @Test fun previewsPanelRefreshBeforeInstallation() {
+        val preview = mutableStateOf(JSONObject().put("digest", digest))
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog("", preview.value, installed = false, enabled = true, busy = false,
+                    cancel = {}, choose = {}, confirm = { fail("unexpected install") })
+            }
+        }
+        ui.onNodeWithTag("local-subscriptions-preview").assertDoesNotExist()
+        ui.runOnIdle {
+            preview.value = JSONObject().put("digest", digest).put("subscriptions", JSONArray().put(source(0)).put(source(1)))
+        }
+        ui.onNodeWithTag("local-subscriptions-preview").performScrollTo()
+            .assertTextContains("Источников подписок - 2", substring = true)
+            .assertTextContains("обратится к панели", substring = true)
+            .assertTextContains("после импорта", substring = true)
+        ui.onNodeWithTag("local-subscription-0-direct").assertDoesNotExist()
+        ui.onNodeWithTag("local-routes-install").assertIsNotEnabled()
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test fun distinguishesSourcesAndOnlySavesModeChanges() {
+        render(JSONArray().put(source(1, "direct")).put(source(0).apply { remove("mode") }))
+        ui.onNodeWithText("Источник №2").assertExists()
+        ui.onNodeWithText("Источник №1").assertExists()
+        ui.onNodeWithTag("local-subscription-1-direct").performScrollTo().assertIsSelected().performClick()
+        ui.onNodeWithTag("local-subscription-0-panel").performScrollTo().assertIsSelected().performClick()
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+        ui.onNodeWithTag("local-subscription-1-panel").performScrollTo().assertIsNotSelected().performClick()
+        ui.onNodeWithTag("local-subscription-0-direct").performScrollTo().assertIsNotSelected().performClick()
+        ui.runOnIdle {
+            assertEquals(2, changes.size)
+            for (change in changes) {
+                assertEquals(setOf("digest", "index", "mode"), change.keySet())
+                assertEquals(digest, change.getString("digest"))
+            }
+            assertEquals(1, changes[0].getInt("index"))
+            assertEquals("panel", changes[0].getString("mode"))
+            assertEquals(0, changes[1].getInt("index"))
+            assertEquals("direct", changes[1].getString("mode"))
+        }
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.onAllNodesWithText(digest, substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test fun disablesModeChangesWhileVpnIsActive() {
+        writable.value = false
+        render(JSONArray().put(source(0, "direct")))
+        ui.onNodeWithTag("local-subscriptions-locked").assertTextContains("VPN выключен", substring = true)
+        ui.onNodeWithText("при следующем подключении VPN", substring = true).assertExists()
+        ui.onNodeWithTag("local-subscription-0-direct").performScrollTo().assertIsSelected().assertIsNotEnabled()
+        ui.onNodeWithText("запрос провайдеру", substring = true, useUnmergedTree = true).assertExists()
+        ui.onNodeWithTag("local-subscription-0-panel").performScrollTo().assertIsNotEnabled()
+        ui.runOnIdle { writable.value = true }
+        ui.onNodeWithTag("local-subscriptions-locked").assertDoesNotExist()
+        ui.onNodeWithTag("local-subscription-0-panel").assertIsEnabled()
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
+    @Test fun rendersSafeResultsAndRefreshesFromState() {
+        render(JSONArray().put(source(0)))
+        ui.onNodeWithTag("local-subscription-0-summary").assertTextEquals("Выходов - 3 · Период - 60 мин")
+        ui.onNodeWithTag("local-subscription-0-time").assertTextEquals("Обновлений ещё не было")
+        ui.onNodeWithTag("local-subscription-0-result").assertTextEquals("Ожидает обновления")
+        val at = 1_800_000_000_000L
+        val time = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
+            .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))
+        for ((result, label) in listOf(
+            "ok" to "Подписка обновлена",
+            "failed" to "Не удалось обновить подписку",
+            "changed" to "Параметры выходов изменились. Сохранены прежние адреса.",
+            "denied" to "Доступ к подписке запрещён",
+            "private-error" to "Статус подписки неизвестен",
+        )) {
+            ui.runOnIdle { sources.value = JSONArray().put(source(0, "direct", result, at)) }
+            ui.onNodeWithTag("local-subscription-0-result").assertTextEquals(label)
+            ui.onNodeWithTag("local-subscription-0-time").assertTextEquals("Последнее обновление $time")
+            ui.onNodeWithTag("local-subscription-0-direct").assertIsSelected()
+        }
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.runOnIdle { sources.value = JSONArray() }
+        ui.onNodeWithText("Подписки").assertDoesNotExist()
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+}
