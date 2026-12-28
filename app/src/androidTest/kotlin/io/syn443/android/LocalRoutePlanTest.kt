@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import io.syn443.android.vpn.openRouteRecord
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalGroupCommit
+import io.syn443.android.vpn.LocalRouteReadback
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalSelectorState
 import javax.crypto.Cipher
@@ -83,6 +84,71 @@ class LocalRoutePlanTest {
     private fun plan() = LocalRoutePlan.parse(document().toString())
     private fun LocalRoutePlan.view(cellular: Boolean = false, verified: Boolean = false) =
         render(root, cellular, verified, resolve({ 12001 }))
+
+    @Test fun liveActivityMapsRenderedRulesToTheOriginalDocument() {
+        val p = plan().home("tls")
+        var origins = intArrayOf()
+        p.render(root, false, false, p.resolve({ null })) { origins = it }
+        assertEquals(listOf(0, 1, 2, 3, 5, 7), origins.toList())
+        fun row(rule: Int, outbound: Int, tcp: Int, udp: Int) = JSONObject()
+            .put("rule", rule).put("outbound", outbound).put("tcp", tcp).put("udp", udp)
+        fun snapshot(vararg rows: JSONObject) =
+            JSONObject().put("rules", origins.size).put("flows", JSONArray(rows.toList())).toString()
+        val empty = requireNotNull(p.activity(origins, snapshot()))
+        assertEquals(0, empty.length())
+        assertTrue(LocalRouteReadback(JSONArray(), empty).active)
+        assertFalse(LocalRouteReadback(JSONArray(), null).active)
+        val wire = snapshot(row(-1, 0, 1, 0), row(4, 7, 0, 2), row(5, 6, 3, Int.MAX_VALUE))
+        val view = requireNotNull(p.activity(origins, wire))
+        assertEquals(3, view.length())
+        val expected = listOf(Triple(-1, "default", "vless"), Triple(5, "domain", "wireguard"),
+            Triple(7, "set", "selector"))
+        expected.forEachIndexed { index, (id, match, kind) ->
+            val item = view.getJSONObject(index)
+            assertEquals(setOf("rule", "match", "kind", "tcp", "udp", "outbound"), item.keys().asSequence().toSet())
+            assertEquals(id, item.getInt("rule"))
+            assertEquals(match, item.getString("match"))
+            assertEquals(kind, item.getString("kind"))
+        }
+        assertEquals(Int.MAX_VALUE, view.getJSONObject(2).getInt("udp"))
+        assertEquals(7, view.getJSONObject(1).getInt("outbound"))
+        p.render(root, false, true, p.resolve({ 12001 })) { origins = it }
+        assertEquals((0..7).toList(), origins.toList())
+        assertEquals(null, p.activity(origins, wire))
+        val restored = requireNotNull(p.activity(origins, snapshot(row(4, 5, 1, 0), row(6, 6, 1, 0), row(7, 6, 2, 1))))
+        assertEquals("wifi", restored.getJSONObject(0).getString("match"))
+        assertEquals("app", restored.getJSONObject(1).getString("match"))
+        assertFalse(restored.toString().contains("12001"))
+        assertFalse(restored.toString().contains("Example"))
+        assertFalse(restored.toString().contains("pick"))
+        assertFalse(p.describe().has("activity"))
+    }
+
+    @Test fun liveActivityRejectsMismatchedOrUnboundedNativeReads() {
+        val plan = plan()
+        val mapping = (0..7).toList().toIntArray()
+        val row = """{"rule":6,"outbound":6,"tcp":1,"udp":0}"""
+        fun wire(value: String) = """{"rules":8,"flows":[$value]}"""
+        val valid = wire(row)
+        assertEquals(1, plan.activity(mapping, valid)?.length())
+        val bad = listOf(row.replace("6,", "3,"), row.replace(":6,", ":-2,"),
+            row.replace("outbound\":6", "outbound\":5"), row.replace("outbound\":6", "outbound\":8"),
+            row.replace("rule\":6", "rule\":0"), row.replace("rule\":6", "rule\":8"),
+            row.replace(":1,", ":0,"), row.replace(":1,", ":2147483648,"),
+            row.replace(":1,", ":-1,"), row.replace(":1,", ":\"1\","),
+            row.replace(":1,", ":1,\"tcp\":2,"), row.replace(":1,", ":1,\"label\":\"forbidden\","),
+            "$row,$row", row.replace(":1,", ":1.0,"))
+        for (invalid in bad) assertEquals(null, plan.activity(mapping, wire(invalid)))
+        for (invalid in listOf("", "[]", " ".repeat(65_537), valid + valid,
+            valid.replace("8,", "7,"), valid.replace("8,", "8,\"raw\":1,"))) {
+            assertEquals(null, plan.activity(mapping, invalid))
+        }
+        assertEquals(null, plan.activity(intArrayOf(0, 1, 2, 3, 4, 5, 7, 6), valid))
+        assertEquals(null, plan.activity(intArrayOf(0, 1, 2, 3, 4, 5, 6, 6), valid))
+        assertThrows(IllegalArgumentException::class.java) {
+            io.syn443.android.vpn.LocalRouteDocument.decode("""{"rule":-1}""")
+        }
+    }
 
     @Test fun localSnapshotIncludesTunnelAndHidesPrivateLabels() {
         val source = document()
@@ -235,6 +301,28 @@ class LocalRoutePlanTest {
         assertThrows(IllegalArgumentException::class.java) { enrolled.attach(otherView) }
         val mixed = document().also { it.mesh().put("local_registration", true) }
         assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(mixed.toString()) }
+    }
+
+    @Test fun equivalentOriginsCannotAccidentallyEnrollASecondPeer() {
+        val existing = plan()
+        val previous = LocalMeshMaterial.prepare(existing, null).document
+        fun profile(url: String, host: String? = null): LocalRoutePlan {
+            val value = document()
+            value.mesh().put("management_url", url)
+            if (host != null) value.mesh().put("hostname", host)
+            return LocalRoutePlan.parse(value.toString())
+        }
+        val url = "https://management.example.invalid"
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(existing, previous))
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(existing, null))
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(profile("$url:8443"), previous))
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(profile("$url:443", "another-device"), previous))
+        for (alias in listOf("$url:443", "https://Management.example.invalid", "$url.")) {
+            val candidate = profile(alias)
+            assertTrue(LocalMeshMaterial.conflictsWithSavedPeer(candidate, previous))
+            assertTrue(LocalMeshMaterial.conflictsWithSavedPeer(existing,
+                LocalMeshMaterial.prepare(candidate, null).document))
+        }
     }
 
     @Test fun bindsOnlyConfiguredPackages() {

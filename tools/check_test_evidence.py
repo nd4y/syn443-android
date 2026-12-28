@@ -1647,6 +1647,7 @@ NETBIRD_PATH_REQUIRED = {
     'emulator': [
         ('io.syn443.android.NetBirdProfileStateTest', 'peerRowsAndSummaryRejectConflictingOrRetiredPathEvidence'),
         ('io.syn443.android.NetBirdProfileStateTest', 'peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'registrationReceiptDoesNotOverrideAFailedOrStaleConnection'),
     ],
 }
 if mode in NETBIRD_PATH_REQUIRED:
@@ -3128,6 +3129,7 @@ if mode == 'emulator':
             'validatesXhttpStringRangesAndBounds',
         },
         'LocalRouteControlsTest': {
+            'localActivityIsRefreshableAndSeparatesSelectionFromDelivery',
             'bindsPreviewAndErasesEachCopy',
             'distinguishesManualGroupsAndAutomaticSelections',
             'limitsWifiAccessToExplicitSteps',
@@ -3159,6 +3161,8 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'independentPeriodsSurviveModeChangeAndColdStart',
+            'earlyLateAndRevokedRunsStayWithinTheirSlot',
             'backupOnlySubscriptionRecordPreservesRevocation',
             'panelFreshnessStatusesPreserveCopyDeadlineAndSchedule',
             'addressRotationIsSealedAndOnlyAffectsNextEngine',
@@ -3171,12 +3175,17 @@ if mode == 'emulator':
             'panelAccessHeaderBindsStatusAndRejectsAmbiguity',
             'panelQuotaRenewalSurvivesModeChanges',
             'olderPanelCannotReplaceDirectEvidence',
+            'directRejectedResponsesCanOnlyTightenConfirmedExpiry',
             'inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline',
             'cachedRestrictionCannotUndoANewerDirectRenewal',
             'refreshChecksOwnershipCancellationAndRevokedRetirement',
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {
+            'passiveRecoverySkipsOnlyUncommittedProfilesAndNeverSkipsRetirement',
+            'slotTagsAndMigrationContainOnlyOrdinals',
+            'reconcilesOnlyChangedSlotsAndPreservesConcurrentEdits',
+            'reorderedSourcesUseJournalTimeEvenWhenTheirPeriodsMatch',
             'reconcilesPeriodAndInterruptedModeChanges',
             'recoveryCannotSupersedeRestartOrCancellation',
             'doesNotRetireANewerSchedule',
@@ -3191,12 +3200,15 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'liveActivityMapsRenderedRulesToTheOriginalDocument',
+            'liveActivityRejectsMismatchedOrUnboundedNativeReads',
             'interruptedAtomicWritesRecoverOnlyCommittedRouteState',
             'damagedLegacySelectionAllowsOnlyAReviewedReplacement',
             'atomicSelectionIsBoundToOneDocumentAndSurvivesEnrollment',
             'oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices',
             'bindsOnlyConfiguredPackages',
             'localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery',
+            'equivalentOriginsCannotAccidentallyEnrollASecondPeer',
             'localMeshNeverTrustsAnUnboundOrReplayedReceipt',
             'lostSelectorRepliesRestoreOnlyTheOwningSession',
             'onlySelectorsAcceptChanges',

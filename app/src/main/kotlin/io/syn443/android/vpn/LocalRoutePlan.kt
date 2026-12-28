@@ -280,7 +280,8 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         return config
     }
 
-    fun render(root: File, cellular: Boolean, trusted: Boolean, uids: Map<Int, Set<Int>>): JSONObject {
+    fun render(root: File, cellular: Boolean, trusted: Boolean, uids: Map<Int, Set<Int>>,
+               recordOrder: ((IntArray) -> Unit)? = null): JSONObject {
         val config = project(cellular)
         require(uids.keys == applications.keys)
         val outbounds = config.getJSONArray("outbounds")
@@ -297,6 +298,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             // The local DNS transport binds the physical network itself. Its source alias is checked as direct.
             if (server.opt("address") == "local") server.remove("detour")
         }
+        val origins = mutableListOf<Int>()
         for (section in listOf("route", "dns")) {
             val block = config.getJSONObject(section)
             val original = block.getJSONArray("rules")
@@ -310,6 +312,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                     require(ids.all { it > 0 })
                     row.put("user_id", JSONArray(ids.toList()))
                 }
+                if (section == "route") origins += i
                 ordered.put(row)
             }
             block.put("rules", ordered)
@@ -322,8 +325,13 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             config.put("experimental", JSONObject().put("cache_file", JSONObject().put("enabled", true)
                 .put("path", File(root, "local-rule-sets.db").absolutePath).put("cache_id", namespace)))
         }
+        recordOrder?.invoke(origins.toIntArray())
         return config
     }
+
+    /** Project only positions in the original document. Never copy a rule, UID or label to a counter. */
+    fun activity(origins: IntArray, wire: String): JSONArray? =
+        LocalRouteActivity.decode(wire, origins, rules, branches, route.optString("final", outputs.getJSONObject(0).getString("tag")))
 
     fun withAddresses(addresses: Map<Int, Map<String, String>>): LocalRoutePlan {
         if (addresses.isEmpty()) return this

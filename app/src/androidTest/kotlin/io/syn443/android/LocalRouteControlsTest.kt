@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.LocalRecipientDocument
 import io.syn443.android.vpn.LocalRouteGroups
+import io.syn443.android.vpn.LocalActivityButton
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalRoutePicker
 import io.syn443.android.vpn.LocalRouteTransfer
@@ -219,6 +220,41 @@ class LocalRouteControlsTest {
             button.assertIsEnabled().performClick()
         }
         ui.runOnIdle { assertEquals(expected, actions) }
+    }
+
+    @Test fun localActivityIsRefreshableAndSeparatesSelectionFromDelivery() {
+        val snapshot = mutableStateOf<JSONArray?>(JSONArray())
+        var requests = 0
+        ui.setContent { Syn443Theme { snapshot.value?.let { LocalActivityButton(it) { requests++ } } } }
+        ui.onNodeWithTag("local-activity-open").performClick()
+        ui.onNodeWithTag("local-activity-list").performScrollToNode(hasTestTag("local-activity-empty"))
+        ui.onNodeWithTag("local-activity-empty").assertExists()
+        ui.onNodeWithTag("local-activity-refresh").performClick()
+        ui.runOnIdle {
+            assertEquals(1, requests)
+            snapshot.value = JSONArray().apply {
+                for (i in -1..31) put(JSONObject().put("rule", i).put("outbound", 5)
+                    .put("kind", if (i < 0) "urltest" else "direct")
+                    .put("match", if (i < 0) "default" else "app")
+                    .put("tcp", 100 + i).put("udp", i + 1))
+            }
+        }
+        ui.onNodeWithTag("local-activity-empty").assertDoesNotExist()
+        val list = ui.onNodeWithTag("local-activity-list")
+        list.performScrollToIndex(0)
+        ui.onNodeWithText("не подтверждают доставку", substring = true).assertExists()
+        list.performScrollToNode(hasTestTag("local-activity-row--1"))
+        ui.onNodeWithText("По умолчанию").assertExists()
+        ui.onNodeWithText("Выход №6 · автовыбор").assertExists()
+        list.performScrollToNode(hasTestTag("local-activity-row-31"))
+        ui.onNodeWithText("Правило №32 · приложение").assertExists()
+        ui.onNodeWithText("TCP 131 · UDP 32").assertExists()
+        ui.onNodeWithTag("local-activity-close").performClick()
+        ui.onNodeWithTag("local-activity-list").assertDoesNotExist()
+        ui.onNodeWithTag("local-activity-open").performClick()
+        ui.runOnIdle { snapshot.value = null }
+        ui.onNodeWithTag("local-activity-list").assertDoesNotExist()
+        ui.onNodeWithTag("local-activity-open").assertDoesNotExist()
     }
 
     @Test fun distinguishesManualGroupsAndAutomaticSelections() {

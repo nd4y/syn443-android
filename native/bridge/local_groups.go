@@ -66,11 +66,17 @@ func localGroupCatalogue(nodes []probeOutbound) *localGroupControl {
 // A lease transition permanently closes this local-only API. Neither an
 // imported string field nor a later zero deadline can create a new owner.
 func (e *Runtime) retireLocalGroups() {
-	if e.routeGroups == nil {
+	if e.routeGroups == nil && e.activity == nil {
 		return
 	}
 	e.routes.mu.Lock()
-	e.routeGroups.retired = true
+	if e.routeGroups != nil {
+		e.routeGroups.retired = true
+	}
+	if e.activity != nil {
+		e.activity.retired = true
+		e.activity.window.Store(nil)
+	}
 	e.routes.mu.Unlock()
 }
 

@@ -239,6 +239,9 @@ class EngineHostService : Service() {
         override fun localGroups(session: String): String =
             localGroupOperation(session, "[]") { it.localGroups() }
 
+        override fun localActivity(session: String): String =
+            localGroupOperation(session, "") { it.localActivity() }
+
         override fun selectLocalGroup(session: String, index: Int, member: Int): Boolean =
             localGroupOperation(session, false) { it.selectLocalGroup(index, member) }
 
@@ -740,6 +743,7 @@ class EngineHostService : Service() {
             binder.start(fd, config, routeSelection, token, name, index, leaseDeadline, initialGeneration, initialEpoch, localRouteSession, platform)
         }
         override fun localGroups(session: String) = binder.localGroups(session)
+        override fun localActivity(session: String) = binder.localActivity(session)
         override fun selectLocalGroup(session: String, index: Int, member: Int) = binder.selectLocalGroup(session, index, member)
         override fun leaseDeadline(token: String, deadline: Long) = binder.leaseDeadline(token, deadline)
         override fun stop(token: String) = binder.stop(token)

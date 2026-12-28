@@ -13,6 +13,7 @@ import io.syn443.android.support.ReadyConfig
 import io.syn443.android.vpn.NetBirdConnectionState
 import io.syn443.android.vpn.VpnStatusSummary
 import java.time.Instant
+import io.syn443.android.vpn.LocalMeshRegistration
 import io.syn443.android.vpn.NetBirdControls
 import io.syn443.android.vpn.OverlayProviderHealth
 import io.syn443.android.vpn.OverlayHealthSummary
@@ -523,6 +524,33 @@ class NetBirdProfileStateTest {
         assertTrue(OverlaySnapshot.withProfile(live, false).isNull("configuredInRunningProfile"))
         assertTrue(live.has("peer_state"))
         assertTrue(OverlaySnapshot.withProfile(JSONObject(), null).isNull("configuredInRunningProfile"))
+    }
+
+    @Test fun registrationReceiptDoesNotOverrideAFailedOrStaleConnection() {
+        fun failed(reason: String, age: Long = 0L) = JSONObject().put("active", true)
+            .put("phase", "NeedsAction").put("reason", reason).put("snapshotAgeMs", age)
+        val report = mutableStateOf(failed("identity_unavailable"))
+        val confirmed = mutableStateOf(true)
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                LocalMeshRegistration(confirmed.value)
+                NetBirdControls(report.value) { _, _ -> error("unexpected command") }
+            }
+        }
+        compose.onNodeWithTag("local-mesh-registration").assertTextContains("ключ NetBird удалён после регистрации", substring = true)
+        compose.onNodeWithTag("netbird-status").assertTextContains("требуется действие", substring = true)
+        compose.onNodeWithTag("netbird-action-hint").assertTextContains("ключи этого пира", substring = true)
+        compose.runOnIdle { report.value = failed("enrollment_rejected") }
+        compose.onNodeWithTag("netbird-action-hint").assertTextContains("Сервер отклонил", substring = true)
+        compose.runOnIdle { report.value = failed("identity_unavailable", 25_001) }
+        compose.onNodeWithTag("netbird-status").assertTextContains("нет свежих данных", substring = true)
+        compose.onNodeWithTag("netbird-action-hint").assertDoesNotExist()
+        compose.runOnIdle {
+            confirmed.value = false
+            report.value = failed("enrollment_required")
+        }
+        compose.onNodeWithTag("local-mesh-registration").assertTextContains("ожидает подтверждения", substring = true)
+        compose.onNodeWithTag("netbird-action-hint").assertTextContains("нужна регистрация", substring = true)
     }
 
     @Test fun profileWithoutNetBirdHasOneExplanationAndConfiguredModuleKeepsItsControls() {

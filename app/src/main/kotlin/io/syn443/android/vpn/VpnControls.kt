@@ -374,7 +374,8 @@ fun VpnControls(
             // Keep the receiver composed while the local document picker covers this Activity.
             if (policy?.opt("managed") == false && phase != "NeedsUnlock") {
                 LocalRouteControls(controlUri, visible && statusAvailable == true, status.vpnIntentGeneration(),
-                    desiredOn == true, status.optString("configRevision")) {
+                    desiredOn == true, status.optString("configRevision"), status.optLong("networkEpoch"),
+                    status.opt("engineStateKnown") == true && status.opt("engineActive") == true) {
                     runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
                         .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
                 }

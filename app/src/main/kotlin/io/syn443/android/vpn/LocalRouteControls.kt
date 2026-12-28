@@ -56,6 +56,7 @@ private fun digestOf(value: ByteArray) = MessageDigest.getInstance("SHA-256").di
 
 internal fun localRouteError(code: String): String = when (code) {
     "invalid_document" -> "В файле есть неподдерживаемые настройки. Проверьте исходные правила."
+    "mesh_identity_conflict" -> "Для сохранения пира NetBird укажите прежнее имя, метку выхода и точный URL сервера. Для нового пира выберите другое имя."
     "package_mismatch" -> "Список приложений на телефоне не совпадает с файлом. Проверьте приложения и повторите импорт."
     "managed" -> "Маршруты назначает администратор. Локальные изменения недоступны."
     "busy" -> "VPN или настройки ещё меняются. Дождитесь завершения операции."
@@ -196,12 +197,26 @@ private fun ContentResolver.localRoutes(uri: Uri, action: String, extras: Bundle
 }
 
 @Composable
+internal fun LocalMeshRegistration(enrolled: Boolean) {
+    // The local receipt survives offline operation and cannot prove that the
+    // remote service still accepts the peer or that any peer is reachable.
+    Text(if (enrolled) "Одноразовый ключ NetBird удалён после регистрации. Текущее соединение проверяйте в диагностике."
+        else "Пир NetBird ожидает подтверждения регистрации.",
+        Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
 internal fun LocalRouteControls(
-    uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String, legacyImport: () -> Unit,
+    uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
+    networkEpoch: Long = 0L, engineActive: Boolean = false, legacyImport: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
-    var state by remember(generation, desiredOn, revision) { mutableStateOf<JSONObject?>(null) }
+    // Retire only the readback on handover. The SAF picker and transfer must
+    // survive temporary loss of visibility while importing with VPN off.
+    var state by remember(current, generation, desiredOn, revision, networkEpoch, engineActive) {
+        mutableStateOf<JSONObject?>(null)
+    }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -226,7 +241,7 @@ internal fun LocalRouteControls(
             notice = "Время переноса истекло. Создайте новый ключ и подготовьте файл заново."
         }
     }
-    LaunchedEffect(current, generation, desiredOn, revision, refresh, busy) {
+    LaunchedEffect(current, generation, desiredOn, revision, networkEpoch, engineActive, refresh, busy) {
         if (!current || busy) return@LaunchedEffect
         var waitingChecks = 0
         do {
@@ -369,9 +384,7 @@ internal fun LocalRouteControls(
                 Text(if (snapshot.opt("active") == true) "Маршруты используются" else "Настройки сохранены")
                 RouteCounts(snapshot)
                 if (snapshot.has("meshEnrolled")) {
-                    Text(if (snapshot.opt("meshEnrolled") == true) "Пир NetBird зарегистрирован. Одноразовый ключ удалён."
-                        else "Пир NetBird ожидает подтверждения регистрации.",
-                        Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
+                    LocalMeshRegistration(snapshot.opt("meshEnrolled") == true)
                 }
                 LocalNetworkPermission(current && !busy)
                 LocalHomeMode(snapshot, writable) { mode ->
@@ -397,6 +410,11 @@ internal fun LocalRouteControls(
                                 completed(reply, "Выбор маршрута сохранён.")
                             }
                         }
+                    }
+                }
+                if (current && desiredOn && engineActive && !busy && snapshot.opt("active") == true) {
+                    snapshot.optJSONArray("activity")?.let { flows ->
+                        key(digest) { LocalActivityButton(flows) { refresh++ } }
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->

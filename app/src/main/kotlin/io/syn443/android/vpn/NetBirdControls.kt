@@ -65,6 +65,35 @@ private fun displayedResources(health: JSONObject?, clock: () -> Long): NetBirdP
     return view
 }
 
+// An engine receipt is independent of the last peer list. For example, an
+// enrollment rejection may arrive before the first peer sample ever exists.
+private fun NetBirdPresentation.Report.moduleLabel(): String {
+    if (!recentSnapshot) return "нет свежих данных"
+    return when (phase) {
+        "Configured" -> "настроен"
+        "Starting" -> "запускается"
+        "Started", "Connected" -> "модуль запущен"
+        "NeedsAction" -> "требуется действие"
+        "Recovering" -> "восстанавливает соединение"
+        "Off" -> "остановлен"
+        else -> "статус неизвестен"
+    }
+}
+
+private fun NetBirdPresentation.Report.actionHint(): String? {
+    if (!recentSnapshot || phase != "NeedsAction") return null
+    return when (reason) {
+        "identity_unavailable" -> "Не удалось прочитать или подтвердить ключи этого пира. Обратитесь к администратору."
+        "identity_metadata_unavailable" -> "Не удалось подтвердить имя пира. Попросите администратора проверить привязку."
+        "enrollment_rejected" -> "Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира."
+        "enrollment_required" -> "Для подключения нужна регистрация пира. Обратитесь к администратору."
+        "capability_invalid" -> "Этот способ подключения сейчас недоступен. Проверьте конфигурацию с администратором."
+        "state_unavailable", "retry_checkpoint_invalid" -> "Не удалось открыть сохранённые данные NetBird. Проверьте свободное место и перезапустите VPN."
+        "cleanup_unconfirmed" -> "Предыдущее подключение ещё не завершено. Обновите статус NetBird."
+        else -> "Обновите статус NetBird. Если проблема останется, обратитесь к администратору."
+    }
+}
+
 /** Cached status and explicit bounded view commands only. Paging never starts
  * diagnostics or reads the provider SDK from the UI. */
 @Composable
@@ -115,7 +144,7 @@ internal fun NetBirdControls(
             .put("page", page).put("request", pending.id).toString())
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("NetBird: ${model.phase}", Modifier.testTag("netbird-status"))
+        Text("NetBird · ${model.moduleLabel()}", Modifier.testTag("netbird-status"))
         if (model.active == null) Text("Состояние модуля: неизвестно")
         else if (!model.active) Text("Модуль NetBird не активен")
         Text(model.transport, Modifier.testTag("netbird-transport"))
@@ -130,8 +159,8 @@ internal fun NetBirdControls(
             AssignedResources(resources.target, resources)
         }
         if (model.stale) Text("Статус NetBird устарел или ещё не получен")
-        model.reason?.let { Text("NetBird: $it") }
-        model.failure?.let { Text("Ошибка NetBird: $it") }
+        model.actionHint()?.let { Text(it, Modifier.testTag("netbird-action-hint")) }
+        model.failure?.let { Text("Последняя ошибка NetBird · $it") }
         if (model.failureTruncated == true) Text("Сообщение об ошибке ограничено", Modifier.testTag("netbird-failure-truncated"))
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
             Text("Обновить статус NetBird")

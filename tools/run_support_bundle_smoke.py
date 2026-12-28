@@ -28,6 +28,50 @@ def no_backup_names():
     return set(names)
 
 
+def inventory_delta(names):
+    counts = {}
+    for name in names:
+        stem = re.sub(r'\.(new|bak)$', '', name)
+        if re.fullmatch(r'androidx\.work\.workdb(?:-wal|-shm|-journal)?', name):
+            kind = 'work_db'
+        elif stem in {'vpn-intent.json', 'vpn-config.enc', 'vpn-local-addresses.enc', 'vpn-local-selectors.enc'}:
+            kind = 'vpn_state'
+        elif stem in {'engine-owner.lock', 'native-dispatch-owner.bin', 'netbird', 'overlay'}:
+            kind = 'engine'
+        elif stem in {'login', 'admin-login', 'installation-trust-v1.bin', 'identity-bootstrap.json'}:
+            kind = 'identity'
+        elif stem == 'managed-policy.enc':
+            kind = 'policy'
+        else:
+            kind = 'other'
+        counts[kind] = counts.get(kind, 0) + 1
+    return ','.join(f'{key}={counts[key]}' for key in sorted(counts)) or 'none'
+
+
+def stopped_flag():
+    # Supplementary evidence only. Do not retain a package dump or assume
+    # one dumpsys format on all API levels.
+    try:
+        result = adb('shell', f"dumpsys package {PACKAGE} | grep 'User 0:' | head -n 1", timeout=5)
+        found = re.search(rb'\bstopped=(true|false)\b', result.stdout)
+        if result.returncode == 0 and found:
+            return found.group(1).decode('ascii')
+    except (AssertionError, OSError, subprocess.SubprocessError):
+        pass
+    return 'unknown'
+
+
+def verify_inventory(before, after, stopped_before):
+    # Keep the original strict comparison, including disappearing temporary
+    # files. On failure expose only a bounded set of fixed categories.
+    assert before <= after and after - before <= {'support-bundles'}, (
+        'diagnostics_initialized_identity_or_vpn '
+        f'added={inventory_delta(after - before - {"support-bundles"})} '
+        f'removed={inventory_delta(before - after)} '
+        f'stopped={stopped_before}->{stopped_flag()}'
+    )
+
+
 def no_engine():
     result = adb('shell', 'pidof', PACKAGE + ':engine')
     assert result.returncode in (0, 1) and not result.stdout.strip(), 'unexpected_engine_owner'
@@ -45,6 +89,7 @@ def main():
                          name='freshProviderCollectExportAndCancelNeverInitializesVpnOrIdentity')
     passed = False
     try:
+        stopped_before = stopped_flag()
         before = no_backup_names()
         assert not before.intersection({'vpn-intent.json', 'vpn-config.enc'}), 'fresh_app_required'
         no_engine()
@@ -73,7 +118,7 @@ def main():
             denied = sequence.call('support-bundle-open', bundle_id)
             assert denied == cancelled, 'cancelled_export_grant_created'
         after = no_backup_names()
-        assert before <= after and after - before <= {'support-bundles'}, 'diagnostics_initialized_identity_or_vpn'
+        verify_inventory(before, after, stopped_before)
         no_engine()
         print(case.get('name') + ': passed', flush=True)
         passed = True

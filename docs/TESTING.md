@@ -14,8 +14,22 @@ ten-minute expiry. A newly reviewed replacement must allow both home modes.
 This fixture never starts a VPN, uses a real subscription or registers a peer.
 It runs only on the disposable Actions AVD, between two fresh installations.
 Only exact successful phase results pass. The host never prints untrusted driver
-output. Physical handover, network traffic and return to the original client
-remain separate acceptance steps.
+output. A separate TUN scenario allows only the test APK UID to reach a
+loopback listener. It requires a nonce exchange and the corresponding increase
+in the route counter during the same network generation.
+
+A separate fresh install exercises cold subscription scheduling with VPN off.
+The first driver persists two synthetic records and their attempt times before
+a scheduling request can be sent. The fixture temporarily disables its own
+boot receiver to isolate a controller start from a boot-triggered reschedule.
+The host force-stops the app and verifies the controller is absent. The second
+driver verifies the queue is empty and restores the receiver before the first
+controller call. A new controller must restore both periodic jobs with about
+40 minutes and 22 hours left, without an explicit schedule call. Check each interval, network constraint, delay,
+attempt count and corresponding Android JobScheduler job. Replacing the document
+with an approved profile without sources must retire both jobs in WorkManager
+and the OS. A request to an actual provider and scheduler timing on a physical
+device remain separate acceptance steps.
 
 ## First run and VPN notifications
 

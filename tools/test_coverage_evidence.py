@@ -225,7 +225,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_netbird_peer_path_requires_consistent_summary_and_screen_outcomes(self):
         self.assert_named_outcome_gate('NETBIRD_PATH_REQUIRED', [
             ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing NetBird peer path outcomes')
 
     def test_chat_read_requires_exact_visible_history_outcomes(self):

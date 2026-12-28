@@ -30,7 +30,9 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     private var verifyOutageQueue = false
     private var rootRotationPhase: String? = null
     private var localRoutePhase: String? = null
+    private var localFeedArguments: Bundle? = null
     override fun onCreate(args:Bundle?) {
+        localFeedArguments = args?.takeIf { it.containsKey("localFeedPort") || it.containsKey("localFeedCa") }
         if (args?.containsKey("localRoutePhase") == true) {
             localRoutePhase = args.getString("localRoutePhase").orEmpty()
         }
@@ -119,9 +121,20 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     }
 
     override fun onStart() {
+        localFeedArguments?.let { args ->
+            val outcome = LocalFeedHttpsFixture(targetContext).run(args)
+            finish(if (outcome == "ok") android.app.Activity.RESULT_OK else 0,
+                Bundle().apply { putString("localFeed", outcome) })
+            return
+        }
         localRoutePhase?.let { phase ->
-            val result = LocalRouteImportFixture(targetContext, context.packageName).run(phase)
-            val ok = result == "import_ok" || result == "restore_ok"
+            val driver = LocalRouteImportFixture(targetContext, context.packageName)
+            val result = if (phase == "traffic") {
+                driver.traffic(fixtureArguments?.getString("fixturePort")?.toIntOrNull() ?: 0) { step ->
+                    sendStatus(2, Bundle().apply { putString("localRoutePhase", step) })
+                }
+            } else driver.run(phase)
+            val ok = phase in setOf("import", "restore", "traffic", "seed", "schedule") && result == "${phase}_ok"
             finish(if (ok) android.app.Activity.RESULT_OK else 0,
                 Bundle().apply { putString("localRoutePhase", result) })
             return

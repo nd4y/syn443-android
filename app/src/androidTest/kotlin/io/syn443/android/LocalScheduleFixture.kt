@@ -1,0 +1,152 @@
+package io.syn443.android
+
+import android.app.Application
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import androidx.work.NetworkType
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import io.syn443.android.vpn.BootReceiver
+import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalSubscriptionWork
+import io.syn443.android.vpn.LocalSubscriptionWorker
+import io.syn443.android.vpn.StateStore
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Disposable debug install only. Both attempts are already recorded and are
+ * due far after the test deadline. Never run or expedite a download here. */
+internal class LocalScheduleFixture(private val context: Context) {
+    private val periods = listOf(60, 1440)
+    private val elapsedMinutes = listOf(20, 120)
+    private val bootReceiver = ComponentName(context, BootReceiver::class.java)
+    private val work by lazy {
+        check(Application.getProcessName() == context.packageName)
+        WorkManager.getInstance(context)
+    }
+
+    private fun remainingMillis(index: Int) = (periods[index] - elapsedMinutes[index]) * 60_000L
+
+    private fun bootState(expected: Int, next: Int) {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val pm = context.packageManager
+        check(pm.getComponentEnabledSetting(bootReceiver) == expected)
+        pm.setComponentEnabledSetting(bootReceiver, next, PackageManager.DONT_KILL_APP)
+        check(pm.getComponentEnabledSetting(bootReceiver) == next)
+    }
+
+    fun beforeColdRead() {
+        // Do not credit OS restoration of jobs that predate the cold read.
+        check(active().isEmpty())
+        bootState(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+    }
+
+    fun document(base: LocalRoutePlan): LocalRoutePlan {
+        val root = JSONObject(base.raw)
+        val rows = JSONArray()
+        periods.forEachIndexed { index, minutes ->
+            val proof = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + index).toByte() })
+            val panel = JSONObject().put("url", "https://panel.example.invalid/v1/local/addresses").put("token", proof)
+            val direct = JSONObject().put("url", "https://origin.example.invalid/source/$index")
+            val slot = JSONObject().put("index", index + 2).put("key", LocalRoutePlan.sha256("schedule-$index"))
+            rows.put(JSONObject().put("minutes", minutes).put("panel", panel).put("direct", direct)
+                .put("slots", JSONArray().put(slot)))
+        }
+        root.getJSONObject("local_routes").put("subscriptions", rows)
+        return LocalRoutePlan.parse(root.toString())
+    }
+
+    /** Reproduce death after durable profile and journal writes, before any
+     * scheduling call. The host then kills the entire synthetic installation. */
+    fun seed(candidate: LocalRoutePlan) {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val store = StateStore.get(context)
+        check(!store.hasStoredConfig() && store.localRoutesWritable() && store.checkpoint().generation == 0L)
+        // This scenario isolates controller recovery from the boot broadcast
+        // Android can deliver when a stopped app is started again. Only the
+        // disposable app's own receiver is paused across the forced stop.
+        bootState(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+        check(active().isEmpty())
+        val saved = store.saveLocalRoutes(candidate, "none", 0L)
+        val target = checkNotNull(store.subscriptionTarget())
+        check(target.plan.digest == saved.digest)
+        val now = System.currentTimeMillis()
+        periods.indices.forEach { index ->
+            store.storeSubscription(target, index, "failed", now - elapsedMinutes[index] * 60_000L)
+        }
+        check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
+        check(active().isEmpty())
+    }
+
+    private fun active() = work.getWorkInfosByTag(LocalSubscriptionWorker::class.java.name)
+        .get(5, TimeUnit.SECONDS).filterNot { it.state.isFinished }
+
+    // WorkManager may acknowledge the database before system scheduling or cancellation finishes.
+    private fun scheduled(): List<JobInfo> {
+        val scheduler = checkNotNull(context.getSystemService(JobScheduler::class.java))
+        val jobs = if (Build.VERSION.SDK_INT >= 34) scheduler.pendingJobsInAllNamespaces.values.flatten()
+            else scheduler.allPendingJobs
+        return jobs.filter {
+            it.service.packageName == context.packageName && it.service.className.endsWith(".SystemJobService")
+        }
+    }
+
+    private fun JobInfo.owns(id: UUID): Boolean =
+        extras.getString("EXTRA_WORK_SPEC_ID") == id.toString()
+
+    fun awaitRestored(): Set<UUID> {
+        val deadline = SystemClock.elapsedRealtime() + 25_000L
+        do {
+            val rows = active()
+            check(rows.size <= periods.size)
+            if (rows.size == periods.size) {
+                val jobs = scheduled()
+                val ids = periods.mapIndexed { slot, minutes ->
+                    val info = rows.single { LocalSubscriptionWork.position(it.tags) == slot }
+                    val interval = minutes * 60_000L
+                    check(info.periodicityInfo?.repeatIntervalMillis == interval)
+                    check(info.constraints.requiredNetworkType == NetworkType.CONNECTED)
+                    check(info.state == WorkInfo.State.ENQUEUED && info.runAttemptCount == 0)
+                    val remaining = remainingMillis(slot)
+                    check(info.initialDelayMillis in (remaining - 600_000L)..remaining)
+                    val dueIn = info.nextScheduleTimeMillis - System.currentTimeMillis()
+                    check(dueIn in (remaining - 600_000L)..(remaining + 30_000L))
+                    val published = jobs.filter { it.owns(info.id) }
+                    check(published.size <= 1)
+                    published.singleOrNull()?.let { job ->
+                        check(job.requiredNetwork != null)
+                        check(job.minLatencyMillis in (remaining - 600_000L)..(remaining + 30_000L))
+                    }
+                    info.id
+                }.toSet()
+                check(ids.size == periods.size)
+                if (ids.all { id -> jobs.any { it.owns(id) } }) return ids
+            }
+            SystemClock.sleep(150)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("schedule unavailable")
+    }
+
+    fun awaitRetired(ids: Set<UUID>) {
+        val deadline = SystemClock.elapsedRealtime() + 25_000L
+        do {
+            if (active().isEmpty() && scheduled().none { job -> ids.any { job.owns(it) } }) {
+                for (id in ids) {
+                    val state = work.getWorkInfoById(id).get(5, TimeUnit.SECONDS)?.state
+                    check(state == null || state == WorkInfo.State.CANCELLED)
+                }
+                return
+            }
+            SystemClock.sleep(150)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("schedule not retired")
+    }
+}

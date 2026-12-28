@@ -40,9 +40,14 @@ import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Test APK only. A shell request starts fixed, unbound sockets from a different app UID. */
 public final class TunnelTrafficProvider extends ContentProvider {
@@ -53,6 +58,20 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     @SuppressWarnings("deprecation")
     @Override public Bundle call(String method, String arg, Bundle extras) {
+        if ("local-probe".equals(method)) {
+            if (Binder.getCallingUid() != 2000 || (extras != null && !extras.isEmpty())
+                    || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
+                throw new SecurityException();
+            }
+            long identity = Binder.clearCallingIdentity();
+            try {
+                Bundle reply = new Bundle();
+                reply.putString("result", localProbe(getContext(), arg));
+                return reply;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
         boolean baseline = "handoverInitialPair".equals(method);
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
@@ -204,6 +223,121 @@ public final class TunnelTrafficProvider extends ContentProvider {
             if (split || handover || "sample".equals(method)) trace.publish(result, split);
         }
         return result;
+    }
+
+    // The local profile is IPv4-only. Never relax the dual-stack checks used
+    // by the other probes, or bind the socket to a specific network.
+    private static Network localTunnel(ConnectivityManager connectivity, InetAddress client,
+                                       InetAddress dns) {
+        Network active = connectivity.getActiveNetwork();
+        if (active == null) return null;
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(active);
+        LinkProperties link = connectivity.getLinkProperties(active);
+        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || link == null
+                || link.getLinkAddresses().size() != 1
+                || !link.getLinkAddresses().stream().anyMatch(a ->
+                    client.equals(a.getAddress()) && a.getPrefixLength() == 30)
+                || link.getDnsServers().size() != 1 || !link.getDnsServers().contains(dns)
+                || !link.getRoutes().stream().anyMatch(r ->
+                    r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet4Address)
+                || link.getRoutes().stream().anyMatch(r ->
+                    r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet6Address)) {
+            return null;
+        }
+        return active.equals(connectivity.getActiveNetwork()) ? active : null;
+    }
+
+    private static String localProbe(Context context, String argument) {
+        long deadline = SystemClock.elapsedRealtime() + 12_000L;
+        if (argument == null || argument.length() < 37 || argument.length() > 38
+                || !argument.matches("[1-9][0-9]{3,4}-[a-f0-9]{32}")) return "invalid_local_argument";
+        int separator = argument.indexOf('-');
+        int port = Integer.parseInt(argument.substring(0, separator));
+        if (port < 1024 || port > 65535) return "invalid_local_argument";
+        String nonce = argument.substring(separator + 1);
+        AtomicReference<String> stage = new AtomicReference<>("uid");
+        // Bound the whole operation, including Binder observations and writes
+        // which SO_TIMEOUT alone cannot interrupt. Closing aborts pending I/O.
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try (Socket socket = new Socket()) {
+            Future<String> reply = worker.submit(() ->
+                    localExchange(context, socket, port, nonce, deadline, stage));
+            String value = reply.get(signedRemaining(deadline), TimeUnit.MILLISECONDS);
+            signedRemaining(deadline);
+            return value;
+        } catch (SocketTimeoutException | TimeoutException timeout) {
+            return "invalid_local_timeout_" + stage.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return "invalid_local_" + stage.get();
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof SocketTimeoutException || SystemClock.elapsedRealtime() >= deadline) {
+                return "invalid_local_timeout_" + stage.get();
+            }
+            return "invalid_local_" + stage.get();
+        } catch (IOException | RuntimeException failure) {
+            return "invalid_local_" + stage.get();
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String localExchange(Context context, Socket socket, int port, String nonce, long deadline,
+                                        AtomicReference<String> stage)
+            throws IOException, InterruptedException, PackageManager.NameNotFoundException {
+        ApplicationInfo target = context.getPackageManager().getApplicationInfo("io.syn443.android", 0);
+        ApplicationInfo self = context.getApplicationInfo();
+        if (!"io.syn443.android.test".equals(context.getPackageName()) || self.uid != Process.myUid()
+                || self.uid == target.uid || self.uid < Process.FIRST_APPLICATION_UID
+                || (target.flags & self.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0
+                || context.checkSelfPermission(Manifest.permission.DUMP) != PackageManager.PERMISSION_DENIED) {
+            return "invalid_local_uid";
+        }
+        stage.set("permission");
+        if (context.checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED
+                || context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED
+                || (Build.VERSION.SDK_INT >= 37 && context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                    != PackageManager.PERMISSION_GRANTED)) return "invalid_local_permission";
+        stage.set("before");
+        ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+        // LocalRoutePlanTest + LocalTun. The builder projects the input to /30.
+        InetAddress client = InetAddress.getByAddress(new byte[]{10, (byte) 250, 0, 1});
+        InetAddress dns = InetAddress.getByAddress(new byte[]{10, (byte) 250, 0, 2});
+        long readyBy = Math.min(deadline, SystemClock.elapsedRealtime() + 2_000L);
+        Network vpn;
+        while ((vpn = localTunnel(connectivity, client, dns)) == null) {
+            long wait = readyBy - SystemClock.elapsedRealtime();
+            if (wait <= 0) return "invalid_local_before";
+            Thread.sleep(Math.min(100L, wait));
+        }
+
+        byte[] request = ("SYN443 request " + nonce + "\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] expected = ("SYN443 response " + nonce + "\n").getBytes(StandardCharsets.US_ASCII);
+        InetAddress alias = InetAddress.getByAddress(new byte[]{10, 0, 2, 2});
+        stage.set("connect");
+        socket.connect(new InetSocketAddress(alias, port), signedRemaining(deadline));
+        if (!client.equals(socket.getLocalAddress())) return "invalid_local_connect";
+        stage.set("write");
+        signedRemaining(deadline);
+        socket.getOutputStream().write(request);
+        stage.set("read");
+        InputStream input = socket.getInputStream();
+        byte[] actual = new byte[expected.length];
+        int offset = 0;
+        while (offset < actual.length) {
+            socket.setSoTimeout(signedRemaining(deadline));
+            int count = input.read(actual, offset, actual.length - offset);
+            if (count <= 0) return "invalid_local_read";
+            offset += count;
+        }
+        if (!Arrays.equals(expected, actual)) return "invalid_local_reply";
+        stage.set("eof");
+        socket.setSoTimeout(signedRemaining(deadline));
+        if (input.read() != -1) return "invalid_local_reply";
+        stage.set("after");
+        if (!vpn.equals(localTunnel(connectivity, client, dns))) return "invalid_local_after";
+        return nonce + "_ok";
     }
 
     private static Network requireTunnel(ConnectivityManager connectivity) throws IOException {

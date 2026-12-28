@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalRouteTransfer
@@ -19,7 +20,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     @Suppress("DEPRECATION")
     fun run(phase: String): String = try {
         check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
-        check(phase == "import" || phase == "restore")
+        check(phase in setOf("import", "restore", "seed", "schedule"))
         failure = "package_failed"
         check(testPackage == target.packageName + ".test")
         val uid = target.packageManager.getApplicationInfo(testPackage, 0).uid
@@ -30,7 +31,30 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val base = stored(first)
         val selected = base.select(6, 1)
         check(base.digest != first.digest && selected.digest != base.digest && base.homeMode == "ssid")
-        if (phase == "import") {
+        if (phase == "seed" || phase == "schedule") {
+            val fixture = LocalScheduleFixture(target)
+            val source = fixture.document(first)
+            if (phase == "seed") {
+                failure = "seed_failed"
+                fixture.seed(source)
+                "seed_ok"
+            } else {
+                failure = "schedule_state_failed"
+                fixture.beforeColdRead()
+                val committed = stored(source)
+                // A normal state read starts the controller. No explicit calls
+                // to WorkManager scheduling are made by this fixture.
+                state(committed)
+                failure = "schedule_missing"
+                val ids = fixture.awaitRestored()
+                failure = "schedule_replace_failed"
+                install(replacement, stored(replacement), committed)
+                failure = "schedule_retire_failed"
+                fixture.awaitRetired(ids)
+                state(stored(replacement))
+                "schedule_ok"
+            }
+        } else if (phase == "import") {
             failure = "initial_failed"
             state(null)
             failure = "package_check_failed"
@@ -67,6 +91,12 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             rejectUnreviewed(replacement)
             state(base, selected)
             failure = "replacement_failed"
+            val alias = JSONObject(replacement.raw)
+            alias.getJSONArray("outbounds").getJSONObject(4).put("management_url", "https://management.example.invalid:443")
+            LocalRouteTransfer().use { transfer ->
+                rejected(transfer.review(alias.toString().toByteArray(), ::call), "mesh_identity_conflict")
+            }
+            state(base, selected)
             val updated = stored(replacement)
             check(updated.digest != base.digest)
             install(replacement, updated, base, selected)
@@ -78,6 +108,114 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     } catch (_: Throwable) {
         // Never let instrumentation report a parser error, a label, or a provider payload.
         failure
+    }
+
+    /** One runner remains alive while a separate APK UID uses Android's real TUN. */
+    @Suppress("DEPRECATION")
+    fun traffic(port: Int, progress: (String) -> Unit): String = try {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish") && port in 1024..65535)
+        failure = "package_failed"
+        check(testPackage == target.packageName + ".test")
+        val uid = target.packageManager.getApplicationInfo(testPackage, 0).uid
+        check(uid > 0 && uid != Process.myUid())
+        failure = "local_permission_failed"
+        if (Build.VERSION.SDK_INT >= 37) {
+            check(target.checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+        val received = java.io.File(target.cacheDir, "local-route-traffic-received")
+        if (received.exists()) check(received.isFile && received.delete())
+
+        failure = "document_failed"
+        val plan = trafficPlan(uid, port)
+        failure = "import_failed"
+        LocalRouteTransfer().use { transfer ->
+            val reviewed = preview(transfer, plan)
+            check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
+            val confirmed = transfer.install(plan.digest, ::call)
+            check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
+            check(confirmed.opt("active") == false && !confirmed.has("activity"))
+        }
+
+        fun decisions(starting: Boolean = false): Int? {
+            val state = call("state", Bundle())
+            if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
+            check(state.opt("ok") == true && state.opt("digest") == plan.digest)
+            if (state.opt("active") != true) return null
+            check(state.getJSONArray("groups").length() == 0)
+            val flows = state.getJSONArray("activity")
+            var tcp = 0
+            for (i in 0 until flows.length()) {
+                val row = flows.getJSONObject(i)
+                if (row.getInt("rule") == 1) {
+                    check(row.opt("match") == "app" && row.opt("outbound") == 0 && row.opt("kind") == "direct")
+                    tcp = row.getInt("tcp")
+                }
+            }
+            return tcp
+        }
+        failure = "traffic_start_failed"
+        progress("traffic_ready")
+        val start = SystemClock.elapsedRealtime() + 55_000L
+        var baseline = decisions(starting = true)
+        while (baseline == null && SystemClock.elapsedRealtime() < start) {
+            SystemClock.sleep(250L)
+            baseline = decisions(starting = true)
+        }
+        val before = checkNotNull(baseline)
+        failure = "traffic_delivery_failed"
+        progress("traffic_armed")
+        // The host can spend 30s verifying the AVD, 10s in status calls,
+        // 18s in the exchange and 5s writing the receipt. No partial pass.
+        val end = SystemClock.elapsedRealtime() + 70_000L
+        while (!received.exists() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100L)
+        check(received.isFile && received.length() == 0L && received.delete())
+        failure = "traffic_match_failed"
+        check(decisions() == before + 1)
+        "traffic_ok"
+    } catch (_: Throwable) {
+        failure
+    }
+
+    private fun trafficPlan(uid: Int, port: Int): LocalRoutePlan {
+        fun array(vararg values: Any) = JSONArray(values.toList())
+        fun direct(tag: String) = JSONObject().put("tag", tag).put("type", "direct")
+        fun reject(destinations: JSONArray) = JSONObject().put("action", "reject")
+            .put("ip_cidr", destinations).put("source_ip_cidr", array("0.0.0.0/0", "::/0"))
+        // The only permitted IP is the emulator's built-in alias for runner loopback.
+        val octets = listOf(10, 0, 2, 2)
+        val host = octets.fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
+        val others = JSONArray().put("::/0")
+        for (prefix in 1..32) {
+            val bit = 1L shl (32 - prefix)
+            val other = (host xor bit) and -bit
+            val address = (3 downTo 0).joinToString(".") { ((other shr (it * 8)) and 255L).toString() }
+            others.put(address + "/" + prefix)
+        }
+        val root = LocalRoutePlanTest().document()
+        root.remove("endpoints")
+        root.put("outbounds", array(direct("application"), direct("unmatched")))
+        root.getJSONObject("local_routes").apply {
+            remove("proof")
+            put("source_sha256", LocalRoutePlan.sha256("traffic-" + port))
+            put("applications", array(JSONObject().put("index", 1).put("packages", array(testPackage))))
+        }
+        root.getJSONObject("route").apply {
+            remove("rule_set")
+            put("final", "unmatched")
+            // A missing or misattributed UID must not reach the listener via
+            // route.final even when another flow increments the app counter.
+            put("rules", array(
+                reject(others),
+                JSONObject().put("user_id", array(uid)).put("outbound", "application"),
+                reject(array("0.0.0.0/0", "::/0")),
+            ))
+        }
+        root.getJSONObject("dns").apply {
+            put("servers", array(JSONObject().put("tag", "physical").put("address", "local").put("detour", "unmatched")))
+            put("rules", array(JSONObject().put("domain", array("fixture.invalid")).put("server", "physical")))
+        }
+        return LocalRoutePlan.parse(root.toString())
     }
 
     private fun document(uid: Int, replacement: Boolean = false): LocalRoutePlan {
@@ -175,7 +313,14 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(value.opt("digest") == plan.digest && value.opt("homeMode") == plan.homeMode)
             check(value.opt("hasHome") == true && value.opt("tlsAvailable") == true)
             check(value.opt("routes") == 8 && value.opt("dnsRules") == 3 && value.opt("applications") == 1)
-            check(value.getJSONArray("subscriptions").length() == 0)
+            val subscriptions = value.getJSONArray("subscriptions")
+            check(subscriptions.length() == plan.subscriptions.size)
+            plan.subscriptions.forEachIndexed { index, expected ->
+                val row = subscriptions.getJSONObject(index)
+                check(row.opt("index") == index && row.opt("minutes") == expected.minutes)
+                check(row.opt("mode") == "panel" && row.opt("size") == 1)
+                check(row.opt("result") == "failed" && row.getLong("updatedAt") == 0L)
+            }
             val groups = value.getJSONArray("groups")
             check(groups.length() == 2)
             fun group(index: Int, id: Int, name: String, selected: Int, members: List<String>) {

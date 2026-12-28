@@ -189,7 +189,7 @@ class BoundedHttp:AutoCloseable {
                     route?.check()
                     val path=uri.rawPath.ifEmpty {"/"}+(uri.rawQuery?.let {"?$it"}?:"");val host=uri.rawAuthority
                     val request=buildString {
-                        append("$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nAccept-Encoding: ${if(gzip)"gzip, identity" else "identity"}\r\n")
+                        append("$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nAccept-Encoding: ${if(gzip)"gzip" else "identity"}\r\n")
                         safeHeaders.forEach {(name,value)->append("$name: $value\r\n")}
                         if(contentLength!=null)append("Content-Length: $contentLength\r\n")
                         append("\r\n")

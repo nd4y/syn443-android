@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import android.net.InetAddresses
 import io.syn443.android.vpn.LocalRouteDocument.fields
 import io.syn443.android.vpn.LocalRouteDocument.text
 import java.util.Base64
@@ -31,6 +32,26 @@ internal class LocalMeshMaterial private constructor(
                     require(it.size <= 1)
                     it.singleOrNull()
                 }
+        }
+
+        /** Formatting an existing management origin differently is not a request
+         * for a second peer. Preserve the exact identity directory or refuse
+         * the replacement before creating a preview. No DNS lookups here. */
+        fun conflictsWithSavedPeer(candidate: LocalRoutePlan, previous: String?): Boolean {
+            if (candidate.overlayTags.isEmpty() || previous == null || !LocalRoutePlan.isLocal(previous)) return false
+            val old = mesh(JSONObject(previous)) ?: return false
+            val next = checkNotNull(mesh(JSONObject(candidate.raw)))
+            if (!old.text("hostname").equals(next.text("hostname"), ignoreCase = true) ||
+                LocalRoutePlan.namespace(old) == LocalRoutePlan.namespace(next)) return false
+            fun origin(node: JSONObject): Pair<String, Int> {
+                val url = LocalRouteDocument.https(node.text("management_url", 2048), origin = true)
+                val value = checkNotNull(url.host).removeSurrounding("[", "]").removeSuffix(".")
+                val host = if (InetAddresses.isNumericAddress(value)) {
+                    checkNotNull(InetAddresses.parseNumericAddress(value).hostAddress)
+                } else value.lowercase()
+                return host to if (url.port == -1) 443 else url.port
+            }
+            return origin(old) == origin(next)
         }
 
         private fun evidence(value: String): String {

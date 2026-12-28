@@ -4,7 +4,7 @@ import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionJournal
 import io.syn443.android.vpn.LocalSubscriptionRefresh
-import io.syn443.android.vpn.LocalSubscriptionWork
+import io.syn443.android.vpn.LocalSubscriptionTiming
 import io.syn443.identity.Reply
 import io.syn443.identity.SubscriptionLimits
 import java.io.File
@@ -47,10 +47,10 @@ class LocalSubscriptionJournalTest {
     private fun journal() = LocalSubscriptionJournal(folder.root) { secret }
     private fun address() = listOf(1, 1, 1, 1).joinToString(".")
 
-    private fun twoSources(): LocalRoutePlan {
-        val doc = document { it.put("minutes", 720) }
+    private fun twoSources(firstMinutes: Int = 720, secondMinutes: Int = 120): LocalRoutePlan {
+        val doc = document { it.put("minutes", firstMinutes) }
         val rows = doc.getJSONObject("local_routes").getJSONArray("subscriptions")
-        val other = JSONObject(rows.getJSONObject(0).toString()).put("minutes", 120)
+        val other = JSONObject(rows.getJSONObject(0).toString()).put("minutes", secondMinutes)
         other.getJSONObject("panel").put("token", Base64.getUrlEncoder().withoutPadding()
             .encodeToString(ByteArray(32) { (it + 1).toByte() }))
         other.getJSONObject("direct").put("url", path + "/second").remove("clientId")
@@ -504,11 +504,85 @@ class LocalSubscriptionJournalTest {
         assertEquals(panel.digest, store.project(panel, 9800).digest)
     }
 
+    @Test fun independentPeriodsSurviveModeChangeAndColdStart() {
+        val minute = 60_000L
+        val start = 1_000L
+        for (longer in listOf(90, 1440)) {
+            val base = twoSources(60, longer)
+            val store = journal()
+            val changeAt = start + 59 * minute
+            store.record(base, 0, "failed", start)
+            store.record(base, 1, "exhausted", start)
+            val expected = listOf(LocalSubscriptionTiming(0, 60, minute, false),
+                LocalSubscriptionTiming(1, longer.toLong(), (longer - 59) * minute, false))
+            assertEquals(expected, journal().schedule(base, changeAt))
+            val slot = if (longer == 90) 1 else 0
+            val other = 1 - slot
+            val switched = base.subscription(slot, "direct")
+            val restored = journal().schedule(switched, changeAt)
+            assertEquals(expected[other], restored[other])
+            assertTrue(restored[slot].firstAttempt)
+            assertEquals(0L, restored[slot].delayMs)
+            store.record(switched, slot, "failed", changeAt)
+            val resumed = journal().schedule(switched, changeAt)
+            assertEquals(expected[other], resumed[other])
+            assertEquals(expected[slot].minutes * minute, resumed[slot].delayMs)
+            assertFalse(resumed[slot].firstAttempt)
+            for (row in resumed) {
+                val source = switched.subscriptions[row.slot]
+                val dueAt = changeAt + row.delayMs
+                assertNull(store.due(source, dueAt - 1))
+                assertEquals(0L, store.due(source, dueAt))
+                assertTrue(journal().schedule(switched, start - 1L)[row.slot].firstAttempt)
+            }
+        }
+    }
+
+    @Test fun earlyLateAndRevokedRunsStayWithinTheirSlot() = runBlocking {
+        val base = twoSources(60, 90)
+        val store = journal()
+        val minute = 60_000L
+        val start = 10_000L
+        store.record(base, 0, "expired", start, 8)
+        store.record(base, 1, "exhausted", start)
+        val attempts = mutableListOf<Int>()
+        val early = mutableListOf<Int>()
+        var grants = 0
+        suspend fun refresh(slot: Int, at: Long, result: String): Boolean? {
+            val selected = base.subscriptions[slot]
+            return LocalSubscriptionRefresh.refreshDue(selected, { true }, { store.poll(selected, at) },
+                { source, update -> store.save(base, source, update) }, { early += slot },
+                { grants++; emptySet() }
+            ) { source, previous, _ ->
+                assertEquals(if (slot == 0) 8L else 0L, previous)
+                attempts += source.index
+                LocalSubscriptionRefresh.Observation(result, at)
+            }
+        }
+        assertEquals(false, refresh(0, start + 60 * minute - 1, "failed"))
+        assertEquals(listOf(0), early)
+        assertEquals(0, grants)
+        assertTrue(attempts.isEmpty())
+        val late = start + 301 * minute
+        assertEquals(true, refresh(0, late, "failed"))
+        assertEquals(false, refresh(0, late + 1, "failed"))
+        assertEquals(listOf(0), attempts)
+        assertEquals(listOf(0, 0), early)
+        assertEquals(60 * minute, journal().schedule(base, late).first().delayMs)
+        assertEquals(0L, journal().schedule(base, late).last().delayMs)
+        assertNull(refresh(1, late, "denied"))
+        assertNull(refresh(1, late + 90 * minute, "failed"))
+        assertEquals(listOf(0), journal().schedule(base.subscription(1, "direct"), late).map { it.slot })
+        assertNull(refresh(0, late + 60 * minute, "denied"))
+        assertEquals(listOf(0, 1, 0), attempts)
+        assertEquals(3, grants)
+        assertTrue(journal().schedule(base, late + 60 * minute).isEmpty())
+    }
+
     @Test fun scheduleAndResponseLimitsFollowTheSelectedSources() {
-        val sources = twoSources().subscriptions
-        assertEquals(120L, LocalSubscriptionWork.intervalMinutes(sources))
-        assertEquals(720L, LocalSubscriptionWork.intervalMinutes(sources.take(1)))
-        assertEquals(60L, LocalSubscriptionWork.intervalMinutes(plan().subscriptions))
+        val schedules = journal()
+        assertEquals(listOf(720L, 120L), schedules.schedule(twoSources(), 1L).map { it.minutes })
+        assertEquals(60L, schedules.schedule(plan(), 1L).single().minutes)
         assertEquals(65_536, LocalSubscriptionRefresh.maxBytes(true))
         assertEquals(8 * 1024 * 1024, LocalSubscriptionRefresh.maxBytes(false))
         val reply = panelReply(key).copy(body = ByteArray(65_537))
@@ -529,22 +603,75 @@ class LocalSubscriptionJournalTest {
             panelReply(slot), 50_000L, 0).result)
     }
 
+    @Test fun directRejectedResponsesCanOnlyTightenConfirmedExpiry() {
+        fun link(host: String) = "vless://" + UUID(2, 2) + "@" + host + ":443?security=tls#hop2"
+        val slot = LocalRoutePlan.sha256(link("_"))
+        val panel = LocalRoutePlan.parse(document { it.getJSONArray("slots").getJSONObject(0).put("key", slot) }.toString())
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val source = direct.subscriptions.single()
+        val info = "upload=1;download=2;total=10;expire=1000"
+        val headers = mapOf("subscription-userinfo" to listOf(info))
+        val noContent = Reply(204, headers, byteArrayOf())
+        val uri = link(address()).toByteArray()
+        fun observe(reply: Reply, previous: Long = 2_000L) =
+            LocalSubscriptionRefresh.observe(direct, source, reply, 900_000L, previous)
+        for (reply in listOf(noContent, noContent.copy(status = 200),
+            Reply(200, headers, " \r\n\t".toByteArray()),
+            Reply(200, headers + ("content-type" to listOf("Text/Html; charset=utf-8")), uri),
+            Reply(200, headers, " \r\n<html>\n".toByteArray() + uri))) {
+            val update = observe(reply)
+            assertEquals("failed", update.result)
+            assertEquals(1_000L, update.expiry)
+            assertEquals(1_000L, observe(reply, 0).expiry)
+            assertEquals(950L, observe(reply, 950).expiry)
+            assertFalse(update.quotaVerified)
+            assertNull(update.patch)
+        }
+        val store = journal()
+        store.record(direct, 0, "ok", 500_000L, 2_000L, mapOf(slot to address()))
+        store.save(direct, source, observe(noContent))
+        val feed = panel.subscriptions.single()
+        assertEquals(1_000L, journal().due(feed, 901_000L))
+        val older = accessReply("v1;quota=ok;expires=2000", slot = slot).withAge("2000")
+        store.save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, older, 901_000L, 1_000L))
+        assertEquals("panel_stale", journal().describe(panel, 999).getJSONObject(0).getString("result"))
+        assertNotEquals(panel.digest, journal().project(panel, 999).digest)
+        assertEquals(panel.digest, journal().project(panel, 1000).digest)
+        assertEquals("exhausted", observe(noContent.copy(headers = mapOf(
+            "subscription-userinfo" to listOf(info.replace("total=10", "total=3"))))).result)
+        assertEquals("expired", observe(noContent.copy(headers = mapOf(
+            "subscription-userinfo" to listOf(info.replace("expire=1000", "expire=900"))))).result)
+        for (bad in listOf(noContent.copy(status = 401), noContent.copy(status = 403),
+            noContent.copy(status = 503), noContent.copy(body = uri),
+            noContent.copy(headers = headers + ("Subscription-Userinfo" to listOf(info))),
+            noContent.copy(headers = mapOf("subscription-userinfo" to listOf(info, info))),
+            noContent.copy(headers = mapOf("subscription-userinfo" to listOf(info + ";expire=999"))),
+            noContent.copy(headers = headers + ("SYN443-Feed-Access" to listOf("v1;quota=ok;expires=999"))))) {
+            assertThrows(IllegalArgumentException::class.java) { observe(bad) }
+        }
+    }
+
     @Test fun transientFailuresPreserveAddressesAndDoNotDelayOtherSources() = runBlocking {
         val base = twoSources()
         val store = journal()
         store.record(base, 0, "ok", 1_000L, patch = mapOf(key to address()))
-        for (status in listOf(401, 403, 404, 503, 0)) {
+        for ((iteration, status) in listOf(401, 403, 404, 503, 0).withIndex()) {
             val attempts = mutableListOf<Int>()
-            val completed = LocalSubscriptionRefresh.refreshDue(base, { true }, { 0L },
-                { source, update -> store.save(base, source, update) }, { error("Live sources") }) { source, previous ->
-                attempts += source.index
-                val reply = if (source.index == 0) {
-                    if (status == 0) throw java.io.IOException()
-                    panelReply(key).copy(status = status)
-                } else panelReply("b".repeat(64))
-                LocalSubscriptionRefresh.observe(base, source, reply, 10_000L, previous)
+            val at = 1_000L + (iteration + 1) * 720 * 60_000L
+            for (slot in base.subscriptions) {
+                val completed = LocalSubscriptionRefresh.refreshDue(slot, { true },
+                    { store.poll(slot, at) },
+                    { source, update -> store.save(base, source, update) }, { error("due") }, { emptySet() }
+                ) { source, previous, _ ->
+                    attempts += source.index
+                    val reply = if (source.index == 0) {
+                        if (status == 0) throw java.io.IOException()
+                        panelReply(key).copy(status = status)
+                    } else panelReply("b".repeat(64))
+                    LocalSubscriptionRefresh.observe(base, source, reply, at, previous)
+                }
+                assertEquals(true, completed)
             }
-            assertEquals(true, completed)
             assertEquals(listOf(0, 1), attempts)
             val items = store.describe(base)
             assertEquals("failed", items.getJSONObject(0).getString("result"))
@@ -614,9 +741,9 @@ class LocalSubscriptionJournalTest {
         val store = journal()
         var owned = true
         suspend fun refresh(read: (LocalSubscription) -> Reply) = LocalSubscriptionRefresh.refreshDue(
-            base, { owned }, { store.due(it, 10_000L) }, { source, update -> store.save(base, source, update) },
-            { store.describe(base).getJSONObject(0).getString("result") == "denied" }
-        ) { source, previous -> LocalSubscriptionRefresh.observe(base, source, read(source), 10_000L, previous) }
+            base.subscriptions.single(), { owned }, { store.poll(base.subscriptions.single(), 10_000L) },
+            { source, update -> store.save(base, source, update) }, { error("unexpected delay") }, { emptySet() }
+        ) { source, previous, _ -> LocalSubscriptionRefresh.observe(base, source, read(source), 10_000L, previous) }
         assertEquals(false, refresh { owned = false; panelReply(key) })
         owned = true
         assertTrue(runCatching { refresh { throw CancellationException() } }.exceptionOrNull() is CancellationException)

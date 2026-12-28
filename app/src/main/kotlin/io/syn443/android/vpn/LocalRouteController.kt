@@ -58,9 +58,12 @@ internal class LocalRouteController(private val context: Context) {
         val previous = stored?.let { LocalRoutePlan.sha256(it) } ?: "none"
         val installedLocally = LocalRoutePlan.isLocal(stored)
         fun response(plan: LocalRoutePlan?, pending: Boolean = false): JSONObject {
-            val snapshot = if (pending || writable || plan == null) null else JSONArray(owner?.localGroupStatus() ?: "[]")
+            val running = !pending && !writable && plan != null
+            val readback = if (running) owner?.localRouteStatus(requireNotNull(plan)) else null
+            val snapshot = if (running) readback?.groups ?: JSONArray() else null
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
             val description = plan?.describe(snapshot) ?: JSONObject()
+            readback?.flows?.let { description.put("activity", it) }
             if (plan != null && !pending && plan.overlayTags.isNotEmpty()) {
                 description.put("meshEnrolled", store.localMeshEnrolled())
             }
@@ -68,7 +71,7 @@ internal class LocalRouteController(private val context: Context) {
                 description.put("subscriptions", store.subscriptionStatus(plan))
             }
             return description.put("available", true).put("ok", true)
-                .put("writable", writable).put("active", snapshot != null && snapshot.length() > 0)
+                .put("writable", writable).put("active", readback?.active == true)
                 .put("installed", if (pending) installedLocally else plan != null)
         }
         // Never start or edit routes whose selections cannot be verified. Import is
@@ -94,6 +97,7 @@ internal class LocalRouteController(private val context: Context) {
             } catch (_: Exception) {
                 throw Failure("invalid_document")
             }
+            if (LocalMeshMaterial.conflictsWithSavedPeer(candidate, stored)) throw Failure("mesh_identity_conflict")
             candidate.resolve(LocalRoutePlan.packages(context), importing = true)
             if (candidate.subscriptions.any { !it.isPanel }) throw Failure("invalid_document")
             val now = SystemClock.elapsedRealtime()
@@ -106,7 +110,7 @@ internal class LocalRouteController(private val context: Context) {
                 args.getString("digest") != accepted.digest) throw Failure("stale")
             val installed = store.saveLocalRoutes(candidate, previous, generation)
             if (candidate.subscriptions.isEmpty()) LocalSubscriptionWork.cancel(context)
-            else LocalSubscriptionWork.schedule(context, subscriptions = candidate.subscriptions, restart = true)
+            else LocalSubscriptionWork.schedule(context)
             RouteSnapshot.configure(installed.raw, installed.digest)
             return response(installed)
         }
@@ -116,7 +120,7 @@ internal class LocalRouteController(private val context: Context) {
             if (next === current) return response(current)
             val storedPlan = store.saveLocalRoutes(next, previous, generation)
             RouteSnapshot.configure(storedPlan.raw, storedPlan.digest)
-            LocalSubscriptionWork.schedule(context, subscriptions = storedPlan.subscriptions, restart = true)
+            LocalSubscriptionWork.schedule(context, changedSlot = args.getInt("index", -1))
             return response(storedPlan)
         }
         if (action == "home") {

@@ -31,21 +31,17 @@ internal object LocalSubscriptionRefresh {
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
     /** WorkManager is allowed to deliver replacements concurrently while an old worker retires. */
-    suspend fun run(context: Context): Boolean? = lock.withLock {
+    suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = lock.withLock {
         val store = StateStore.get(context)
         val target = store.subscriptionTarget() ?: return@withLock null
-        val blocked = LoginController.get(context).localSubscriptionBlockedOrigins()
+        val selected = target.plan.subscriptions.getOrNull(slot) ?: return@withLock null
         val job = currentCoroutineContext()
-        refreshDue(target.plan, { store.ownsSubscription(target) },
-            { store.subscriptionDue(target, it, System.currentTimeMillis()) },
+        refreshDue(selected, { store.ownsSubscription(target) },
+            { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
             { source, update ->
                 store.storeSubscription(target, source.index, update.result, update.at, update.expiry,
                     update.patch, update.quotaVerified, update.evidenceTimeMs)
-            },
-            {
-                val statuses = store.subscriptionStatus(target.plan)
-                (0 until statuses.length()).all { statuses.getJSONObject(it).optString("result") == "denied" }
-            }) { source, previous ->
+            }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
             val scope = IdentityScope()
             try {
                 val physical = PhysicalIdentityRoute.capture(context)
@@ -76,32 +72,36 @@ internal object LocalSubscriptionRefresh {
         }
     }
 
-    /** A provider failure is local to that source. Only controller failures and
-     * ownership changes use WorkManager backoff for the entire periodic job. */
+    /** A worker can consume only its own slot. A missing grant is a controller
+     * failure, never an attempted download with a new provider deadline. */
     internal suspend fun refreshDue(
-        plan: LocalRoutePlan, owns: () -> Boolean, due: (LocalSubscription) -> Long?,
-        record: (LocalSubscription, Observation) -> Unit, allRevoked: () -> Boolean,
-        download: suspend (LocalSubscription, Long) -> Observation,
+        source: LocalSubscription, owns: () -> Boolean, poll: () -> LocalSubscriptionPoll?,
+        record: (LocalSubscription, Observation) -> Unit, early: () -> Unit,
+        blockedOrigins: () -> Set<String>,
+        download: suspend (LocalSubscription, Long, Set<String>) -> Observation,
     ): Boolean? {
         val job = currentCoroutineContext()
-        var mayRetire = true
-        for (source in plan.subscriptions) {
-            job.ensureActive()
-            if (!owns()) return false
-            val previous = due(source) ?: continue
-            val update = try {
-                download(source, previous)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                Observation("failed", System.currentTimeMillis())
-            }
-            job.ensureActive()
-            if (!owns()) return false
-            record(source, update)
-            if (update.result != "denied") mayRetire = false
+        job.ensureActive()
+        if (!owns()) return false
+        val next = poll() ?: return null
+        if (next.timing.delayMs > 0L) {
+            // Replacement cancels this UUID. If the controller dies before
+            // that commit, keep WorkManager's retry instead of losing a period.
+            early()
+            return false
         }
-        return if (mayRetire && allRevoked()) null else true
+        val blocked = blockedOrigins()
+        val update = try {
+            download(source, next.previousSeconds, blocked)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Observation("failed", System.currentTimeMillis())
+        }
+        job.ensureActive()
+        if (!owns()) return false
+        record(source, update)
+        return if (update.result == "denied") null else true
     }
 
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
@@ -125,7 +125,7 @@ internal object LocalSubscriptionRefresh {
             }
             return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime)
         }
-        if (reply.status == 503 || reply.status == 204) {
+        if (!access.usableBody) {
             return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime)
         }
         val patch = try {
@@ -142,7 +142,10 @@ internal object LocalSubscriptionRefresh {
         "v1;quota=(ok|spent|unknown);expires=(0|[1-9][0-9]{0,15})(?:;ceiling=([1-9][0-9]{0,15}))?"
     )
     private val feedAge = Regex("0|[1-9][0-9]{0,9}")
-    private class Access(val deadline: Long, val quotaVerified: Boolean)
+    private class Access(val deadline: Long, val quotaVerified: Boolean, val usableBody: Boolean = true)
+
+    private fun deadlineOnly(previous: Long, reported: Long): Access =
+        Access(if (previous == 0L) reported else minOf(previous, reported), quotaVerified = false, usableBody = false)
 
     private fun cacheAge(reply: Reply, panel: Boolean): Long? {
         if (reply.status == 410) return null
@@ -183,7 +186,7 @@ internal object LocalSubscriptionRefresh {
                 // A failed projection, or a deadline just ahead of the phone's clock,
                 // can shorten a lease, never authorize addresses or renew access.
                 require(reply.body.isEmpty() && (reply.status == 204 || quota == "unknown") && explicit > 0)
-                return Access(if (previousSeconds == 0L) explicit else minOf(previousSeconds, explicit), false)
+                return deadlineOnly(previousSeconds, explicit)
             }
             val deadline = when {
                 explicit > 0L -> explicit
@@ -198,10 +201,20 @@ internal object LocalSubscriptionRefresh {
             if (spent || deadline in 1L..nowSeconds) throw SubscriptionLimits.Denied(deadline, spent)
             Access(deadline, quota == "ok")
         }
-        require(reply.status == 200 && reply.body.size in 1..maxBytes(panel))
+        require(reply.status == 200 || !panel && reply.status == 204 && reply.body.isEmpty())
+        require(reply.body.size <= maxBytes(panel))
         val mime = reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()
-        if (panel) require(mime == "application/json")
-        else require(mime != "text/html")
+        if (panel) {
+            require(reply.body.isNotEmpty() && mime == "application/json")
+        } else {
+            // Like the panel, keep a checked deadline on a complete but empty
+            // response or an error page. Never extract links from such a page.
+            val first = reply.body.firstOrNull { it.toInt() !in 9..13 && it.toInt() != 32 }
+            if (first == null || first.toInt() == '<'.code || mime == "text/html") {
+                require(access.quotaVerified && access.deadline > 0L)
+                return deadlineOnly(previousSeconds, access.deadline)
+            }
+        }
         return access
     }
 }

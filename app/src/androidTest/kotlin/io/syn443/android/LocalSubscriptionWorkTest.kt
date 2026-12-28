@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.ComponentName
+import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ListenableWorker
@@ -9,7 +10,10 @@ import androidx.work.multiprocess.RemoteListenableWorker
 import androidx.work.multiprocess.RemoteWorkerService
 import io.syn443.android.vpn.BootReceiver
 import io.syn443.android.vpn.LocalSubscriptionCommands
+import io.syn443.android.vpn.LocalSubscriptionTiming
 import io.syn443.android.vpn.LocalSubscriptionWork
+import io.syn443.android.vpn.hasRouteRecord
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -18,10 +22,35 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /** No WorkManager database or subscription is modified by these tests. */
 class LocalSubscriptionWorkTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun passiveRecoverySkipsOnlyUncommittedProfilesAndNeverSkipsRetirement() {
+        val root = folder.newFolder()
+        val base = File(root, "profile")
+        val backup = File(root, "profile.bak")
+        val pending = File(root, "profile.new")
+        val config = AtomicFile(base)
+        fun recover() = LocalSubscriptionWork.needsDatabase(true, config::hasRouteRecord)
+        assertFalse(recover())
+        pending.writeText("interrupted")
+        assertFalse(recover())
+        assertTrue(LocalSubscriptionWork.needsDatabase(false) { error("must retire obsolete work") })
+        backup.writeText("previous")
+        assertTrue(recover())
+        // A presence check cannot itself consume a backup, decrypt the
+        // profile, or complete an interrupted write.
+        assertFalse(base.exists())
+        assertTrue(pending.exists())
+        assertTrue(backup.renameTo(base))
+        assertTrue(recover())
+    }
+
     @Suppress("DEPRECATION")
     @Test fun usesPrivateControllerAndOnlyRoutingMetadata() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
@@ -40,24 +69,26 @@ class LocalSubscriptionWorkTest {
         ), LocalSubscriptionWork.input(app).keyValueMap)
     }
 
+    private val now = 9_000_000L
+
+    private fun job(minutes: Long, next: Long = now + 1, state: WorkInfo.State = WorkInfo.State.ENQUEUED,
+                    attempts: Int = 0, slot: Int? = 0): WorkInfo {
+        val ms = TimeUnit.MINUTES.toMillis(minutes)
+        val tags = if (slot == null) emptySet() else setOf(LocalSubscriptionWork.name(slot))
+        return WorkInfo(UUID(slot?.toLong() ?: -1L, minutes), state, tags, runAttemptCount = attempts,
+            periodicityInfo = WorkInfo.PeriodicityInfo(ms, ms), nextScheduleTimeMillis = next)
+    }
+
     @Test fun reconcilesPeriodAndInterruptedModeChanges() {
-        val now = 9_000_000L
-        fun job(minutes: Long, next: Long = now + 1, state: WorkInfo.State = WorkInfo.State.ENQUEUED,
-                attempts: Int = 0): WorkInfo {
-            val ms = TimeUnit.MINUTES.toMillis(minutes)
-            return WorkInfo(UUID(0L, minutes), state, emptySet(), runAttemptCount = attempts,
-                periodicityInfo = WorkInfo.PeriodicityInfo(ms, ms), nextScheduleTimeMillis = next)
-        }
-        fun policy(job: WorkInfo, waiting: Boolean = false) =
-            LocalSubscriptionWork.restorePolicy(60L, waiting, listOf(job), now)
-        assertEquals(ExistingPeriodicWorkPolicy.KEEP,
-            LocalSubscriptionWork.restorePolicy(60L, true, emptyList(), now))
+        fun policy(vararg existing: WorkInfo, waiting: Boolean = false, minutes: Long = 60L) =
+            LocalSubscriptionWork.changes(listOf(LocalSubscriptionTiming(0, minutes, 0, waiting)),
+                existing.toList(), now).installs.singleOrNull()?.policy
+        assertEquals(ExistingPeriodicWorkPolicy.KEEP, policy(waiting = true))
         val cancelled = job(1440L, state = WorkInfo.State.CANCELLED)
         assertEquals(ExistingPeriodicWorkPolicy.KEEP, policy(cancelled))
-        assertNull(LocalSubscriptionWork.restorePolicy(60L, false, listOf(cancelled, job(60L)), now))
+        assertNull(policy(cancelled, job(60L)))
         assertEquals(ExistingPeriodicWorkPolicy.UPDATE, policy(job(1440L)))
-        assertEquals(ExistingPeriodicWorkPolicy.UPDATE,
-            LocalSubscriptionWork.restorePolicy(1440L, false, listOf(job(60L)), now))
+        assertEquals(ExistingPeriodicWorkPolicy.UPDATE, policy(job(60L), minutes = 1440L))
         assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, policy(job(60L), waiting = true))
         assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, policy(job(1440L), waiting = true))
         assertNull(policy(job(60L, now), waiting = true))
@@ -65,12 +96,109 @@ class LocalSubscriptionWorkTest {
         assertNull(policy(job(60L, state = WorkInfo.State.RUNNING), waiting = true))
         assertEquals(ExistingPeriodicWorkPolicy.UPDATE, policy(job(1440L, attempts = 1), waiting = true))
         assertEquals(ExistingPeriodicWorkPolicy.UPDATE, policy(job(1440L, state = WorkInfo.State.RUNNING), waiting = true))
-        for (result in listOf("denied", "failed", "ok", "changed"))
-            assertFalse(LocalSubscriptionWork.awaitingAttempt(result) { error("ordinary schedule") })
-        assertTrue(LocalSubscriptionWork.awaitingAttempt("waiting") { error("first attempt") })
-        for (result in listOf("expired", "exhausted")) {
-            assertTrue(LocalSubscriptionWork.awaitingAttempt(result) { true })
-            assertFalse(LocalSubscriptionWork.awaitingAttempt(result) { false })
+    }
+
+    @Test fun slotTagsAndMigrationContainOnlyOrdinals() {
+        val work = LocalSubscriptionWork
+        val names = (0..15).map { work.name(it) }
+        assertEquals((0..15).map { "local-subscription-refresh-v2-" + it }, names)
+        names.forEachIndexed { index, name ->
+            assertEquals(index, work.position(setOf("worker", name)))
+        }
+        for (invalid in listOf(-1, 16)) assertThrows(IllegalArgumentException::class.java) { work.name(invalid) }
+        assertNull(work.position(emptySet()))
+        assertNull(work.position(names.toSet()))
+        for (suffix in listOf("-1", "16", "01", "+2", "x")) {
+            assertNull(work.position(setOf("local-subscription-refresh-v2-" + suffix)))
+        }
+        val legacy = job(60L, slot = null)
+        val leftover = job(60L, slot = 15)
+        val first = LocalSubscriptionTiming(0, 60, 60_000, false)
+        val second = LocalSubscriptionTiming(1, 90, 31 * 60_000L, false)
+        val desired = listOf(first, second)
+        val old = listOf(legacy, leftover, job(1440L, slot = 3, state = WorkInfo.State.CANCELLED))
+        val changes = work.changes(desired, old, now)
+        assertEquals(desired, changes.installs.map { it.timing })
+        assertTrue(changes.installs.all { it.policy == ExistingPeriodicWorkPolicy.KEEP })
+        assertEquals(listOf(legacy.id), changes.legacy)
+        assertEquals(listOf(leftover.id), changes.retire)
+        val partial = work.changes(desired, old + job(60L), now)
+        assertEquals(second, partial.installs.single().timing)
+        val current = listOf(job(60L), job(90L, slot = 1))
+        assertTrue(work.changes(desired, current, now).installs.isEmpty())
+        assertEquals(listOf(current.last().id), work.changes(listOf(first), current, now).retire)
+        val empty = work.changes(emptyList(), current + legacy, now)
+        assertTrue(empty.installs.isEmpty())
+        assertEquals(current.map { it.id }, empty.retire)
+        assertEquals(listOf(legacy.id), empty.legacy)
+
+        fun apply(failFirst: Boolean, changeOwner: Boolean): List<LocalSubscriptionWork.Operation> {
+            val sent = mutableListOf<LocalSubscriptionWork.Operation>()
+            var stale: Boolean? = null
+            work.applyChanges(changes, { !changeOwner || sent.isEmpty() }, { operation, complete ->
+                sent += operation
+                complete(!failFirst || sent.size > 1)
+            }) { stale = it }
+            assertEquals(changeOwner, stale)
+            return sent
+        }
+        val success = apply(failFirst = false, changeOwner = false)
+        assertEquals(desired, success.filterIsInstance<LocalSubscriptionWork.Install>().map { it.timing })
+        assertEquals(listOf(leftover.id, legacy.id), success.filterIsInstance<LocalSubscriptionWork.Cancel>().map { it.id })
+        assertEquals(legacy.id, (success.last() as LocalSubscriptionWork.Cancel).id)
+        val failed = apply(failFirst = true, changeOwner = false)
+        assertEquals(desired, failed.filterIsInstance<LocalSubscriptionWork.Install>().map { it.timing })
+        assertEquals(listOf(leftover.id), failed.filterIsInstance<LocalSubscriptionWork.Cancel>().map { it.id })
+        assertEquals(1, apply(failFirst = false, changeOwner = true).size)
+    }
+
+    @Test fun reorderedSourcesUseJournalTimeEvenWhenTheirPeriodsMatch() {
+        val work = LocalSubscriptionWork
+        val immediate = LocalSubscriptionTiming(0, 60, 0, false)
+        val later = LocalSubscriptionTiming(1, 60, 59 * 60_000L, false)
+        val desired = listOf(immediate, later)
+        val stale = job(60L, now + later.delayMs)
+        val waiting = job(60L, now, slot = 1)
+        val due = work.changes(desired, listOf(stale, waiting), now)
+        assertEquals(immediate, due.installs.single().timing)
+        assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, due.installs.single().policy)
+        val aligned = job(60L, now + later.delayMs + 500L, slot = 1)
+        assertTrue(work.changes(desired, listOf(job(60L, now + 250L), aligned), now).installs.isEmpty())
+        val retry = job(60L, now + later.delayMs, attempts = 1)
+        assertTrue(work.changes(desired, listOf(retry, aligned), now).installs.isEmpty())
+    }
+
+    @Test fun reconcilesOnlyChangedSlotsAndPreservesConcurrentEdits() {
+        val work = LocalSubscriptionWork
+        val first = LocalSubscriptionTiming(0, 60, 60_000, false)
+        val second = LocalSubscriptionTiming(1, 90, 0, true)
+        val desired = listOf(first, second)
+        val current = listOf(job(60L, now + 60_000), job(90L, now + 31 * 60_000, slot = 1))
+        val change = work.changes(desired, current, now)
+        assertEquals(second, change.installs.single().timing)
+        assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, change.installs.single().policy)
+        assertTrue(change.retire.isEmpty())
+        val running = listOf(job(60L, state = WorkInfo.State.RUNNING),
+            job(90L, state = WorkInfo.State.RUNNING, slot = 1))
+        val edited = LocalSubscriptionCommands.Hints(edited = setOf(1))
+        assertEquals(second, work.changes(desired, running, now, edited).installs.single().timing)
+        val stale = LocalSubscriptionCommands.Hints(early = mapOf(0 to UUID(1, 1)))
+        assertTrue(work.changes(desired, running, now, stale).installs.isEmpty())
+        val early = LocalSubscriptionCommands.Hints(early = mapOf(0 to running.first().id))
+        assertEquals(first, work.changes(desired, running, now, early).installs.single().timing)
+        val commands = LocalSubscriptionCommands()
+        lateinit var finish: () -> Unit
+        commands.reconcile({}) { done -> finish = done }
+        commands.request(0) { _, _ -> error("superseded pass") }
+        commands.request(1) { _, _ -> error("superseded pass") }
+        var seen: LocalSubscriptionCommands.Hints? = null
+        commands.request(earlyRun = 0 to running.first().id) { hints, done -> seen = hints; done() }
+        finish()
+        assertEquals(setOf(0, 1), seen?.edited)
+        assertEquals(early.early, seen?.early)
+        commands.request { hints, done ->
+            assertTrue(hints.edited.isEmpty() && hints.early.isEmpty())
+            done()
         }
     }
 
@@ -132,6 +260,18 @@ class LocalSubscriptionWorkTest {
         resume.complete(null)
         assertEquals(ListenableWorker.Result.success(), old.await())
         assertEquals(listOf("schedule"), events)
+
+        val denied = CompletableDeferred<Boolean?>()
+        val sibling = async(start = CoroutineStart.UNDISPATCHED) {
+            commands.execute(true, { true }, { denied.await() }) { done -> events += "second"; done() }
+        }
+        lateinit var finish: () -> Unit
+        commands.execute(true, { true }, { null }) { done -> events += "first"; finish = done }
+        denied.complete(null)
+        assertEquals(ListenableWorker.Result.success(), sibling.await())
+        assertEquals(listOf("schedule", "first"), events)
+        finish()
+        assertEquals(listOf("schedule", "first", "second"), events)
     }
 
     @Test fun serializesRemoteCompletionAndKeepsLatestIntent() = runBlocking {
