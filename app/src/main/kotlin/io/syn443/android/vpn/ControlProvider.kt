@@ -849,10 +849,14 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "netbird-view" -> {
-                    val checkpoint = store.checkpoint()
-                    require(checkpoint.desiredOn && LifecycleAccess.ownsReadyEngine(checkpoint.generation))
+                    val state = store.read()
+                    val checkpoint = store.checkpoint(state)
+                    val epoch = state.optLong("networkEpoch", -1)
+                    require(epoch >= 0 && checkpoint.desiredOn && LifecycleAccess.ownsReadyEngine(checkpoint.generation))
                     val view = requireNotNull(OverlayViewRequest.parse(arg))
-                    context.startService(Intent(context, TunnelService::class.java).setAction(method).putExtra("viewRequest", arg))
+                    context.startService(Intent(context, TunnelService::class.java).setAction(method)
+                        .putExtra("viewRequest", arg).putExtra("viewGeneration", checkpoint.generation)
+                        .putExtra("viewEpoch", epoch))
                     return Bundle().apply {
                         putBoolean("ok", true)
                         putString("json", org.json.JSONObject().put("pending", true).put("section", view.section)

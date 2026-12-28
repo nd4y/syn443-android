@@ -1118,7 +1118,9 @@ class TunnelService : VpnService() {
         if (intent?.action == "fault-crash" && io.syn443.android.BuildConfig.DEBUG) terminateOwned()
         if (intent?.action == "fault-owner" && io.syn443.android.BuildConfig.DEBUG) retire(true)
         if (intent?.action == "fault-hang" && io.syn443.android.BuildConfig.DEBUG && verifiedPid()) Process.sendSignal(hostPid, 19)
-        if (intent?.action == "netbird-view" && ready) {
+        if (intent?.action == "netbird-view" && ready && !retiring && !destroyed &&
+            intent.getLongExtra("viewGeneration", -1L) == boundGeneration &&
+            intent.getLongExtra("viewEpoch", -1L) == epoch && Recovery.current(startIntent, boundGeneration)) {
             val request = intent.getStringExtra("viewRequest")
             if (OverlayViewRequest.parse(request) != null) token?.let { session ->
                 // A page request racing host death must not crash the controller

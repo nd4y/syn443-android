@@ -101,7 +101,7 @@ class EngineHostService : Service() {
     @Volatile private var latestNetwork: NetworkUpdate? = null
     @Volatile private var adaptiveInvalidated=false
     private val proofRunning=java.util.concurrent.atomic.AtomicBoolean()
-    private val overlayViewQueued=java.util.concurrent.atomic.AtomicBoolean()
+    private val overlayViews = OverlayViewDelivery()
     private var identityProofEnabled = false
     private var localProofSession = false
     private var routePoll:RoutePollTask<Runtime>?=null // native worker only
@@ -629,13 +629,15 @@ class EngineHostService : Service() {
         }
         override fun netBirdView(session: String, request: String) {
             val runtime = engine ?: return
-            if (session != token || android.os.Binder.getCallingUid() != Process.myUid() ||
-                OverlayViewRequest.parse(request) == null || !overlayViewQueued.compareAndSet(false, true)) return
-            // Retain the slot until the actual queued task exits, even after a UI timeout.
-            if (!worker.post {
-                try { if (session == token && engine === runtime) runCatching { runtime.netBirdView(request) } }
-                finally { overlayViewQueued.set(false) }
-            }) overlayViewQueued.set(false)
+            if (session != token || android.os.Binder.getCallingUid() != Process.myUid()) return
+            val view = OverlayViewRequest.parse(request) ?: return
+            val network = latestNetwork
+            overlayViews.enqueue(view,
+                current = { session == token && engine === runtime && latestNetwork === network && !assignedNetworkPending },
+                select = { runtime.netBirdView(request) },
+                read = { runtime.netBirdStatus() },
+                publish = { raw -> callback?.overlayState(session, raw) },
+                post = { task, delay -> worker.postDelayed(task, delay) })
         }
         override fun checkRoutes(session:String,request:String) {
             if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid() ||

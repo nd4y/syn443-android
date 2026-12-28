@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -347,6 +348,96 @@ class NetBirdPagingUiTest {
         settleAcknowledgement("peers")
         compose.onNodeWithTag("netbird-peers-pending").assertDoesNotExist()
         compose.runOnIdle { assertEquals(3, commands.size) }
+    }
+
+    @Test fun latePageReceiptsStayWithTheirSectionRequestAndOwner() = withRestoredClock {
+        val owner = mutableStateOf(1)
+        val report = mutableStateOf(NetBirdReportFixture.overlay())
+        val commands = mutableListOf<JSONObject>()
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                key(owner.value) {
+                    NetBirdControls(report.value) { method, raw ->
+                        assertEquals("netbird-view", method)
+                        commands += JSONObject(checkNotNull(raw))
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        fun next(section: String) = compose.onNodeWithTag("netbird-$section-next")
+        fun waiting(section: String) = compose.onNodeWithTag("netbird-$section-pending")
+        fun warning(section: String) = compose.onNodeWithTag("netbird-$section-timeout")
+        fun request(section: String): String {
+            val before = compose.runOnIdle { commands.size }
+            next(section).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { click ->
+                click(); click()
+            }
+            advanceRendering()
+            waiting(section).assertExists()
+            warning(section).assertDoesNotExist()
+            return compose.runOnIdle {
+                assertEquals(before + 1, commands.size)
+                assertEquals(section, commands.last().getString("section"))
+                commands.last().getString("request")
+            }
+        }
+        fun show(snapshot: JSONObject) {
+            compose.runOnIdle { report.value = snapshot }
+            advanceRendering()
+        }
+        fun expire() {
+            compose.mainClock.advanceTimeBy(8_100)
+            advanceRendering()
+        }
+
+        val peer = request("peers")
+        val result = request("diagnostics")
+        expire()
+        show(NetBirdReportFixture.overlay(peerRequest = result, diagnosticRequest = peer))
+        warning("peers").assertExists()
+        warning("diagnostics").assertExists()
+        // The peer list shrank. The requested page is gone, but this echo is valid.
+        show(NetBirdReportFixture.overlay(total = 3, peerRequest = peer))
+        warning("peers").assertDoesNotExist()
+        warning("diagnostics").assertExists()
+        show(NetBirdReportFixture.overlay(diagnosticPage = 1, diagnosticRequest = result))
+        warning("diagnostics").assertDoesNotExist()
+
+        val retired = request("diagnostics")
+        expire()
+        val current = request("diagnostics")
+        assertNotEquals(retired, current)
+        show(NetBirdReportFixture.overlay(diagnosticPage = 2, diagnosticRequest = retired))
+        waiting("diagnostics").assertExists()
+        expire()
+        show(NetBirdReportFixture.overlay(diagnosticPage = 2, diagnosticRequest = retired))
+        warning("diagnostics").assertExists()
+        show(NetBirdReportFixture.overlay(diagnosticPage = 2, diagnosticRequest = current))
+        warning("diagnostics").assertDoesNotExist()
+
+        val oldPeer = request("peers")
+        expire()
+        warning("peers").assertExists()
+        lateinit var oldTap: () -> Boolean
+        next("peers").performSemanticsAction(SemanticsActions.OnClick) { oldTap = it }
+        show(NetBirdReportFixture.overlay())
+        request("diagnostics")
+        compose.runOnIdle { owner.value++ }
+        advanceRendering()
+        warning("peers").assertDoesNotExist()
+        waiting("diagnostics").assertDoesNotExist()
+        compose.runOnIdle { oldTap() }
+        val newPeer = request("peers")
+        show(NetBirdReportFixture.overlay(peerPage = 1, peerRequest = oldPeer))
+        waiting("peers").assertExists()
+        show(NetBirdReportFixture.overlay(peerPage = 1, peerRequest = newPeer))
+        waiting("peers").assertDoesNotExist()
+        expire()
+        warning("peers").assertDoesNotExist()
+        warning("diagnostics").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(7, commands.size) }
     }
 
     /** Bound the fake Binder independently of the Compose clock. */

@@ -516,12 +516,12 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) require 33 named
+[Bounded NetBird report views](netbird-report-views.md) require 36 named
 Android outcomes plus the separate path checks. Three model cases and two
 profile cases verify that the selection for future dials can differ from the
 leaf serving open TCP connections. They exercise stale and contradictory
 evidence, display changes and byte limits. Both native streams must include
-29 source-bound module roots and five bridge roots plus both package
+35 source-bound module roots and five bridge roots plus both package
 completions. The hosted VLESS peer also requires at least one tracked TCP
 connection through its expected exit. The direct peer must report no VLESS
 socket observation. Physical carrier checks remain separate.
@@ -529,8 +529,14 @@ The optional local peer service has six named native tests in both Go
 streams. They require a single dial on the captured SDK, a uniquely assigned
 peer, no application writes and no success after cancellation or a network,
 authorization or peer change. A synthetic peer supplies the socket here.
-The separate hosted SDK fixture delivers a payload through two real listeners.
-It does not run the local owner's manual diagnostic. Instrumentation covers
+The direct bridge runs one manual diagnostic while its local sender uses
+VLESS. Its only assigned peer must answer ICMP and independently accept
+exactly one empty TCP connection on a dedicated SDK listener. The original
+five application transfers and direct recovery still have to complete.
+The emergency SDK fixture also delivers payloads through two real listeners.
+Both Android page sections must be able to request fresh views concurrently.
+The test delays one receipt past the UI wait, changes the request and owner,
+and independently rejects expired native callbacks. Instrumentation covers
 consent, direct and detoured rendering, fresh status and expiry on screen.
 
 The packaged view test uses the actual public Runtime constructor without

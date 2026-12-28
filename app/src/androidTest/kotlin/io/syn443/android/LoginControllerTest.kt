@@ -4758,6 +4758,100 @@ class LoginControllerTest {
         f.restart();assertEquals("keyless",f.controller.overlayLaunchMode(hash));assertEquals(1,f.server.overlayFetchBodies.size)
     }
 
+    @Test fun interruptedManagedAttemptRecoversActiveAndCandidateWithOneProof()=fixture{f->
+        f.server.policyReady=true;f.server.managedOverlayPolicy=true
+        f.controller.callback(f.begin());f.idle()
+        assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(),listOf(true),true));f.idle()
+        val login=f.journal.snapshot()
+        val active=f.controller.assignedRuntime.config(login)
+        val activeHash=Policy.hash(active)
+        val owned=login.overlayNamespaces.single()
+        val root=File(context.noBackupFilesDir,f.namespace)
+        val storage=ManagedOverlayStorage(context,f.namespace)
+        val directory=storage.directory(owned)
+        val vault=OverlayVault(context,owned,{true},{0},f.namespace)
+        val pending=checkNotNull(vault.snapshot())
+        assertEquals(OverlayPhase.ENROLLING,pending.phase)
+        val request=f.server.overlayFetchBodies.single()
+        assertEquals(pending.operation.body(),request)
+        fun outbound(raw:String)=JSONObject(f.controller.renderAssigned(raw,root)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals(f.server.overlaySetupValue,outbound(active).getString("setup_key"))
+        val previousSession=UUID.randomUUID().toString()
+        f.controller.overlayStarting(previousSession,activeHash,f.controller.overlayStamp(activeHash))
+
+        // Stage a different grant for the same peer while the active owner is still enrolling.
+        f.server.overlayReference=Identity.random();f.server.policyRevision=2;f.server.managedTag="renamed-home"
+        f.controller.retry(login.generation);f.idle()
+        val staged=checkNotNull(f.journal.readAssignment(f.journal.snapshot())).journal
+        assertNotNull(staged.active);assertNotNull(staged.candidate)
+        assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("candidateValidated"))
+        assertEquals(pending,vault.snapshot())
+
+        // Process loss after the native dispatch fence, before the Start record or a live proof.
+        val evidence=Identity.random()
+        fun record(name:String,value:String) {
+            val file=File(directory,name)
+            file.writeText(value,Charsets.US_ASCII);android.system.Os.chmod(file.path,384)
+        }
+        check(directory.mkdirs())
+        try {
+            record("syn443-managed-identity.json","""{"schemaVersion":1,"namespace":"$owned","initialized":true,"identityEvidence":"$evidence"}""")
+            record("syn443-registration-attempt-v1","attempt-v1:$evidence")
+            assertEquals(evidence,storage.recoveryEvidence(owned));assertNull(storage.startedEvidence(owned))
+            f.server.policyStatus=503
+            f.restart()
+            val candidate=checkNotNull(f.controller.assignedRuntime.read(f.journal.snapshot()).candidate)
+            val candidateHash=candidate.payload.contentHash
+            assertEquals(2L,candidate.payload.revision);assertNotEquals(activeHash,candidateHash)
+            assertEquals(f.server.overlayReference,JSONObject(candidate.engineConfig).getJSONArray("outbounds")
+                .getJSONObject(0).getJSONObject("managed").getString("setupReference"))
+            fun checkBoth(recovering:Boolean) {
+                val current=f.journal.snapshot()
+                assertEquals(listOf(owned),current.overlayNamespaces)
+                assertEquals(active,f.controller.assignedRuntime.config(current))
+                assertEquals(candidateHash,f.controller.assignedRuntime.read(current).candidate?.payload?.contentHash)
+                for(raw in listOf(active,candidate.engineConfig)) {
+                    val hash=Policy.hash(raw)
+                    assertEquals(if(recovering)"reconciling" else "keyless",f.controller.overlayLaunchMode(hash))
+                    assertFalse(f.controller.overlayHasSetup(hash))
+                    val node=outbound(raw)
+                    assertEquals(owned,node.getString("managed_namespace"))
+                    assertEquals(directory.absolutePath,node.getString("state_directory"))
+                    assertFalse(node.has("setup_key"));assertFalse(node.has("credential_pending"))
+                    if(recovering)assertTrue(node.getBoolean("recover_existing")) else assertFalse(node.has("recover_existing"))
+                }
+                val state=checkNotNull(vault.snapshot())
+                assertEquals(pending.operation,state.operation)
+                assertEquals(if(recovering)OverlayPhase.RECONCILING else OverlayPhase.ACKNOWLEDGED,state.phase)
+                assertEquals(if(recovering)"" else evidence,state.identityEvidence)
+                assertEquals(1,f.server.paths.count{it=="/v1/device/overlay/fetch"})
+                assertEquals(if(recovering)0 else 1,f.server.paths.count{it=="/v1/device/overlay/consume"})
+                assertEquals(if(recovering)emptyList<String>() else listOf(request),f.server.overlayConsumeBodies)
+            }
+            checkBoth(true)
+            val proof=JSONObject().put("namespace",owned).put("identityEvidence",evidence).toString()
+            val session=UUID.randomUUID().toString()
+            f.controller.overlayStarting(session,activeHash,f.controller.overlayStamp(activeHash))
+            assertNull(f.controller.captureOverlayLease(session,activeHash))
+            assertFalse(f.controller.overlayIdentity(previousSession,activeHash,proof){true})
+            assertFalse(f.controller.overlayIdentity(session,candidateHash,proof){true})
+            assertFalse(f.controller.overlayIdentity(session,activeHash,proof){false})
+            record("syn443-managed-start-v1",evidence)
+            assertEquals(evidence,storage.startedEvidence(owned))
+            checkBoth(true)
+            assertTrue(f.controller.overlayIdentity(session,activeHash,proof){true});f.idle()
+            checkBoth(false)
+            f.server.policyStatus=200
+            f.restart()
+            checkBoth(false)
+        } finally {
+            f.controller.cancel();f.idle()
+            assertFalse(directory.exists())
+            directory.parentFile?.delete();directory.parentFile?.parentFile?.delete()
+        }
+    }
+
     @Test fun activePendingIdentityAndFreshCandidateNeverConsumeEachOthersGrant()=fixture{f->
         f.server.policyReady=true;f.server.managedOverlayPolicy=true
         f.controller.callback(f.begin());f.idle()

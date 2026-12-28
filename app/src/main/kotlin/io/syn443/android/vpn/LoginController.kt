@@ -2233,19 +2233,39 @@ class LoginController private constructor(private val context:android.app.Applic
         // Let its current native owner finish registration; otherwise prepare
         // the candidate (versions are ordered candidate, active). Once confirmed,
         // both configs can independently prepare the same keyless SDK identity.
+        val confirmed=mutableMapOf<String,String>()
         val selected=bindings.entries.groupBy{ManagedOverlay.namespace(it.value.address)}.values.flatMap{group->
             val first=group.first();val record=overlayVault(first.value,first.key,s.generation).snapshot()
             // A candidate and its active predecessor can both probe the same
             // sealed identity without replacing or consuming its pending operation.
             val canProbe=record!=null && record.operation.namespace in recovery && record.phase in setOf(
                 OverlayPhase.CACHED,OverlayPhase.ENROLLING,OverlayPhase.RECONCILING_ERASING,OverlayPhase.RECONCILING)
-            if(canProbe || record?.phase in setOf(OverlayPhase.REGISTERED,OverlayPhase.ERASING,OverlayPhase.ERASED,OverlayPhase.ACKNOWLEDGED))group.map{it.key}
+            val registered=record!=null && record.phase in setOf(OverlayPhase.REGISTERED,OverlayPhase.ERASING,
+                OverlayPhase.ERASED,OverlayPhase.ACKNOWLEDGED)
+            if(registered && record!=null)confirmed[record.operation.namespace]=record.identityEvidence
+            if(canProbe || registered)group.map{it.key}
             else {
                 val preferred=group.firstOrNull{it.key==overlayOwner?.hash && overlayMaterials[it.key]?.launchMode=="enrolling"} ?: first
                 group.filter{it.value.reference==preferred.value.reference && it.value.version==preferred.value.version &&
                     it.value.securityEpoch==preferred.value.securityEpoch}.map{it.key}
             }
         }.toSet()
+        // The proof belongs to the identity, not just the configuration which
+        // delivered it. A sibling policy may still hold an unexpired probe or
+        // cached grant. Drop those before the fast path, including recovery
+        // after the proof was persisted but publication was interrupted.
+        // Each signed binding must independently pass prepare() below.
+        if(confirmed.isNotEmpty())synchronized(commands) {
+            current(s)
+            val obsolete=overlayMaterials.filterValues{material->
+                val evidence=confirmed[material.namespace]
+                evidence!=null && !material.waiting && material.identityEvidence!=evidence
+            }
+            if(obsolete.isNotEmpty()) {
+                overlayMaterials=overlayMaterials-obsolete.keys
+                obsolete.values.forEach{it.close()}
+            }
+        }
         for((hash,binding) in bindings) {
             if(hash !in selected)continue
             if(overlayMaterials[hash]?.let{!it.waiting && (it.available() || it.authorized() && overlayOwner?.hash==hash)}==true) {

@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
@@ -11,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -20,6 +22,11 @@ import androidx.compose.ui.unit.dp
 import io.syn443.android.admin.*
 import io.syn443.android.chat.*
 import io.syn443.android.support.DiagnosticsRoute
+import io.syn443.android.support.LocalOperatorReadControls
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -149,6 +156,10 @@ class MobileDestinationsTest {
     @Test fun restoredArchiveCanRetryWithoutCollectingOrExporting() {
         val calls = mutableListOf<String>()
         val id = "c".repeat(32)
+        val reads = CopyOnWriteArrayList<String>()
+        val original = CompletableDeferred<Unit>()
+        val restored = CompletableDeferred<Unit>()
+        val retired = AtomicBoolean()
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             Syn443Theme {
@@ -163,18 +174,95 @@ class MobileDestinationsTest {
                         }
                         else -> error("unexpected command")
                     }
+                }, operatorRead = { action ->
+                    reads.add(action)
+                    check(action == "inspect")
+                    when (reads.size) {
+                        1 -> {
+                            // Simulate an already dispatched transaction reporting
+                            // access after its composition has been retired.
+                            try { original.await() }
+                            catch (_: CancellationException) { retired.set(true) }
+                            900_000L
+                        }
+                        2 -> { restored.await(); 0L }
+                        else -> error("unexpected operator read")
+                    }
                 })
             }
         }
-        compose.onNodeWithTag("bundle-collect").performScrollTo().performClick()
-        compose.onNodeWithTag("bundle-state").assertTextEquals("Не удалось собрать архив")
-        restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithTag("bundle-state").assertTextEquals("Состояние архива недоступно")
-        compose.onNodeWithTag("bundle-export").assertIsNotEnabled()
-        compose.onNodeWithTag("bundle-refresh").performScrollTo().assertIsEnabled().performClick()
-        compose.onNodeWithTag("bundle-state").assertTextEquals("Не удалось собрать архив")
-        compose.runOnIdle {
-            assertEquals(listOf("bundle-collect", "bundle-status", "bundle-status", "bundle-status"), calls)
+        try {
+            compose.waitUntil(10_000) { reads.size == 1 }
+            compose.onNodeWithTag("bundle-collect").performScrollTo().performClick()
+            compose.onNodeWithTag("bundle-state").assertTextEquals("Не удалось собрать архив")
+            restoration.emulateSavedInstanceStateRestore()
+            compose.waitUntil(10_000) { retired.get() && reads.size == 2 }
+            compose.onNodeWithText("Проверить доступ").assertIsNotEnabled()
+            compose.onNodeWithText("Отозвать доступ").assertDoesNotExist()
+            compose.onNodeWithTag("bundle-state").assertTextEquals("Состояние архива недоступно")
+            compose.onNodeWithTag("bundle-export").assertIsNotEnabled()
+            compose.onNodeWithTag("bundle-refresh").performScrollTo().assertIsEnabled().performClick()
+            compose.onNodeWithTag("bundle-state").assertTextEquals("Не удалось собрать архив")
+            restored.complete(Unit)
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Разрешить на 15 минут").fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithText("Разрешить на 15 минут").assertIsEnabled()
+            compose.onNodeWithTag("bundle-export").assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals(listOf("bundle-collect", "bundle-status", "bundle-status", "bundle-status"), calls)
+                assertEquals(listOf("inspect", "inspect"), reads)
+            }
+        } finally {
+            original.complete(Unit)
+            restored.complete(Unit)
+        }
+    }
+
+    @Test fun operatorRevocationCannotBecomeAGrantAfterTheReceiptChanges() {
+        val calls = CopyOnWriteArrayList<String>()
+        val revoke = CompletableDeferred<Unit>()
+        val unexpected = CompletableDeferred<Unit>()
+        compose.setContent {
+            Syn443Theme {
+                Column {
+                    LocalOperatorReadControls { action ->
+                        calls.add(action)
+                        when (action) {
+                            "inspect" -> 900_000L
+                            "revoke" -> { revoke.await(); 0L }
+                            else -> { unexpected.await(); 0L }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Отозвать доступ").fetchSemanticsNodes().size == 1
+            }
+            lateinit var oldTap: () -> Boolean
+            val button = compose.onNodeWithText("Отозвать доступ")
+            button.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { tap ->
+                oldTap = tap
+                tap()
+                tap()
+            }
+            compose.waitUntil(10_000) { calls.size >= 2 }
+            button.assertIsNotEnabled()
+            assertEquals(listOf("inspect", "revoke"), calls)
+            revoke.complete(Unit)
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Разрешить на 15 минут").fetchSemanticsNodes().size == 1
+            }
+            val grant = compose.onNodeWithText("Разрешить на 15 минут")
+            grant.assertIsEnabled()
+            compose.runOnIdle { oldTap() }
+            grant.assertIsEnabled()
+            compose.runOnIdle { assertEquals(listOf("inspect", "revoke"), calls) }
+        } finally {
+            revoke.complete(Unit)
+            unexpected.complete(Unit)
         }
     }
 }

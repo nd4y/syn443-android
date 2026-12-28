@@ -24,6 +24,7 @@ emit_direct_diagnostics() {
         a.diag-management-connected a.diag-signal-connected a.diag-peer-observed
         a.diag-transport-p2p a.diag-transport-relayed a.diag-status-unavailable
         a.diag-first-probe a.diag-first-probe-no-nonce a.diag-first-nonce
+        a.diag-cycle-icmp-not-sent a.diag-cycle-icmp-no-reply a.diag-cycle-icmp-reply
         b.diag-mgmt-rpc b.diag-sdk-constructed b.diag-sdk-started b.diag-overlay-listening
         b.diag-management-connected b.diag-signal-connected b.diag-peer-observed
         b.diag-transport-p2p b.diag-transport-relayed b.diag-status-unavailable
@@ -298,6 +299,8 @@ wait_direct_proof returned 60
 # bridge and process identities through the VLESS outage and return to Direct.
 release_phase cycle.start
 wait_direct_proof cycle-vless
+# Both nodes must have already recorded this proof before cycle-vless.
+wait_direct_proof cycle-diagnostics 2
 wait_direct_proof cycle-blocked
 wait_direct_proof cycle-direct
 for phase in interface registered vless restored; do
@@ -313,3 +316,4 @@ release_phase runner.done
 printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PASS\n'
 printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallback PASS\n'
 printf 'TestHostedNetBirdDirectBridge/local_registration_persists_without_setup PASS\n'
+printf 'TestHostedNetBirdDirectBridge/all_assigned_peers_and_service_over_vless PASS\n'

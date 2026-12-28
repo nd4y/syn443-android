@@ -1,73 +1,140 @@
 package io.syn443.android.support
 
 import android.os.SystemClock
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+private enum class OperatorAction(val wire: String, val label: String) {
+    INSPECT("inspect", "Проверить доступ"),
+    GRANT("grant", "Разрешить на 15 минут"),
+    REVOKE("revoke", "Отозвать доступ"),
+}
+
+// Each rendered action belongs to one receipt, even when two labels coincide.
+private class OperatorFrame(
+    val action: OperatorAction = OperatorAction.INSPECT,
+    val busy: Boolean = true,
+    val deadline: Long = 0L,
+    val failed: Boolean = false,
+)
+
+private class OperatorVisit {
+    @Volatile var current: Any? = null
+    var work: Job? = null
+    fun retire() {
+        current = null
+        work?.cancel()
+        work = null
+    }
+}
+
+// An already dispatched Binder call may outlive its screen. The next screen
+// must inspect after that transaction, even if the old coroutine was cancelled.
+private val operatorTransactions = Mutex()
+
 @Composable
-internal fun LocalOperatorReadControls() {
+internal fun LocalOperatorReadControls(operatorRead: (suspend (String) -> Long)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val updates = remember { Mutex() }
     val lifecycle = (context as? LifecycleOwner)?.lifecycle
-    var deadline by remember { mutableLongStateOf(0L) }
-    var loaded by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    suspend fun refresh(action: String) = updates.withLock {
-        busy = true
-        try {
-            val started = SystemClock.elapsedRealtime()
-            val remaining = withContext(Dispatchers.IO) {
-                val reply = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(),
-                    "operator-read-access", action, null))
-                check(reply.getBoolean("ok"))
-                JSONObject(checkNotNull(reply.getString("json"))).getLong("remainingMs").also { require(it in 0..900_000L) }
+    val visit = remember(context, lifecycle) { OperatorVisit() }
+    val read by rememberUpdatedState(operatorRead)
+    var frame by remember(visit) { mutableStateOf(OperatorFrame()) }
+    fun resumed() = lifecycle == null || lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    fun refresh(action: OperatorAction) {
+        val ticket = visit.current ?: return
+        if (!scope.isActive || !resumed()) return
+        val pending = OperatorFrame(action)
+        frame = pending
+        val invoke = read
+        visit.work = scope.launch {
+            val receipt = try {
+                withContext(Dispatchers.IO) {
+                    operatorTransactions.withLock {
+                        currentCoroutineContext().ensureActive()
+                        if (visit.current !== ticket) throw CancellationException()
+                        val started = SystemClock.elapsedRealtime()
+                        val remaining = if (invoke != null) invoke(action.wire) else {
+                            val reply = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(),
+                                "operator-read-access", action.wire, null))
+                            check(reply.getBoolean("ok"))
+                            JSONObject(checkNotNull(reply.getString("json"))).getLong("remainingMs")
+                        }
+                        require(remaining in 0..900_000L)
+                        if (remaining > 0) OperatorFrame(OperatorAction.REVOKE, busy = false, deadline = started + remaining)
+                        else OperatorFrame(OperatorAction.GRANT, busy = false)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                OperatorFrame(busy = false, failed = true)
             }
-            deadline = if (remaining > 0) started + remaining else 0
-            loaded = true
-            message = ""
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) {
-            deadline = 0
-            loaded = false
-            message = "Не удалось проверить доступ."
-        } finally { busy = false }
-    }
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) scope.launch { refresh("inspect") }
+            if (visit.current === ticket && frame === pending && resumed()) frame = receipt
         }
-        if (lifecycle == null) scope.launch { refresh("inspect") } else lifecycle.addObserver(observer)
-        onDispose { lifecycle?.removeObserver(observer) }
     }
-    LaunchedEffect(deadline) {
-        if (deadline > 0) {
-            delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
-            refresh("inspect")
+    DisposableEffect(visit) {
+        fun enter() {
+            visit.retire()
+            visit.current = Any()
+            refresh(OperatorAction.INSPECT)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> enter()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    visit.retire()
+                    frame = OperatorFrame()
+                }
+                else -> Unit
+            }
+        }
+        if (lifecycle == null) enter() else lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            visit.retire()
+        }
+    }
+    val shown = frame
+    LaunchedEffect(shown) {
+        if (shown.deadline > 0) {
+            delay((shown.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            if (frame === shown) refresh(OperatorAction.INSPECT)
         }
     }
     Text("Чтение через ADB")
-    Text("Компьютер с разрешённой отладкой сможет прочитать состояние входа, VPN и каждого маршрута, способ подключения NetBird и очищенные технические события.")
-    if (deadline > 0) Text("Доступ разрешён на ограниченное время.")
-    if (message.isNotEmpty()) Text(message)
-    OutlinedButton(shapes = ButtonDefaults.shapes(), enabled = !busy, onClick = {
-        val action = if (!loaded) "inspect" else if (deadline > 0) "revoke" else "grant"
-        scope.launch { refresh(action) }
-    }) { Text(if (!loaded) "Проверить доступ" else if (deadline > 0) "Отозвать доступ" else "Разрешить на 15 минут") }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Компьютер с разрешённой отладкой сможет прочитать состояние входа, VPN и каждого маршрута, способ подключения NetBird и очищенные технические события.")
+        if (shown.deadline > 0) Text("Доступ разрешён на ограниченное время.")
+        if (shown.failed) Text("Не удалось проверить доступ.")
+    }
+    // Keep the action in a fixed position in the composition. Retire the
+    // clickable node when its purpose changes, including during a press.
+    key(shown.action) {
+        OutlinedButton(shapes = ButtonDefaults.shapes(), enabled = !shown.busy, onClick = {
+            if (!shown.busy && frame === shown) refresh(shown.action)
+        }) { Text(shown.action.label) }
+    }
 }

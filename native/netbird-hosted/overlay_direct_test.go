@@ -290,6 +290,7 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
 		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": owner.directory,
 		"local_namespace": owner.namespace, "local_identity_evidence": owner.evidence,
+		"local_peer_service": netip.AddrPortFrom(endpoint.Addr(), cycleServicePort).String(),
 	})
 	mesh, ok := emergency.Outbound().Outbound("mesh")
 	if !ok {
@@ -313,6 +314,7 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	}
 	owner.confirm(t, ctx, true)
 	writeDirectMarker(t, "a.diag-local-vless")
+	requireCycleDiagnostics(t, ctx, endpoint.Addr(), ingress)
 	writeDirectMarker(t, "a.cycle-vless")
 	waitDirect(t, ctx, "receiver did not confirm the fourth delivery", func() bool { return hasDirectMarker("b.cycle-vless") })
 
@@ -335,6 +337,7 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	waitDirect(t, ctx, "receiver did not confirm VLESS isolation", func() bool { return hasDirectMarker("b.cycle-blocked") })
 	requireStoppedOverlay(t, emergency.Close)
 	owner.retired(t)
+	requireUnusedCycleDiagnostics(t, "")
 	if owner.discovery.Load() != discoveries {
 		t.Fatal("VLESS owner consulted physical ICE candidates")
 	}
@@ -370,6 +373,7 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		t.Fatal("replacement owner did not discover the physical link")
 	}
 	owner.confirm(t, ctx, true)
+	requireUnusedCycleDiagnostics(t, "")
 	writeDirectMarker(t, "a.diag-local-restored")
 	writeDirectMarker(t, "a.cycle-direct")
 }
@@ -638,18 +642,21 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	})
 	writeDirectMarker(t, "b.returned")
 	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
-	requireCycleDelivery(t, ctx, client, side, original, "cycle-vless", 4, true)
+	service := openCycleService(t, client, original)
+	defer service.close(t)
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-vless", 4, true, service)
 	waitDirect(t, ctx, "sender did not check closed VLESS entrance", func() bool { return hasDirectMarker("a.cycle-blocked") })
 	if !directUDPProbe(side.peerDirectIP) || !hostedManagementAt(ctx, ca, directControlAddress) ||
 		hostedDeliveryCount(directFixtureState, 1) != 4 {
 		t.Fatal("closed VLESS entrance changed reachability or allowed an extra delivery")
 	}
 	writeDirectMarker(t, "b.cycle-blocked")
-	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 5, false)
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 5, false, nil)
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
 }
 
-func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Client, side directSide, original directIdentity, phase string, deliveries int, relayed bool) {
+func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Client, side directSide, original directIdentity,
+	phase string, deliveries int, relayed bool, service *cycleServiceListener) {
 	t.Helper()
 	// A newly restarted sender may not have sent its first WireGuard payload
 	// yet. Require both connected peers before allowing the single nonce, then
@@ -692,6 +699,9 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 		return status.ManagementState.Connected && status.SignalState.Connected && id == original &&
 			peer.ConnStatus == embed.PeerStatusConnected && peer.Relayed == relayed && countOK
 	})
+	if service != nil && service.accepted.Load() != 0 {
+		t.Fatal("diagnostic service received a connection before the sender was released")
+	}
 	writeDirectMarker(t, "b."+phase+"-ready")
 	stage := directProofStages(t, phase)
 	waitDirect(t, ctx, "receiver did not verify the next delivery with unchanged identity", func() bool {
@@ -699,6 +709,9 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 		return ok && id == original
 	})
 	stage("identity-unchanged")
+	if service != nil {
+		service.confirm(t, ctx)
+	}
 	writeDirectMarker(t, "b."+phase)
 }
 

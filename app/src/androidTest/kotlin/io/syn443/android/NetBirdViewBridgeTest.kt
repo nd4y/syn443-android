@@ -5,6 +5,7 @@ import android.util.Log
 import bridge.Bridge
 import bridge.Protector
 import io.syn443.android.vpn.OverlayViewRequest
+import io.syn443.android.vpn.OverlayViewDelivery
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
@@ -14,6 +15,114 @@ import org.junit.runner.notification.Failure
 import org.junit.runner.notification.RunListener
 
 class NetBirdViewBridgeTest {
+    @Test fun viewSlotsDeliverOnlyCurrentCachedPagesWithoutAnExtraHeartbeat() {
+        var clock = 0L
+        val delivery = OverlayViewDelivery { clock }
+        val queue = mutableListOf<Pair<Long, Runnable>>()
+        val requests = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        var raw = "{}"
+        var owner = true
+        var reads = 0
+        fun next() {
+            check(reads < 16)
+            val entry = queue.minBy { it.first }
+            queue.remove(entry)
+            clock = maxOf(clock, entry.first)
+            entry.second.run()
+        }
+        fun enqueue(section: String, request: String, onRead: () -> Unit = {}) =
+            delivery.enqueue(OverlayViewRequest(section, 1, request),
+                current = { owner },
+                select = { requests += request; true },
+                read = { reads++; onRead(); raw },
+                publish = { sent += request },
+                post = { task, delay -> queue.add((clock + delay) to task) })
+
+        assertTrue(enqueue("peers", "roster"))
+        assertTrue(enqueue("diagnostics", "results"))
+        assertFalse(enqueue("peers", "duplicate"))
+        assertFalse(enqueue("diagnostics", "duplicate"))
+        assertEquals(2, queue.size)
+        assertTrue(requests.isEmpty())
+        next(); next()
+        assertEquals(listOf("roster", "results"), requests)
+        assertEquals(0, reads)
+        // The first user-visible snapshot still has the old peers and an
+        // unconfirmed diagnostic header. A matching ID in the wrong section
+        // is not a receipt.
+        raw = """{"peer_state":{"view":{"request":"results"},"metadata_unknown":false},"diagnostics":{"view":{"request":"results"},"metadata_unknown":true}}"""
+        next(); next()
+        assertTrue(sent.isEmpty())
+        assertFalse(enqueue("peers", "still-busy"))
+        raw = """{"diagnostics":{"view":{"request":"results","page":0},"metadata_unknown":false}}"""
+        next(); next()
+        assertEquals(listOf("results"), sent)
+        assertTrue(enqueue("diagnostics", "next-results"))
+        next()
+        // The roster changes between the tap and the next five-second sample.
+        raw = """{"peer_state":{"view":{"request":"roster","page":0},"metadata_unknown":false}}"""
+        while (queue.isNotEmpty() && queue.minOf { it.first } < 5_000L) {
+            val saved = raw
+            raw = "{}"
+            next()
+            raw = saved
+        }
+        while (queue.isNotEmpty()) next()
+        assertEquals(listOf("results", "roster"), sent)
+        assertEquals(4 + 2 + 4, reads)
+        assertEquals(listOf("roster", "results", "next-results"), requests)
+        // Rotation during a cached read invalidates even an exact echo.
+        val before = reads
+        raw = """{"peer_state":{"view":{"request":"old-owner"},"metadata_unknown":false}}"""
+        assertTrue(enqueue("peers", "old-owner") { owner = false })
+        next(); next()
+        assertEquals(before + 1, reads)
+        assertEquals(listOf("results", "roster"), sent)
+        assertTrue(queue.isEmpty())
+        owner = true
+        assertTrue(enqueue("peers", "late"))
+        clock += 8_000
+        next()
+        assertEquals(listOf("roster", "results", "next-results", "old-owner"), requests)
+        assertTrue(queue.isEmpty())
+    }
+
+    @Test fun viewSlotsReleaseAfterRejectedDispatchOrReadFailure() {
+        val delivery = OverlayViewDelivery { 1L }
+        val request = OverlayViewRequest("peers", 0, "test")
+        val queue = mutableListOf<Runnable>()
+        var selected = 0
+        var reads = 0
+        var published = 0
+        fun enqueue(failure: String) = delivery.enqueue(request,
+            current = { failure != "retired" },
+            select = { selected++; failure != "select" },
+            read = {
+                reads++
+                if (failure == "read") error("engine retired")
+                """{"peer_state":{"view":{"request":"test"},"metadata_unknown":false}}"""
+            },
+            publish = { if (failure == "publish") error("controller retired"); published++ },
+            post = { task, delay ->
+                when {
+                    failure == "post" -> false
+                    failure == "follow" && delay > 0L -> false
+                    else -> queue.add(task)
+                }
+            })
+        assertFalse(enqueue("post"))
+        for (case in listOf("retired", "select", "follow", "read", "publish", "ok")) {
+            assertTrue(enqueue(case))
+            assertFalse(enqueue("duplicate"))
+            repeat(2) { if (queue.isNotEmpty()) queue.removeAt(0).run() }
+            assertTrue(queue.isEmpty())
+        }
+        assertEquals(5, selected)
+        assertEquals(3, reads)
+        assertEquals(1, published)
+    }
+
     @Test fun nativeViewBridgeExistsAndInactiveQueryStartsNoEngineOrProbe() {
         val valid = """{"kind":"overlay-view","section":"peers","page":0,"request":"view-test"}"""
         assertEquals(OverlayViewRequest("peers", 0, "view-test"), OverlayViewRequest.parse(valid))

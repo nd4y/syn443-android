@@ -7,6 +7,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.syn443.android.Syn443BackButton
 import org.json.JSONObject
@@ -60,15 +63,28 @@ internal fun DiagnosticBundleControls(
         }
         Text("В SYN443 не отправлен", Modifier.testTag("bundle-not-sent"))
         Text("Очищенный архив всё ещё может содержать сведения о работе сети. Экспорт выполняется отдельно.")
-        if (message.isNotEmpty()) Text(message, Modifier.testTag("bundle-message"))
+        BundleNotice(message)
         Button(shapes = ButtonDefaults.shapes(), onClick = collect, enabled = !busy && !active, modifier = Modifier.testTag("bundle-collect")) { Text("Собрать архив") }
         TextButton(shapes = ButtonDefaults.shapes(), onClick = refresh, enabled = !busy && state != null && state != "idle", modifier = Modifier.testTag("bundle-refresh")) { Text("Обновить состояние") }
         TextButton(shapes = ButtonDefaults.shapes(), onClick = cancel, enabled = !cancelling && (active || (!busy && ready)), modifier = Modifier.testTag("bundle-cancel")) {
             Text(if (active) "Отменить сбор" else "Удалить доступ к архиву")
         }
         Button(shapes = ButtonDefaults.shapes(), onClick = export, enabled = !busy && ready, modifier = Modifier.testTag("bundle-export")) { Text("Экспортировать ZIP") }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("bundle-working"))
+        BundleProgress(busy)
     }
+}
+
+// Give transient state its own composition groups. Restoration can replace a
+// notice and the progress indicator while a separate permission read returns.
+@Composable
+private fun BundleNotice(message: String) {
+    if (message.isNotEmpty()) Text(message, Modifier.testTag("bundle-message")
+        .semantics { liveRegion = LiveRegionMode.Polite })
+}
+
+@Composable
+private fun BundleProgress(busy: Boolean) {
+    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("bundle-working"))
 }
 
 internal fun validBundlePreview(value: JSONObject): Boolean {

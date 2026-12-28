@@ -20,9 +20,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import org.json.JSONObject
 
-private data class NetBirdViewRequest(val id: String, val page: Int) {
+private data class NetBirdViewRequest(val id: String, val page: Int, val timedOut: Boolean = false) {
     override fun toString() = "NetBirdViewRequest([redacted])"
 }
 
@@ -145,35 +146,6 @@ internal fun NetBirdControls(
     val model = NetBirdPresentation.read(overlay, now, peerExpired = expired, snapshotExpired = snapshotExpired)
     val resources = displayedResources(routeHealth, resourceClock)
     val service = displayedPeerService(model, now, resourceClock)
-    var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
-    var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
-    var peerTimeout by remember { mutableStateOf(false) }
-    var diagnosticTimeout by remember { mutableStateOf(false) }
-    LaunchedEffect(peerPending?.id) {
-        val request = peerPending ?: return@LaunchedEffect
-        delay(8_000)
-        if (peerPending?.id == request.id) { peerPending = null; peerTimeout = true }
-    }
-    LaunchedEffect(diagnosticPending?.id) {
-        val request = diagnosticPending ?: return@LaunchedEffect
-        delay(8_000)
-        if (diagnosticPending?.id == request.id) { diagnosticPending = null; diagnosticTimeout = true }
-    }
-    LaunchedEffect(model.peers.view?.request, peerPending?.id) {
-        if (peerPending != null && model.peers.view?.request == peerPending?.id) peerPending = null
-    }
-    LaunchedEffect(model.diagnostics.view?.request, diagnosticPending?.id) {
-        if (diagnosticPending != null && model.diagnostics.view?.request == diagnosticPending?.id) diagnosticPending = null
-    }
-    fun request(section: String, page: Int) {
-        if (page !in 0..63) return
-        if (section == "peers" && peerPending != null || section == "diagnostics" && diagnosticPending != null) return
-        val pending = NetBirdViewRequest(UUID.randomUUID().toString(), page)
-        if (section == "peers") { peerPending = pending; peerTimeout = false }
-        else { diagnosticPending = pending; diagnosticTimeout = false }
-        command("netbird-view", JSONObject().put("kind", "overlay-view").put("section", section)
-            .put("page", page).put("request", pending.id).toString())
-    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("NetBird · ${model.moduleLabel()}", Modifier.testTag("netbird-status"))
         if (model.active == null) Text("Состояние модуля: неизвестно")
@@ -216,8 +188,7 @@ internal fun NetBirdControls(
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
             Text("Обновить статус NetBird")
         }
-        NetBirdSection("peers", "Пиры", model.peers, peerPending != null, peerTimeout,
-            { page -> request("peers", page) })
+        NetBirdSection("peers", "Пиры", model.peers, command)
         Text("Путь пира показан отдельно от способа подключения NetBird. Для ICE указаны локальный и удалённый типы кандидатов.")
         for ((index, row) in model.peers.rows.withIndex()) {
             val state = when (row.state) {
@@ -288,8 +259,7 @@ internal fun NetBirdControls(
             Text("$scope\nОтветили ${page.replies} · без ответа ICMP ${page.noReply} · без результата ${page.withoutResult}",
                 Modifier.testTag("netbird-probe-counts"))
         }
-        NetBirdSection("diagnostics", "Результаты", model.diagnostics, diagnosticPending != null, diagnosticTimeout,
-            { page -> request("diagnostics", page) })
+        NetBirdSection("diagnostics", "Результаты", model.diagnostics, command)
         for ((index, row) in model.diagnostics.rows.withIndex()) {
             val name = (row.fqdn ?: "н/д") + if (row.truncated) " (имя сокращено)" else ""
             val label = if (model.diagnosticWarning != null && row.state in setOf("checking", "queued"))
@@ -349,8 +319,31 @@ private fun AssignedResources(target: OverlayTarget, resources: NetBirdPresentat
 
 @Composable
 private fun NetBirdSection(section: String, title: String, value: NetBirdPresentation.Section,
-    pending: Boolean, timedOut: Boolean, request: (Int) -> Unit) {
+    command: (String, String?) -> Unit) {
     val view = value.view
+    val owner = rememberCoroutineScope()
+    var latest by remember(section) { mutableStateOf<NetBirdViewRequest?>(null) }
+    val current = latest
+    // The host can publish a matching page after the UI wait expires. Keep
+    // only this section's last ID until its echo, a new tap or owner disposal.
+    // A shrinking roster can legitimately clamp the returned page number.
+    val confirmed = current != null && view?.request == current.id
+    val pending = !confirmed && current?.timedOut == false
+    val timedOut = !confirmed && current?.timedOut == true
+    if (confirmed) SideEffect {
+        if (latest === current) latest = null
+    }
+    if (pending && current != null) LaunchedEffect(current.id) {
+        delay(8_000)
+        if (latest === current) latest = current.copy(timedOut = true)
+    }
+    fun request(page: Int) {
+        if (!owner.isActive || page !in 0..63 || latest?.timedOut == false) return
+        val next = NetBirdViewRequest(UUID.randomUUID().toString(), page)
+        latest = next
+        command("netbird-view", JSONObject().put("kind", "overlay-view").put("section", section)
+            .put("page", next.page).put("request", next.id).toString())
+    }
     val counts = if (view == null) "$title: н/д; показано ${value.rows.size}; общий охват неизвестен" else
         "$title: ${view.total}; показано ${view.shown}; в памяти ${view.retained}; вне кэша ${view.omitted}"
     Text(counts, Modifier.testTag("netbird-$section-counts"))
@@ -367,5 +360,6 @@ private fun NetBirdSection(section: String, title: String, value: NetBirdPresent
             enabled = !pending && view != null && view.page + 1 < view.pages, modifier = Modifier.testTag("netbird-$section-next")) { Text("Далее") }
     }
     if (pending) Text("Ожидание страницы", Modifier.testTag("netbird-$section-pending"))
-    if (timedOut) Text("Время ожидания страницы истекло. При необходимости повторите запрос вручную.", Modifier.testTag("netbird-$section-timeout"))
+    if (timedOut) Text("Страница пока не подтверждена. Запрос можно повторить вручную.",
+        Modifier.testTag("netbird-$section-timeout").semantics { liveRegion = LiveRegionMode.Polite })
 }

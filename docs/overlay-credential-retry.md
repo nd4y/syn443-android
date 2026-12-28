@@ -59,6 +59,12 @@ live proof with management, signal and an assigned address permits confirmation
 and acknowledgement. A failed result write stops automatic retries, including
 when the startup deadline expired first. Neither private record is exported.
 
+The live receipt confirms the identity shared by active and candidate
+policies. Once it is durable, the worker retires outstanding probes for that
+identity before reusing cached launch material. Each signed policy must still
+pass its own checks. A second setup grant, proof or acknowledgement is
+unnecessary when the same peer moves between the two versions.
+
 The attempt file remains until the owner is retired. A crash between admission
 and network transmission can leave an unused grant. A provider response lost
 in transit can leave a registered peer. Local storage cannot distinguish these
