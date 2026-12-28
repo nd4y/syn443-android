@@ -165,7 +165,9 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val before = checkNotNull(baseline)
         failure = "traffic_delivery_failed"
         progress("traffic_armed")
-        val end = SystemClock.elapsedRealtime() + 45_000L
+        // The host can spend 30s verifying the AVD, 10s in status calls,
+        // 18s in the exchange and 5s writing the receipt. No partial pass.
+        val end = SystemClock.elapsedRealtime() + 70_000L
         while (!received.exists() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100L)
         check(received.isFile && received.length() == 0L && received.delete())
         failure = "traffic_match_failed"

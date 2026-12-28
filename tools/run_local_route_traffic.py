@@ -184,7 +184,9 @@ def instrument(port, step):
     with process("am", "instrument", "-w", "-e", "localRoutePhase", "traffic",
                  "-e", "fixturePort", str(port), DRIVER) as runner:
         pending = b""
-        for chunk in output(runner, time.monotonic() + 145, 65_536):
+        # Include setup and final readback around the two bounded device
+        # phases (55s for activation, 70s for transfer and acknowledgement).
+        for chunk in output(runner, time.monotonic() + 180, 65_536):
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
                 accept(line)
