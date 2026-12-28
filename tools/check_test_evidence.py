@@ -100,8 +100,10 @@ if mode == "emulator":
         ("io.syn443.android.MobileDestinationsTest", "queuedMessageRemovalRequiresCurrentConfirmation"),
         ("io.syn443.android.MobileDestinationsTest", "restoredArchiveCanRetryWithoutCollectingOrExporting"),
         ("io.syn443.android.AccountNavigationTest", "cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized"),
+        ("io.syn443.android.AccountNavigationTest", "lateAccountSnapshotsKeepConnectionMountedUntilScreenRemoval"),
         ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
         ("io.syn443.android.AccountLifecycleTest", "recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives"),
+        ("io.syn443.android.AccountLifecycleTest", "resumedAccountWaitsForFreshReadBeforeReenablingUnchangedPortal"),
         ("io.syn443.android.AccountStatusUpdatesTest", "identicalPayloadKeepsCompositionAndFailureRevokesPermissions"),
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
@@ -1303,6 +1305,7 @@ OWNER_REVIEW_REQUIRED = {
         ('io.syn443.android.LoginControllerTest', 'restrictedInventoryPendingAndLostReplyRecoverWithReadOnlyConfirmation'),
         ('io.syn443.android.LoginControllerTest', 'restrictedInventoryLogoutRejectsOldSessionTicket'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'proposalRequiresFreshConfirmationAndPendingOnlyChecks'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'unchangedOwnerWaitsForNewVisitBeforeReadingAvailabilityOnce'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'staleOrExpiredReviewCannotSubmitAfterOwnerOrVisibilityChanges'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'hiddenMalformedAndBusyStatesNeverStartRemoteWork'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'declinedAndRetryNeedExplicitConsentAfterEachAttempt'),

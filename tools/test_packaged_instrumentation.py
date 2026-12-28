@@ -341,6 +341,12 @@ class InterruptedPhaseTest(unittest.TestCase):
                      f'\tat {frame}(PrivateName.kt:989654)\n'
                      '\tat androidx.compose.runtime.SlotTable.clear(PrivateName.kt:989654)\n')
             raw = prefix + stack + self.status(1, -2)
+            trace = {
+                'androidx.compose.runtime.composer.gapbuffer.SlotWriter.moveSlotGapTo': 'move_slot_gap,clear_table',
+                'androidx.compose.runtime.SlotTable.clear': 'clear_table,clear_table',
+                'androidx.compose.runtime.changelist.Operation$RemoveCurrentGroup.execute': 'change_remove,clear_table',
+                'androidx.compose.runtime.CompositionImpl.applyChangesInLocked': 'apply_locked,clear_table',
+            }.get(frame) if category in ('slot_table', 'compose_change') else None
             with self.subTest(category=category), redirect_stdout(io.StringIO()) as log:
                 with self.assertRaises(InstrumentationInterrupted) as crash:
                     parse_run(raw + stop, expected=set(self.phase))
@@ -348,7 +354,50 @@ class InterruptedPhaseTest(unittest.TestCase):
                 self.assertEqual(log.getvalue(), '')
                 for reason, error_result in (('process_crashed', crash.exception), ('deadline', deadline)):
                     self.assertEqual(str(error_result), f'Android instrumentation {reason}; completed=2/3; previous='
-                                     + '.'.join(self.phase[1]) + '; previous_result=failed; previous_failure=' + category)
+                                     + '.'.join(self.phase[1]) + '; previous_result=failed; previous_failure=' + category
+                                     + ('; previous_frames=' + trace if trace else ''))
+
+    def test_interruption_limits_compose_labels_to_the_first_eight_direct_frames(self):
+        prefix = self.status(0, 1) + 'INSTRUMENTATION_STATUS: stack=java.lang.ArrayIndexOutOfBoundsException: private\n'
+        stop = self.status(0, -2) + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
+        expected = ('Android instrumentation process_crashed; completed=1/3; previous=' + '.'.join(self.phase[0])
+                    + '; previous_result=failed; previous_failure=slot_table; previous_frames=')
+        frames = ('composer.gapbuffer.SlotWriter.moveSlotGapTo', 'SlotWriter.removeSlots', 'SlotWriter.removeGroup',
+                  'ComposerKt.removeCurrentGroup', 'SlotTable.clear', 'CompositionImpl.dispose',
+                  'CompositionImpl.applyChanges', 'CompositionImpl.applyLateChanges', 'SlotWriter.update')
+        lines = [f'\tat androidx.compose.runtime.{name}(Private.kt:989654)\n' for name in frames]
+        for middle, labels in (
+                (''.join(lines), 'move_slot_gap,remove_slots,remove_group,remove_current_group,clear_table,'
+                                 'dispose,apply_changes,apply_late'),
+                (lines[0] + '\tat java.net.Socket.connect(Private.kt:989654)\n' * 7 + lines[1], 'move_slot_gap'),
+                (lines[0] + '\tat androidx.compose.runtime.SlotWriter.removeGroupPrivate(Private.kt:989654)\n'
+                 + lines[4], 'move_slot_gap,clear_table'),
+                (lines[0] + 'Caused by: private\n' + lines[1], 'move_slot_gap'),
+                (lines[0] + '\tSuppressed: private\n' + lines[1], 'move_slot_gap'),
+                (lines[0] + '\tat private(content://private/989654)\n' + lines[1], 'move_slot_gap')):
+            with self.subTest(labels=labels), redirect_stdout(io.StringIO()) as log:
+                with self.assertRaises(InstrumentationInterrupted) as crash:
+                    parse_run(prefix + middle + stop, expected=set(self.phase))
+                self.assertEqual(str(crash.exception), expected + labels)
+                self.assertEqual(log.getvalue(), '')
+
+    def test_interruption_compose_labels_require_verified_owner_and_do_not_cross_cases(self):
+        stack = ('INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: private\n'
+                 '\tat androidx.compose.runtime.SlotWriter.removeSlots(Private.kt:989654)\n')
+        first = self.status(0, 1) + stack + self.status(0, -2)
+        second = self.status(1, 1) + stack.replace('removeSlots', 'removeGroup')
+        stop = 'INSTRUMENTATION_ABORTED: private'
+        with mock.patch('run_packaged_instrumentation.source_inventory', return_value=set()):
+            with self.assertRaises(InstrumentationInterrupted) as missing:
+                parse_run(first + stop, expected=set(self.phase))
+            self.assertEqual(str(missing.exception), 'Android instrumentation runner_stopped; completed=1/3')
+        for tail, suffix in ((second, 'slot_table; previous_frames=remove_slots'),
+                             (second + self.status(1, -2), 'slot_table; previous_frames=remove_group'),
+                             (second + stack + self.status(1, -2), 'unknown'),
+                             (self.status(1, 1) + self.status(1, -2), 'unknown')):
+            with self.subTest(suffix=suffix), self.assertRaises(InstrumentationInterrupted) as crash:
+                parse_run(first + tail + stop, expected=set(self.phase))
+            self.assertEqual(str(crash.exception).partition('; previous_failure=')[2], suffix)
 
     def test_interruption_does_not_borrow_a_hint_from_stream_duplicate_headers_or_unfinished_tests(self):
         first = self.status(0, 1) + 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: private\n'
@@ -372,6 +421,7 @@ class InterruptedPhaseTest(unittest.TestCase):
             with self.subTest(code=code), self.assertRaises(InstrumentationInterrupted) as failure:
                 parse_run(raw + stopped, expected=set(self.phase))
             self.assertNotIn('previous_failure=', str(failure.exception))
+            self.assertNotIn('previous_frames=', str(failure.exception))
         with self.assertRaises(InstrumentationInterrupted) as unplanned:
             parse_run(first + slot + self.status(0, -2) + stopped)
         self.assertEqual(str(unplanned.exception), 'Android instrumentation runner_stopped; completed=1/3')

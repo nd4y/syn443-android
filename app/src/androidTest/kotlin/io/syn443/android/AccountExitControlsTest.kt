@@ -19,17 +19,21 @@ class AccountExitControlsTest {
 
     @Test fun registeredExitCanBeDismissedAndStaleConfirmationDisappears() {
         val revision=mutableStateOf(8L)
+        val visit=mutableStateOf(0L)
         val visible=mutableStateOf(true)
         val submitted=mutableListOf<Long>()
         ui.setContent {
             val displayed=revision.value
             MaterialTheme {
-                AccountExitControls(visible.value,"BROWSER",3L,displayed,true) { submitted.add(displayed) }
+                AccountExitControls(visible.value,"BROWSER",3L,displayed,true,visit.value) { submitted.add(displayed) }
             }
         }
         ui.onNodeWithText("Выйти и отвязать устройство").performClick()
         ui.onNodeWithText("не гарантирует отключения профилей прокси или узла NetBird",substring=true).assertIsDisplayed()
         ui.onNodeWithTag("auth-keep-binding").performClick()
+        ui.onNodeWithTag("auth-confirm-unlink").assertDoesNotExist()
+        ui.onNodeWithTag("auth-cancel").performClick()
+        ui.runOnIdle {visit.value++}
         ui.onNodeWithTag("auth-confirm-unlink").assertDoesNotExist()
         ui.onNodeWithTag("auth-cancel").performClick()
         ui.runOnIdle {revision.value=9L}

@@ -16,10 +16,12 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import io.syn443.android.vpn.LoginControls
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -56,6 +58,53 @@ class AccountLifecycleTest {
         compose.onNodeWithTag("auth-start").assertIsNotEnabled()
         val panel = compose.onNodeWithTag("auth-service-panel")
         if (granted) panel.assertIsEnabled() else panel.assertDoesNotExist()
+    }
+
+    @Test fun resumedAccountWaitsForFreshReadBeforeReenablingUnchangedPortal() {
+        val scenario = compose.activityRule.scenario
+        val snapshot = JSONObject().put("phase", "SIGNED_OUT").put("configured", true)
+            .put("generation", 0).put("busy", false).put("profilePanel", true).toString()
+        val resumed = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumed.countDown()
+        }
+        lateinit var original: ComponentActivity
+        scenario.onActivity { activity ->
+            original = activity
+            install(activity) {
+                if (resumed.count == 0L && release.count != 0L) {
+                    entered.countDown()
+                    check(Looper.myLooper() != Looper.getMainLooper() && release.await(15, TimeUnit.SECONDS))
+                    returned.countDown()
+                }
+                Bundle().apply { putString("json", snapshot) }
+            }
+        }
+        awaitPanel(true)
+        // Stay STARTED so the same reader keeps its deduplication history.
+        scenario.moveToState(Lifecycle.State.STARTED)
+        scenario.onActivity {
+            assertEquals(Lifecycle.State.STARTED, it.lifecycle.currentState)
+            it.lifecycle.addObserver(observer)
+        }
+        try {
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            scenario.onActivity {
+                it.lifecycle.removeObserver(observer)
+                assertSame(original, it)
+                assertEquals(Lifecycle.State.RESUMED, it.lifecycle.currentState)
+            }
+            compose.waitUntil(5_000) { entered.count == 0L }
+            compose.onNodeWithTag("auth-service-panel").assertIsNotEnabled()
+            compose.onNodeWithTag("auth-start").assertIsNotEnabled()
+        } finally {
+            release.countDown()
+        }
+        assertTrue(returned.await(5, TimeUnit.SECONDS))
+        awaitPanel(true)
     }
 
     @Test fun recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives() {
