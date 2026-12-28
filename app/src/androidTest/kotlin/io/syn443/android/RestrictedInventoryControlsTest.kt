@@ -25,6 +25,8 @@ class RestrictedInventoryControlsTest {
         var stopped by mutableStateOf(true)
         var busy by mutableStateOf(false)
         var phase by mutableStateOf("POLICY_CACHED")
+        var visit by mutableStateOf(0L)
+        var replyVisit by mutableStateOf<Long?>(null)
         var generation by mutableStateOf(3L)
         var revision by mutableStateOf(8L)
         var live = true
@@ -61,7 +63,8 @@ class RestrictedInventoryControlsTest {
                 Column {
                     RestrictedInventoryControls(
                         f.resumed, f.stopped, f.phase, f.busy, f.generation, f.revision,
-                        current = { f.live }, command = { method, arg -> f.reply(method, arg) }, elapsed = { f.now },
+                        current = { f.live }, command = { method, arg -> f.reply(method, arg) }, visit = f.visit,
+                        replyVisit = f.replyVisit ?: f.visit, elapsed = { f.now },
                     )
                 }
             }
@@ -69,6 +72,30 @@ class RestrictedInventoryControlsTest {
     }
 
     private fun node(action: String) = ui.onNodeWithTag("netbird-inventory-$action")
+
+    @Test fun unchangedOwnerWaitsForNewVisitBeforeReadingAvailabilityOnce() {
+        val f = Fixture()
+        f.replyVisit = 0L
+        show(f)
+        node("review").assertIsDisplayed()
+        node("confirm").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf("3:8"), f.reads)
+            f.visit++
+        }
+        node("review").assertDoesNotExist()
+        node("confirm").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf("3:8"), f.reads)
+            f.replyVisit = f.visit
+        }
+        node("review").assertIsDisplayed()
+        node("confirm").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf("3:8", "3:8"), f.reads)
+            assertTrue(f.remote.isEmpty())
+        }
+    }
 
     @Test fun proposalRequiresFreshConfirmationAndPendingOnlyChecks() {
         val f = Fixture()
@@ -107,6 +134,11 @@ class RestrictedInventoryControlsTest {
             node("review").performClick()
             node("confirm").assertIsDisplayed()
         }
+        open()
+        // Pause and resume can be coalesced. The current generation alone
+        // cannot authorize reuse of an old confirmation on the next visit.
+        ui.runOnIdle { f.visit++ }
+        node("confirm").assertDoesNotExist()
         open()
         ui.runOnIdle { f.generation++ }
         node("confirm").assertDoesNotExist()

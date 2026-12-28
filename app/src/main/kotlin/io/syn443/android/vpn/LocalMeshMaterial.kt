@@ -13,7 +13,10 @@ import org.json.JSONObject
  */
 internal class LocalMeshMaterial private constructor(
     val document: String, private val value: String?, private val selections: String?,
+    private val savedPeers: Map<String, SavedPeer> = emptyMap(),
 ) {
+    private class SavedPeer(val namespace: String, val proof: String?)
+
     class SelectionUnavailable : Exception()
     val enrolled: Boolean get() = value?.length == 43
     val hasMesh: Boolean get() = value != null
@@ -22,7 +25,9 @@ internal class LocalMeshMaterial private constructor(
         // This is an internal frame, never a valid JSON document or a signed policy.
         private const val PREFIX = "\u0000SYN443-local-mesh-v1\n"
         private const val HEADER = "\u0000SYN443-local-routes-v2\n"
+        private const val HISTORY = "\u0000SYN443-local-peer-index-v1\n"
         private const val DEFAULTS = "-"
+        private val digest = Regex("[0-9a-f]{64}")
         private const val SELECTION_LIMIT = 4096
 
         private fun mesh(source: JSONObject): JSONObject? {
@@ -41,17 +46,35 @@ internal class LocalMeshMaterial private constructor(
             if (candidate.overlayTags.isEmpty() || previous == null || !LocalRoutePlan.isLocal(previous)) return false
             val old = mesh(JSONObject(previous)) ?: return false
             val next = checkNotNull(mesh(JSONObject(candidate.raw)))
-            if (!old.text("hostname").equals(next.text("hostname"), ignoreCase = true) ||
-                LocalRoutePlan.namespace(old) == LocalRoutePlan.namespace(next)) return false
-            fun origin(node: JSONObject): Pair<String, Int> {
-                val url = LocalRouteDocument.https(node.text("management_url", 2048), origin = true)
-                val value = checkNotNull(url.host).removeSurrounding("[", "]").removeSuffix(".")
-                val host = if (InetAddresses.isNumericAddress(value)) {
-                    checkNotNull(InetAddresses.parseNumericAddress(value).hostAddress)
-                } else value.lowercase()
-                return host to if (url.port == -1) 443 else url.port
+            return peerKey(old) == peerKey(next) && LocalRoutePlan.namespace(old) != LocalRoutePlan.namespace(next)
+        }
+
+        // Hash the canonical origin and device name without recording either.
+        // The exact namespace still binds the SDK directory and the actual key.
+        private fun peerKey(node: JSONObject): String {
+            val url = LocalRouteDocument.https(node.text("management_url", 2048), origin = true)
+            val value = checkNotNull(url.host).removeSurrounding("[", "]").removeSuffix(".")
+            val host = if (InetAddresses.isNumericAddress(value)) {
+                checkNotNull(InetAddresses.parseNumericAddress(value).hostAddress)
+            } else value.lowercase()
+            val port = if (url.port == -1) 443 else url.port
+            return LocalRoutePlan.sha256(listOf("local-peer-v1", host, port.toString(), node.text("hostname").lowercase())
+                .joinToString("\u0000"))
+        }
+
+        private fun decodeHistory(entries: String): Map<String, SavedPeer> {
+            require(entries.length in 1..LocalRouteDocument.LIMIT)
+            val result = linkedMapOf<String, SavedPeer>()
+            val namespaces = hashSetOf<String>()
+            for (record in entries.split(',')) {
+                val parts = record.split(':')
+                require(parts.size == 3 && digest.matches(parts[0]) && digest.matches(parts[1]))
+                val namespace = "netbird/" + parts[1]
+                val proof = parts[2].takeUnless { it == DEFAULTS }?.let { evidence(it) }
+                require(namespaces.add(namespace))
+                require(result.put(parts[0], SavedPeer(namespace, proof)) == null)
             }
-            return origin(old) == origin(next)
+            return result
         }
 
         private fun evidence(value: String): String {
@@ -62,6 +85,22 @@ internal class LocalMeshMaterial private constructor(
         }
 
         fun fromStorage(plaintext: String): LocalMeshMaterial {
+            if (!plaintext.startsWith(HISTORY)) return decodeRecord(plaintext, emptyMap())
+            val split = plaintext.indexOf('\n', HISTORY.length)
+            require(split > HISTORY.length && plaintext.startsWith(HEADER, split + 1))
+            val history = decodeHistory(plaintext.substring(HISTORY.length, split))
+            val record = decodeRecord(plaintext.substring(split + 1), history)
+            require(LocalRoutePlan.isLocal(record.document))
+            val active = mesh(JSONObject(record.document))
+            require(record.hasMesh == (active != null))
+            if (active != null) {
+                val namespace = LocalRoutePlan.namespace(active)
+                require(peerKey(active) !in history && history.values.none { it.namespace == namespace })
+            }
+            return record
+        }
+
+        private fun decodeRecord(plaintext: String, history: Map<String, SavedPeer>): LocalMeshMaterial {
             val choices = if (plaintext.startsWith(HEADER)) {
                 val end = plaintext.indexOf('\n', HEADER.length)
                 require(end - HEADER.length in 1..SELECTION_LIMIT)
@@ -70,23 +109,35 @@ internal class LocalMeshMaterial private constructor(
                 }
             } else null
             val body = if (choices == null) plaintext else plaintext.substring(HEADER.length + choices.length + 1)
-            require(!body.startsWith(HEADER))
-            if (!body.startsWith(PREFIX)) return LocalMeshMaterial(body, null, choices)
+            require(!body.startsWith(HEADER) && !body.startsWith(HISTORY))
+            if (!body.startsWith(PREFIX)) return LocalMeshMaterial(body, null, choices, history)
             val split = body.indexOf('\n', PREFIX.length)
             require(split > PREFIX.length)
             val value = body.substring(PREFIX.length, split)
             if (value.length == 43) evidence(value) else require(LocalRoutePlan.validSetupKey(value))
-            return LocalMeshMaterial(body.substring(split + 1), value, choices)
+            return LocalMeshMaterial(body.substring(split + 1), value, choices, history)
         }
 
         fun prepare(candidate: LocalRoutePlan, prior: LocalMeshMaterial?): LocalMeshMaterial {
-            if (candidate.overlayTags.isEmpty()) return LocalMeshMaterial(candidate.raw, null, DEFAULTS)
+            require(prior?.conflicts(candidate) != true)
+            val history = prior?.savedPeers.orEmpty().toMutableMap()
             val obj = JSONObject(candidate.raw)
-            val node = checkNotNull(mesh(obj))
-            val same = prior?.takeIf { it.hasMesh && it.namespace() == LocalRoutePlan.namespace(node) }
+            val node = mesh(obj)
+            val next = node?.let { LocalRoutePlan.namespace(it) }
+            val same = prior?.takeIf { it.hasMesh && it.namespace() == next }
+            if (prior != null && prior.hasMesh && same == null) {
+                val old = checkNotNull(mesh(JSONObject(prior.document)))
+                // Keep only the proof of an already enrolled peer. A pending
+                // setup key is never copied into the historical index.
+                val entry = SavedPeer(prior.namespace(), prior.value?.takeIf { prior.enrolled })
+                require(history.put(peerKey(old), entry) == null)
+            }
+            if (node == null) return LocalMeshMaterial(candidate.raw, null, DEFAULTS, history)
+            val returning = history.remove(peerKey(node))
+            require(returning == null || returning.namespace == next && same == null)
             if (node.has("local_registration")) {
                 require(same != null)
-                return LocalMeshMaterial(candidate.raw, same.value, DEFAULTS)
+                return LocalMeshMaterial(candidate.raw, same.value, DEFAULTS, history)
             }
             val key = node.text("setup_key")
             require(LocalRoutePlan.validSetupKey(key))
@@ -94,16 +145,32 @@ internal class LocalMeshMaterial private constructor(
             node.put("local_registration", true)
             val stored = LocalRoutePlan.parse(obj.toString())
             // A reimport must never downgrade a confirmed identity to a fresh enrollment.
-            return LocalMeshMaterial(stored.raw, same?.takeIf { it.enrolled }?.value ?: key, DEFAULTS)
+            val receipt = same?.takeIf { it.enrolled }?.value ?: returning?.proof
+            return LocalMeshMaterial(stored.raw, receipt ?: key, DEFAULTS, history)
         }
     }
 
     private fun namespace() = LocalRoutePlan.namespace(checkNotNull(mesh(JSONObject(document))))
 
+    fun conflicts(candidate: LocalRoutePlan): Boolean {
+        if (conflictsWithSavedPeer(candidate, document)) return true
+        if (savedPeers.isEmpty() || candidate.overlayTags.isEmpty()) return false
+        val node = checkNotNull(mesh(JSONObject(candidate.raw)))
+        val saved = savedPeers[peerKey(node)] ?: return false
+        return saved.namespace != LocalRoutePlan.namespace(node)
+    }
+
     fun encoded(): String {
         val body = if (value == null) document else PREFIX + value + "\n" + document
         // Null denotes the previous on-disk format. Never attach a legacy sidecar to a new import.
-        return if (selections == null) body else HEADER + selections + "\n" + body
+        val record = if (selections == null) body else HEADER + selections + "\n" + body
+        if (savedPeers.isEmpty()) return record
+        require(selections != null)
+        val index = savedPeers.entries.joinToString(",") { (key, saved) ->
+            key + ":" + saved.namespace.removePrefix("netbird/") + ":" + (saved.proof ?: DEFAULTS)
+        }
+        require(index.length in 1..LocalRouteDocument.LIMIT)
+        return HISTORY + index + "\n" + record
     }
 
     fun effective(base: LocalRoutePlan, legacy: (LocalRoutePlan) -> LocalRoutePlan): LocalRoutePlan {
@@ -124,7 +191,7 @@ internal class LocalMeshMaterial private constructor(
         require(base.raw == document)
         val choice = if (base.withSelections(positions) === base) DEFAULTS else positions.toString()
         require(choice.length in 1..SELECTION_LIMIT && '\n' !in choice)
-        return LocalMeshMaterial(document, value, choice)
+        return LocalMeshMaterial(document, value, choice, savedPeers)
     }
 
     fun attach(rendered: JSONObject) {
@@ -147,7 +214,7 @@ internal class LocalMeshMaterial private constructor(
         }
         // The native registration can have completed before a controller process death.
         // On that path the first observed proof already represents keyless recovery.
-        return LocalMeshMaterial(document, received, selections)
+        return LocalMeshMaterial(document, received, selections, savedPeers)
     }
 
     override fun toString() = "LocalMeshMaterial([redacted])"

@@ -100,7 +100,11 @@ if mode == "emulator":
         ("io.syn443.android.MobileDestinationsTest", "queuedMessageRemovalRequiresCurrentConfirmation"),
         ("io.syn443.android.MobileDestinationsTest", "restoredArchiveCanRetryWithoutCollectingOrExporting"),
         ("io.syn443.android.AccountNavigationTest", "cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized"),
+        ("io.syn443.android.AccountNavigationTest", "lateAccountSnapshotsKeepConnectionMountedUntilScreenRemoval"),
         ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
+        ("io.syn443.android.AccountLifecycleTest", "recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives"),
+        ("io.syn443.android.AccountLifecycleTest", "resumedAccountWaitsForFreshReadBeforeReenablingUnchangedPortal"),
+        ("io.syn443.android.AccountStatusUpdatesTest", "identicalPayloadKeepsCompositionAndFailureRevokesPermissions"),
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
     assert expressive_controls <= set(identities), "Missing Material 3 navigation and action outcomes"
@@ -651,6 +655,7 @@ if mode=="identity":
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsEnforcesPerRequestWireAndInflatedLimits'),
         ('io.syn443.identity.SubscriptionDownloadTest','subscriptionByteLimitCannotExceedDeviceBudget'),
+        ('io.syn443.identity.SubscriptionDownloadTest','strictSubscriptionAdmitsOnlyTheFirstHttpWrite'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
         ('io.syn443.identity.SubscriptionDownloadTest','strictOriginStopsBeforeAnyRedirectAndClearsItsBody'),
         ('io.syn443.identity.SubscriptionDownloadTest','subscriptionResponsePreservesJsonAndRejectsDuplicateQuotaInStrictMode'),
@@ -1300,6 +1305,7 @@ OWNER_REVIEW_REQUIRED = {
         ('io.syn443.android.LoginControllerTest', 'restrictedInventoryPendingAndLostReplyRecoverWithReadOnlyConfirmation'),
         ('io.syn443.android.LoginControllerTest', 'restrictedInventoryLogoutRejectsOldSessionTicket'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'proposalRequiresFreshConfirmationAndPendingOnlyChecks'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'unchangedOwnerWaitsForNewVisitBeforeReadingAvailabilityOnce'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'staleOrExpiredReviewCannotSubmitAfterOwnerOrVisibilityChanges'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'hiddenMalformedAndBusyStatesNeverStartRemoteWork'),
         ('io.syn443.android.RestrictedInventoryControlsTest', 'declinedAndRetryNeedExplicitConsentAfterEachAttempt'),
@@ -1648,6 +1654,8 @@ NETBIRD_PATH_REQUIRED = {
         ('io.syn443.android.NetBirdProfileStateTest', 'peerRowsAndSummaryRejectConflictingOrRetiredPathEvidence'),
         ('io.syn443.android.NetBirdProfileStateTest', 'peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay'),
         ('io.syn443.android.NetBirdProfileStateTest', 'registrationReceiptDoesNotOverrideAFailedOrStaleConnection'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'tcpPathNeedsFreshMatchingVlessAndRejectsDirect'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'tcpPathAndSelectedProxyChangeIndependentlyOnScreen'),
     ],
 }
 if mode in NETBIRD_PATH_REQUIRED:
@@ -1870,6 +1878,8 @@ if mode in NATIVE_HANDOVER_REQUIRED:
 
 WIFI_WINNER_REQUIRED = {
     "recovery": [
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "wifiCapabilityChangeDefersTheDecisionButNeverCarriesTheVerdict"),
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "failedWifiProofReconsidersOnlyAnAlreadyValidatedWinner"),
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "validatedWifiFollowsSystemWinnerBeforeOldWifiIsLost"),
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "wifiHintNeedsObservedValidationAndCannotAuthorizeAPortal"),
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "bestCellularHintDoesNotChangeWifiPreferenceOrCellularStickiness"),
@@ -2750,6 +2760,9 @@ OVERLAY_REPORT_REQUIRED = {
         'assignedResourceChecksRequireOrderedOutcomesMatchingTheFreshRoute',
         'assignedResourceChecksRejectMalformedRowsAndUnknownMethods',
         'selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence',
+        'selectedProxyAndObservedTcpPathRemainIndependent',
+        'tcpPathRejectsMalformedOrInconsistentSocketEvidence',
+        'tcpPathAndSelectionRespectUtf8ByteBoundaries',
         'unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless',
         'knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels',
         'pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows',
@@ -2779,7 +2792,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 27 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 30 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)
@@ -3129,13 +3142,29 @@ if mode == 'emulator':
             'validatesXhttpStringRangesAndBounds',
         },
         'LocalRouteControlsTest': {
+            'previewStartsAtTopAndStatusRetryRequiresFreshConfirmation',
             'localActivityIsRefreshableAndSeparatesSelectionFromDelivery',
+            'reviewedRouteInstallsOnlyBeforeTransferDeadline',
+            'expiredPreviewReplyCannotBecomeInstallable',
+            'backwardClockPermanentlyRetiresRouteTransfer',
+            'cancelledPickerOpenCannotFeedTheNextTransfer',
+            'cancelledPickerReadClosesTheBlockedStream',
+            'busyImportCanBeCancelledAndReopenedWithANewRecipient',
             'bindsPreviewAndErasesEachCopy',
             'distinguishesManualGroupsAndAutomaticSelections',
             'limitsWifiAccessToExplicitSteps',
             'pickerBoundsAndSafeErrors',
             'showsPublicRecipientAndRequiresReviewedDigest',
             'publicRecipientExportIsLocalAndExpiresWithTransfer',
+        },
+        'LocalRouteInputTest': {
+            'unknownLengthPipeDeliversWholeDocumentAndClosesDescriptors',
+            'idlePipeCancelsBeforeWriterCloses',
+            'fileAssetReadsOnlyDeclaredSliceAndClosesDescriptor',
+        },
+        'LocalRouteReceiverTest': {
+            'statusRetryKeepsRecipientAndOriginalDeadline',
+            'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner',
         },
         'LocalRouteEnvelopeTest': {
             'admitsOnlyOneConcurrentOpen',
@@ -3161,6 +3190,8 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'siblingModeSwitchPreservesCompletedAddressAndRevocation',
+            'activeReadRejectsOwnModeRoundTripAndReplacedOwner',
             'independentPeriodsSurviveModeChangeAndColdStart',
             'earlyLateAndRevokedRunsStayWithinTheirSlot',
             'backupOnlySubscriptionRecordPreservesRevocation',
@@ -3174,11 +3205,17 @@ if mode == 'emulator':
             'expiredAndExhaustedSourcesRequireConfirmedRenewal',
             'panelAccessHeaderBindsStatusAndRejectsAmbiguity',
             'panelQuotaRenewalSurvivesModeChanges',
+            'panelBoundsRequireOneConsistentCombinedDenial',
+            'freshPanelSpentBlocksDespiteStaleOrUnknownExpiry',
+            'freshPanelExpiryOnlyShortensDespiteStaleSpent',
             'olderPanelCannotReplaceDirectEvidence',
             'directRejectedResponsesCanOnlyTightenConfirmedExpiry',
             'inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline',
             'cachedRestrictionCannotUndoANewerDirectRenewal',
             'refreshChecksOwnershipCancellationAndRevokedRetirement',
+            'missingNetworkAndHandoverLeaveDailySourceDueWithoutDelayingHourlyPoll',
+            'stableDnsTlsFailuresAndLossAfterAdmissionConsumeOnlyTheirOwnInterval',
+            'cancellationDuringNetworkSelectionOrDispatchNeverRecordsAnAttempt',
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {
@@ -3200,6 +3237,7 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'remoteRuleSetCacheTracksEachUrlButSurvivesExitAddressRotation',
             'liveActivityMapsRenderedRulesToTheOriginalDocument',
             'liveActivityRejectsMismatchedOrUnboundedNativeReads',
             'interruptedAtomicWritesRecoverOnlyCommittedRouteState',
@@ -3209,6 +3247,10 @@ if mode == 'emulator':
             'bindsOnlyConfiguredPackages',
             'localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery',
             'equivalentOriginsCannotAccidentallyEnrollASecondPeer',
+            'localMeshReceiptSurvivesAProfileWithoutNetBird',
+            'localMeshReceiptSurvivesAnotherEnrolledPeer',
+            'removedPendingMeshNeverRestoresItsSetupKey',
+            'peerHistoryRejectsReplayedScopeOrPendingCredential',
             'localMeshNeverTrustsAnUnboundOrReplayedReceipt',
             'lostSelectorRepliesRestoreOnlyTheOwningSession',
             'onlySelectorsAcceptChanges',
@@ -3231,6 +3273,8 @@ if mode == 'emulator':
             'wireGuardUsesEveryUdpCarrierAndSharesTheHopAndCycleBudget',
         },
         'RoutingPlatformTest': {
+            'backgroundLocationChangesReplaceWifiWatchOnSameNetwork',
+            'backgroundLocationChangeDuringRegistrationRejectsFirstSample',
             'connectionOwnerUsesOriginalTupleAndNeverResolvesNames',
             'inactiveBinderDoesNotGrantLocalGroupControl',
             'onlySelectedWifiCanRefreshOrClearAnExactMatch',

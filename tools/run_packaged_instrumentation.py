@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
@@ -19,6 +20,17 @@ ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
                        'io.syn443.android.AdminEditorUiTest',
                        'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN_SECONDS = 600
+# A separate bounded invocation on the same APK pair. No retries or source
+# exclusions from the final identity inventory. The evidence gate independently
+# checks the exact methods required for every class in this group.
+LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
+    'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteControlsTest',
+    'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
+    'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',
+    'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
+    'LocalWireGuardTest', 'RoutingPlatformTest',
+))
+LOCAL_ROUTE_SECONDS = 360
 
 
 def source_inventory(root):
@@ -50,11 +62,15 @@ def phase_inventory(expected):
     """Partition by exact class, keeping all present and future methods in that class."""
     lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
     admin_login = {identity for identity in expected if identity[0] in ADMIN_LOGIN_CLASSES}
-    ordinary = expected - lifecycle - admin_login
-    if (not ordinary or not lifecycle or lifecycle & admin_login
-            or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)):
+    local_routes = {identity for identity in expected if identity[0] in LOCAL_ROUTE_CLASSES}
+    ordinary = expected - lifecycle - admin_login - local_routes
+    separate = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES)
+    if (not ordinary or not local_routes or not admin_login or not lifecycle
+            or len(set(separate)) != len(separate)
+            or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)
+            or {owner for owner, _ in local_routes} != set(LOCAL_ROUTE_CLASSES)):
         raise ValueError('Incomplete instrumentation phase inventory')
-    return ordinary, admin_login, lifecycle
+    return ordinary, local_routes, admin_login, lifecycle
 
 
 def verify_phase(suite, expected):
@@ -66,9 +82,9 @@ def verify_phase(suite, expected):
         raise ValueError('Instrumentation phase identity inventory mismatch')
 
 
-def merge_phases(main_suite, admin_login_suite, lifecycle_suite, expected):
+def merge_phases(main_suite, local_suite, admin_login_suite, lifecycle_suite, expected):
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
-    phases = (main_suite, admin_login_suite, lifecycle_suite)
+    phases = (main_suite, local_suite, admin_login_suite, lifecycle_suite)
     for phase, identities in zip(phases, phase_inventory(expected), strict=True):
         verify_phase(phase, identities)
         if any(len(case) for case in phase):
@@ -91,22 +107,145 @@ class InstrumentationInterrupted(ValueError):
     pass
 
 
-def interruption(reporter_line, completed, total, active):
-    """Describe a runner stop using only bounded counts and a checked-in test identity."""
+_FAILURE_CATEGORIES = {
+    'androidx.compose.ui.test.ComposeTimeoutException': 'compose_timeout',
+    'java.lang.AssertionError': 'assertion',
+    'junit.framework.AssertionFailedError': 'assertion',
+    'org.junit.ComparisonFailure': 'assertion',
+    'java.lang.IllegalStateException': 'invalid_state',
+}
+_FAILURE_HEADS = {
+    **_FAILURE_CATEGORIES,
+    'java.lang.ArrayIndexOutOfBoundsException': 'index_error',
+    'java.lang.IndexOutOfBoundsException': 'index_error',
+    'androidx.compose.runtime.ComposeRuntimeError': 'unknown',
+    'java.lang.IllegalArgumentException': 'unknown',
+    'java.lang.RuntimeException': 'unknown',
+}
+_FAILURE_CODES = frozenset(_FAILURE_HEADS.values()) | {'slot_table', 'compose_change', 'compose_assertion', 'lifecycle'}
+_COMPOSE_FAILURES = frozenset(('slot_table', 'compose_change'))
+_FRAME_LIMIT = 8
+_FRAME_LABELS = {
+    'androidx.compose.runtime.' + package + method: label
+    for package in ('', 'composer.gapbuffer.')
+    for method, label in {
+        'SlotWriter.moveSlotGapTo': 'move_slot_gap',
+        'SlotWriter.moveGroupGapTo': 'move_group_gap',
+        'SlotWriter.removeSlots': 'remove_slots',
+        'SlotWriter.removeGroup': 'remove_group',
+        'SlotWriter.removeGroups': 'remove_groups',
+        'SlotWriter.insertSlots': 'insert_slots',
+        'SlotWriter.update': 'update_slot',
+        'SlotWriter.close': 'close_writer',
+        'SlotReader.next': 'read_slot',
+        'SlotTable.clear': 'clear_table',
+    }.items()
+}
+_FRAME_LABELS.update({
+    'androidx.compose.runtime.ComposerKt.removeCurrentGroup': 'remove_current_group',
+    'androidx.compose.runtime.changelist.Operation$RemoveCurrentGroup.execute': 'change_remove',
+    'androidx.compose.runtime.changelist.ChangeList.executeAndFlushAllPendingChanges': 'flush_changes',
+    'androidx.compose.runtime.CompositionImpl.applyChangesInLocked': 'apply_locked',
+    'androidx.compose.runtime.CompositionImpl.applyChanges': 'apply_changes',
+    'androidx.compose.runtime.CompositionImpl.applyLateChanges': 'apply_late',
+    'androidx.compose.runtime.CompositionImpl.dispose': 'dispose',
+    'androidx.compose.ui.platform.WrappedComposition.dispose': 'wrapped_dispose',
+    'androidx.compose.ui.platform.WrappedComposition.onStateChanged': 'wrapped_state',
+})
+_FRAME_CODES = frozenset(_FRAME_LABELS.values())
+
+
+class _InterruptedStack:
+    """Keep only closed codes from one stack field, never an exception message or a frame."""
+    def __init__(self):
+        self.category = None
+        self.await_frame = False
+        self.depth = 0
+        self.frames = []
+
+    def header(self, exception):
+        if self.category is not None:  # More than one stack header is ambiguous.
+            self.category = 'unknown'
+            self.await_frame = False
+            self.frames.clear()
+            return
+        self.category = _FAILURE_HEADS.get(exception, 'unknown')
+        self.await_frame = exception in _FAILURE_HEADS and self.category != 'compose_timeout'
+
+    def frame(self, line):
+        if not self.await_frame:
+            return
+        # Assertions often contain multiple lines. Only the first direct frame may
+        # refine the category, never a later wrapper, suppressed error or nested cause.
+        text = line.lstrip()
+        if not text.startswith('at '):
+            if self.depth or text.startswith(('Caused by:', 'Suppressed:')):
+                self.await_frame = False
+            return
+        self.await_frame = False
+        if len(text) > 512:
+            return
+        match = re.fullmatch(r'at ([A-Za-z0-9_.$-]+)\((?:[A-Za-z0-9_.$]+(?::[0-9]+)?|Unknown Source|Native Method)\)', text)
+        if not match:
+            return
+        target = match[1]
+        if not self.depth:
+            self._classify(target)
+        if self.category in _COMPOSE_FAILURES:
+            # Unknown frames consume a position too. Never search deeper or emit
+            # an untrusted class, method, file, line number or message.
+            self.depth += 1
+            self.await_frame = self.depth < _FRAME_LIMIT
+            if target in _FRAME_LABELS:
+                self.frames.append(_FRAME_LABELS[target])
+
+    def _classify(self, target):
+        if re.match(r'androidx\.compose\.runtime\.(?:composer\.gapbuffer\.)?Slot(?:Table|Writer|Reader)[.$]', target):
+            self.category = 'slot_table'
+        elif target.startswith(('androidx.compose.runtime.changelist.', 'androidx.compose.runtime.CompositionImpl.applyChanges',
+                                'androidx.compose.runtime.CompositionImpl.applyLateChanges')):
+            self.category = 'compose_change'
+        elif self.category == 'assertion' and target.startswith('androidx.compose.ui.test.'):
+            self.category = 'compose_assertion'
+        elif target.startswith(('androidx.lifecycle.', 'androidx.test.core.app.ActivityScenario.',
+                                'androidx.activity.ComponentActivity.')):
+            self.category = 'lifecycle'
+
+
+def interruption(reporter_line, cases, total, active, expected=None, timing=None, previous_failure=None, previous_frames=()):
+    """Keep the checked-in active name and report a paired outcome only for a known phase."""
     reason = {
         None: 'deadline',
         'INSTRUMENTATION_RESULT: shortMsg=Process crashed.': 'process_crashed',
         'INSTRUMENTATION_RESULT: shortMsg=Process crashed': 'process_crashed',
     }.get(reporter_line, 'runner_stopped')
-    summary = f'Android instrumentation {reason}; completed={completed}/{total or 0}'
-    if active is not None:
-        classname, method = active
-        # Never reflect arbitrary status text into the public job log.
-        test_root = Path(__file__).resolve().parents[1] / 'app/src/androidTest/kotlin'
-        if len(classname) <= 200 and len(method) <= 200:
-            source = test_root.joinpath(*classname.split('.')).with_suffix('.kt')
-            if source.is_file() and re.search(r'@Test\s+fun\s+' + re.escape(method) + r'\s*\(', source.read_text(encoding='utf-8')):
-                summary += f'; active={classname}.{method}'
+    summary = f'Android instrumentation {reason}; completed={len(cases)}/{total or 0}'
+    if active is None and (not cases or expected is None):
+        return InstrumentationInterrupted(summary)
+    try:
+        inventory = source_inventory(Path(__file__).resolve().parents[1])
+    except (OSError, ValueError, RuntimeError):
+        # A missing or unreadable checkout must not obscure the original stop.
+        return InstrumentationInterrupted(summary)
+    if expected is not None:
+        if not inventory.issuperset(expected):
+            return InstrumentationInterrupted(summary)
+        inventory = expected
+        _main_receipt_summary(timing, expected, cases, active)
+    if active is not None and active in inventory and max(map(len, active)) <= 200:
+        summary += '; active=' + '.'.join(active)
+    if expected is not None and cases:
+        # Insertion order is the order of validated terminal events. A partial
+        # next status or the source discovery order must never select a case.
+        previous, code = next(reversed(cases.items()))
+        outcome = {0: 'pass', -1: 'error', -2: 'failed', -3: 'skipped', -4: 'skipped'}.get(code)
+        if outcome and previous in inventory and max(map(len, previous)) <= 200:
+            summary += '; previous=' + '.'.join(previous) + '; previous_result=' + outcome
+            if code == -2:
+                summary += '; previous_failure=' + (previous_failure if previous_failure in _FAILURE_CODES else 'unknown')
+                if (previous_failure in _COMPOSE_FAILURES and 0 < len(previous_frames) <= _FRAME_LIMIT
+                        and all(label in _FRAME_CODES for label in previous_frames)):
+                    summary += '; previous_frames=' + ','.join(previous_frames)
     return InstrumentationInterrupted(summary)
 
 
@@ -396,6 +535,10 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     active = None
     source_lines = {}
     failure_categories = {}
+    compose_frames = {}
+    stack_hint = _InterruptedStack()
+    previous_failure = None
+    previous_frames = ()
     vpn_snapshots = {}
     ac21_checkpoints = {}
     handover_checkpoints = {}
@@ -408,8 +551,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
-            _main_receipt_summary(timing, expected, cases, active)
-            raise interruption(line, len(cases), total, active)
+            raise interruption(line, cases, total, active, expected, timing, previous_failure, previous_frames)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
                 raise ValueError('Instrumentation terminated abnormally or with missing outcomes')
@@ -421,13 +563,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 # Retain a fixed category only. The message and arbitrary class names
                 # can contain application or user data.
                 exception = value.partition(':')[0]
-                category = {
-                    'androidx.compose.ui.test.ComposeTimeoutException': 'compose_timeout',
-                    'java.lang.AssertionError': 'assertion',
-                    'java.lang.IllegalStateException': 'invalid_state',
-                    'junit.framework.AssertionFailedError': 'assertion',
-                    'org.junit.ComparisonFailure': 'assertion',
-                }.get(exception)
+                stack_hint.header(exception)
+                category = _FAILURE_CATEGORIES.get(exception)
                 if category:
                     failure_categories[active] = category
                 if active == VIDEO_UI_IDENTITY:
@@ -470,8 +607,17 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
             total = count
             if code == 1 and active is None and identity not in cases:
                 active = identity
+                stack_hint = _InterruptedStack()
             elif code in (0, -1, -2, -3, -4) and active == identity:
                 cases[identity] = code
+                previous_failure = stack_hint.category if code == -2 else None
+                previous_frames = tuple(stack_hint.frames) if code == -2 else ()
+                # Android may finish reporting this failure and continue the
+                # suite. Keep the same bounded hints even without a crash.
+                if (expected is not None and previous_failure in _COMPOSE_FAILURES
+                        and 0 < len(previous_frames) <= _FRAME_LIMIT
+                        and all(label in _FRAME_CODES for label in previous_frames)):
+                    compose_frames[identity] = (previous_failure, previous_frames)
                 active = None
             else:
                 raise ValueError('Unpaired instrumentation outcome')
@@ -479,6 +625,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 timing.confirm(identity, code)
             fields.clear()
         elif reading_stack:
+            stack_hint.frame(line)
             if active == RESOURCE_UI_IDENTITY and failure_categories.get(active) == 'compose_timeout':
                 checkpoint = resource_ui_checkpoint(line)
                 if checkpoint is not None:
@@ -497,7 +644,6 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 if frame:
                     source_lines[active] = int(frame[1])
     if timed_out:
-        _main_receipt_summary(timing, expected, cases, active)
         # A stalled owner can consume every subsequent setup deadline. Keep
         # only the earliest complete, sanitized failure from this exact phase.
         if expected and all(owner == VPN_LIFECYCLE_CLASS for owner, _ in expected):
@@ -506,7 +652,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     print(f'Completed VPN deadline before phase timeout: case={position}')
                     _report_vpn_snapshot(vpn_snapshots[identity])
                     break
-        raise interruption(None, len(cases), total, active)
+        raise interruption(None, cases, total, active, expected, timing, previous_failure, previous_frames)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
     if any(cases.values()):
@@ -520,6 +666,9 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
             print(f'{tag}: {classname}.{method}')
             if (classname, method) in failure_categories:
                 print(f'Test failure category: {failure_categories[classname, method]}')
+            if (classname, method) in compose_frames:
+                kind, frames = compose_frames[classname, method]
+                print(f'Compose failure: {kind}; frames=' + ','.join(frames))
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
             if video_ui_checkpoints.get((classname, method)) is not None:
@@ -579,7 +728,7 @@ def deadline_failure(raw, *, timing=None, expected=None):
             return ended
         except (ValueError, OverflowError):
             pass
-    return interruption(None, 0, None, None)
+    return interruption(None, {}, None, None)
 
 
 def run_phase(root, command, seconds, expected):
@@ -612,6 +761,22 @@ def run_phase(root, command, seconds, expected):
         ET.ElementTree(suite).write(diagnostic, encoding='utf-8', xml_declaration=True)
         timing.write_failure(root, 'case_failure')
         raise SystemExit('Packaged instrumentation had unsuccessful tests')
+    # Aggregate host receipt timing only, after validating all identities and
+    # statuses. Do not mix the separate external lockdown probe into the matrix.
+    elapsed = timing.elapsed_ms
+    if (expected != {AC21_IDENTITY} and timing.valid and type(elapsed) is int
+            and 0 <= elapsed <= MAX_RECEIPT_MS):
+        owners = {owner for owner, _ in expected}
+        if owners == set(LOCAL_ROUTE_CLASSES):
+            phase = 'local_routes'
+        elif owners == set(ADMIN_LOGIN_CLASSES):
+            phase = 'admin_login'
+        elif owners == {LIFECYCLE_CLASS}:
+            phase = 'lifecycle'
+        else:
+            phase = 'ordinary'
+        print(f'SYN443 phase={phase} completed={len(suite)} elapsed_ms={elapsed} budget_s={seconds}',
+              file=sys.stderr, flush=True)
     return suite
 
 
@@ -658,15 +823,17 @@ def main():
     path.unlink(missing_ok=True)
     (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
     expected = source_inventory(root)
-    ordinary, admin_login, lifecycle = phase_inventory(expected)
-    excluded = ','.join((LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES))
+    ordinary, local_routes, admin_login, lifecycle = phase_inventory(expected)
+    excluded = ','.join((LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES))
     main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', excluded] + command[-1:],
                            args.timeout_seconds, ordinary)
+    local_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)] + command[-1:],
+                            LOCAL_ROUTE_SECONDS, local_routes)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
     lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
                                 LIFECYCLE_SECONDS, lifecycle)
-    suite = merge_phases(main_suite, admin_login_suite, lifecycle_suite, expected)
+    suite = merge_phases(main_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
 

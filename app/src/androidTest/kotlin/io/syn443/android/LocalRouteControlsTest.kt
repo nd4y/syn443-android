@@ -2,14 +2,19 @@ package io.syn443.android
 
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.LocalRecipientDocument
@@ -23,11 +28,21 @@ import io.syn443.android.vpn.LocalWifiAccessPrompt
 import io.syn443.android.vpn.WifiAccessAction
 import io.syn443.android.vpn.localRouteError
 import io.syn443.android.vpn.readLocalRouteFile
+import io.syn443.android.vpn.readLocalRouteInput
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -111,6 +126,207 @@ class LocalRouteControlsTest {
         }
     }
 
+    private class ReviewDocument {
+        private val expected = """{"routes":[]}""".toByteArray()
+        private val digest = MessageDigest.getInstance("SHA-256").digest(expected)
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        private val raw = expected.clone()
+        private lateinit var sent: ByteArray
+
+        fun review(transfer: LocalRouteTransfer, beforeReply: () -> Unit = {}) {
+            val reply = transfer.review(raw) { method, extras ->
+                assertEquals("preview", method)
+                sent = checkNotNull(extras.getByteArray("data"))
+                assertNotSame(raw, sent)
+                assertArrayEquals(expected, sent)
+                beforeReply()
+                JSONObject().put("ok", true).put("digest", digest)
+            }
+            assertTrue(reply.getBoolean("ok"))
+            assertArrayEquals(expected, raw)
+            assertTrue(sent.all { it.toInt() == 0 })
+        }
+
+        fun install(transfer: LocalRouteTransfer) {
+            var calls = 0
+            transfer.install(digest) { method, extras ->
+                calls++
+                assertEquals("install", method)
+                assertArrayEquals(expected, extras.getByteArray("data"))
+                JSONObject().put("ok", true)
+            }
+            assertEquals(1, calls)
+        }
+
+        fun rejected(transfer: LocalRouteTransfer) {
+            assertThrows(IllegalStateException::class.java) {
+                transfer.install(digest) { _, _ -> throw AssertionError("unapproved install") }
+            }
+        }
+
+        fun assertErased() {
+            // Check before close() or a second install could mask a stale retained buffer.
+            assertTrue(raw.all { it.toInt() == 0 })
+            assertTrue(sent.all { it.toInt() == 0 })
+        }
+    }
+
+    @Test fun reviewedRouteInstallsOnlyBeforeTransferDeadline() {
+        val start = 47_000L
+        for (age in listOf(599_999L, 600_000L, 600_001L)) {
+            var now = start
+            LocalRouteTransfer { now }.use { transfer ->
+                val file = ReviewDocument()
+                now += 90_000L // A successful preview must not reset the transfer deadline.
+                file.review(transfer)
+                now = start + age
+                if (age < 600_000L) file.install(transfer) else file.rejected(transfer)
+                file.assertErased()
+                file.rejected(transfer)
+            }
+        }
+        // The last millisecond may pass between taking the pending buffer and sending it.
+        var now = start
+        LocalRouteTransfer { now.also { if (now > start) now++ } }.use { transfer ->
+            val file = ReviewDocument()
+            file.review(transfer)
+            now = start + 599_999L
+            file.rejected(transfer)
+            file.assertErased()
+        }
+    }
+
+    @Test fun expiredPreviewReplyCannotBecomeInstallable() {
+        val start = 21_000L
+        for (age in listOf(600_000L, 600_001L)) {
+            var now = start
+            LocalRouteTransfer { now }.use { transfer ->
+                val file = ReviewDocument()
+                now += 599_999L
+                assertThrows(IllegalStateException::class.java) {
+                    file.review(transfer) { now = start + age }
+                }
+                file.assertErased()
+                file.rejected(transfer)
+            }
+        }
+        // A cancelled review can finish after a new session previews the very same digest.
+        LocalRouteTransfer { start }.use { old ->
+            LocalRouteTransfer { start }.use { current ->
+                val stale = ReviewDocument()
+                val fresh = ReviewDocument()
+                assertThrows(IllegalStateException::class.java) {
+                    stale.review(old) { old.close(); fresh.review(current) }
+                }
+                stale.assertErased()
+                stale.rejected(old)
+                fresh.install(current)
+                fresh.assertErased()
+            }
+        }
+    }
+
+    @Test fun backwardClockPermanentlyRetiresRouteTransfer() {
+        val start = 61_000L
+        for (backward in listOf(start - 1L, start + 99L)) {
+            var now = start
+            LocalRouteTransfer { now }.use { transfer ->
+                val file = ReviewDocument()
+                now = start + 100L
+                file.review(transfer)
+                now = backward
+                file.rejected(transfer)
+                file.assertErased()
+                now = start + 101L
+                assertEquals(0L, transfer.remainingMs())
+                file.rejected(transfer)
+                val retry = byteArrayOf(1, 2, 3)
+                assertThrows(IllegalStateException::class.java) {
+                    transfer.review(retry) { _, _ -> throw AssertionError("retired preview") }
+                }
+                assertArrayEquals(ByteArray(retry.size), retry)
+            }
+        }
+    }
+
+    @Test fun cancelledPickerOpenCannotFeedTheNextTransfer() = runBlocking {
+        val opening = CompletableDeferred<CancellationSignal>()
+        val release = CountDownLatch(1)
+        val closed = CompletableDeferred<Unit>()
+        val lateCalls = AtomicInteger()
+        val previous = launch(Dispatchers.IO) {
+            readLocalRouteInput({ signal ->
+                opening.complete(signal)
+                // This provider ignores cancellation and eventually returns a valid stream.
+                check(release.await(15, TimeUnit.SECONDS))
+                object : ByteArrayInputStream(byteArrayOf(1)) {
+                    override fun close() {
+                        super.close()
+                        closed.complete(Unit)
+                    }
+                }
+            }) { lateCalls.incrementAndGet() }
+        }
+        try {
+            val signal = withTimeout(5_000) { opening.await() }
+            previous.cancel()
+            withTimeout(5_000) { while (!signal.isCanceled) delay(5) }
+            lateinit var copy: ByteArray
+            val next = withTimeout(5_000) {
+                readLocalRouteInput({ fresh ->
+                    assertNotSame(signal, fresh)
+                    assertFalse(fresh.isCanceled)
+                    ByteArrayInputStream(byteArrayOf(2, 3))
+                }) { bytes ->
+                    copy = bytes
+                    assertArrayEquals(byteArrayOf(2, 3), bytes)
+                    bytes.size
+                }
+            }
+            assertEquals(2, next)
+            assertArrayEquals(ByteArray(2), copy)
+            release.countDown()
+            withTimeout(5_000) { previous.join(); closed.await() }
+            assertTrue(previous.isCancelled)
+            assertEquals(0, lateCalls.get())
+        } finally {
+            previous.cancel()
+            release.countDown()
+        }
+    }
+
+    @Test fun cancelledPickerReadClosesTheBlockedStream() = runBlocking {
+        val reading = CompletableDeferred<Unit>()
+        val closed = CountDownLatch(1)
+        val consumed = AtomicInteger()
+        val blocked = object : ByteArrayInputStream(byteArrayOf(1, 2)) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                reading.complete(Unit)
+                check(closed.await(15, TimeUnit.SECONDS))
+                // Return real bytes after close so an accidental consume would be observable.
+                return super.read(buffer, offset, length)
+            }
+            override fun close() {
+                closed.countDown()
+                super.close()
+            }
+        }
+        val pending = launch(Dispatchers.IO) {
+            readLocalRouteInput({ blocked }) { consumed.incrementAndGet() }
+        }
+        try {
+            withTimeout(5_000) { reading.await() }
+            pending.cancel()
+            withTimeout(5_000) { pending.join() }
+            assertTrue(pending.isCancelled)
+            assertEquals(0L, closed.count)
+            assertEquals(0, consumed.get())
+        } finally {
+            pending.cancel()
+            closed.countDown()
+        }
+    }
+
     @Test fun publicRecipientExportIsLocalAndExpiresWithTransfer() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val target = Uri.parse("content://documents.example.invalid/item")
@@ -145,6 +361,46 @@ class LocalRouteControlsTest {
             assertThrows(IllegalStateException::class.java) {
                 transfer.writePublicKey(target) { throw AssertionError("opened an expired destination") }
             }
+        }
+    }
+
+    @Test fun busyImportCanBeCancelledAndReopenedWithANewRecipient() {
+        fun recipient(seed: Int) = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(ByteArray(422) { (it + seed).toByte() })
+        val first = recipient(1)
+        val second = recipient(2)
+        val current = mutableStateOf<String?>(first)
+        val reading = mutableStateOf(false)
+        val choices = mutableListOf<String>()
+        val cancelled = mutableListOf<String>()
+        ui.setContent {
+            Syn443Theme {
+                current.value?.let { key ->
+                    LocalRouteImportDialog(key, null, installed = true, enabled = !reading.value, busy = reading.value,
+                        cancel = { cancelled.add(key); current.value = null },
+                        choose = { choices.add(key); reading.value = true },
+                        confirm = { fail("unexpected confirmation") })
+                }
+            }
+        }
+        ui.onNodeWithContentDescription(first).assertIsDisplayed()
+        ui.onNodeWithTag("local-routes-pick").assertIsEnabled().performClick()
+        ui.onNodeWithTag("local-routes-pick").assertIsNotEnabled()
+        ui.onNodeWithTag("local-routes-cancel").assertIsEnabled().performClick()
+        ui.onNodeWithTag("local-routes-pick").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf(first), cancelled)
+            reading.value = false
+            current.value = second
+        }
+        ui.onNodeWithContentDescription(first).assertDoesNotExist()
+        ui.onNodeWithContentDescription(second).assertIsDisplayed()
+        ui.onNodeWithTag("local-routes-install").assertDoesNotExist()
+        ui.onNodeWithTag("local-routes-pick").assertIsEnabled().performClick()
+        ui.onNodeWithTag("local-routes-cancel").assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(first, second), choices)
+            assertEquals(listOf(first, second), cancelled)
         }
     }
 
@@ -194,6 +450,71 @@ class LocalRouteControlsTest {
         ui.runOnIdle { assertEquals(listOf("b".repeat(64)), confirmed) }
     }
 
+    @Test fun previewStartsAtTopAndStatusRetryRequiresFreshConfirmation() {
+        val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
+        val fixture = """{"routes":[]}""".toByteArray()
+        val digest = MessageDigest.getInstance("SHA-256").digest(fixture)
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        val review = mutableStateOf<JSONObject?>(null)
+        val writable = mutableStateOf(true)
+        val failed = mutableStateOf(false)
+        val calls = mutableListOf<String>()
+        LocalRouteTransfer().use { transfer ->
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Syn443Theme {
+                        LocalRouteImportDialog(key, review.value, installed = true, enabled = writable.value,
+                            busy = false, cancel = { fail("unexpected cancellation") },
+                            exportMessage = "Открытый ключ сохранён.\n".repeat(18),
+                            choose = {
+                                review.value = transfer.review(fixture.clone()) { method, _ ->
+                                    calls.add(method)
+                                    JSONObject().put("ok", true).put("digest", digest)
+                                        .put("subscriptions", JSONArray().put(JSONObject()))
+                                }
+                            },
+                            retryState = if (failed.value) {
+                                { calls.add("state"); failed.value = false }
+                            } else null,
+                            confirm = { reviewed ->
+                                transfer.install(reviewed) { method, extras ->
+                                    calls.add(method)
+                                    assertArrayEquals(fixture, extras.getByteArray("data"))
+                                    JSONObject().put("ok", true)
+                                }
+                            })
+                    }
+                }
+            }
+            fun scrollOffset() = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+                .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            ui.onNodeWithText("Ключ действует", substring = true).performScrollTo()
+            assertTrue(scrollOffset() > 0f)
+            ui.onNodeWithTag("local-routes-pick").performClick()
+            assertEquals(0f, scrollOffset(), 0f)
+            ui.onNodeWithText("Сверьте SHA-256", substring = true).assertIsDisplayed()
+            val checked = ui.onNodeWithTag("local-routes-reviewed")
+            val install = ui.onNodeWithTag("local-routes-install")
+            checked.performScrollTo().assertIsOff().performClick()
+            install.assertIsEnabled()
+            ui.runOnIdle { writable.value = false; failed.value = true }
+            checked.assertIsNotEnabled().assertIsOff()
+            install.assertDoesNotExist()
+            ui.onNodeWithTag("local-routes-retry-state").assertIsEnabled().performClick()
+            ui.onNodeWithTag("local-routes-retry-state").assertDoesNotExist()
+            install.assertIsNotEnabled()
+            ui.runOnIdle {
+                assertEquals(listOf("preview", "state"), calls)
+                writable.value = true
+            }
+            ui.onNodeWithTag("local-routes-file-digest").assertTextEquals(digest)
+            install.assertIsNotEnabled()
+            checked.performScrollTo().assertIsOff().performClick()
+            install.assertIsEnabled().performClick()
+            ui.runOnIdle { assertEquals(listOf("preview", "state", "install"), calls) }
+        }
+    }
+
     @Test fun limitsWifiAccessToExplicitSteps() {
         val access = mutableStateOf(LocalWifiAccess(false, false, false))
         val writable = mutableStateOf(false)
@@ -229,6 +550,7 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag("local-activity-open").performClick()
         ui.onNodeWithTag("local-activity-list").performScrollToNode(hasTestTag("local-activity-empty"))
         ui.onNodeWithTag("local-activity-empty").assertExists()
+        ui.onNodeWithText("Записей - 0 · TCP 0 · UDP 0").assertExists()
         ui.onNodeWithTag("local-activity-refresh").performClick()
         ui.runOnIdle {
             assertEquals(1, requests)
@@ -240,6 +562,7 @@ class LocalRouteControlsTest {
             }
         }
         ui.onNodeWithTag("local-activity-empty").assertDoesNotExist()
+        ui.onNodeWithText("Записей - 33 · TCP 3795 · UDP 528").assertExists()
         val list = ui.onNodeWithTag("local-activity-list")
         list.performScrollToIndex(0)
         ui.onNodeWithText("не подтверждают доставку", substring = true).assertExists()
@@ -249,6 +572,14 @@ class LocalRouteControlsTest {
         list.performScrollToNode(hasTestTag("local-activity-row-31"))
         ui.onNodeWithText("Правило №32 · приложение").assertExists()
         ui.onNodeWithText("TCP 131 · UDP 32").assertExists()
+        ui.runOnIdle {
+            snapshot.value = JSONArray().apply {
+                for (i in 0..1) put(JSONObject().put("rule", i).put("outbound", 5)
+                    .put("kind", "direct").put("match", "ip")
+                    .put("tcp", Int.MAX_VALUE).put("udp", i))
+            }
+        }
+        ui.onNodeWithText("Записей - 2 · TCP 4294967294 · UDP 1").assertExists()
         ui.onNodeWithTag("local-activity-close").performClick()
         ui.onNodeWithTag("local-activity-list").assertDoesNotExist()
         ui.onNodeWithTag("local-activity-open").performClick()

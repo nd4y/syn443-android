@@ -92,7 +92,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_owner_review_guards_request_and_delivery(self):
         self.assert_named_outcome_gate('OWNER_REVIEW_REQUIRED', [
             ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 11, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing restricted device review outcomes')
 
     def test_chat_lifecycle_requires_current_generation_and_background_recovery(self):
@@ -225,7 +225,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_netbird_peer_path_requires_consistent_summary_and_screen_outcomes(self):
         self.assert_named_outcome_gate('NETBIRD_PATH_REQUIRED', [
             ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing NetBird peer path outcomes')
 
     def test_chat_read_requires_exact_visible_history_outcomes(self):
@@ -404,7 +404,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_wifi_winner_outcomes_reject_substitution(self):
         self.assert_named_outcome_gate('WIFI_WINNER_REQUIRED', [
-            ('recovery', 3, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('recovery', 5, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
         ], 'Missing concurrent Wi-Fi selection outcomes')
 
     def test_handover_confirmation_required_rejects_substitution(self):
@@ -1493,11 +1493,12 @@ class CoverageEvidenceTest(unittest.TestCase):
         tests = root / 'app/src/androidTest/kotlin/io/syn443/android'
         cases = set()
         for suite in ('ExpressiveNavigationTest', 'MobileDestinationsTest',
-                      'HomeDestinationRoundTripTest', 'AccountNavigationTest'):
+                      'HomeDestinationRoundTripTest', 'AccountNavigationTest',
+                      'AccountLifecycleTest', 'AccountStatusUpdatesTest'):
             code = (tests / (suite + '.kt')).read_text(encoding='utf-8')
             cases.update(('io.syn443.android.' + suite, name)
                          for name in re.findall(r'@Test\s+fun\s+(\w+)', code))
-        self.assertEqual(len(cases), 16)
+        self.assertEqual(len(cases), 20)
         scope = {'mode': 'emulator', 'identities': list(cases)}
         exec(gate, scope)
         self.assertEqual(scope['expressive_controls'], cases)
@@ -1561,9 +1562,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(27, len(expected))
+        self.assertEqual(30, len(expected))
         self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 8, 'io.syn443.android.NetBirdPagingUiTest': 6,
+                          'io.syn443.android.NetBirdReportTest': 11, 'io.syn443.android.NetBirdPagingUiTest': 6,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

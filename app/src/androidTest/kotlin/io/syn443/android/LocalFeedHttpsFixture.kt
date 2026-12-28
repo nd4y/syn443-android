@@ -9,6 +9,7 @@ import io.syn443.android.vpn.LocalSubscriptionJournal
 import io.syn443.android.vpn.LocalSubscriptionRefresh
 import io.syn443.android.vpn.PhysicalIdentityRoute
 import io.syn443.identity.BoundedHttp
+import io.syn443.identity.DeliveryException
 import io.syn443.identity.HttpRoute
 import io.syn443.identity.IdentityScope
 import io.syn443.identity.SubscriptionDownload
@@ -78,7 +79,14 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                                 journal().record(plan, entry.index, update.result, update.at, update.expiry,
                                     update.patch, update.quotaVerified, update.evidenceTimeMs)
                             }, { error("early") }, { emptySet() }) { entry, previous, _ ->
-                            exchange(http, entry, plan, port, pem, now, previous)
+                            try {
+                                exchange(http, entry, plan, port, pem, now, previous)
+                            } catch (failure: DeliveryException) {
+                                // refreshDue intentionally collapses network failures.
+                                // Preserve only its closed category for the test runner.
+                                stage = failure.reason.name.lowercase()
+                                throw failure
+                            }
                         }
                         check(changed == true)
                         stage = "restore"
@@ -142,9 +150,12 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
         val blocked = if (source.isPanel) emptySet() else setOf("https://$panel:$port")
         val scope = IdentityScope()
         try {
+            val writes = java.util.concurrent.atomic.AtomicInteger()
             val response = SubscriptionDownload(http, maxBytes = LocalSubscriptionRefresh.maxBytes(source.isPanel))
-                .fetch(credential, route, scope, blocked, strictOrigin = true)
+                .fetch(credential, route, scope, blocked, strictOrigin = true,
+                    onFirstWrite = { check(writes.incrementAndGet() == 1) })
             try {
+                check(writes.get() == 1)
                 physical.check()
                 stage = "observe"
                 return LocalSubscriptionRefresh.observe(plan, source, response, now, previous, now)

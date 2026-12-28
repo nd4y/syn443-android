@@ -53,7 +53,7 @@ internal object NetBirdPresentation {
         val reason: String?, val failure: String?, val peers: Section, val diagnostics: Section,
         val diagnosticState: String, val coverage: Coverage?, val diagnosticStale: Boolean?, val failureTruncated: Boolean? = null,
         val cancellableJob: String? = null, val relayStatus: String? = null, val hasMore: Boolean = false,
-        val recentSnapshot: Boolean = false, val finishedAt: Instant? = null) {
+        val recentSnapshot: Boolean = false, val finishedAt: Instant? = null, val tcpPathLabel: String? = null) {
         // A fresh SDK connection sample does not date a diagnostic job.
         // Running checks may outlive the network that started them.
         val diagnosticWarning: String? get() = when {
@@ -113,6 +113,34 @@ internal object NetBirdPresentation {
         is Long -> value.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
         else -> null
     }
+
+    private fun proxyName(value: Any?, limit: Int): String? =
+        text(value, limit)?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+
+    // The current group choice cannot fill in a missing or ambiguous socket observation.
+    private fun tcpPathLabel(peer: JSONObject, limit: Int): String? {
+        val path = peer.optJSONObject("tcp_path") ?: return null
+        if (path.length() != 3) return null
+        val sockets = count(path, "count")?.takeIf { it <= 65_535 } ?: return null
+        val proxy = path.opt("proxy") as? String ?: return null
+        val state = path.opt("state") as? String ?: return null
+        if (state != "single" && proxy.isNotEmpty()) return null
+        val detail = when (state) {
+            "idle" -> if (sockets == 0) "Ожидание подключения" else return null
+            "single" -> {
+                if (sockets == 0) return null
+                val name = proxyName(proxy, limit) ?: return null
+                "Прокси - $name"
+            }
+            "multiple" -> if (sockets >= 2) "Используются разные прокси" else return null
+            "unknown" -> "Данные о прокси недоступны"
+            else -> return null
+        }
+        // Zero in an unknown sample is a missing count, unlike a confirmed idle sample.
+        val amount = if (state == "unknown" && sockets == 0) "количество неизвестно" else sockets.toString()
+        return "Открытые TCP-соединения NetBird на момент снимка - $amount. $detail"
+    }
+
     private fun boundedLong(owner: JSONObject?, field: String): Long? = when (val value = owner?.opt(field)) {
         is Int -> value.toLong()
         is Long -> value
@@ -384,9 +412,16 @@ internal object NetBirdPresentation {
         }
         // The configured detour can outlive both the selected leaf and its network.
         // Keep the mode visible while waiting for a current, unambiguous selection.
-        val currentProxy = if (currentTransport && mode == "vless" && state != null && state.opt("mode") == mode) {
-            text(state.opt("selected_proxy"), 96)?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
-        } else null
+        val upstream = state?.takeIf { currentTransport && mode == "vless" && it.opt("mode") == mode }
+        val labelLimit = if (count(upstream, "label_limit") == 256) 256 else 96
+        val currentProxy = proxyName(upstream?.opt("selected_proxy"), labelLimit)
+        // A sample can accurately report open sockets during a control channel outage.
+        // Both channel states must still be explicit and consistent with the controller.
+        val tcpPath = upstream?.takeIf {
+            overlay.opt("mode") == "vless" && bool(it, "management_connected") != null &&
+                bool(it, "signal_connected") != null &&
+                (it.opt("metadata_unknown") == false || !scoped && !it.has("metadata_unknown"))
+        }?.let { tcpPathLabel(it, labelLimit) }
         return Report(bool(overlay, "active"), phase, mode, currentProxy,
             if (currentTransport) bool(state, "management_connected") else null,
             if (currentTransport) bool(state, "signal_connected") else null,
@@ -399,6 +434,7 @@ internal object NetBirdPresentation {
                 bool(overlay, "active") == true && bool(diagnostics, "stale") == false &&
                 diagnostics?.optString("state") in setOf("preparing", "running") },
             relayStatus = relay, recentSnapshot = recent, finishedAt = finishTime(diagnostics, nowWallMs),
+            tcpPathLabel = tcpPath,
             hasMore = recent && progress != null && progress.unprobed > 0 && diagnostics?.opt("state") == "partial" &&
                 bool(diagnostics, "stale") == false && bool(diagnostics, "has_more") == true)
     }

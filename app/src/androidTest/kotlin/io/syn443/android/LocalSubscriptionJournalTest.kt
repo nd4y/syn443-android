@@ -3,15 +3,25 @@ package io.syn443.android
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionJournal
+import io.syn443.android.vpn.LocalSubscriptionReads
 import io.syn443.android.vpn.LocalSubscriptionRefresh
+import io.syn443.android.vpn.LocalSubscriptionTarget
 import io.syn443.android.vpn.LocalSubscriptionTiming
+import io.syn443.identity.DeliveryException
+import io.syn443.identity.DeliveryFailure
+import io.syn443.identity.HttpRoute
 import io.syn443.identity.Reply
 import io.syn443.identity.SubscriptionLimits
 import java.io.File
+import java.net.InetAddress
+import java.net.Socket
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,6 +29,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -77,7 +88,7 @@ class LocalSubscriptionJournalTest {
     private fun LocalSubscriptionJournal.save(base: LocalRoutePlan, source: LocalSubscription,
                                               update: LocalSubscriptionRefresh.Observation) =
         record(base, source.index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
-            update.evidenceTimeMs)
+            update.evidenceTimeMs, update.bounds)
 
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
@@ -336,6 +347,106 @@ class LocalSubscriptionJournalTest {
         assertEquals(1400L, store.due(feed, Long.MAX_VALUE))
     }
 
+    @Test fun panelBoundsRequireOneConsistentCombinedDenial() {
+        val panel = plan()
+        val feed = panel.subscriptions.single()
+        val name = "SYN443-Feed-Bounds-Ms"
+        val combined = accessReply("v1;quota=spent;expires=1400", 204)
+        val valid = "v1;quota=200;expires=100"
+        fun Reply.bounded(value: String = valid) = copy(headers = headers + (name to listOf(value)))
+        fun read(reply: Reply, begin: Long = 1_200_000L) =
+            LocalSubscriptionRefresh.observe(panel, feed, reply, 1_200_300L, 5000, begin)
+        val reply = combined.withAge("200").bounded()
+        val bounds = checkNotNull(read(reply).bounds)
+        assertEquals(1_199_800L, bounds.quotaAt)
+        assertEquals(1_199_900L, bounds.expiryAt)
+        val rollback = checkNotNull(read(reply, 1_200_301).bounds)
+        assertEquals(0L, rollback.quotaAt)
+        assertEquals(0L, rollback.expiryAt)
+        assertNull(read(combined.withAge("200")).bounds)
+        val oneUnknown = checkNotNull(read(combined.bounded("v1;quota=unknown;expires=0")).bounds)
+        assertEquals(0L, oneUnknown.quotaAt)
+        assertEquals(1_200_000L, oneUnknown.expiryAt)
+        val limit = combined.bounded("v1;quota=604800000;expires=604800000").withAge("604800000")
+        assertEquals(0L, checkNotNull(read(limit).bounds).expiryAt)
+        for (invalid in listOf(
+            reply.copy(headers = reply.headers + (name to listOf(valid, valid))),
+            reply.copy(headers = reply.headers + (name.lowercase() to listOf(valid))),
+            reply.copy(headers = reply.headers + ("Subscription-Userinfo" to listOf("expire=1"))),
+            combined.bounded(), combined.bounded().withAge("100"),
+            combined.bounded("v1;quota=unknown;expires=200").withAge("200"),
+            combined.bounded("v1;quota=604800001;expires=0").withAge("604800001"),
+            accessReply("v1;quota=ok;expires=1400").bounded().withAge("200"),
+            accessReply("v1;quota=unknown;expires=1400", 503).bounded().withAge("200"),
+            accessReply("v1;quota=spent;expires=0", 204).bounded().withAge("200"),
+            accessReply("v1;quota=unknown;expires=1000", 204).bounded().withAge("200"),
+            reply.copy(body = byteArrayOf(1)),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { read(invalid) }
+        }
+        for (bad in listOf("v2;quota=200;expires=100", "v1;quota=0200;expires=100",
+            "v1;quota=200;expires=-1", "v1;expires=100;quota=200", "$valid ", "$valid,$valid")) {
+            assertThrows(IllegalArgumentException::class.java) { read(combined.bounded(bad).withAge("200")) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(combined.bounded("v1;quota=unknown;expires=0"), false, 1200, 0)
+        }
+        assertEquals("denied", read(reply.copy(status = 410)).result)
+    }
+
+    @Test fun freshPanelSpentBlocksDespiteStaleOrUnknownExpiry() {
+        val panel = plan()
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val feed = panel.subscriptions.single()
+        for ((index, age) in listOf("100001", "unknown").withIndex()) {
+            val start = 1_200_000L + index * 1_000_000L
+            val now = start / 1000
+            journal().record(direct, 0, "ok", start - 100_000, 9000, mapOf(key to address()), quotaVerified = true)
+            assertNotEquals(panel.digest, journal().project(panel, now).digest)
+            val source = accessReply("v1;quota=spent;expires=${now - 1}", 204)
+            val bounded = source.copy(headers = source.headers +
+                ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=99999;expires=$age")))
+            val reply = if (age == "unknown") bounded else bounded.withAge(age)
+            val previous = checkNotNull(journal().due(feed, Long.MAX_VALUE))
+            journal().save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, reply, start + 200, previous, start))
+
+            val reopened = journal()
+            assertEquals(9000L, reopened.due(feed, Long.MAX_VALUE))
+            for (mode in listOf(panel, direct)) {
+                assertEquals(mode.digest, reopened.project(mode, now).digest)
+                assertEquals("exhausted", reopened.describe(mode, now).getJSONObject(0).getString("result"))
+            }
+        }
+    }
+
+    @Test fun freshPanelExpiryOnlyShortensDespiteStaleSpent() {
+        val panel = plan()
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val feed = panel.subscriptions.single()
+        journal().record(direct, 0, "ok", 1_100_000, 9000, mapOf(key to address()), quotaVerified = true)
+        val confirmed = journal().project(panel, 1100).digest
+        assertNotEquals(panel.digest, confirmed)
+        for ((index, expires) in listOf(1400L, 9900L).withIndex()) {
+            val start = 1_200_000L + index * 1000L
+            // Stale by 1 ms at request start, even though receipt is 200 ms later.
+            val age = (start - 1_100_000L + 1).toString()
+            val source = accessReply("v1;quota=spent;expires=$expires", 204).withAge(age)
+            val reply = source.copy(headers = source.headers +
+                ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=$age;expires=99999")))
+            val previous = checkNotNull(journal().due(feed, Long.MAX_VALUE))
+            journal().save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, reply, start + 200, previous, start))
+
+            val reopened = journal()
+            assertEquals(1400L, reopened.due(feed, Long.MAX_VALUE))
+            val row = reopened.describe(panel, 1399).getJSONObject(0)
+            assertNotEquals("exhausted", row.optString("result"))
+            assertEquals(1_100_000L, row.getLong("updatedAt"))
+            assertEquals(confirmed, reopened.project(panel, 1399).digest)
+            assertEquals(panel.digest, reopened.project(panel, 1400).digest)
+            assertEquals("expired", reopened.describe(panel, 1400).getJSONObject(0).getString("result"))
+        }
+    }
+
     @Test fun panelQuotaRenewalSurvivesModeChanges() {
         fun link(host: String) = "vless://" + UUID(2, 2) + "@" + host + ":443?security=tls#hop2"
         val slot = LocalRoutePlan.sha256(link("_"))
@@ -538,6 +649,103 @@ class LocalSubscriptionJournalTest {
         }
     }
 
+    @Test fun siblingModeSwitchPreservesCompletedAddressAndRevocation() = runBlocking {
+        val reads = LocalSubscriptionReads()
+        val generation = 7L
+        val hour = 3_600_000L
+        val start = 100_000L
+        var live = twoSources(60, 1440).select(6, 1)
+        val other = mapOf(live.subscriptions[1].expected.single() to listOf(8, 8, 8, 8).joinToString("."))
+        journal().record(live, 1, "ok", start, 200_000L, other)
+        for ((status, mode) in listOf(200 to "direct", 410 to "panel")) {
+            val now = if (status == 200) start else start + hour
+            val before = live
+            val source = before.subscriptions[0]
+            val request = checkNotNull(reads.capture(before, generation, 0))
+            val schedule = checkNotNull(reads.capture(before, generation))
+            val release = CompletableDeferred<Unit>()
+            var staged: String? = null
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                LocalSubscriptionRefresh.refreshDue(source,
+                    { reads.owns(request, generation, live.digest) },
+                    { journal().poll(source, now) },
+                    { current, update ->
+                        val owner = reads.forRecord(request, current.index, generation, live.raw)
+                        assertEquals(live.digest, owner.digest)
+                        journal().save(owner, current, update)
+                    }, { throw AssertionError("Unexpected early poll") }, { emptySet() },
+                ) { current, previous, _ ->
+                    val reply = if (status == 200) panelReply(key) else Reply(410, emptyMap(), byteArrayOf())
+                    val ready = LocalSubscriptionRefresh.observe(before, current, reply, now, previous)
+                    staged = ready.result
+                    release.await()
+                    ready
+                }
+            }
+            // The download is complete. Edit the sibling before allowing the final ownership check.
+            val expected = if (status == 200) "ok" else "denied"
+            assertEquals(expected, staged)
+            assertFalse(pending.isCompleted)
+            assertTrue(reads.owns(schedule, generation, before.digest))
+            live = before.subscription(1, mode)
+            reads.saved(before.digest, live, 1)
+            assertFalse(reads.owns(schedule, generation, live.digest))
+            assertThrows(IllegalArgumentException::class.java) { reads.forRecord(schedule, 0, generation, live.raw) }
+            assertTrue(reads.owns(request, generation, live.digest))
+            val siblingTiming = journal().schedule(live, now).single { it.slot == 1 }
+            release.complete(Unit)
+            val outcome = pending.await()
+            val reopened = journal()
+            val rows = reopened.describe(live, now / 1000)
+            assertEquals(expected, rows.getJSONObject(0).getString("result"))
+            assertEquals(mode, rows.getJSONObject(1).getString("mode"))
+            assertEquals(start, rows.getJSONObject(1).getLong("updatedAt"))
+            assertEquals(siblingTiming, reopened.schedule(live, now).single { it.slot == 1 })
+            val addresses = mutableMapOf(1 to other)
+            if (status == 200) {
+                assertEquals(true, outcome)
+                assertEquals(now, rows.getJSONObject(0).getLong("updatedAt"))
+                assertEquals(hour, reopened.schedule(live, now).single { it.slot == 0 }.delayMs)
+                addresses[0] = mapOf(key to address())
+            } else {
+                assertNull(outcome)
+                assertNull(reopened.poll(live.subscriptions[0], Long.MAX_VALUE))
+            }
+            assertEquals(live.withAddresses(addresses).digest, reopened.project(live, now / 1000).digest)
+        }
+    }
+
+    @Test fun activeReadRejectsOwnModeRoundTripAndReplacedOwner() {
+        val reads = LocalSubscriptionReads()
+        val generation = 7L
+        // Make panel explicit so the round trip restores the exact original digest.
+        val panel = twoSources().subscription(0, "direct").subscription(0, "panel")
+        fun capture() = checkNotNull(reads.capture(panel, generation, 0))
+        fun rejected(request: LocalSubscriptionTarget, current: LocalRoutePlan, owner: Long = generation) {
+            assertFalse(reads.owns(request, owner, current.digest))
+            assertThrows(IllegalArgumentException::class.java) { reads.forRecord(request, 0, owner, current.raw) }
+        }
+        val original = capture()
+        val direct = panel.subscription(0, "direct")
+        reads.saved(panel.digest, direct, 0)
+        assertFalse(reads.owns(original, generation, direct.digest))
+        val restored = direct.subscription(0, "panel")
+        assertEquals(panel.digest, restored.digest)
+        reads.saved(direct.digest, restored, 0)
+        rejected(original, restored)
+
+        val older = capture()
+        val latest = capture()
+        rejected(older, panel)
+        assertTrue(reads.owns(latest, generation, panel.digest))
+        reads.saved(panel.digest, LocalRoutePlan.parse(panel.raw), null)
+        rejected(latest, panel)
+        rejected(capture(), panel, generation + 1)
+        rejected(capture(), panel.subscription(1, "direct")) // uncommitted sibling edit
+        val scoped = capture()
+        assertThrows(IllegalArgumentException::class.java) { reads.forRecord(scoped, 1, generation, panel.raw) }
+    }
+
     @Test fun earlyLateAndRevokedRunsStayWithinTheirSlot() = runBlocking {
         val base = twoSources(60, 90)
         val store = journal()
@@ -577,6 +785,142 @@ class LocalSubscriptionJournalTest {
         assertEquals(listOf(0, 1, 0), attempts)
         assertEquals(3, grants)
         assertTrue(journal().schedule(base, late + 60 * minute).isEmpty())
+    }
+
+    private class TestNetwork : HttpRoute {
+        var available = true
+        override fun check() {
+            if (!available) throw DeliveryException(DeliveryFailure.TRANSPORT)
+        }
+        override fun resolve(host: String): List<InetAddress> = throw AssertionError("Unexpected DNS lookup")
+        override fun bind(socket: Socket) { throw AssertionError("Unexpected socket") }
+    }
+
+    private suspend fun refreshOnNetwork(
+        plan: LocalRoutePlan, slot: Int, at: Long, select: () -> HttpRoute,
+        request: suspend (HttpRoute, () -> Unit) -> LocalSubscriptionRefresh.Observation,
+    ): Pair<Boolean?, LocalSubscriptionRefresh.Observation?> {
+        val source = plan.subscriptions[slot]
+        var recorded: LocalSubscriptionRefresh.Observation? = null
+        val completed = LocalSubscriptionRefresh.refreshDue(source, { true }, { journal().poll(source, at) },
+            { current, update ->
+                assertNull(recorded)
+                journal().save(plan, current, update)
+                recorded = update
+            }, { throw AssertionError("Source was not due") }, { emptySet() }
+        ) { _, _, _ -> LocalSubscriptionRefresh.onPhysicalNetwork(select, request) }
+        return completed to recorded
+    }
+
+    @Test fun missingNetworkAndHandoverLeaveDailySourceDueWithoutDelayingHourlyPoll() = runBlocking {
+        val minute = 60_000L
+        val start = 10_000L
+        val at = start + 59 * minute
+        val panel = twoSources(60, 1440)
+        val direct = panel.subscription(1, "direct")
+        val daily = direct.subscriptions[1]
+        val slotKey = daily.expected.single()
+        val deadline = 200_000L
+        journal().record(panel, 0, "failed", start)
+        journal().record(panel, 1, "ok", start, deadline, mapOf(slotKey to address()))
+        val confirmed = journal().project(direct, at / 1000).digest
+        assertNotEquals(direct.digest, confirmed)
+        val before = listOf(LocalSubscriptionTiming(0, 60, minute, false), LocalSubscriptionTiming(1, 1440, 0, true))
+        assertEquals(before, journal().schedule(direct, at))
+
+        val noRoute = refreshOnNetwork(direct, 1, at, {
+            throw DeliveryException(DeliveryFailure.TRANSPORT)
+        }) { _, _ -> throw AssertionError("No route selected") }
+        assertEquals(false to null, noRoute)
+        assertEquals(before, journal().schedule(direct, at))
+        val wifi = TestNetwork()
+        assertEquals(false to null, refreshOnNetwork(direct, 1, at, { wifi }) { route, _ ->
+            wifi.available = false
+            route.check()
+            throw AssertionError("Lost Wi-Fi was still usable")
+        })
+        wifi.available = true
+        lateinit var lateWrite: () -> Unit
+        assertEquals(false to null, refreshOnNetwork(direct, 1, at, { wifi }) { route, admit ->
+            route.check()
+            lateWrite = admit
+            wifi.available = false
+            // A lookup can fail before the transport reports that its network disappeared.
+            throw DeliveryException(DeliveryFailure.DNS)
+        })
+        wifi.available = true
+        assertThrows(IllegalStateException::class.java) { lateWrite() }
+        assertEquals(before, journal().schedule(direct, at))
+        assertEquals(deadline, journal().due(daily, at))
+        assertEquals(confirmed, journal().project(direct, at / 1000).digest)
+
+        val mobile = TestNetwork()
+        val hourlyAt = start + 60 * minute
+        val hourly = refreshOnNetwork(direct, 0, hourlyAt, { mobile }) { route, admit ->
+            route.check()
+            admit()
+            LocalSubscriptionRefresh.observe(direct, direct.subscriptions[0], panelReply(key), hourlyAt, 0)
+        }
+        assertEquals(true, hourly.first)
+        assertEquals("ok", hourly.second?.result)
+        val retryAt = at + 15 * minute
+        val rotated = listOf(8, 8, 8, 8).joinToString(".")
+        val retry = refreshOnNetwork(direct, 1, retryAt, { mobile }) { route, admit ->
+            assertSame(mobile, route)
+            route.check()
+            admit()
+            LocalSubscriptionRefresh.Observation("ok", retryAt, deadline, mapOf(slotKey to rotated))
+        }
+        assertEquals(true, retry.first)
+        assertEquals(rotated, JSONObject(journal().project(direct, retryAt / 1000).raw)
+            .getJSONArray("outbounds").getJSONObject(3).getString("server"))
+        assertEquals(listOf(LocalSubscriptionTiming(0, 60, 46 * minute, false),
+            LocalSubscriptionTiming(1, 1440, 1440 * minute, false)), journal().schedule(direct, retryAt))
+    }
+
+    @Test fun stableDnsTlsFailuresAndLossAfterAdmissionConsumeOnlyTheirOwnInterval() = runBlocking {
+        val panel = twoSources(60, 1440)
+        for (failure in listOf(DeliveryFailure.DNS, DeliveryFailure.TLS, DeliveryFailure.TRANSPORT)) {
+            val afterWrite = failure == DeliveryFailure.TRANSPORT
+            val plan = if (afterWrite) panel.subscription(1, "direct") else panel
+            val slot = if (failure == DeliveryFailure.DNS) 0 else 1
+            val source = plan.subscriptions[slot]
+            val network = TestNetwork()
+            val (completed, update) = refreshOnNetwork(plan, slot, System.currentTimeMillis(), { network }) { route, admit ->
+                route.check()
+                if (afterWrite) {
+                    admit()
+                    network.available = false
+                }
+                throw DeliveryException(failure)
+            }
+            assertEquals(true, completed)
+            assertEquals("failed", update?.result)
+            val next = checkNotNull(update).at + source.minutes * 60_000L
+            assertNull(journal().due(source, next - 1))
+            assertEquals(0L, journal().due(source, next))
+        }
+    }
+
+    @Test fun cancellationDuringNetworkSelectionOrDispatchNeverRecordsAnAttempt() = runBlocking {
+        val base = plan()
+        val cancelled = CancellationException()
+        for (stage in listOf("selection", "before", "after")) {
+            val network = TestNetwork()
+            val failure = runCatching {
+                refreshOnNetwork(base, 0, 10_000, {
+                    if (stage == "selection") throw cancelled
+                    network
+                }) { _, admit ->
+                    if (stage == "after") admit()
+                    network.available = false
+                    throw cancelled
+                }
+            }.exceptionOrNull()
+            assertSame(cancelled, failure)
+            assertEquals(0L, journal().due(base.subscriptions.single(), 10_000))
+            assertEquals("waiting", journal().describe(base).getJSONObject(0).getString("result"))
+        }
     }
 
     @Test fun scheduleAndResponseLimitsFollowTheSelectedSources() {

@@ -1,5 +1,7 @@
+import ast
 import copy
 from contextlib import ExitStack
+from itertools import combinations
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,17 +11,34 @@ import xml.etree.ElementTree as ET
 
 from run_packaged_instrumentation import (
     ADMIN_LOGIN_CLASSES, ADMIN_LOGIN_SECONDS, InstrumentationInterrupted, LIFECYCLE_CLASS, LIFECYCLE_SECONDS,
-    main, merge_phases, phase_inventory, source_inventory,
+    LOCAL_ROUTE_CLASSES, LOCAL_ROUTE_SECONDS, main, merge_phases, phase_inventory, source_inventory,
 )
+
+
+def registered_local_routes():
+    # Read the acceptance gate's literals without importing its executable checks.
+    tree = ast.parse(Path(__file__).with_name('check_test_evidence.py').read_text(encoding='utf-8'))
+
+    def literal(name):
+        declaration, = (node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                        and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                        and node.targets[0].id == name)
+        return ast.literal_eval(declaration.value)
+
+    package = literal('local_route_package')
+    return {package + owner: names for owner, names in literal('local_route_tests').items()}
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
 LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(28)}
+LOCAL_REGISTRY = registered_local_routes()
+LOCAL_CLASSES = tuple(LOCAL_REGISTRY)
+LOCAL_ROUTES = {(owner, method) for owner in LOCAL_CLASSES for method in ('firstCase', 'secondCase')}
 ADMIN_CLASSES = ('io.syn443.android.LoginControllerTest', 'io.syn443.android.AdminEditorUiTest',
                  'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN = {(owner, method) for owner in ADMIN_CLASSES for method in ('firstCase', 'secondCase')}
-EXPECTED = frozenset({OTHER} | ADMIN_LOGIN | LIFECYCLE)
-PHASES = ({OTHER}, ADMIN_LOGIN, LIFECYCLE)
+EXPECTED = frozenset({OTHER} | LOCAL_ROUTES | ADMIN_LOGIN | LIFECYCLE)
+PHASES = ({OTHER}, LOCAL_ROUTES, ADMIN_LOGIN, LIFECYCLE)
 
 
 def suite(identities):
@@ -51,7 +70,7 @@ def source(root, name, methods):
 def all_sources(root, missing=None):
     source(root, 'VpnLifecycleTest', [name for _, name in sorted(LIFECYCLE)])
     source(root, 'ExampleTest', [OTHER[1]])
-    for owner in ADMIN_CLASSES:
+    for owner in (*LOCAL_CLASSES, *ADMIN_CLASSES):
         if owner != missing:
             source(root, owner.rsplit('.', 1)[1], ['firstCase', 'secondCase'])
 
@@ -67,13 +86,38 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertIn((LIFECYCLE_CLASS, "retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
         self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
-        main_cases, isolated, lifecycle = phase_inventory(observed)
+        main_cases, local_routes, isolated, lifecycle = phase_inventory(observed)
+        self.assertEqual(14, len(LOCAL_CLASSES))
+        self.assertEqual(LOCAL_CLASSES, LOCAL_ROUTE_CLASSES)
+        self.assertEqual({(owner, method) for owner, names in LOCAL_REGISTRY.items() for method in names},
+                         local_routes)
         self.assertEqual(ADMIN_CLASSES, ADMIN_LOGIN_CLASSES)
         self.assertEqual(set(ADMIN_CLASSES), {owner for owner, _ in isolated})
         self.assertIn(('io.syn443.android.OperatorReadConsentTest',
                        'shellCanReadOnlyDuringAnExplicitLocalDiagnosticsGrant'), main_cases)
-        self.assertEqual(observed, main_cases | isolated | lifecycle)
-        self.assertEqual(len(observed), len(main_cases) + len(isolated) + len(lifecycle))
+        self.assertEqual(observed, main_cases | local_routes | isolated | lifecycle)
+        self.assertEqual(len(observed), len(main_cases) + len(local_routes) + len(isolated) + len(lifecycle))
+
+    def test_exact_local_classes_include_future_methods_but_not_lookalike_owners(self):
+        lookalikes = {(LOCAL_CLASSES[0] + 'Extra', 'firstCase'),
+                      ('other.' + LOCAL_CLASSES[0].rsplit('.', 1)[1], 'secondCase')}
+        extra = (LOCAL_CLASSES[-1], 'newRouteMethod')
+        self.assertEqual(({OTHER} | lookalikes, LOCAL_ROUTES | {extra}, ADMIN_LOGIN, LIFECYCLE),
+                         phase_inventory(EXPECTED | lookalikes | {extra}))
+
+    def test_inventory_rejects_empty_phases_and_duplicate_or_overlapping_filter_owners(self):
+        for index, cases in enumerate(PHASES):
+            with self.subTest(phase=index), self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
+                phase_inventory(EXPECTED - cases)
+        for variable in ('LOCAL_ROUTE_CLASSES', 'ADMIN_LOGIN_CLASSES'):
+            with self.subTest(variable=variable), mock.patch('run_packaged_instrumentation.' + variable, ()):
+                with self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
+                    phase_inventory(EXPECTED)
+        for extra in (LOCAL_CLASSES[0], ADMIN_CLASSES[0], LIFECYCLE_CLASS):
+            with self.subTest(owner=extra), \
+                    mock.patch('run_packaged_instrumentation.LOCAL_ROUTE_CLASSES', (*LOCAL_CLASSES, extra)), \
+                    self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
+                phase_inventory(EXPECTED)
 
     def test_simple_source_inventory_matches_all_methods_without_discovery_or_dummy_passes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -105,13 +149,20 @@ class InstrumentationSplitTest(unittest.TestCase):
                     source_inventory(root)
 
     def test_merge_preserves_full_disjoint_union_and_one_copy_of_every_case(self):
-        merged = merge_phases(suite({OTHER}), suite(ADMIN_LOGIN), suite(LIFECYCLE), EXPECTED)
+        merged = merge_phases(suite({OTHER}), suite(LOCAL_ROUTES), suite(ADMIN_LOGIN), suite(LIFECYCLE), EXPECTED)
         self.assertEqual(str(len(EXPECTED)), merged.get('tests'))
         self.assertEqual(EXPECTED, {(c.get('classname'), c.get('name')) for c in merged})
 
+    def test_phase_swaps_are_rejected_even_when_counts_and_global_inventory_match(self):
+        for first, second in combinations(range(len(PHASES)), 2):
+            phases = [suite(cases) for cases in PHASES]
+            phases[first][0], phases[second][0] = phases[second][0], phases[first][0]
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError):
+                merge_phases(*phases, EXPECTED)
+
     def test_merge_rejects_missing_foreign_duplicate_and_wrong_partition_identities(self):
         for index, identities in enumerate(PHASES):
-            other_phase = PHASES[(index + 1) % 3]
+            other_phase = PHASES[(index + 1) % len(PHASES)]
             reduced = identities - {min(identities)}
             duplicate = suite(identities)
             duplicate.append(copy.deepcopy(duplicate[0]))
@@ -125,7 +176,7 @@ class InstrumentationSplitTest(unittest.TestCase):
                     merge_phases(*phases, EXPECTED)
 
     def test_merge_rejects_malformed_xml_and_wrong_test_counts_in_each_phase(self):
-        for index in range(3):
+        for index in range(len(PHASES)):
             for defect in ('root', 'count', 'case', 'nested'):
                 phases = [suite(cases) for cases in PHASES]
                 bad = phases[index]
@@ -142,7 +193,7 @@ class InstrumentationSplitTest(unittest.TestCase):
 
     def test_merge_cannot_convert_any_nonpassing_phase_into_acceptance(self):
         for tag in ('failure', 'error', 'skipped'):
-            for phase in range(3):
+            for phase in range(len(PHASES)):
                 phases = [suite(cases) for cases in PHASES]
                 ET.SubElement(phases[phase][0], tag)
                 with self.subTest(tag=tag, phase=phase), self.assertRaises(ValueError):
@@ -163,9 +214,10 @@ class InstrumentationSplitTest(unittest.TestCase):
             stack.enter_context(mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=dispatch))
             main()
 
-    def test_actual_normal_entry_uses_three_exact_filters_budgets_and_complete_aggregate(self):
-        filters = [('notClass', ','.join((LIFECYCLE_CLASS, *ADMIN_CLASSES))),
-                   ('class', ','.join(ADMIN_CLASSES)), ('class', LIFECYCLE_CLASS)]
+    def test_actual_normal_entry_uses_four_exact_filters_budgets_and_complete_aggregate(self):
+        filters = [('notClass', ','.join((LIFECYCLE_CLASS, *ADMIN_CLASSES, *LOCAL_CLASSES))),
+                   ('class', ','.join(LOCAL_CLASSES)), ('class', ','.join(ADMIN_CLASSES)),
+                   ('class', LIFECYCLE_CLASS)]
         for seconds in (1200, 1500):
             calls = []
             def dispatch(command, *, timeout, timing):
@@ -179,7 +231,7 @@ class InstrumentationSplitTest(unittest.TestCase):
                 cases = ET.parse(path).getroot()
                 self.assertEqual(len(EXPECTED), len(cases))
                 self.assertEqual(EXPECTED, {(c.get('classname'), c.get('name')) for c in cases})
-                self.assertEqual([seconds, 600, 600], [timeout for _, timeout in calls])
+                self.assertEqual([seconds, 360, 600, 600], [timeout for _, timeout in calls])
                 for (command, _), (key, value) in zip(calls, filters, strict=True):
                     self.assertEqual(['-e', key, value], command[-4:-1])
                     self.assertEqual(1, command.count('notClass') + command.count('class'))
@@ -187,16 +239,21 @@ class InstrumentationSplitTest(unittest.TestCase):
                     self.assertNotIn('log', command)
                     self.assertNotIn('syn443RequireLockdown', command)
 
-    def test_missing_admin_or_login_class_stops_before_dispatch(self):
-        for missing in ADMIN_CLASSES:
+    def test_missing_local_route_admin_or_login_class_stops_before_dispatch(self):
+        for missing in (*LOCAL_CLASSES, *ADMIN_CLASSES):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
+                path.parent.mkdir(parents=True)
+                path.write_text('stale prior pass')
                 dispatch = mock.Mock()
                 with self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
-                    self.invoke(Path(directory), dispatch, missing=missing)
+                    self.invoke(root, dispatch, missing=missing)
                 dispatch.assert_not_called()
+                self.assertFalse(path.exists())
 
     def test_each_phase_interruption_keeps_final_aggregate_absent_and_never_dispatches_a_retry(self):
-        for stop in (1, 2, 3):
+        for stop in range(1, len(PHASES) + 1):
             calls = []
             def dispatch(command, *, timeout, timing):
                 calls.append(command)
@@ -213,18 +270,21 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(stop, len(calls))
 
-    def test_malformed_or_wrong_partition_results_do_not_dispatch_lifecycle_or_create_aggregate(self):
-        for raw in (b'INSTRUMENTATION_CODE: -1\n', stream(LIFECYCLE)):
-            calls = []
-            def dispatch(command, *, timeout, timing):
-                calls.append(command)
-                return subprocess.CompletedProcess(command, 0, stdout=raw)
-            with self.subTest(raw=len(raw)), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                with self.assertRaises(ValueError):
-                    self.invoke(root, dispatch)
-                self.assertEqual(1, len(calls))
-                self.assertFalse((root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').exists())
+    def test_malformed_or_wrong_partition_results_stop_each_phase_without_an_aggregate(self):
+        for index in range(len(PHASES)):
+            for raw in (b'INSTRUMENTATION_CODE: -1\n', stream(PHASES[index - 1])):
+                calls = []
+                def dispatch(command, *, timeout, timing):
+                    position = len(calls)
+                    calls.append(command)
+                    output = raw if position == index else stream(PHASES[position])
+                    return subprocess.CompletedProcess(command, 0, stdout=output)
+                with self.subTest(index=index, raw=len(raw)), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    with self.assertRaises(ValueError):
+                        self.invoke(root, dispatch)
+                    self.assertEqual(index + 1, len(calls))
+                    self.assertFalse((root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').exists())
 
     def test_reinstall_restores_vpn_permissions_before_external_ui_cases(self):
         shell = Path(__file__).with_name('run_emulator_tests.sh').read_text()
@@ -246,20 +306,21 @@ class InstrumentationSplitTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(600, LIFECYCLE_SECONDS)
         self.assertEqual(600, ADMIN_LOGIN_SECONDS)
+        self.assertEqual(360, LOCAL_ROUTE_SECONDS)
         shell = (root / 'tools/run_emulator_tests.sh').read_text()
         self.assertIn('instrumentation_seconds=1200\n'
                       'if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi', shell)
-        self.assertIn('timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 600 + 600 + 120))s"', shell)
+        self.assertIn('timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 360 + 600 + 600 + 120))s"', shell)
         workflow = (root / '.github/workflows/ci.yml').read_text()
         self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 120 || matrix.api == 35 && 110 || 90 }}", workflow)
         self.assertIn("api: [29, 35, '37.0']", workflow)
-        for api, job_minutes, other_minutes in ((29, 90, 48), (35, 110, 68), (37, 120, 73)):
+        for api, job_minutes, other_minutes in ((29, 90, 42), (35, 110, 62), (37, 120, 67)):
             with self.subTest(api=api):
-                wrapper = (1500 if api == 37 else 1200) + ADMIN_LOGIN_SECONDS + LIFECYCLE_SECONDS + 120
+                wrapper = (1500 if api == 37 else 1200) + LOCAL_ROUTE_SECONDS + ADMIN_LOGIN_SECONDS + LIFECYCLE_SECONDS + 120
                 self.assertEqual(other_minutes * 60, job_minutes * 60 - wrapper)
 
     def test_actual_case_failure_stops_each_phase_without_an_aggregate(self):
-        for stop in (1, 2, 3):
+        for stop in range(1, len(PHASES) + 1):
             calls = []
             def dispatch(command, *, timeout, timing):
                 calls.append(command)
@@ -279,8 +340,8 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertEqual(PHASES[stop - 1], {(c.get('classname'), c.get('name')) for c in failed})
                 self.assertEqual(1, len(failed.findall('.//failure')))
 
-    def test_foreign_admin_and_lifecycle_responses_cannot_borrow_earlier_outcomes(self):
-        for stop in (2, 3):
+    def test_later_phases_cannot_borrow_earlier_outcomes(self):
+        for stop in range(2, len(PHASES) + 1):
             calls = []
             def dispatch(command, *, timeout, timing):
                 calls.append(command)

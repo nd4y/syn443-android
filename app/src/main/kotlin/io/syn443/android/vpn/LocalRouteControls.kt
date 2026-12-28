@@ -14,6 +14,7 @@ import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,7 +36,6 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.time.Instant
@@ -44,6 +45,7 @@ import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,8 +53,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val routeDigest = Regex("[0-9a-f]{64}")
-private fun digestOf(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value)
-    .joinToString("") { "%02x".format(Locale.ROOT, it) }
+private fun digestOf(value: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(value)
+    return try { digest.joinToString("") { "%02x".format(Locale.ROOT, it) } }
+    finally { digest.fill(0) }
+}
 
 internal fun localRouteError(code: String): String = when (code) {
     "invalid_document" -> "В файле есть неподдерживаемые настройки. Проверьте исходные правила."
@@ -81,38 +86,33 @@ internal object LocalRecipientDocument : ActivityResultContracts.CreateDocument(
     }
 }
 
-internal fun readLocalRouteFile(input: InputStream): ByteArray {
-    val limit = LocalRouteEnvelope.MAX_BLOB_BYTES
-    val buffer = ByteArray(limit + 1)
-    var size = 0
-    while (size <= limit) {
-        val count = input.read(buffer, size, buffer.size - size)
-        if (count < 0) break
-        require(count > 0)
-        size += count
-    }
-    require(size in 1..limit)
-    return buffer.copyOf(size)
-}
-
 // No plaintext, recipient or pending confirmation enters saved state. Closing a screen
 // also retires work that is still in the picker, key generator or preview provider.
 internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemClock::elapsedRealtime) : AutoCloseable {
     private val started = elapsedMs()
+    private var last = started
     private var recipient: LocalRouteEnvelope? = null
     private var pending: ByteArray? = null
     private var closed = false
     private var opened = false
 
-    fun remainingMs(): Long {
-        val age = elapsedMs() - started
-        return if (age in 0L until 600_000L) 600_000L - age else 0L
+    @Synchronized fun remainingMs(): Long {
+        if (closed) return 0L
+        val now = elapsedMs()
+        val age = now - started
+        if (started < 0 || now < last || age !in 0L until 600_000L) {
+            close()
+            return 0L
+        }
+        last = now
+        return 600_000L - age
     }
 
     fun createRecipient(): String {
+        check(remainingMs() > 0)
         val candidate = LocalRouteEnvelope(elapsedMs)
         synchronized(this) {
-            if (closed || recipient != null || pending != null) {
+            if (remainingMs() == 0L || recipient != null || pending != null || opened) {
                 candidate.close()
                 error("transfer_closed")
             }
@@ -132,32 +132,41 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
         // Opening a document can block. Recheck this same session before writing any bytes.
         checkNotNull(open(target)).use { output ->
             check(publicRecipient() == key)
-            output.write(key.toByteArray(Charsets.US_ASCII))
+            val bytes = key.toByteArray(Charsets.US_ASCII)
+            try { output.write(bytes) } finally { bytes.fill(0) }
         }
+        check(publicRecipient() == key)
     }
 
     fun preview(blob: ByteArray, call: (String, Bundle) -> JSONObject): JSONObject {
-        val key = synchronized(this) {
-            check(!closed && !opened && remainingMs() > 0)
-            opened = true
-            checkNotNull(recipient)
+        val raw = try {
+            val key = synchronized(this) {
+                check(!opened && remainingMs() > 0)
+                opened = true
+                checkNotNull(recipient)
+            }
+            key.open(blob)
+        } finally {
+            blob.fill(0)
         }
-        return review(key.open(blob), call)
+        return review(raw, call)
     }
 
     internal fun review(raw: ByteArray, call: (String, Bundle) -> JSONObject): JSONObject {
         var kept = false
         try {
-            synchronized(this) { check(!closed && pending == null) }
+            synchronized(this) { check(remainingMs() > 0 && pending == null) }
             val digest = digestOf(raw)
             // The controller clears its input on return. Do not rely on Binder having copied it.
             val sent = raw.copyOf()
-            val reply = try { call("preview", Bundle().apply { putByteArray("data", sent) }) }
-                finally { sent.fill(0) }
-            if (reply.opt("ok") != true) return reply
-            require(reply.opt("digest") == digest)
+            val reply = try {
+                check(remainingMs() > 0)
+                call("preview", Bundle().apply { putByteArray("data", sent) })
+            } finally { sent.fill(0) }
             synchronized(this) {
-                check(!closed && pending == null)
+                check(remainingMs() > 0 && pending == null)
+                if (reply.opt("ok") != true) return reply
+                require(reply.opt("digest") == digest)
                 pending = raw
                 kept = true
             }
@@ -168,10 +177,17 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
     }
 
     fun install(digest: String, call: (String, Bundle) -> JSONObject): JSONObject {
-        val raw = synchronized(this) { checkNotNull(pending).also { pending = null } }
+        val raw = synchronized(this) {
+            check(remainingMs() > 0)
+            checkNotNull(pending).also { pending = null }
+        }
         try {
             require(digest == digestOf(raw))
-            return call("install", Bundle().apply { putByteArray("data", raw); putString("digest", digest) })
+            val extras = Bundle().apply { putByteArray("data", raw); putString("digest", digest) }
+            check(remainingMs() > 0)
+            val result = call("install", extras)
+            check(remainingMs() > 0)
+            return result
         } finally {
             raw.fill(0)
         }
@@ -205,6 +221,13 @@ internal fun LocalMeshRegistration(enrolled: Boolean) {
         Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
 }
 
+internal fun canRetryLocalRouteState(snapshot: JSONObject?, current: Boolean, desiredOn: Boolean, busy: Boolean): Boolean =
+    current && !desiredOn && !busy && snapshot != null && snapshot.opt("ok") == false &&
+        when (snapshot.opt("error")) {
+            "unavailable", "operation_failed", "stale" -> true
+            else -> false
+        }
+
 @Composable
 internal fun LocalRouteControls(
     uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
@@ -220,27 +243,11 @@ internal fun LocalRouteControls(
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
+    // Only the interruption hint survives Activity or process recreation.
+    var unfinished by rememberSaveable { mutableStateOf(false) }
     var transfer by remember { mutableStateOf<LocalRouteTransfer?>(null) }
-    var waiting by remember { mutableStateOf<LocalRouteTransfer?>(null) }
-    var recipient by remember { mutableStateOf("") }
-    var preview by remember { mutableStateOf<JSONObject?>(null) }
 
     fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
-    fun cancel() {
-        transfer?.close()
-        transfer = null
-        recipient = ""
-        preview = null
-    }
-    DisposableEffect(Unit) { onDispose { transfer?.close() } }
-    LaunchedEffect(transfer, current) {
-        val owner = transfer ?: return@LaunchedEffect
-        delay(owner.remainingMs())
-        if (owner === transfer) {
-            cancel()
-            notice = "Время переноса истекло. Создайте новый ключ и подготовьте файл заново."
-        }
-    }
     LaunchedEffect(current, generation, desiredOn, revision, networkEpoch, engineActive, refresh, busy) {
         if (!current || busy) return@LaunchedEffect
         var waitingChecks = 0
@@ -267,16 +274,14 @@ internal fun LocalRouteControls(
     val digest = snapshot?.optString("digest")?.takeIf(routeDigest::matches)
 
     fun runOnce(block: suspend () -> Unit) {
-        if (busy) return
+        if (busy || transfer != null) return
         busy = true
         notice = ""
         scope.launch {
             try { block() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                cancel()
-                notice = "Не удалось открыть файл. Проверьте файл и срок действия ключа, затем начните перенос заново."
-            } finally { busy = false }
+            catch (_: Exception) { notice = localRouteError("operation_failed") }
+            finally { busy = false }
         }
     }
     fun completed(reply: JSONObject, message: String) {
@@ -286,88 +291,25 @@ internal fun LocalRouteControls(
         } else notice = localRouteError(reply.optString("error"))
     }
 
-    val picker = rememberLauncherForActivityResult(LocalRoutePicker) { result ->
-        val owner = waiting
-        waiting = null
-        if (owner == null || owner !== transfer) return@rememberLauncherForActivityResult
-        if (result == null) {
-            cancel()
-            return@rememberLauncherForActivityResult
-        }
-        runOnce {
-            val reply = withContext(Dispatchers.IO) {
-                require(result.scheme == ContentResolver.SCHEME_CONTENT)
-                val file = checkNotNull(resolver.openInputStream(result)).use(::readLocalRouteFile)
-                owner.preview(file, ::call)
-            }
-            if (transfer === owner) {
-                if (reply.opt("ok") == true) preview = reply
-                else {
-                    cancel()
-                    notice = localRouteError(reply.optString("error"))
-                }
-            }
-        }
-    }
     val owner = transfer
     if (owner != null) key(owner) {
-        // A new receiver must never inherit an outstanding destination or its callback.
-        val exportScope = rememberCoroutineScope()
-        var choosingDestination by remember { mutableStateOf(false) }
-        var savingRecipient by remember { mutableStateOf(false) }
-        var exportMessage by remember { mutableStateOf("") }
-        val destination = rememberLauncherForActivityResult(LocalRecipientDocument) { target ->
-            if (!choosingDestination || transfer !== owner) return@rememberLauncherForActivityResult
-            choosingDestination = false
-            if (target == null || preview != null || owner.remainingMs() == 0L) return@rememberLauncherForActivityResult
-            savingRecipient = true
-            exportScope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
-                        owner.writePublicKey(target) { resolver.openOutputStream(it, "wt") }
-                    }
-                    exportMessage = "Открытый ключ сохранён. Передайте файл на компьютер."
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    exportMessage = "Не удалось сохранить ключ. Выберите другое место на телефоне."
-                } finally {
-                    savingRecipient = false
-                }
+        // The panel's refresh button is behind the dialog. Repeat only its state read,
+        // keeping the same owner, deadline and reviewed bytes during the round trip.
+        fun retryState() {
+            if (transfer !== owner || state !== snapshot) return
+            state = null
+            refresh++
+        }
+        LocalRouteReceiver(owner, uri, writable, installed,
+            retryState = if (canRetryLocalRouteState(snapshot, current, desiredOn, busy)) ::retryState else null,
+            owns = { transfer === owner }) { message ->
+            if (transfer === owner) {
+                transfer = null
+                unfinished = false
+                notice = message
+                refresh++
             }
         }
-        LocalRouteImportDialog(recipient, preview, installed, writable && waiting == null && !choosingDestination,
-            busy || savingRecipient, ::cancel, savingRecipient = savingRecipient, exportMessage = exportMessage,
-            saveRecipient = { fingerprint ->
-                if (transfer === owner && writable && !choosingDestination && !savingRecipient &&
-                    waiting == null && preview == null && owner.remainingMs() > 0) {
-                    exportMessage = ""
-                    choosingDestination = true
-                    try { destination.launch(fingerprint) }
-                    catch (_: Exception) {
-                        choosingDestination = false
-                        exportMessage = "Не удалось открыть окно сохранения файла."
-                    }
-                }
-            },
-            choose = {
-                if (writable && waiting == null && transfer === owner && !choosingDestination && !savingRecipient) {
-                    waiting = owner
-                    try { picker.launch(arrayOf("*/*")) }
-                    catch (_: Exception) {
-                        waiting = null
-                        cancel()
-                        notice = "Не удалось открыть выбор файла на устройстве."
-                    }
-                }
-            },
-            confirm = { reviewed ->
-                if (writable && transfer === owner && preview?.opt("digest") == reviewed) runOnce {
-                    val reply = withContext(Dispatchers.IO) { owner.install(reviewed, ::call) }
-                    cancel()
-                    completed(reply, "Маршруты сохранены. Для подключения включите VPN.")
-                }
-            })
     }
 
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
@@ -414,7 +356,7 @@ internal fun LocalRouteControls(
                 }
                 if (current && desiredOn && engineActive && !busy && snapshot.opt("active") == true) {
                     snapshot.optJSONArray("activity")?.let { flows ->
-                        key(digest) { LocalActivityButton(flows) { refresh++ } }
+                        key(digest, generation, networkEpoch) { LocalActivityButton(flows) { refresh++ } }
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->
@@ -429,11 +371,10 @@ internal fun LocalRouteControls(
             if (available && !writable && current && !busy) Text("Остановите VPN для импорта и смены домашнего режима.")
             if (available) {
                 Button(onClick = {
-                    if (writable && transfer == null) runOnce {
-                        val created = LocalRouteTransfer()
-                        transfer = created
-                        val spki = withContext(Dispatchers.IO) { created.createRecipient() }
-                        if (transfer === created) recipient = spki
+                    if (writable && !busy && transfer == null) {
+                        notice = ""
+                        unfinished = true
+                        transfer = LocalRouteTransfer()
                     }
                 }, shapes = ButtonDefaults.shapes(), enabled = writable && transfer == null,
                     modifier = Modifier.fillMaxWidth().testTag("local-routes-receive")) {
@@ -445,11 +386,171 @@ internal fun LocalRouteControls(
                     }
                 }
             }
+            if (unfinished && transfer == null) Text(
+                "Перенос прерван. Проверьте статус маршрутов. Для повторного переноса создайте новый ключ и зашифруйте файл заново.",
+                Modifier.testTag("local-routes-interrupted").semantics { liveRegion = LiveRegionMode.Polite })
             if (notice.isNotEmpty()) Text(notice, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            TextButton(onClick = { refresh++; notice = "" }, enabled = current && !busy,
+            TextButton(onClick = { refresh++; notice = ""; if (transfer == null) unfinished = false }, enabled = current && !busy,
                 shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-routes-refresh")) { Text("Обновить статус") }
         }
     }
+}
+
+// Both launchers, their callbacks and the busy state belong to this particular recipient.
+@Composable
+internal fun LocalRouteReceiver(
+    owner: LocalRouteTransfer, uri: Uri, writable: Boolean, installed: Boolean,
+    retryState: (() -> Unit)? = null,
+    owns: () -> Boolean, finish: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val lifecycle = (context as LifecycleOwner).lifecycle
+    val scope = rememberCoroutineScope()
+    var recipient by remember { mutableStateOf("") }
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
+    var choosingFile by remember { mutableStateOf(false) }
+    var choosingDestination by remember { mutableStateOf(false) }
+    var savingRecipient by remember { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(false) }
+    var installing by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var resume by remember { mutableIntStateOf(0) }
+
+    fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
+    fun end(notice: String) {
+        if (!owns()) return
+        owner.close()
+        scope.cancel()
+        finish(notice)
+    }
+    fun expire() = end(if (installing)
+        "Время переноса истекло во время установки. Нажмите «Обновить статус» и проверьте маршруты."
+        else "Время переноса истекло. Создайте новый ключ и зашифруйте файл заново.")
+    fun current(): Boolean {
+        if (!owns()) return false
+        if (owner.remainingMs() > 0) return true
+        expire()
+        return false
+    }
+    fun ready() = !choosingFile && !choosingDestination && !savingRecipient &&
+        !reading && !installing && recipient.isNotEmpty()
+    fun idle() = writable && ready()
+    fun retry() {
+        if (!writable && ready() && current()) retryState?.invoke()
+    }
+
+    DisposableEffect(lifecycle, owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            // elapsedRealtime includes sleep. A queued delay alone may wake up too late.
+            if (event == Lifecycle.Event.ON_RESUME && current()) resume++
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            owner.close()
+        }
+    }
+    LaunchedEffect(resume) {
+        delay(owner.remainingMs())
+        expire()
+    }
+    LaunchedEffect(owner) {
+        try {
+            val key = withContext(Dispatchers.IO) { owner.createRecipient() }
+            if (current()) recipient = key
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (current()) end("Не удалось создать одноразовый ключ. Начните перенос заново.")
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(LocalRoutePicker) { result ->
+        if (!choosingFile || !current()) return@rememberLauncherForActivityResult
+        choosingFile = false
+        if (result == null) {
+            message = "Выбор отменён. Пока ключ действует, можно снова выбрать тот же зашифрованный файл."
+            return@rememberLauncherForActivityResult
+        }
+        reading = true
+        scope.launch {
+            try {
+                val reply = readLocalRouteInput({ resolver.openLocalRouteInput(result, it) }) {
+                    owner.preview(it, ::call)
+                }
+                if (!current()) return@launch
+                if (reply.opt("ok") == true) preview = reply
+                else end(localRouteError(reply.optString("error")))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) end("Не удалось открыть файл. Проверьте файл и начните перенос с новым ключом.")
+            } finally { reading = false }
+        }
+    }
+    val destination = rememberLauncherForActivityResult(LocalRecipientDocument) { target ->
+        if (!choosingDestination || !current()) return@rememberLauncherForActivityResult
+        choosingDestination = false
+        if (target == null || preview != null) return@rememberLauncherForActivityResult
+        savingRecipient = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    owner.writePublicKey(target) { resolver.openOutputStream(it, "wt") }
+                }
+                if (current()) message = "Открытый ключ сохранён. Передайте файл на компьютер."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) message = "Не удалось сохранить ключ. Выберите другое место на телефоне."
+            } finally { savingRecipient = false }
+        }
+    }
+    LocalRouteImportDialog(recipient, preview, preview?.optBoolean("installed", installed) ?: installed,
+        enabled = idle(), busy = recipient.isEmpty() || reading || savingRecipient || installing,
+        retryState = if (!writable && ready() && retryState != null) ::retry else null,
+        cancel = { if (!installing && !savingRecipient) end("") },
+        savingRecipient = savingRecipient, exportMessage = message,
+        saveRecipient = { fingerprint ->
+            if (idle() && preview == null && current()) {
+                message = ""
+                choosingDestination = true
+                try { destination.launch(fingerprint) }
+                catch (_: Exception) {
+                    choosingDestination = false
+                    message = "Не удалось открыть окно сохранения файла."
+                }
+            }
+        },
+        choose = {
+            if (idle() && preview == null && current()) {
+                message = ""
+                choosingFile = true
+                try { picker.launch(arrayOf("*/*")) }
+                catch (_: Exception) {
+                    choosingFile = false
+                    message = "Не удалось открыть выбор файла. Пока ключ действует, можно повторить попытку."
+                }
+            }
+        },
+        confirm = { reviewed ->
+            if (idle() && preview?.opt("digest") == reviewed && current()) {
+                installing = true
+                scope.launch {
+                    try {
+                        val reply = withContext(Dispatchers.IO) { owner.install(reviewed, ::call) }
+                        if (current()) end(if (reply.opt("ok") == true)
+                            "Маршруты сохранены. Для подключения включите VPN."
+                            else localRouteError(reply.optString("error")))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        if (current()) end(localRouteError("operation_failed"))
+                    }
+                }
+            }
+        })
 }
 
 @Composable
@@ -466,21 +567,34 @@ internal fun LocalRouteImportDialog(
     recipient: String, preview: JSONObject?, installed: Boolean, enabled: Boolean, busy: Boolean,
     cancel: () -> Unit, choose: () -> Unit, confirm: (String) -> Unit,
     saveRecipient: (String) -> Unit = {}, savingRecipient: Boolean = false, exportMessage: String = "",
+    retryState: (() -> Unit)? = null,
 ) {
     val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
-    var checked by remember(digest) { mutableStateOf(false) }
+    var checked by remember(digest, enabled) { mutableStateOf(false) }
+    val retry = retryState?.takeIf { !enabled && !busy }
+    val canCancel = !busy || recipient.isNotEmpty() && preview == null && !savingRecipient
     AlertDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        onDismissRequest = { if (!busy) cancel() },
-        title = { Text(if (preview == null) "Перенос маршрутов" else "Проверка файла") },
+        onDismissRequest = { if (canCancel) cancel() },
+        title = {
+            Text(when {
+                retry != null -> "Статус маршрутов недоступен"
+                preview == null -> "Перенос маршрутов"
+                else -> "Проверка файла"
+            })
+        },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val scroll = remember(digest) { ScrollState(0) }
+            Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (preview == null && recipient.isNotEmpty()) {
                     // This is the public SPKI only. Keep the receiver's private material out of UI state.
                     Text("Открытый ключ получателя", Modifier.testTag("local-routes-public-key")
                         .semantics { contentDescription = recipient }, style = MaterialTheme.typography.titleSmall)
                     Text("Сверьте отпечаток ключа на компьютере перед шифрованием.")
-                    val fingerprint = remember(recipient) { digestOf(Base64.getUrlDecoder().decode(recipient)) }
+                    val fingerprint = remember(recipient) {
+                        val bytes = Base64.getUrlDecoder().decode(recipient)
+                        try { digestOf(bytes) } finally { bytes.fill(0) }
+                    }
                     Text(fingerprint, Modifier.testTag("local-routes-key-digest"), fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = { saveRecipient(fingerprint) }, enabled = enabled && !busy,
@@ -524,11 +638,14 @@ internal fun LocalRouteImportDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = cancel, enabled = !busy, shapes = ButtonDefaults.shapes(),
+            TextButton(onClick = cancel, enabled = canCancel, shapes = ButtonDefaults.shapes(),
                 modifier = Modifier.testTag("local-routes-cancel")) { Text("Отмена") }
         },
         confirmButton = {
-            if (preview == null) {
+            if (retry != null) {
+                Button(onClick = retry, shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag("local-routes-retry-state")) { Text("Обновить статус") }
+            } else if (preview == null) {
                 Button(onClick = choose, enabled = enabled && !busy && recipient.isNotEmpty(), shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.testTag("local-routes-pick")) { Text("Выбрать файл") }
             } else {

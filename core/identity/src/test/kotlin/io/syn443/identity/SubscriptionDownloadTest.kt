@@ -24,6 +24,30 @@ class SubscriptionDownloadTest {
     private fun lease(credential:SubscriptionCredential)=DeviceSubscription.Lease(
         Identity.random(),Identity.random(),60,listOf("wifi"),credential)
 
+    @Test fun strictSubscriptionAdmitsOnlyTheFirstHttpWrite() {
+        val credential=SubscriptionCredential(source,mapOf("Accept" to "*/*"))
+        val order=mutableListOf<String>()
+        val download=SubscriptionDownload {_,_,child,_,_,_->
+            order+="transport"
+            child.admitRequestWrite()
+            child.admitRequestWrite()
+            order+="send"
+            Reply(200,emptyMap(),"example".toByteArray())
+        }
+        val scope=IdentityScope()
+        assertThrows(IllegalArgumentException::class.java) {
+            download.fetch(credential,route,scope,emptySet(),onFirstWrite={ order+="redirect" })
+        }
+        assertThrows(IllegalStateException::class.java) {
+            download.fetch(credential,route,scope,emptySet(),strictOrigin=true,onFirstWrite={ error("retired") })
+        }
+        assertEquals(listOf("transport"),order)
+        order.clear()
+        val response=download.fetch(credential,route,scope,emptySet(),strictOrigin=true,onFirstWrite={ order+="first" })
+        assertEquals(200,response.status)
+        assertEquals(listOf("transport","first","send"),order)
+    }
+
     @Test fun subscriptionByteLimitCannotExceedDeviceBudget() {
         BoundedHttp().use {http->
             SubscriptionDownload(http)

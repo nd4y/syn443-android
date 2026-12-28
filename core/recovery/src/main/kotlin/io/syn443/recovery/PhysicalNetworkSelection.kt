@@ -26,6 +26,33 @@ data class PhysicalProbeContext(val network: PhysicalCandidate, val linkSignatur
 object PhysicalNetworkSelection {
     const val MAX_CANDIDATES = 32
 
+    /** A capability-only change can keep the incumbent because its previous
+     * HTTPS check still passed when the callback was ranked. Invalidate the
+     * proof itself, remembering only to reconsider on a fresh failure. This
+     * flag cannot authorize a path, send a probe, or select an alternative. */
+    class WifiReview {
+        private var passed = false
+        private var pending = false
+
+        fun reset() {
+            passed = false
+            pending = false
+        }
+
+        fun changed(previous: PhysicalProbeContext?, next: PhysicalProbeContext?, wasHealthy: Boolean) {
+            pending = passed && wasHealthy && !PhysicalProbeContext.pathChanged(previous, next) &&
+                next?.network?.let { it.transport == PhysicalTransport.WIFI && !it.validated && !it.captive } == true
+            passed = false
+        }
+
+        fun completed(realLocalWifi: Boolean, ok: Boolean, wasHealthy: Boolean): Boolean {
+            val review = realLocalWifi && !ok && (pending || passed && wasHealthy)
+            passed = realLocalWifi && ok
+            pending = false
+            return review
+        }
+    }
+
     /**
      * A synchronous read can veto the network chosen by callbacks. It cannot
      * select a different path, restore lost validation or authorize a portal.
@@ -35,6 +62,20 @@ object PhysicalNetworkSelection {
         ordered != null && live != null && selected == ordered.handle && selected == live.handle &&
             ordered.transport == live.transport && !ordered.captive && !live.captive &&
             (!ordered.validated || live.validated)
+
+    /** Reconsider only a Wi-Fi path previously retained by the tunnel's own check.
+     * The same ordered observations and ranking must now select a validated alternative. */
+    fun afterWifiProofLoss(
+        candidates: List<PhysicalCandidate>,
+        current: Long?,
+        bestPhysical: Long? = null,
+    ): Long? {
+        val wifi = candidates.singleOrNull { it.handle == current } ?: return null
+        if (wifi.transport != PhysicalTransport.WIFI || wifi.validated || wifi.captive) return null
+        if (choose(candidates, current, true, bestPhysical) != current) return null
+        val next = choose(candidates, current, false, bestPhysical) ?: return null
+        return next.takeIf { it != current && candidates.any { row -> row.handle == next && row.validated && !row.captive } }
+    }
 
     fun choose(
         candidates: List<PhysicalCandidate>,

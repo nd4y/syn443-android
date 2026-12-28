@@ -35,10 +35,27 @@ internal fun LocalActivityButton(flows: JSONArray, refresh: () -> Unit) {
         Text("Какие правила сработали")
     }
     if (!open) return
+    val summary = remember(flows) {
+        // Individual counters saturate at Int.MAX_VALUE. The total must not wrap.
+        var tcp = 0L
+        var udp = 0L
+        for (i in 0 until flows.length()) {
+            val row = flows.getJSONObject(i)
+            tcp += row.getInt("tcp")
+            udp += row.getInt("udp")
+        }
+        "Записей - ${flows.length()} · TCP $tcp · UDP $udp"
+    }
     AlertDialog(
         onDismissRequest = { open = false },
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("Выбор маршрутов") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Выбор маршрутов")
+                Text(summary, Modifier.testTag("local-activity-totals"),
+                    style = MaterialTheme.typography.labelLarge)
+            }
+        },
         text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("local-activity-list"),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {

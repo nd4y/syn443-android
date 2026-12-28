@@ -29,11 +29,33 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+/** One reader per started UI. An unreadable reply must replace any prior permissions. */
+internal class AccountStatusUpdates {
+    private var previous: String? = null
+
+    fun changed(payload: String?): JSONObject? {
+        val raw = payload ?: "{}"
+        // JSONObject uses reference equality. Replacing it on every poll
+        // would invalidate the entire account and VPN controls every second.
+        if (previous == raw) return null
+        previous = raw
+        return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+    }
+
+    override fun toString() = "AccountStatusUpdates([redacted])"
+}
+
+// The controls must render one reply with the foreground visit that admitted
+// it. Child compositions never re-read the mutable holder for display. Only
+// event admissions and results crossing a suspension consult the live reply.
+private class AccountFrame(val status: JSONObject, val visit: Long)
 
 @Composable
 internal fun LoginControls(
@@ -47,7 +69,7 @@ internal fun LoginControls(
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val uri=remember {"content://io.syn443.control".toUri()}
-    var status by remember {mutableStateOf(JSONObject())}
+    var published by remember { mutableStateOf(AccountFrame(JSONObject(), -1L)) }
     var message by remember {mutableStateOf("")}
     var launchGeneration by remember {mutableStateOf<Long?>(null)}
     var launchAfterRevision by remember {mutableStateOf<Long?>(null)}
@@ -56,7 +78,6 @@ internal fun LoginControls(
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
     var panelForeground by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     var foregroundVisit by remember {mutableLongStateOf(0L)}
-    var statusVisit by remember {mutableLongStateOf(-1L)}
     DisposableEffect(lifecycle) {
         val observer=LifecycleEventObserver {_,event->
             if (event == Lifecycle.Event.ON_PAUSE) foregroundVisit++
@@ -68,22 +89,43 @@ internal fun LoginControls(
     suspend fun command(method:String,arg:String?=null)=withContext(Dispatchers.IO) {
         runCatching {context.contentResolver.call(uri,method,arg,null)}.getOrNull()
     }
-    LaunchedEffect(visible) {
-        if(visible)while(true) {
-            val visit=foregroundVisit
-            val result=withContext(Dispatchers.IO) {
-                runCatching { readAccount(context.contentResolver) }.getOrNull()
+    val accountReader by rememberUpdatedState(readAccount)
+    LaunchedEffect(lifecycle) {
+        // Stop with the Activity even when Compose cannot deliver another frame.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val updates = AccountStatusUpdates()
+            while (true) {
+                val visit = foregroundVisit
+                val readResumed = panelForeground
+                val reader = accountReader
+                val payload = withContext(Dispatchers.IO) {
+                    runCatching { reader(context.contentResolver)?.getString("json") }.getOrNull()
+                }
+                // A binder read may finish after a pause. Never publish or poll
+                // with a result belonging to the previous foreground visit.
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@repeatOnLifecycle
+                if (visit != foregroundVisit || readResumed != panelForeground) continue
+                val fresh = updates.changed(payload)
+                val admittedVisit = if (readResumed) visit else -1L
+                val status = fresh ?: published.status
+                if (fresh != null || published.visit != admittedVisit) {
+                    published = AccountFrame(status, admittedVisit)
+                }
+                // Authorization work must keep advancing on identical snapshots.
+                val awaitingPermit = needsForegroundRenewal(
+                    status.optString("phase"), status.optString("reason"), status.optJSONObject("assignedPolicy"),
+                )
+                if ((awaitingPermit || status.optString("phase") in setOf("PROVISIONING", "INVITING", "ENROLLING")) &&
+                    !status.optBoolean("busy")) {
+                    command("auth-poll", status.optLong("generation", -1).toString())
+                }
+                delay(1000)
             }
-            status=runCatching {JSONObject(result?.getString("json")?:"{}")} .getOrDefault(JSONObject())
-            statusVisit=visit
-            val awaitingPermit=needsForegroundRenewal(status.optString("phase"),status.optString("reason"),status.optJSONObject("assignedPolicy"))
-            if((awaitingPermit || status.optString("phase") in setOf("PROVISIONING","INVITING","ENROLLING")) && !status.optBoolean("busy") &&
-                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                command("auth-poll",status.optLong("generation",-1).toString())
-            }
-            delay(1000)
         }
     }
+    val frame = published
+    val status = frame.status
+    val statusVisit = frame.visit
     val phase=status.optString("phase");val generation=status.optLong("generation",-1)
     val revision=status.optLong("intentRevision",-1)
     val cachedPermit=pollUsablePolicy(phase,status.optString("reason"),status.optJSONObject("assignedPolicy"))
@@ -127,7 +169,9 @@ internal fun LoginControls(
         }
     }
     LaunchedEffect(visible,generation,revision,status.optBoolean("browserReady"),launchGeneration,launchAfterRevision) {
-        if(visible && launchGeneration==generation && status.optBoolean("browserReady") &&
+        val live = published.status
+        if(visible && launchGeneration==generation && live.optLong("generation", -1)==generation &&
+            live.optLong("intentRevision", -1)==revision && live.optBoolean("browserReady") &&
             (launchAfterRevision?.let {revision>it} ?: true)) {
             val url=command("auth-browser",generation.toString())?.getString("url")
             if(url==null && launchGeneration==generation)
@@ -144,122 +188,76 @@ internal fun LoginControls(
     val signedOut = phase == "SIGNED_OUT"
     val configured = status.opt("configured") as? Boolean
     val current = visible && panelForeground && statusVisit == foregroundVisit
-    if (signedOut && configured != null && generation >= 0) {
-        if(configured && status.optBoolean("profilePanel")) {
-            Text("Управление", style=MaterialTheme.typography.titleLargeEmphasized)
-            ServicePortalEntry(current && !loginBusy && !openingPortal && !startingLogin && launchGeneration==null) {
-                if (openingPortal || startingLogin) return@ServicePortalEntry
-                val visit=foregroundVisit
-                openingPortal=true
-                message=""
-                scope.launch {
-                    val ticket=java.util.UUID.randomUUID().toString().replace("-","")
-                    fun active()=panelForeground && visit==foregroundVisit && status.optString("phase")=="SIGNED_OUT" &&
-                        status.optLong("generation",-1)==generation && status.optBoolean("profilePanel")
-                    try {
-                        val admitted=withContext(Dispatchers.IO) {
-                            context.contentResolver.call(uri,"auth-portal-start",ticket,
-                                Bundle().apply {putLong("generation",generation)})?.getBoolean("admitted")==true
-                        }
-                        check(admitted)
-                        repeat(50) {
-                            if(!active())return@launch
-                            val origin=command("auth-portal-result",ticket)?.getString("origin")
-                            if(origin!=null) {
-                                if(active())AdminPanelBrowser.openService(checkNotNull(activity),origin)
-                                return@launch
-                            }
-                            delay(100)
-                        }
-                        if(active())message="Не удалось проверить адрес панели. Проверьте срок действия настроек сервиса."
-                    } catch(e:kotlinx.coroutines.CancellationException) {throw e}
-                    catch(_:Exception) {
-                        if(active())message="Не удалось открыть панель. Проверьте доступность браузера и повторите попытку."
-                    } finally {openingPortal=false}
+    SignedOutSection(
+        visible = signedOut && configured != null && generation >= 0,
+        configured = configured == true,
+        vpnStopped = vpnStopped,
+        portal = status.optBoolean("profilePanel"),
+        portalEnabled = current && !loginBusy && !openingPortal && !startingLogin && launchGeneration == null,
+        loginReady = current && !status.optBoolean("busy", true) && !openingPortal && !startingLogin && launchGeneration == null,
+        message = message,
+        onPortal = openPortal@{
+            if (openingPortal || startingLogin) return@openPortal
+            val visit=foregroundVisit
+            openingPortal=true
+            message=""
+            scope.launch {
+                val ticket=java.util.UUID.randomUUID().toString().replace("-","")
+                fun active(): Boolean {
+                    val live = published
+                    return panelForeground && visit == foregroundVisit && visit == live.visit &&
+                        live.status.optString("phase") == "SIGNED_OUT" &&
+                        live.status.optLong("generation", -1) == generation && live.status.optBoolean("profilePanel")
                 }
+                try {
+                    val admitted=withContext(Dispatchers.IO) {
+                        context.contentResolver.call(uri,"auth-portal-start",ticket,
+                            Bundle().apply {putLong("generation",generation)})?.getBoolean("admitted")==true
+                    }
+                    check(admitted)
+                    repeat(50) {
+                        if(!active())return@launch
+                        val origin=command("auth-portal-result",ticket)?.getString("origin")
+                        if(origin!=null) {
+                            if(active())AdminPanelBrowser.openService(checkNotNull(activity),origin)
+                            return@launch
+                        }
+                        delay(100)
+                    }
+                    if(active())message="Не удалось проверить адрес панели. Проверьте срок действия настроек сервиса."
+                } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+                catch(_:Exception) {
+                    if(active())message="Не удалось открыть панель. Проверьте доступность браузера и повторите попытку."
+                } finally {openingPortal=false}
             }
-            Text("VPN на этом телефоне", style=MaterialTheme.typography.titleMediumEmphasized)
-        }
-        SignInEntry(configured, vpnStopped, current && !status.optBoolean("busy", true) && !openingPortal && !startingLogin && launchGeneration==null,
-            onLogin = {
-                if (!startingLogin && !openingPortal) scope.launch {
-                    startingLogin=true
-                    try {
-                        message = ""
-                        launchAfterRevision = null
-                        val admitted = startLogin?.invoke(generation)
-                            ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
-                        if (admitted)
-                            launchGeneration = generation + 1
-                        else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
-                    } finally { startingLogin=false }
-                }
-            },
-            onInvitation = {
-                context.startActivity(Intent(context, EnrollmentActivity::class.java)
-                    .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
-            })
-        if (message.isNotEmpty()) Text(message)
-    }
+        },
+        onLogin = {
+            if (!startingLogin && !openingPortal) scope.launch {
+                startingLogin=true
+                try {
+                    message = ""
+                    launchAfterRevision = null
+                    val admitted = startLogin?.invoke(generation)
+                        ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
+                    if (admitted)
+                        launchGeneration = generation + 1
+                    else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
+                } finally { startingLogin=false }
+            }
+        },
+        onInvitation = {
+            context.startActivity(Intent(context, EnrollmentActivity::class.java)
+                .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
+        },
+    )
     // Keep this slot stable when the account changes, including while a VPN
     // consent request is in flight.
     connection()
-    if(phase.isNotEmpty())Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    AccountDetails(phase.isNotEmpty()) {
         val updateOffline = phase == "POLICY_CACHED" && cachedPermit &&
             (reason == "TRANSPORT" || reason == "UNAVAILABLE")
-        if (!signedOut) Text(
-            if (phase == "POLICY_CACHED" || phase == "REFRESHING" && cachedPermit)
-                "Конфигурация VPN" else "Вход в SYN443",
-            Modifier.testTag("auth-title").semantics { heading() },
-            style = MaterialTheme.typography.titleLargeEmphasized,
-        )
-        if(phase=="INVITING" && status.optString("pairCode").isNotEmpty())Text("Код сверки с администратором: "+status.optString("pairCode"),Modifier.testTag("invite-pair-code"))
-        if(!signedOut) Text(when(phase) {
-            "RESERVED"->"Подготовка защищённого входа"
-            "INVITING"->when(status.optString("inviteState")){"pending_approval"->"Ожидается подтверждение администратора";"provisioning"->"Подтверждено. Подготавливается конфигурация";else->"Ручная привязка устройства"}
-            "BROWSER"->if(browserExpired) "Срок ссылки для входа истёк. Начните вход заново." else "Вход продолжается в браузере"
-            "EXCHANGING","AUTHENTICATED","CLEANUP","ENROLLING"->"Проверка доступа и регистрация устройства"
-            "PROVISIONING"->"Устройство зарегистрировано. Ожидается конфигурация от сервера."
-            "POLICY_CACHED" -> when {
-                updateOffline -> "Действует сохранённая конфигурация."
-                cachedPermit || status.optJSONObject("assignedPolicy")?.opt("candidateValidated") == true ->
-                    "Конфигурация получена и проверена."
-                else -> "Ожидаем действующую конфигурацию."
-            }
-            "REFRESHING"->if(cachedPermit) "Сохранённая политика VPN ещё действует." else "Обновление защищённой сессии"
-            "NEEDS_REAUTH"->when {
-                status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true ->
-                    "Можно включить VPN по действующей офлайн-политике. Для обновления войдите снова через Keycloak."
-                canReauthenticate->"Войдите в тот же аккаунт Keycloak. Привязка устройства сохранится."
-                status.optBoolean("registrationMayExist")->"Обратитесь к администратору, чтобы восстановить доступ к этому устройству."
-                else->"Отмените незавершённый вход и начните его снова."
-            }
-            "RETIRING"->"Завершение сессии и удаление локальных ключей"
-            else->"Данные входа недоступны. VPN заблокирован до восстановления."
-        },Modifier.testTag("auth-phase"))
-        if (updateOffline) Text(
-            "Не удалось проверить обновления. Проверьте сеть и повторите попытку.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-        ) else if(reason.isNotEmpty() && (phase!="NEEDS_REAUTH" || canReauthenticate && reason!="SESSION_EXPIRED"))Text(when(reason) {
-            "PENDING"->"Сервер ещё готовит конфигурацию."
-            "TRANSPORT"->if(phase=="INVITING")
-                "Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено."
-                else if(phase=="REFRESHING" && cachedPermit)
-                    "Связь с сервером управления прервалась. Повторим запрос автоматически."
-                else "Сервер управления недоступен. Проверьте сеть и повторите попытку."
-            "UNAVAILABLE"->if(phase=="INVITING")
-                "Сервер привязки временно недоступен. Приглашение сохранено. Нажмите «Повторить» чуть позже."
-                else if(phase=="REFRESHING" && cachedPermit)
-                    "Сервер временно недоступен. Сохранённая политика действует до своего срока."
-                else "Сервер временно недоступен. Повторите попытку позже."
-            "ACCESS_DENIED"->"Доступ ограничен. Обратитесь к администратору."
-            "SESSION_EXPIRED"->"Сессия истекла. Действующая офлайн-политика сохраняется до своего срока. Для обновления нужен вход."
-            "REFRESH_REPLAY_EXPIRED"->if(status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true)
-                "Срок повтора обновления сессии истёк. Политика действует до своего срока. Для обновления войдите снова."
-                else "Срок повтора обновления сессии истёк. Войдите снова, чтобы получить действующую политику."
-            else->"Операция не завершена."
-        })
+        AccountHeading(status, phase, cachedPermit, updateOffline)
+        AccountMessage(status, phase, reason, cachedPermit, updateOffline)
         if(canRestartLogin && !vpnStopped)
             Text("Отключите VPN, чтобы открыть Keycloak. После входа подключите VPN снова.",Modifier.testTag("auth-reauth-stop-required"))
         val loginReady=current && generation>=0 && !loginBusy && !startingLogin && launchGeneration==null
@@ -271,7 +269,7 @@ internal fun LoginControls(
                 try {
                     val accepted=restartLogin?.invoke(generation,revision)
                         ?: (command("auth-reauth","$generation:$revision")?.getBoolean("ok")==true)
-                    if(visit!=foregroundVisit || !panelForeground || status.optLong("generation",-1)!=generation)return@launch
+                    if(visit!=foregroundVisit || !panelForeground || published.status.optLong("generation",-1)!=generation)return@launch
                     if(accepted) {
                         launchAfterRevision=revision;launchGeneration=generation;message=""
                     } else message="Не удалось начать повторный вход. Повторите попытку."
@@ -283,28 +281,34 @@ internal fun LoginControls(
             launchAfterRevision=null;launchGeneration=generation
         },modifier=Modifier.testTag("auth-open")) {Text("Продолжить вход")}
         val awaitingPermit=needsForegroundRenewal(phase,reason,status.optJSONObject("assignedPolicy"))
-        if(phase !in setOf("SIGNED_OUT","BLOCKED","BROWSER","NEEDS_REAUTH") && (phase!="POLICY_CACHED" || reason.isNotEmpty() || awaitingPermit))
-            TextButton(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
-            if(command("auth-retry",generation.toString())?.getBoolean("ok")!=true)message="Не удалось повторить операцию."
-            else message=""
-        }},modifier=Modifier.testTag("auth-retry")) {
-            Text(when {
-                awaitingPermit -> "Обновить конфигурацию"
-                updateOffline -> "Проверить обновления"
-                else -> "Повторить"
-            })
+        AccountRetryButton(
+            visible = phase !in setOf("SIGNED_OUT", "BLOCKED", "BROWSER", "NEEDS_REAUTH") &&
+                (phase != "POLICY_CACHED" || reason.isNotEmpty() || awaitingPermit),
+            enabled = !loginBusy,
+            awaitingPermit = awaitingPermit,
+            updateOffline = updateOffline,
+        ) {
+            scope.launch {
+                message = if (command("auth-retry", generation.toString())?.getBoolean("ok") == true) ""
+                    else "Не удалось повторить операцию."
+            }
         }
-        key(foregroundVisit) {
-            val visit = foregroundVisit
-            RestrictedInventoryControls(panelForeground, vpnStopped, phase, loginBusy, generation, revision,
-                current = {
-                    vpnStopped && foregroundVisit == visit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                        status.optString("phase") == "POLICY_CACHED" && !status.optBoolean("busy", true) &&
-                        status.optLong("generation", -1) == generation && status.optLong("intentRevision", -1) == revision
-                },
-                command = { method, argument -> command(method, argument) })
-        }
-        AccountExitControls(visible, phase, generation, revision, status.optBoolean("registrationMayExist", true)) {
+        val inventoryVisit = foregroundVisit
+        RestrictedInventoryControls(current, vpnStopped, phase, loginBusy, generation, revision,
+            current = {
+                val live = published
+                vpnStopped && foregroundVisit == inventoryVisit && live.visit == inventoryVisit &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    live.status.optString("phase") == "POLICY_CACHED" && !live.status.optBoolean("busy", true) &&
+                    live.status.optLong("generation", -1) == generation && live.status.optLong("intentRevision", -1) == revision
+            },
+            command = { method, argument -> command(method, argument) },
+            visit = inventoryVisit, replyVisit = statusVisit)
+        AccountExitControls(current, phase, generation, revision, status.optBoolean("registrationMayExist", true), statusVisit) {
+            val active = published
+            if (!panelForeground || statusVisit != foregroundVisit || statusVisit != active.visit ||
+                active.status.optLong("generation", -1) != generation ||
+                active.status.optLong("intentRevision", -1) != revision) return@AccountExitControls
             launchGeneration=null
             launchAfterRevision=null
             scope.launch {
@@ -318,7 +322,7 @@ internal fun LoginControls(
         val panelToolbar=MaterialTheme.colorScheme.surface.toArgb()
         val panelNavigation=MaterialTheme.colorScheme.background.toArgb()
         AdminPanelEntry(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
-            status.optBoolean("busy"),generation,panelForeground,
+            loginBusy || !current, generation, current,
             requestPanel={captured->command("auth-admin-panel",captured.toString())?.let {
                 if(it.getBoolean("ok"))it.getString("url") else null
             }},
@@ -330,7 +334,14 @@ internal fun LoginControls(
                 if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))runCatching {
                     context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java))
                 }.onFailure {message="Не удалось открыть администрирование."}
-            },onFailure={message="Не удалось открыть панель. Проверьте доступ и повторите попытку."})
+            }, onFailure = { message = "Не удалось открыть панель. Проверьте доступ и повторите попытку." },
+            visit = inventoryVisit,
+            liveVisit = {
+                val live = published
+                panelForeground && inventoryVisit == foregroundVisit && live.visit == inventoryVisit &&
+                    live.status.optLong("generation", -1) == generation && live.status.optBoolean("controlPanelAvailable") &&
+                    !live.status.optBoolean("busy")
+            })
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
             Text(
@@ -352,6 +363,136 @@ internal fun LoginControls(
             }
         }
         if(!signedOut && message.isNotEmpty())Text(message)
+    }
+}
+
+private fun phaseMessage(status: JSONObject, phase: String, cachedPermit: Boolean, updateOffline: Boolean): String =
+    when(phase) {
+        "RESERVED"->"Подготовка защищённого входа"
+        "INVITING"->when(status.optString("inviteState")){"pending_approval"->"Ожидается подтверждение администратора";"provisioning"->"Подтверждено. Подготавливается конфигурация";else->"Ручная привязка устройства"}
+        "BROWSER"->if(status.optBoolean("browserExpired")) "Срок ссылки для входа истёк. Начните вход заново." else "Вход продолжается в браузере"
+        "EXCHANGING","AUTHENTICATED","CLEANUP","ENROLLING"->"Проверка доступа и регистрация устройства"
+        "PROVISIONING"->"Устройство зарегистрировано. Ожидается конфигурация от сервера."
+        "POLICY_CACHED" -> when {
+            updateOffline -> "Действует сохранённая конфигурация."
+            cachedPermit || status.optJSONObject("assignedPolicy")?.opt("candidateValidated") == true ->
+                "Конфигурация получена и проверена."
+            else -> "Ожидаем действующую конфигурацию."
+        }
+        "REFRESHING"->if(cachedPermit) "Сохранённая политика VPN ещё действует." else "Обновление защищённой сессии"
+        "NEEDS_REAUTH"->when {
+            status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true ->
+                "Можно включить VPN по действующей офлайн-политике. Для обновления войдите снова через Keycloak."
+            status.optBoolean("canReauthenticate")->"Войдите в тот же аккаунт Keycloak. Привязка устройства сохранится."
+            status.optBoolean("registrationMayExist")->"Обратитесь к администратору, чтобы восстановить доступ к этому устройству."
+            else->"Отмените незавершённый вход и начните его снова."
+        }
+        "RETIRING"->"Завершение сессии и удаление локальных ключей"
+        else->"Данные входа недоступны. VPN заблокирован до восстановления."
+    }
+
+private fun failureMessage(status: JSONObject, reason: String, phase: String, cachedPermit: Boolean): String =
+    when(reason) {
+        "PENDING"->"Сервер ещё готовит конфигурацию."
+        "TRANSPORT"->if(phase=="INVITING")
+            "Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено."
+            else if(phase=="REFRESHING" && cachedPermit)
+                "Связь с сервером управления прервалась. Повторим запрос автоматически."
+            else "Сервер управления недоступен. Проверьте сеть и повторите попытку."
+        "UNAVAILABLE"->if(phase=="INVITING")
+            "Сервер привязки временно недоступен. Приглашение сохранено. Нажмите «Повторить» чуть позже."
+            else if(phase=="REFRESHING" && cachedPermit)
+                "Сервер временно недоступен. Сохранённая политика действует до своего срока."
+            else "Сервер временно недоступен. Повторите попытку позже."
+        "ACCESS_DENIED"->"Доступ ограничен. Обратитесь к администратору."
+        "SESSION_EXPIRED"->"Сессия истекла. Действующая офлайн-политика сохраняется до своего срока. Для обновления нужен вход."
+        "REFRESH_REPLAY_EXPIRED"->if(status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true)
+            "Срок повтора обновления сессии истёк. Политика действует до своего срока. Для обновления войдите снова."
+            else "Срок повтора обновления сессии истёк. Войдите снова, чтобы получить действующую политику."
+        else->"Операция не завершена."
+    }
+
+@Composable
+private fun AccountHeading(status: JSONObject, phase: String, cachedPermit: Boolean, updateOffline: Boolean) {
+    if (phase == "SIGNED_OUT") return
+    val isConfiguration = phase == "POLICY_CACHED" || phase == "REFRESHING" && cachedPermit
+    Text(
+        if (isConfiguration) "Конфигурация VPN" else "Вход в SYN443",
+        Modifier.testTag("auth-title").semantics { heading() },
+        style = MaterialTheme.typography.titleLargeEmphasized,
+    )
+    val pairCode = status.optString("pairCode")
+    if (phase == "INVITING" && pairCode.isNotEmpty()) {
+        Text("Код сверки с администратором: " + pairCode, Modifier.testTag("invite-pair-code"))
+    }
+    Text(phaseMessage(status, phase, cachedPermit, updateOffline), Modifier.testTag("auth-phase"))
+}
+
+@Composable
+private fun AccountMessage(
+    status: JSONObject, phase: String, reason: String, cachedPermit: Boolean, updateOffline: Boolean,
+) {
+    if (updateOffline) {
+        Text(
+            "Не удалось проверить обновления. Проверьте сеть и повторите попытку.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    } else if (reason.isNotEmpty() && (phase != "NEEDS_REAUTH" ||
+            status.optBoolean("canReauthenticate") && reason != "SESSION_EXPIRED")) {
+        Text(failureMessage(status, reason, phase, cachedPermit))
+    }
+}
+
+@Composable
+private fun AccountRetryButton(
+    visible: Boolean, enabled: Boolean, awaitingPermit: Boolean, updateOffline: Boolean, onRetry: () -> Unit,
+) {
+    if (!visible) return
+    val label = when {
+        awaitingPermit -> "Обновить конфигурацию"
+        updateOffline -> "Проверить обновления"
+        else -> "Повторить"
+    }
+    TextButton(
+        shapes = ButtonDefaults.shapes(), enabled = enabled, onClick = onRetry, modifier = Modifier.testTag("auth-retry"),
+    ) { Text(label) }
+}
+
+// The initial account result may insert both the sign-in and details sections.
+// Keep their composition groups separate and leave VPN consent mounted between
+// them. Changing the portal grant alone must not replace the device sign-in.
+@Composable
+private fun SignedOutSection(
+    visible: Boolean,
+    configured: Boolean,
+    vpnStopped: Boolean,
+    portal: Boolean,
+    portalEnabled: Boolean,
+    loginReady: Boolean,
+    message: String,
+    onPortal: () -> Unit,
+    onLogin: () -> Unit,
+    onInvitation: () -> Unit,
+) {
+    if (!visible) return
+    ServicePortalSection(configured && portal, portalEnabled, onPortal)
+    SignInEntry(configured, vpnStopped, loginReady, onLogin, onInvitation)
+    if (message.isNotEmpty()) Text(message)
+}
+
+@Composable
+private fun ServicePortalSection(visible: Boolean, enabled: Boolean, onOpen: () -> Unit) {
+    if (!visible) return
+    Text("Управление", style = MaterialTheme.typography.titleLargeEmphasized)
+    ServicePortalEntry(enabled, onOpen)
+    Text("VPN на этом телефоне", style = MaterialTheme.typography.titleMediumEmphasized)
+}
+
+@Composable
+private fun AccountDetails(visible: Boolean, body: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (visible) body()
     }
 }
 
@@ -412,10 +553,11 @@ internal fun AccountUnlinkStatus(phase:String, result:String, cleanupPending:Boo
 
 @Composable
 internal fun AccountExitControls(
-    visible:Boolean, phase:String, generation:Long, revision:Long, registrationMayExist:Boolean, onExit:()->Unit
+    visible:Boolean, phase:String, generation:Long, revision:Long, registrationMayExist:Boolean,
+    visit: Long = 0L, onExit:()->Unit
 ) {
     if (!visible || generation < 0 || revision < 0 || phase in setOf("", "SIGNED_OUT", "RETIRING", "BLOCKED")) return
-    var reviewing by remember(generation, revision, registrationMayExist) { mutableStateOf(false) }
+    var reviewing by remember(generation, revision, registrationMayExist, visit) { mutableStateOf(false) }
     TextButton(shapes = ButtonDefaults.shapes(),
         onClick={ if (registrationMayExist) reviewing=true else onExit() },
         modifier=Modifier.testTag("auth-cancel")

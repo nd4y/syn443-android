@@ -4,6 +4,22 @@ from pathlib import Path
 import sys
 
 TRANSPORT_REQUIRED = {
+    'TestWireGuardInboundGuardCannotShadowApplicationTun',
+    'TestWireGuardProbeRequiresUDPOnEveryCarrierAndKeepsExistingIDs',
+    'TestWireGuardEndpointUsesVerifiedURLTestDatagramPath',
+    'TestWireGuardLocalRepliesSurviveRejectedPeerFlows',
+    'TestLocalActivityBounds',
+    'TestLocalActivityConcurrentAccountingAndRetirement',
+    'TestLocalActivityOnlyForLiveLocalRuntime',
+    'TestLocalActivitySkipsWireGuardGuardAndKeepsEndpointIndex',
+    'TestLocalActivityTracksTUNRuleIdentityAndDefault',
+    'TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements',
+    'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
+    'TestLocalGroupsAreIndexedAndBoundToOneLiveSession',
+    'TestLocalGroupsObserveURLTestButCannotOverrideIt',
+    'TestLocalRoutesMixedDNSRejectsInvalidBindings',
+    'TestLocalRoutesMixedDNSRouting',
+
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/wrong-host',

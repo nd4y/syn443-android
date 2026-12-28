@@ -61,7 +61,9 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
     }
 
     fun fetch(credential:SubscriptionCredential,route:HttpRoute,scope:IdentityScope,blockedOrigins:Set<String>,
-        etag:String="",lastModified:String="",strictOrigin:Boolean=false):Reply {
+        etag:String="",lastModified:String="",strictOrigin:Boolean=false,onFirstWrite:(()->Unit)?=null):Reply {
+        // One admission must describe exactly one request, never a redirect chain.
+        require(onFirstWrite==null || strictOrigin)
         val initial=sourceUrl(credential.url)
         require(credential.redirectOrigins.size<=3 && blockedOrigins.size<=8)
         val redirects=credential.redirectOrigins.map {
@@ -100,7 +102,7 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
             if(hop==0 && lastModified.isNotEmpty())headers["If-Modified-Since"]=lastModified
             val remaining=30_000-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)
             if(remaining<=0)throw DeliveryException(DeliveryFailure.DEADLINE)
-            val reply=scope.request {request(current,headers,it,remaining,bound,tls)}
+            val reply=scope.request(onFirstWrite=onFirstWrite) {request(current,headers,it,remaining,bound,tls)}
             if(strictOrigin) {
                 try {
                     // A conditional 304 does not change the pinned request URL.

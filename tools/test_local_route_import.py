@@ -57,11 +57,12 @@ class LocalRouteImportTest(unittest.TestCase):
         traffic = "python3 tools/run_local_route_traffic.py" + required
         feeds = "python3 tools/run_local_feed_https.py" + required
         schedule = marker + " --schedule" + required
-        for line in (traffic, feeds, schedule):
+        datagram = "python3 tools/run_local_route_traffic.py --datagram" + required
+        for line in (traffic, feeds, datagram, schedule):
             self.assertEqual(1, lines.count(line))
         fresh = "install_fresh_vpn_fixture"
-        self.assertEqual([fresh, marker, "local_failed=0", traffic, feeds, fresh, schedule,
-                          'if [ "$local_failed" != 0 ]; then exit 1; fi', fresh], lines[index-1:index+8])
+        self.assertEqual([fresh, marker, "local_failed=0", traffic, feeds, fresh, datagram, fresh, schedule,
+                          'if [ "$local_failed" != 0 ]; then exit 1; fi', fresh], lines[index-1:index+10])
 
     def test_schedule_requires_seed_controller_retirement_and_cold_receipt(self):
         fixture.run(["--schedule"])

@@ -48,22 +48,23 @@ type reportCoverage struct {
 	Omitted  int `json:"omitted"`
 }
 type connectionHeader struct {
-	RelayServers        int       `json:"relay_servers"`
-	RelayConnected      int       `json:"relay_connected"`
-	StatsUnavailable    bool      `json:"stats_unavailable"`
-	Active              bool      `json:"active"`
-	Mode                string    `json:"mode"`
-	Tag                 string    `json:"tag"`
-	ProxyGroup          string    `json:"proxy_group"`
-	SelectedProxy       string    `json:"selected_proxy"`
-	Sampled             time.Time `json:"sampled_at"`
-	ManagementConnected bool      `json:"management_connected"`
-	SignalConnected     bool      `json:"signal_connected"`
-	IP                  string    `json:"ip"`
-	IPValid             bool      `json:"ip_valid"`
-	FQDN                string    `json:"fqdn"`
-	FQDNTruncated       bool      `json:"fqdn_truncated"`
-	ConnectionUnknown   bool      `json:"connection_unknown"`
+	RelayServers        int              `json:"relay_servers"`
+	RelayConnected      int              `json:"relay_connected"`
+	StatsUnavailable    bool             `json:"stats_unavailable"`
+	Active              bool             `json:"active"`
+	Mode                string           `json:"mode"`
+	Tag                 string           `json:"tag"`
+	ProxyGroup          string           `json:"proxy_group"`
+	SelectedProxy       string           `json:"selected_proxy"`
+	LabelLimit          reportLabelLimit `json:"label_limit,omitempty"`
+	Sampled             time.Time        `json:"sampled_at"`
+	ManagementConnected bool             `json:"management_connected"`
+	SignalConnected     bool             `json:"signal_connected"`
+	IP                  string           `json:"ip"`
+	IPValid             bool             `json:"ip_valid"`
+	FQDN                string           `json:"fqdn"`
+	FQDNTruncated       bool             `json:"fqdn_truncated"`
+	ConnectionUnknown   bool             `json:"connection_unknown"`
 }
 type reportPeer struct {
 	LocalICE      string    `json:"local_ice"`
@@ -81,9 +82,10 @@ type reportPeer struct {
 }
 type connectionReport struct {
 	connectionHeader
-	Peers           []reportPeer `json:"peers"`
-	View            reportView   `json:"view"`
-	MetadataUnknown bool         `json:"metadata_unknown"`
+	TCPPath         *reportTCPPath `json:"tcp_path,omitempty"`
+	Peers           []reportPeer   `json:"peers"`
+	View            reportView     `json:"view"`
+	MetadataUnknown bool           `json:"metadata_unknown"`
 }
 type diagnosticReport struct {
 	HasMore         bool           `json:"has_more"`
@@ -323,13 +325,6 @@ func reportJobState(raw string) string {
 	}
 	return "unavailable"
 }
-func reportLabel(raw string) (string, bool) {
-	v, changed := reportFQDN(raw)
-	if changed {
-		return "", false
-	}
-	return v, true
-}
 
 // Capture the same outbound objects that pass the dialer's VLESS/TCP
 // validation. A report must not follow a later lookup to a different leaf.
@@ -360,15 +355,20 @@ func (g *reportProxyGraph) Outbound(tag string) (adapter.Outbound, bool) {
 	return node, true
 }
 
-func reportSelectedProxy(manager adapter.OutboundManager, tag string) string {
+func reportSelectedProxy(manager adapter.OutboundManager, tag string, limit reportLabelLimit) string {
 	if manager == nil || strings.TrimSpace(tag) == "" {
 		return ""
 	}
 	graph := &reportProxyGraph{OutboundManager: manager, nodes: make(map[string]adapter.Outbound)}
-	return graph.selectedTCP(tag)
+	return graph.selectedTCPLabel(tag, limit)
 }
 
 func (graph *reportProxyGraph) selectedTCP(tag string) string {
+	// Readiness checks are independent of any display extensions.
+	return graph.selectedTCPLabel(tag, 0)
+}
+
+func (graph *reportProxyGraph) selectedTCPLabel(tag string, limit reportLabelLimit) string {
 	if _, err := validatedVLESSDetour(graph, tag); err != nil {
 		return ""
 	}
@@ -400,7 +400,7 @@ func (graph *reportProxyGraph) selectedTCP(tag string) string {
 			return ""
 		}
 		group, ok := node.(interface{ All() []string })
-		next, valid := reportLabel(selected)
+		next, valid := limit.label(selected)
 		if !ok || !valid || strings.TrimSpace(next) == "" || !slices.Contains(group.All(), next) {
 			return ""
 		}
@@ -420,12 +420,13 @@ func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection
 	header.FQDN, header.FQDNTruncated = reportFQDN(snapshot.FQDN)
 	unknown := !ok
 	var good bool
-	header.Tag, good = reportLabel(o.Tag())
+	header.LabelLimit = o.labelLimit()
+	header.Tag, good = header.LabelLimit.label(o.Tag())
 	unknown = unknown || !good
-	header.ProxyGroup, good = reportLabel(o.options.Detour)
+	header.ProxyGroup, good = header.LabelLimit.label(o.options.Detour)
 	unknown = unknown || !good
 	if header.Mode == "vless" && good {
-		header.SelectedProxy = reportSelectedProxy(o.manager, header.ProxyGroup)
+		header.SelectedProxy = reportSelectedProxy(o.manager, header.ProxyGroup, header.LabelLimit)
 	}
 	if !ok {
 		view, _ = makeReportView(0, selection)
@@ -433,6 +434,9 @@ func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection
 	result := connectionReport{connectionHeader: header, Peers: make([]reportPeer, 0, view.Shown), View: view, MetadataUnknown: unknown}
 	if !ok {
 		return result
+	}
+	if !unknown {
+		result.TCPPath = o.reportTCP(header)
 	}
 	for i := view.Page * ReportPageSize; i < view.Page*ReportPageSize+view.Shown; i++ {
 		p := snapshot.Peers[view.Start+i]
@@ -601,12 +605,15 @@ func reportObjectKeys(path string, peer bool, seen map[string]bool) bool {
 	case "":
 		if peer {
 			required = []string{"relay_servers", "relay_connected", "stats_unavailable", "active", "mode", "tag", "proxy_group", "selected_proxy", "sampled_at", "management_connected", "signal_connected", "ip", "ip_valid", "fqdn", "fqdn_truncated", "connection_unknown", "peers", "view", "metadata_unknown"}
+			optional = []string{"tcp_path", "label_limit"}
 		} else {
 			required = []string{"has_more", "stale", "state", "started", "finished", "results", "view", "coverage", "metadata_unknown"}
 			optional = []string{"job_id"}
 		}
 	case "view":
 		required = []string{"start", "page", "page_size", "total", "retained", "shown", "omitted", "pages", "request"}
+	case "tcp_path":
+		required = []string{"state", "count", "proxy"}
 	case "coverage":
 		required = []string{"total", "planned", "checked", "unprobed", "omitted"}
 	case "peers[]":
@@ -640,10 +647,13 @@ func reportObjectKeys(path string, peer bool, seen map[string]bool) bool {
 	return true
 }
 func validConnectionReport(r connectionReport) bool {
+	if (r.LabelLimit != 0 && r.LabelLimit != localLabelLimit) || !r.TCPPath.valid(r.connectionHeader) || r.TCPPath != nil && r.MetadataUnknown {
+		return false
+	}
 	if r.RelayServers < 0 || r.RelayServers > reportMaximumTotal || r.RelayConnected < 0 || r.RelayConnected > r.RelayServers {
 		return false
 	}
-	if !r.View.valid(len(r.Peers)) || r.Peers == nil || r.Mode != reportMode(r.Mode) || len(r.FQDN) > 96 || !utf8.ValidString(r.FQDN) || len(r.Tag) > 96 || len(r.ProxyGroup) > 96 || len(r.SelectedProxy) > 96 || !r.Sampled.Equal(reportTime(r.Sampled)) {
+	if !r.View.valid(len(r.Peers)) || r.Peers == nil || r.Mode != reportMode(r.Mode) || len(r.FQDN) > 96 || !utf8.ValidString(r.FQDN) || len(r.Tag) > r.LabelLimit.bytes() || len(r.ProxyGroup) > r.LabelLimit.bytes() || len(r.SelectedProxy) > r.LabelLimit.bytes() || !r.Sampled.Equal(reportTime(r.Sampled)) {
 		return false
 	}
 	if ip, valid := reportIP(r.IP); ip != r.IP || valid != r.IPValid {
@@ -706,11 +716,14 @@ func boundedHeader(h connectionHeader) connectionHeader {
 	h.FQDN = fqdn
 	h.FQDNTruncated = h.FQDNTruncated || truncated
 	var ok bool
-	h.Tag, ok = reportLabel(h.Tag)
+	if h.LabelLimit != localLabelLimit {
+		h.LabelLimit = 0
+	}
+	h.Tag, ok = h.LabelLimit.label(h.Tag)
 	h.ConnectionUnknown = h.ConnectionUnknown || !ok
-	h.ProxyGroup, ok = reportLabel(h.ProxyGroup)
+	h.ProxyGroup, ok = h.LabelLimit.label(h.ProxyGroup)
 	h.ConnectionUnknown = h.ConnectionUnknown || !ok
-	h.SelectedProxy, ok = reportLabel(h.SelectedProxy)
+	h.SelectedProxy, ok = h.LabelLimit.label(h.SelectedProxy)
 	h.ConnectionUnknown = h.ConnectionUnknown || !ok
 	return h
 }
@@ -806,7 +819,7 @@ func (d *Deferred) resetReportViewsLocked() {
 // Return only evidence eligible for the control-session stability timer.
 func (d *Deferred) publishConnectionReport(owner *Outbound, epoch uint64, raw string) (controlSample, bool) {
 	var owned connectionReport
-	valid := decodeReport(raw, &owned) && validConnectionReport(owned)
+	valid := decodeReport(raw, &owned) && owned.validFor(owner)
 	if !valid {
 		raw = marshal(unknownConnection(d.boundedHeader(), owner.reportViews().Peers))
 	}

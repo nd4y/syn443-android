@@ -44,18 +44,29 @@ func (u *trackedUnderlay) DialContext(ctx context.Context, network, address stri
 	if epoch.Err() != nil {
 		return nil, net.ErrClosed
 	}
-	conn, err := u.dialer.DialContext(ctx, "tcp", address)
+	var conn net.Conn
+	var tag string
+	var err error
+	if d, ok := u.dialer.(proxyPathDialer); ok {
+		conn, tag, err = d.dialProxy(ctx, "tcp", address)
+	} else {
+		conn, err = u.dialer.DialContext(ctx, "tcp", address)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if conn == nil {
+		return nil, net.ErrClosed
+	}
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	if u.closed || ctx.Err() != nil || epoch.Err() != nil {
+		u.mu.Unlock()
 		conn.Close()
 		return nil, net.ErrClosed
 	}
-	c := &trackedConn{Conn: conn, owner: u}
+	c := &trackedConn{Conn: conn, owner: u, proxyTag: tag}
 	u.connections[c] = struct{}{}
+	u.mu.Unlock()
 	return c, nil
 }
 
@@ -66,6 +77,9 @@ func (u *trackedUnderlay) Reset() {
 	u.epoch, u.cancelEpoch = context.WithCancel(u.ctx)
 	connections := make([]*trackedConn, 0, len(u.connections))
 	for conn := range u.connections {
+		// Stop reporting old sockets immediately. Keep normal ownership
+		// and Close semantics while the underlying transports drain.
+		conn.retired = true
 		connections = append(connections, conn)
 	}
 	u.mu.Unlock()
@@ -84,9 +98,11 @@ func (u *trackedUnderlay) Close() {
 
 type trackedConn struct {
 	net.Conn
-	owner *trackedUnderlay
-	once  sync.Once
-	err   error
+	owner    *trackedUnderlay
+	proxyTag string
+	retired  bool // owner.mu
+	once     sync.Once
+	err      error
 }
 
 func (c *trackedConn) Close() error {

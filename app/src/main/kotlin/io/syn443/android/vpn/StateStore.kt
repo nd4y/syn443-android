@@ -110,6 +110,7 @@ class StateStore private constructor(private val application: Application) {
     private val state = AtomicFile(File(directory, "vpn-intent.json"))
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
     private val localAddresses = LocalSubscriptionJournal(directory, ::key)
+    private val subscriptionReads = LocalSubscriptionReads()
     private val localSelectorState = LocalSelectorState(directory, ::key)
     @Synchronized fun read(): JSONObject = state.openRouteRecord()?.bufferedReader()?.use { JSONObject(it.readText()) }
         ?: JSONObject().put("desiredOn", false).put("generation", 0)
@@ -268,46 +269,66 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun hasStoredConfig(): Boolean = config.hasRouteRecord()
 
-    @Synchronized internal fun subscriptionTarget(): LocalSubscriptionTarget? {
+    @Synchronized internal fun subscriptionTarget(slot: Int? = null): LocalSubscriptionTarget? {
         if (policyStore.managed()) return null
         val raw = originalConfig() ?: return null
         if (!LocalRoutePlan.isLocal(raw)) return null
         val plan = LocalRoutePlan.parse(raw)
         if (plan.subscriptions.isEmpty()) return null
-        return LocalSubscriptionTarget(plan, checkpoint().generation)
+        return subscriptionReads.capture(plan, checkpoint().generation, slot)
     }
 
     @Synchronized internal fun subscriptionSchedule(target: LocalSubscriptionTarget, now: Long): List<LocalSubscriptionTiming> {
-        require(ownsSubscription(target))
+        require(target.request == null && ownsSubscription(target))
         return localAddresses.schedule(target.plan, now)
     }
 
     @Synchronized internal fun subscriptionPoll(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): LocalSubscriptionPoll? {
-        require(ownsSubscription(target))
+        require(ownsSubscription(target) && source === target.plan.subscriptions[source.index])
+        require(target.request == null || target.request.slot == source.index)
         return localAddresses.poll(source, now)
     }
 
     @Synchronized internal fun ownsSubscription(target: LocalSubscriptionTarget): Boolean {
         val state = read()
-        return !policyStore.managed() && checkpoint(state).generation == target.generation &&
-            state.optString("configRevision") == target.plan.digest
+        return !policyStore.managed() && subscriptionReads.owns(
+            target, checkpoint(state).generation, state.optString("configRevision"),
+        )
     }
 
     @Synchronized internal fun storeSubscription(target: LocalSubscriptionTarget, index: Int, result: String, now: Long,
                                                 expiry: Long = 0, patch: Map<String, String>? = null,
-                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null) {
-        require(ownsSubscription(target) && originalConfig() == target.plan.raw)
-        localAddresses.record(target.plan, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs)
+                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null,
+                                                bounds: LocalSubscriptionRefresh.Bounds? = null) {
+        require(ownsSubscription(target))
+        val current = subscriptionReads.forRecord(target, index, checkpoint().generation, checkNotNull(originalConfig()))
+        localAddresses.record(current, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs, bounds)
     }
 
-    @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long): LocalRoutePlan {
+    @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =
+        localMaterial()?.conflicts(candidate) == true
+
+    @Synchronized internal fun saveLocalRoutes(
+        plan: LocalRoutePlan, previous: String, generation: Long, changedSlot: Int? = null,
+    ): LocalRoutePlan {
         require(localRoutesWritable() && checkpoint().generation == generation)
         val old = localMaterial()
         require((old?.document?.let(::revision) ?: "none") == previous)
+        if (changedSlot != null) {
+            // Derive the only admissible delta under the same lock as the file
+            // write. A saved selector may already override the base defaults.
+            requireNotNull(old)
+            val current = old.effective(LocalRoutePlan.parse(old.document), localSelectorState::apply)
+            val mode = plan.subscriptions[changedSlot].mode
+            require(current.subscriptions[changedSlot].mode != mode &&
+                current.subscription(changedSlot, mode).raw == plan.raw)
+        }
         val next = LocalMeshMaterial.prepare(plan, old)
         val base = if (next.document == plan.raw) plan else LocalRoutePlan.parse(next.document)
+        require(changedSlot == null || base.raw == plan.raw)
         if (old?.encoded() != next.encoded()) writeLocalConfig(next.document, next)
         require(localMaterial()?.encoded() == next.encoded())
+        subscriptionReads.saved(previous, base, changedSlot)
         return base
     }
 

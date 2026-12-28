@@ -1,4 +1,4 @@
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -7,9 +7,13 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
-from instrumentation_timing import HostReceiptTiming, LIFECYCLE_CLASS, MAX_OUTPUT, collect_instrumentation
-from run_packaged_instrumentation import ADMIN_LOGIN_CLASSES, InstrumentationInterrupted, deadline_failure, main, parse_run
+from instrumentation_timing import HostReceiptTiming, LIFECYCLE_CLASS, MAX_OUTPUT, MAX_RECEIPT_MS, collect_instrumentation
+from run_packaged_instrumentation import (
+    AC21_IDENTITY, ADMIN_LOGIN_CLASSES, LOCAL_ROUTE_CLASSES, LOCAL_ROUTE_SECONDS, InstrumentationInterrupted,
+    deadline_failure, main, parse_run, run_phase,
+)
 
 
 METHOD = 'staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind'
@@ -190,58 +194,134 @@ class InstrumentationTimingTest(unittest.TestCase):
         ], output.getvalue().splitlines())
         self.assertNotIn('private', output.getvalue())
 
+    def test_external_lockdown_receipt_is_not_a_packaged_phase(self):
+        owner, method = AC21_IDENTITY
+        raw = (event(1, classname=owner, method=method) + event(0, classname=owner, method=method)
+               + 'INSTRUMENTATION_CODE: -1\n').encode()
+        timing = HostReceiptTiming({method}, 180)
+        timing.begin(0)
+        timing.feed(raw, 1000000)
+        timing.stopped(5000000)
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch('run_packaged_instrumentation.HostReceiptTiming.from_source', return_value=timing), \
+                mock.patch('run_packaged_instrumentation.collect_instrumentation',
+                           return_value=subprocess.CompletedProcess([], 0, stdout=raw)), \
+                redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as progress:
+            suite = run_phase(Path(temp), [], 180, {AC21_IDENTITY})
+            self.assertEqual(1, len(suite))
+            self.assertEqual('', output.getvalue())
+            self.assertEqual('', progress.getvalue())
+            self.assertFalse((Path(temp) / 'public-evidence').exists())
+
     def test_existing_main_guards_publish_only_failure_timings_and_never_turn_partial_status_into_outcome(self):
-        for fails in (False, True):
-            with tempfile.TemporaryDirectory() as temp:
+        self.assertEqual(14, len(set(LOCAL_ROUTE_CLASSES)))
+        self.assertEqual(360, LOCAL_ROUTE_SECONDS)
+        excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES)
+        # Report in reverse filter order. Neither receipts nor XML depend on set iteration.
+        phases = (
+            ('ordinary', 'notClass', ','.join(excluded), (('io.syn443.android.ExampleTest', 'firstCase'),)),
+            ('local_routes', 'class', ','.join(LOCAL_ROUTE_CLASSES),
+             tuple((owner, 'localCase') for owner in reversed(LOCAL_ROUTE_CLASSES))),
+            ('admin_login', 'class', ','.join(ADMIN_LOGIN_CLASSES),
+             tuple((owner, 'adminCase') for owner in reversed(ADMIN_LOGIN_CLASSES))),
+            ('lifecycle', 'class', LIFECYCLE_CLASS, ((LIFECYCLE_CLASS, METHOD),)),
+        )
+        inventory = frozenset(identity for _, _, _, cases in phases for identity in cases)
+        scenarios = [(1200, None, False), (1500, None, False), (1200, None, True)]
+        scenarios.extend((1500, index, False) for index in range(len(phases)))
+        for seconds, stop, invalid in scenarios:
+            with self.subTest(seconds=seconds, stop=stop, invalid=invalid), tempfile.TemporaryDirectory() as temp:
+                budgets = (seconds, 360, 600, 600)
+                argv = ['run_packaged_instrumentation.py', 'run']
+                if seconds != 1200:
+                    argv.extend(['--timeout-seconds', str(seconds)])
                 root = Path(temp)
                 source = root / 'app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt'
                 source.parent.mkdir(parents=True)
                 source.write_text('@Test fun ' + METHOD + '() {}')
                 (root / 'build-manifest.json').write_text('{}')
-                raw = (event(1) + ('' if fails else event(0) + 'INSTRUMENTATION_CODE: -1\n')).encode()
-                isolated = ''.join(event(code, method='adminCase', classname=owner, current=position,
-                                         total=len(ADMIN_LOGIN_CLASSES))
-                                   for position, owner in enumerate(ADMIN_LOGIN_CLASSES, 1) for code in (1, 0))
+                calls = []
+
                 def collect(command, *, timeout, timing):
-                    lifecycle = command[-2] == LIFECYCLE_CLASS
-                    self.assertEqual(600 if 'class' in command else 1200, timeout)
+                    index = len(calls)
+                    name, flag, selection, cases = phases[index]
+                    calls.append(name)
+                    self.assertEqual(['-e', flag, selection], command[-4:-1])
+                    self.assertEqual(budgets[index], timeout)
+                    self.assertEqual(timeout * 1000, timing.budget_ms)
                     self.assertIn('api29-open', command)
-                    if lifecycle:
-                        observed = raw
-                    elif 'class' in command:
-                        observed = (isolated + 'INSTRUMENTATION_CODE: -1\n').encode()
+                    raw = 'private synthetic payload\n'
+                    for position, (owner, method) in enumerate(cases, 1):
+                        raw += event(1, method=method, classname=owner, current=position, total=len(cases))
+                        if index == stop:
+                            break
+                        raw += event(0, method=method, classname=owner, current=position, total=len(cases))
                     else:
-                        observed = (event(1) + event(0) + 'INSTRUMENTATION_CODE: -1\n').replace(
-                            LIFECYCLE_CLASS, 'io.syn443.android.ExampleTest').replace(METHOD, 'firstCase').encode()
+                        raw += 'INSTRUMENTATION_CODE: -1\n'
+                    observed = raw.encode()
                     timing.begin(0)
                     timing.feed(observed, 1000000)
                     timing.stopped(5000000)
-                    if fails and lifecycle:
+                    if invalid:
+                        # A valid suite can outlive an unusable diagnostic clock.
+                        timing.valid = index != 0
+                        timing.elapsed_ms = (5, True, -1, MAX_RECEIPT_MS + 1)[index]
+                    if index == stop:
                         raise subprocess.TimeoutExpired(command, timeout, output=observed)
                     return subprocess.CompletedProcess(command, 0, stdout=observed)
+
                 with mock.patch.dict('os.environ', {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci',
                          'GITHUB_RUN_ID': '12', 'GITHUB_RUN_ATTEMPT': '1', 'RUNNER_TEMP': temp}, clear=True), \
-                        mock.patch('sys.argv', ['run_packaged_instrumentation.py', 'run']), \
+                        mock.patch('sys.argv', argv), \
                         mock.patch('run_packaged_instrumentation.__file__', str(root / 'tools/run_packaged_instrumentation.py')), \
                         mock.patch('run_packaged_instrumentation.verify_apks'), \
-                        mock.patch('run_packaged_instrumentation.source_inventory', return_value=frozenset({
-                            (LIFECYCLE_CLASS, METHOD), ('io.syn443.android.ExampleTest', 'firstCase'),
-                            *((owner, 'adminCase') for owner in ADMIN_LOGIN_CLASSES)})), \
+                        mock.patch('run_packaged_instrumentation.source_inventory', return_value=inventory), \
                         mock.patch('run_packaged_instrumentation.subprocess.check_output', side_effect=['a' * 40, b'emulator-5554\n', b'syn443-ci\nOK\n']), \
                         mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=collect), \
-                        redirect_stdout(io.StringIO()) as output:
-                    if fails:
-                        with self.assertRaises(InstrumentationInterrupted):
+                        redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as progress:
+                    if stop is not None:
+                        with self.assertRaises(InstrumentationInterrupted) as interrupted:
                             main()
                     else:
                         main()
+                completed = len(phases) if stop is None else stop
+                self.assertEqual([phase[0] for phase in phases[:completed + int(stop is not None)]], calls)
+                self.assertEqual([] if invalid else [
+                    f'SYN443 phase={name} completed={len(cases)} elapsed_ms=5 budget_s={budgets[index]}'
+                    for index, (name, _, _, cases) in enumerate(phases[:completed])
+                ], progress.getvalue().splitlines())
                 diagnostic = root / 'public-evidence/emulator/instrumentation-timing.json'
                 junit = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
-                self.assertEqual(fails, diagnostic.exists())
-                self.assertEqual(not fails, junit.exists())
-                if fails:
-                    self.assertEqual('active', json.loads(diagnostic.read_text())['cases'][0]['state'])
-                else:
+                self.assertCountEqual([] if stop is None else [diagnostic],
+                                      [path for path in (root / 'public-evidence').rglob('*') if path.is_file()])
+                self.assertEqual(stop is None, junit.exists())
+                if stop is None:
                     self.assertEqual('', output.getvalue())
+                    self.assertNotIn('private', junit.read_text(encoding='utf-8'))
+                    self.assertCountEqual(inventory, [(case.get('classname'), case.get('name'))
+                                                      for case in ET.parse(junit).getroot()])
+                    continue
+                name, _, _, cases = phases[stop]
+                active = '.'.join(cases[0])
+                self.assertEqual(f'Android instrumentation deadline; completed=0/{len(cases)}; active={active}',
+                                 str(interrupted.exception))
+                lifecycle = name == 'lifecycle'
+                rows = [{'method': METHOD, 'startedAtMs': 1, 'state': 'active', 'observedDurationMs': 4}] if lifecycle else []
+                state = 'available' if lifecycle else 'unavailable'
+                self.assertEqual({
+                    'schemaVersion': 1, 'clock': 'host_monotonic_receipt', 'reason': 'deadline',
+                    'budgetMs': budgets[stop] * 1000, 'state': state, 'observedElapsedMs': 5,
+                    'class': LIFECYCLE_CLASS, 'cases': rows,
+                }, json.loads(diagnostic.read_text()))
+                lines = [] if lifecycle else [
+                    f'Non-lifecycle host receipts completed=0/{len(cases)} elapsed_ms=5 '
+                    f'active={active} active_observed_ms=4 slowest_completed_ms=none'
+                ]
+                duration = '4' if lifecycle else 'unavailable'
+                lines.append(f'Instrumentation host receipt timing: state={state}; lifecycle_cases={len(rows)}; '
+                             f'active_observed_ms={duration}')
+                self.assertEqual(lines, output.getvalue().splitlines())
+
+
 if __name__ == '__main__':
     unittest.main()

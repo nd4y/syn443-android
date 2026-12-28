@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -14,6 +15,10 @@ import (
 // Inspect every selectable branch, not only the currently selected member.
 // Revalidation on each dial prevents a changed group from introducing a direct path.
 func validatedVLESSDetour(manager adapter.OutboundManager, tag string) (adapter.Outbound, error) {
+	return inspectVLESSDetour(manager, tag, nil)
+}
+
+func inspectVLESSDetour(manager adapter.OutboundManager, tag string, choice *proxyChoice) (adapter.Outbound, error) {
 	root, ok := manager.Outbound(tag)
 	if !ok {
 		return nil, errors.New("netbird VLESS detour is missing")
@@ -27,6 +32,7 @@ func validatedVLESSDetour(manager adapter.OutboundManager, tag string) (adapter.
 			if !slices.Contains(current.Network(), N.NetworkTCP) {
 				return errors.New("netbird VLESS detour requires TCP")
 			}
+			choice.record(name, nil)
 			return nil
 		}
 		if current.Type() != "urltest" && current.Type() != "selector" {
@@ -43,6 +49,7 @@ func validatedVLESSDetour(manager adapter.OutboundManager, tag string) (adapter.
 		if len(members) == 0 {
 			return errors.New("netbird VLESS group is empty")
 		}
+		choice.record(name, members)
 		visiting[name] = true
 		defer delete(visiting, name)
 		for _, member := range members {
@@ -69,11 +76,24 @@ type vlessGroupDialer struct {
 }
 
 func (d vlessGroupDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	detour, err := validatedVLESSDetour(d.manager, d.tag)
+	conn, _, err := d.dialProxy(ctx, network, address)
+	return conn, err
+}
+
+func (d vlessGroupDialer) dialProxy(ctx context.Context, network, address string) (net.Conn, string, error) {
+	choice := newProxyChoice(d.tag)
+	detour, err := inspectVLESSDetour(d.manager, d.tag, choice)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return (singDialer{detour}).DialContext(ctx, network, address)
+	// Keep the root's normal selection, readiness and connection wrappers.
+	ctx = group.WithTCPChoiceObserver(ctx, choice.observe)
+	conn, err := (singDialer{detour}).DialContext(ctx, network, address)
+	tag := choice.finish()
+	if err != nil || conn == nil {
+		return conn, "", err
+	}
+	return conn, tag, nil
 }
 
 type singDialer struct{ outbound adapter.Outbound }

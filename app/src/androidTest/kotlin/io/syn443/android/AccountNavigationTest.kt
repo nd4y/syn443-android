@@ -1,11 +1,13 @@
 package io.syn443.android
 
 import android.os.Bundle
+import android.os.Looper
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -19,6 +21,9 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class AccountNavigationTest {
     @get:Rule val compose = createComposeRule()
@@ -71,10 +76,17 @@ class AccountNavigationTest {
 
     @Test fun signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut() {
         val portal = java.util.concurrent.atomic.AtomicBoolean(true)
+        var mounted = 0
+        var disposed = 0
         compose.setContent {
             Syn443Theme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    LoginControls(vpnStopped = false) {
+                    LoginControls(vpnStopped = false, connection = {
+                        DisposableEffect(Unit) {
+                            mounted++
+                            onDispose { disposed++ }
+                        }
+                    }) {
                         Bundle().apply {
                             putString("json", JSONObject().put("phase", "SIGNED_OUT")
                                 .put("generation", 0).put("configured", true).put("profilePanel", portal.get())
@@ -97,6 +109,116 @@ class AccountNavigationTest {
         }
         device.assertIsNotEnabled()
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
+        for (granted in listOf(true, false, true, false)) {
+            portal.set(granted)
+            compose.waitUntil(10_000) {
+                val actions = compose.onAllNodesWithTag("auth-service-panel").fetchSemanticsNodes()
+                actions.size == if (granted) 1 else 0
+            }
+            if (granted) compose.onNodeWithTag("auth-service-panel").assertIsEnabled()
+            else compose.onNodeWithTag("auth-service-panel").assertDoesNotExist()
+            device.assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals(1, mounted)
+                assertEquals(0, disposed)
+            }
+        }
+    }
+
+    @Test fun lateAccountSnapshotsKeepConnectionMountedUntilScreenRemoval() {
+        fun signedOut(panel: Boolean) = JSONObject().put("phase", "SIGNED_OUT").put("generation", 0)
+            .put("configured", true).put("profilePanel", panel).put("busy", false).toString()
+        val account = AtomicReference(signedOut(true))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val delivered = CountDownLatch(1)
+        val show = mutableStateOf(true)
+        var mounted = 0
+        var disposed = 0
+        val login = compose.onNodeWithTag("auth-start")
+        val panel = compose.onNodeWithTag("auth-service-panel")
+        val retry = compose.onNodeWithTag("auth-retry")
+        val warning = "Не удалось проверить обновления. Проверьте сеть и повторите попытку."
+        val unavailable = "Сервер управления недоступен. Проверьте сеть и повторите попытку."
+        val verified = "Конфигурация получена и проверена."
+
+        fun policy(reason: String, authorized: Boolean, expected: String) {
+            // Renewal is already running on expiry. No foreground poll or inventory request.
+            account.set(JSONObject().put("phase", "POLICY_CACHED").put("generation", 7)
+                .put("reason", reason).put("busy", !authorized)
+                .put("assignedPolicy", JSONObject().put("phase", "committed")
+                    .put("runtimeAuthorized", authorized).put("candidateValidated", false)).toString())
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag("auth-phase") and hasText(expected)).fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithTag("auth-title").assertTextEquals("Конфигурация VPN")
+            compose.onNodeWithTag("auth-phase").assertTextEquals(expected)
+            login.assertDoesNotExist()
+            panel.assertDoesNotExist()
+        }
+
+        try {
+            compose.setContent {
+                if (show.value) Syn443Theme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        LoginControls(vpnStopped = false, connection = {
+                            DisposableEffect(Unit) {
+                                mounted++
+                                onDispose { disposed++ }
+                            }
+                        }) {
+                            if (entered.count != 0L) {
+                                entered.countDown()
+                                check(Looper.myLooper() != Looper.getMainLooper() && release.await(10, TimeUnit.SECONDS))
+                                delivered.countDown()
+                            }
+                            Bundle().apply { putString("json", account.get()) }
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { entered.count == 0L }
+            compose.runOnIdle { assertEquals(1, mounted); assertEquals(0, disposed) }
+            login.assertDoesNotExist()
+            panel.assertDoesNotExist()
+            retry.assertDoesNotExist()
+            compose.onNodeWithTag("auth-phase").assertDoesNotExist()
+        } finally {
+            release.countDown()
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasTestTag("auth-service-panel") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        assertEquals(0L, delivered.count)
+        panel.assertIsEnabled()
+        login.assertIsNotEnabled()
+        account.set(signedOut(false))
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("auth-service-panel").fetchSemanticsNodes().isEmpty() }
+        login.assertIsNotEnabled()
+        retry.assertDoesNotExist()
+
+        policy("", true, verified)
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        retry.assertDoesNotExist()
+        policy("TRANSPORT", true, "Действует сохранённая конфигурация.")
+        compose.onNodeWithText(warning).performScrollTo().assertIsDisplayed()
+        retry.performScrollTo().assertIsDisplayed().assertTextEquals("Проверить обновления").assertIsEnabled()
+        policy("TRANSPORT", false, "Ожидаем действующую конфигурацию.")
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        compose.onNodeWithText(unavailable).performScrollTo().assertIsDisplayed()
+        retry.assertTextEquals("Обновить конфигурацию").assertIsNotEnabled()
+        policy("", true, verified)
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        compose.onNodeWithText(unavailable).assertDoesNotExist()
+        retry.assertDoesNotExist()
+
+        compose.runOnIdle {
+            assertEquals(1, mounted)
+            assertEquals(0, disposed)
+            show.value = false
+        }
+        compose.onNodeWithTag("auth-phase").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, mounted); assertEquals(1, disposed) }
     }
 
     @Test fun restartingCannotLaunchThePreviousBrowserRequest() {

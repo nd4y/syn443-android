@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -147,7 +148,16 @@ internal fun NetBirdControls(
         Text("NetBird · ${model.moduleLabel()}", Modifier.testTag("netbird-status"))
         if (model.active == null) Text("Состояние модуля: неизвестно")
         else if (!model.active) Text("Модуль NetBird не активен")
+        if (model.tcpPathLabel != null) {
+            Text("Выбор группы для новых подключений", Modifier.testTag("netbird-transport-scope"))
+        }
         Text(model.transport, Modifier.testTag("netbird-transport"))
+        model.tcpPathLabel?.let { path ->
+            Text(path, Modifier.testTag("netbird-tcp-path"))
+            Text("Открытое TCP-соединение не подтверждает вход в NetBird или рукопожатие с пиром. " +
+                "Маршрут каждого пира может отличаться.", Modifier.testTag("netbird-tcp-note"),
+                style = MaterialTheme.typography.bodySmall)
+        }
         Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
         if (overlay.opt("configuredInRunningProfile") == true) {
             val health = OverlayProviderHealth.details("netbird", now) {

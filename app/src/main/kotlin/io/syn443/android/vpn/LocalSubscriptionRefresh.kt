@@ -2,6 +2,8 @@ package io.syn443.android.vpn
 
 import android.content.Context
 import io.syn443.identity.BoundedHttp
+import io.syn443.identity.DeliveryException
+import io.syn443.identity.DeliveryFailure
 import io.syn443.identity.HttpRoute
 import io.syn443.identity.IdentityScope
 import io.syn443.identity.Reply
@@ -15,8 +17,11 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal class LocalSubscriptionTarget(val plan: LocalRoutePlan, val generation: Long) {
+internal class LocalSubscriptionTarget(
+    val plan: LocalRoutePlan, val generation: Long, val request: LocalSubscriptionReads.Request? = null,
+) {
     override fun toString() = "LocalSubscriptionTarget([redacted])"
 }
 
@@ -24,27 +29,61 @@ internal object LocalSubscriptionRefresh {
     private val lock = Mutex()
     // Keep the worker pool bounded even if an old platform DNS call ignores cancellation.
     private val http = BoundedHttp()
+    // Zero means that the panel cannot prove a comparable observation time.
+    internal class Bounds(val quotaAt: Long, val expiryAt: Long)
+
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
-                               val evidenceTimeMs: Long? = null)
+                               val evidenceTimeMs: Long? = null, val bounds: Bounds? = null)
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
+
+    private class PhysicalRouteDeferred : Exception()
+
+    /** The interval belongs to an attempted refresh. Missing physical connectivity
+     * is not a request. The HTTP thread can outlive a timeout, so race its first
+     * write against retirement before allowing WorkManager to try again. */
+    internal suspend fun <T> onPhysicalNetwork(
+        select: () -> HttpRoute, request: suspend (HttpRoute, () -> Unit) -> T,
+    ): T {
+        val route = try { select() } catch (e: DeliveryException) {
+            if (e.reason == DeliveryFailure.TRANSPORT) throw PhysicalRouteDeferred()
+            throw e
+        }
+        val closed = AtomicBoolean(false)
+        try {
+            return request(route) { check(closed.compareAndSet(false, true)) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (closed.compareAndSet(false, true)) {
+                // A failed DNS/TLS exchange on a stable connection is still an
+                // attempt. Only a lost route before dispatch can defer the poll.
+                try { route.check() } catch (lost: DeliveryException) {
+                    if (lost.reason == DeliveryFailure.TRANSPORT) throw PhysicalRouteDeferred()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Unknown route state cannot establish a handover.
+                }
+            }
+            throw failure
+        } finally { closed.set(true) }
+    }
 
     /** WorkManager is allowed to deliver replacements concurrently while an old worker retires. */
     suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = lock.withLock {
         val store = StateStore.get(context)
-        val target = store.subscriptionTarget() ?: return@withLock null
+        val target = store.subscriptionTarget(slot) ?: return@withLock null
         val selected = target.plan.subscriptions.getOrNull(slot) ?: return@withLock null
         val job = currentCoroutineContext()
         refreshDue(selected, { store.ownsSubscription(target) },
             { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
             { source, update ->
                 store.storeSubscription(target, source.index, update.result, update.at, update.expiry,
-                    update.patch, update.quotaVerified, update.evidenceTimeMs)
+                    update.patch, update.quotaVerified, update.evidenceTimeMs, update.bounds)
             }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
-            val scope = IdentityScope()
-            try {
-                val physical = PhysicalIdentityRoute.capture(context)
+            onPhysicalNetwork({ PhysicalIdentityRoute.capture(context) }) { physical, admit ->
                 val route = object : HttpRoute by physical {
                     override fun check() {
                         job.ensureActive()
@@ -59,16 +98,19 @@ internal object LocalSubscriptionRefresh {
                 }
                 route.check()
                 val requestStartedAt = System.currentTimeMillis()
-                val response = runInterruptible(Dispatchers.IO) {
-                    SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
-                        .fetch(request, route, scope, deniedOrigins, strictOrigin = true)
-                }
+                val scope = IdentityScope()
                 try {
-                    route.check()
-                    observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
-                        .also { route.check() }
-                } finally { response.body.fill(0) }
-            } finally { scope.cancel() }
+                    val response = runInterruptible(Dispatchers.IO) {
+                        SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
+                            .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = admit)
+                    }
+                    try {
+                        route.check()
+                        observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
+                            .also { route.check() }
+                    } finally { response.body.fill(0) }
+                } finally { scope.cancel() }
+            }
         }
     }
 
@@ -95,6 +137,9 @@ internal object LocalSubscriptionRefresh {
             download(source, next.previousSeconds, blocked)
         } catch (e: CancellationException) {
             throw e
+        } catch (_: PhysicalRouteDeferred) {
+            job.ensureActive()
+            return false
         } catch (_: Exception) {
             Observation("failed", System.currentTimeMillis())
         }
@@ -107,13 +152,17 @@ internal object LocalSubscriptionRefresh {
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
                          at: Long, previousSeconds: Long, requestStartedAt: Long = at): Observation {
         val age = cacheAge(reply, source.isPanel)
+        fun observedAt(ms: Long?): Long =
+            if (ms == null || requestStartedAt <= ms || requestStartedAt > at) 0L else requestStartedAt - ms
+        val bounds = boundAges(reply, source.isPanel, age)?.let { (quota, expiry) ->
+            Bounds(observedAt(quota), observedAt(expiry))
+        }
         // Use the upper bound for direct evidence and a conservative lower
         // bound for cached data. A clock rollback cannot make a cache newer.
         val evidenceTime = when {
             !source.isPanel -> maxOf(requestStartedAt, at)
             reply.status != 200 && reply.status != 204 && reply.status != 503 -> null
-            age == null || requestStartedAt <= age || requestStartedAt > at -> 0L
-            else -> requestStartedAt - age
+            else -> observedAt(age)
         }
         val access = try {
             inspect(reply, source.isPanel, at / 1000, previousSeconds)
@@ -123,7 +172,7 @@ internal object LocalSubscriptionRefresh {
                 e.deadline > 0 -> "expired"
                 else -> "denied"
             }
-            return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime)
+            return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds)
         }
         if (!access.usableBody) {
             return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime)
@@ -158,8 +207,32 @@ internal object LocalSubscriptionRefresh {
         return requireNotNull(raw.toIntOrNull()).toLong()
     }
 
+    private const val AGE_FIELD = "(unknown|0|[1-9][0-9]{0,8})"
+    private val feedBounds = Regex("v1;quota=$AGE_FIELD;expires=$AGE_FIELD")
+
+    // Only the panel can report a combined denial. The two ages must agree
+    // with the conservative summary understood by older clients.
+    private fun boundAges(reply: Reply, panel: Boolean, age: Long?): Pair<Long?, Long?>? {
+        if (reply.status == 410) return null
+        val fields = reply.headers.filterKeys { it.equals("SYN443-Feed-Bounds-Ms", true) }.values
+        if (fields.isEmpty()) return null
+        require(panel && reply.status == 204 && reply.body.isEmpty())
+        val access = reply.headers.filterKeys { it.equals("SYN443-Feed-Access", true) }.values
+        val claim = requireNotNull(feedAccess.matchEntire(requireNotNull(access.singleOrNull()?.singleOrNull())))
+        require(claim.groupValues[1] == "spent" && claim.groupValues[2] != "0" && claim.groups[3] == null)
+        val match = requireNotNull(feedBounds.matchEntire(requireNotNull(fields.singleOrNull()?.singleOrNull())))
+        fun read(index: Int): Long? = match.groupValues[index].takeUnless { it == "unknown" }?.toLong()?.also {
+            require(it <= 7L * 24 * 60 * 60 * 1000)
+        }
+        val quota = read(1)
+        val expiry = read(2)
+        val summary = if (quota == null || expiry == null) null else maxOf(quota, expiry)
+        require(age == summary)
+        return quota to expiry
+    }
+
     internal fun validate(reply: Reply, panel: Boolean, nowSeconds: Long, previousSeconds: Long): Long {
-        cacheAge(reply, panel)
+        boundAges(reply, panel, cacheAge(reply, panel))
         return inspect(reply, panel, nowSeconds, previousSeconds).deadline
     }
 

@@ -18,6 +18,18 @@ output. A separate TUN scenario allows only the test APK UID to reach a
 loopback listener. It requires a nonce exchange and the corresponding increase
 in the route counter during the same network generation.
 
+A second disposable install runs `run_local_route_traffic.py --datagram`.
+One test UID sends a UDP payload and receives an exact reply, then asks the
+VPN DNS server for an A record over UDP and an AAAA record over TCP. Both
+names match two ordered suffix rules. Two UDP listeners on runner loopback
+distinguish the primary from the broader rule and the final resolver. Only
+the primary can answer the challenge. Any test name at the fallback fails
+the scenario. The test application checks the A response and the empty
+NOERROR response to AAAA. It requires the same IPv4-only VPN on both sides.
+The UID rule must gain exactly one UDP decision and no TCP decision. The
+intercepted DNS requests do not count as ordinary flows. The test does not
+exercise IPv6 forwarding or any public resolver.
+
 A separate fresh install exercises cold subscription scheduling with VPN off.
 The first driver persists two synthetic records and their attempt times before
 a scheduling request can be sent. The fixture temporarily disables its own
@@ -30,6 +42,20 @@ attempt count and corresponding Android JobScheduler job. Replacing the document
 with an approved profile without sources must retire both jobs in WorkManager
 and the OS. A request to an actual provider and scheduler timing on a physical
 device remain separate acceptance steps.
+
+Before the cold start, the schedule fixture saves a manual selector and
+changes one source mode while the other source holds a read. It must reject
+a second hidden change, keep the first source's attempt time, and invalidate
+its read when the original document is imported again. The journal tests
+pause between HTTP completion and storage for a successful address update
+and a provider revocation. Both outcomes must survive a sibling mode edit.
+
+The import dialog tests cover a status retry without a new key or deadline,
+the first visible review line at double font scale and a fresh confirmation
+after write access returns. Recovery tests complete a Wi-Fi check after the
+cellular callback, including a change of Android validation on the same
+physical link. A failed real check can only trigger the usual ranked choice
+of an already validated network. Device handover timing is measured separately.
 
 ## First run and VPN notifications
 
@@ -385,6 +411,16 @@ inventory against the actual test sources. They cover one explicit browser
 launch, native separate-account entry, denied/stale/paused/disposed navigation
 and no duplicate or automatic fallback. They do not authenticate a real browser.
 
+The account lifecycle tests require an initial grant, revocation, actual
+Activity recreation during an unfinished read and a fresh grant from the
+replacement Activity. Unchanged replies avoid replacing the status object.
+Missing or unreadable replies remove the old grant. A foreground visit also
+bounds inventory confirmations, including a pause and resume in one frame.
+Interrupted instrumentation reports only method names from the checked
+source inventory and phase, with the last completed outcome if available.
+A previous pass identifies the boundary, not the cause of the interruption.
+No interrupted suite is accepted as passing.
+
 The [signed cellular grant](cellular-detection.md) requires exact parser,
 identity and Android runtime outcomes. Hosted tests cover signed capability
 negotiation, classic clients, bound TLS probes and conditional mode
@@ -473,22 +509,26 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) add eight exact Android
-outcomes: five model, two paging UI and one actual packaged gomobile/local
-command case. Its report-only stage required484 unique outcomes; this
-composition requires524 per API29/35/37. All prior mandatory
-roots and coverage thresholds remain. Native streams must each contain eight
-source-bound module and two bridge report roots plus both package completions,
-in addition to the retained path/XHTTP/check-plan gates. The diagnostic-cache
-fixtures gain valid owned peer/count data without changing their assertions.
-These are source requirements, pending exact Actions and separate phone checks.
+[Bounded NetBird report views](netbird-report-views.md) require 30 named
+Android outcomes plus the separate path checks. Three model cases and two
+profile cases verify that the selection for future dials can differ from the
+leaf serving open TCP connections. They exercise stale and contradictory
+evidence, display changes and byte limits. Both native streams must include
+17 source-bound module roots and five bridge roots plus both package
+completions. The hosted VLESS peer also requires at least one tracked TCP
+connection through its expected exit. The direct peer must report no VLESS
+socket observation. Physical carrier checks remain separate.
 The packaged view test uses the actual public Runtime constructor without
-starting it. The emulator non-lifecycle instrumentation host has a20minute
-deadline (25minutes on API37), followed by a separate bounded lifecycle phase, and
-prints only the eight allowlisted new test identities and fixed JNI phases on
-exit. Markers never replace JUnit outcomes. Paging test scrolls temporarily
-advance frames, preserve the8second pending window and restore clock mode on
-failure. Earlier canceled runs remain failed acceptance attempts.
+starting it. Each emulator runs four bounded instrumentation phases on the
+same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
+The 14 local route classes have 6 minutes. Login and administration share
+10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
+job deadlines are unchanged. The host reports the count and elapsed time
+of each completed phase. An interruption, failure, missing or repeated case
+stops the run. Only the exact union of all four source inventories can
+produce the final JUnit report. There is no retry of an interrupted phase.
+Paging tests temporarily advance frames, preserve the eight-second pending
+window and restore clock mode on failure.
 
 [Owned VPN Settings evidence](vpn-settings-evidence.md) adds six synthetic
 helper cases to the existing documents job. It preserves the actual Always-on
@@ -1328,8 +1368,23 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 189 Go run/pass pairs in each of the
-ordinary and race streams. It covers XHTTP client/server modes on h2 and h3,
+The native transport matrix requires 204 Go run/pass pairs in each of the
+ordinary and race streams. Fifteen cover local routing. They include two real
+binary rule sets served over loopback HTTPS through nested VLESS exits.
+The test compares TUN decisions with bytes received and independent hop
+counts, then repeats the checks with a warm cache, a changed source URL
+and a return to the original cache. It uses no public rule service.
+
+Four cases cover the userspace WireGuard endpoint, its inbound guard,
+the datagram capability of the carrier and an authenticated peer exchange.
+The latter uses two ephemeral identities and a local VLESS server with a
+distinct loopback source address. The peer exchanges TCP and UDP payloads,
+then initiates independent flows back to the same ports on the client.
+Both must reach the real guard after decryption without reaching the local
+listeners. The original sockets must still exchange new payloads afterwards.
+Neither a failed peer dial nor a handshake alone satisfies these assertions.
+
+The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
 The DNS transports are UDP, TCP, TLS, HTTPS, QUIC and HTTP/3. Each runs inside
 VLESS/XHTTP stream-one over h2 through an authenticated HTTP CONNECT entry

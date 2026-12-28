@@ -19,10 +19,11 @@ internal enum class NetBirdConnectionState(val label: String) {
     companion object {
         internal const val FRESH_MS = 25_000L
 
-        // A legacy sample may omit these fields. Only an explicit empty string
-        // also means no proxy. Never coerce null or another JSON type to text.
+        // A direct sample can omit the two labels or supply empty strings.
+        // Socket observations are exclusive to VLESS, including its idle state.
         fun conflictsWithDirect(peer: JSONObject?): Boolean = peer != null &&
-            (peer.has("selected_proxy") && peer.opt("selected_proxy") != "" ||
+            (peer.has("tcp_path") ||
+                peer.has("selected_proxy") && peer.opt("selected_proxy") != "" ||
                 peer.has("proxy_group") && peer.opt("proxy_group") != "")
 
         fun from(report: JSONObject, receivedAge: Long, nowWall: Long,

@@ -112,8 +112,10 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
 
     /** One runner remains alive while a separate APK UID uses Android's real TUN. */
     @Suppress("DEPRECATION")
-    fun traffic(port: Int, progress: (String) -> Unit): String = try {
+    fun traffic(port: Int, fallbackPort: Int? = null, progress: (String) -> Unit): String = try {
         check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish") && port in 1024..65535)
+        val datagram = fallbackPort != null
+        if (fallbackPort != null) check(fallbackPort in 1024..65535 && fallbackPort != port)
         failure = "package_failed"
         check(testPackage == target.packageName + ".test")
         val uid = target.packageManager.getApplicationInfo(testPackage, 0).uid
@@ -127,7 +129,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         if (received.exists()) check(received.isFile && received.delete())
 
         failure = "document_failed"
-        val plan = trafficPlan(uid, port)
+        val plan = trafficPlan(uid, port, fallbackPort)
         failure = "import_failed"
         LocalRouteTransfer().use { transfer ->
             val reviewed = preview(transfer, plan)
@@ -137,22 +139,27 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(confirmed.opt("active") == false && !confirmed.has("activity"))
         }
 
-        fun decisions(starting: Boolean = false): Int? {
+        data class Counts(val tcp: Int = 0, val udp: Int = 0)
+        val appRule = if (datagram) 2 else 1
+        fun decisions(starting: Boolean = false): Counts? {
             val state = call("state", Bundle())
             if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
             check(state.opt("ok") == true && state.opt("digest") == plan.digest)
             if (state.opt("active") != true) return null
             check(state.getJSONArray("groups").length() == 0)
             val flows = state.getJSONArray("activity")
-            var tcp = 0
+            var counts = Counts()
             for (i in 0 until flows.length()) {
                 val row = flows.getJSONObject(i)
-                if (row.getInt("rule") == 1) {
+                val rule = row.getInt("rule")
+                // Hijacked DNS must never appear as an outbound TUN flow.
+                if (datagram) check(rule == appRule)
+                if (rule == appRule) {
                     check(row.opt("match") == "app" && row.opt("outbound") == 0 && row.opt("kind") == "direct")
-                    tcp = row.getInt("tcp")
+                    counts = Counts(row.getInt("tcp"), row.getInt("udp"))
                 }
             }
-            return tcp
+            return counts
         }
         failure = "traffic_start_failed"
         progress("traffic_ready")
@@ -165,19 +172,20 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val before = checkNotNull(baseline)
         failure = "traffic_delivery_failed"
         progress("traffic_armed")
-        // The host can spend 30s verifying the AVD, 10s in status calls,
-        // 18s in the exchange and 5s writing the receipt. No partial pass.
-        val end = SystemClock.elapsedRealtime() + 70_000L
+        // The datagram receipt follows the UDP probe and both DNS exchanges.
+        val end = SystemClock.elapsedRealtime() + (if (datagram) 80_000L else 70_000L)
         while (!received.exists() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100L)
         check(received.isFile && received.length() == 0L && received.delete())
         failure = "traffic_match_failed"
-        check(decisions() == before + 1)
+        val after = checkNotNull(decisions())
+        if (datagram) check(after == before.copy(udp = before.udp + 1))
+        else check(after.tcp == before.tcp + 1)
         "traffic_ok"
     } catch (_: Throwable) {
         failure
     }
 
-    private fun trafficPlan(uid: Int, port: Int): LocalRoutePlan {
+    private fun trafficPlan(uid: Int, port: Int, fallbackPort: Int?): LocalRoutePlan {
         fun array(vararg values: Any) = JSONArray(values.toList())
         fun direct(tag: String) = JSONObject().put("tag", tag).put("type", "direct")
         fun reject(destinations: JSONArray) = JSONObject().put("action", "reject")
@@ -195,25 +203,38 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val root = LocalRoutePlanTest().document()
         root.remove("endpoints")
         root.put("outbounds", array(direct("application"), direct("unmatched")))
+        val rules = JSONArray()
+        if (fallbackPort != null) rules.put(JSONObject().put("action", "hijack-dns").put("port", array(53)))
+        rules.put(reject(others))
         root.getJSONObject("local_routes").apply {
             remove("proof")
-            put("source_sha256", LocalRoutePlan.sha256("traffic-" + port))
-            put("applications", array(JSONObject().put("index", 1).put("packages", array(testPackage))))
+            val source = if (fallbackPort == null) "traffic-$port" else "datagram-$port-$fallbackPort"
+            put("source_sha256", LocalRoutePlan.sha256(source))
+            put("applications", array(JSONObject().put("index", rules.length()).put("packages", array(testPackage))))
         }
         root.getJSONObject("route").apply {
             remove("rule_set")
             put("final", "unmatched")
             // A missing or misattributed UID must not reach the listener via
             // route.final even when another flow increments the app counter.
-            put("rules", array(
-                reject(others),
-                JSONObject().put("user_id", array(uid)).put("outbound", "application"),
-                reject(array("0.0.0.0/0", "::/0")),
-            ))
+            rules.put(JSONObject().put("user_id", array(uid)).put("outbound", "application"))
+            rules.put(reject(array("0.0.0.0/0", "::/0")))
+            put("rules", rules)
         }
         root.getJSONObject("dns").apply {
-            put("servers", array(JSONObject().put("tag", "physical").put("address", "local").put("detour", "unmatched")))
-            put("rules", array(JSONObject().put("domain", array("fixture.invalid")).put("server", "physical")))
+            if (fallbackPort == null) {
+                put("servers", array(JSONObject().put("tag", "physical").put("address", "local").put("detour", "unmatched")))
+                put("rules", array(JSONObject().put("domain", array("fixture.invalid")).put("server", "physical")))
+            } else {
+                fun resolver(tag: String, socket: Int) = JSONObject().put("type", "udp").put("tag", tag)
+                    .put("server", octets.joinToString(".")).put("server_port", socket)
+                put("servers", array(resolver("primary", port), resolver("fallback", fallbackPort)))
+                put("final", "fallback")
+                put("rules", array(
+                    JSONObject().put("domain_suffix", array("example.invalid")).put("server", "primary"),
+                    JSONObject().put("domain_suffix", array("invalid")).put("server", "fallback"),
+                ))
+            }
         }
         return LocalRoutePlan.parse(root.toString())
     }

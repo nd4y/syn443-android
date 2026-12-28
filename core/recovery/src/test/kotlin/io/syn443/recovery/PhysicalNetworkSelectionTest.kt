@@ -44,6 +44,60 @@ class PhysicalNetworkSelectionTest {
         assertEquals(30L, PhysicalNetworkSelection.choose(listOf(cellular, wifi.copy(validated = true)), 40, true))
     }
 
+    @Test fun wifiCapabilityChangeDefersTheDecisionButNeverCarriesTheVerdict() {
+        val review = PhysicalNetworkSelection.WifiReview()
+        val path = PhysicalProbeContext(wifi, "link")
+        val verified = path.copy(network = wifi.copy(validated = true))
+        assertFalse(review.completed(true, false, false))
+        assertFalse(review.completed(true, true, false))
+        assertTrue(review.completed(true, false, true))
+        assertFalse(review.completed(true, false, false))
+        // Wi-Fi lost validation while HTTPS still counted. The ordinary
+        // epoch change already cleared internetHealthy before this failure.
+        assertFalse(review.completed(true, true, false))
+        review.changed(verified, path, true)
+        assertTrue(review.completed(true, false, false))
+        assertFalse(review.completed(true, false, false))
+        for (next in listOf(null, verified, path.copy(linkSignature = "other"),
+                path.copy(network = wifi.copy(handle = 71)), path.copy(network = wifi.copy(captive = true)))) {
+            assertFalse(review.completed(true, true, false))
+            review.changed(verified, next, true)
+            assertFalse(review.completed(true, false, false))
+        }
+        assertFalse(review.completed(false, true, false)) // simulated
+        assertFalse(review.completed(true, false, true))
+        assertFalse(review.completed(true, true, false))
+        review.changed(verified, path, true)
+        assertFalse(review.completed(false, false, false))
+        assertFalse(review.completed(true, false, false))
+        assertFalse(review.completed(true, true, false))
+        review.changed(verified, path, true)
+        review.reset()
+        assertFalse(review.completed(true, false, false))
+    }
+
+    @Test fun failedWifiProofReconsidersOnlyAnAlreadyValidatedWinner() {
+        val verifiedWifi = wifi.copy(validated = true)
+        val otherCell = cellular.copy(handle = 45)
+        for (rows in listOf(listOf(wifi, cellular, otherCell), listOf(otherCell, cellular, wifi))) {
+            // Both cellular callbacks predate the failed check. No new callback follows it.
+            assertEquals(wifi.handle, PhysicalNetworkSelection.choose(rows, wifi.handle, true, otherCell.handle))
+            val next = PhysicalNetworkSelection.afterWifiProofLoss(rows, wifi.handle, otherCell.handle)
+            assertEquals(cellular.handle, next)
+            assertEquals(PhysicalNetworkSelection.choose(rows, wifi.handle, false, otherCell.handle), next)
+            assertEquals(wifi.handle, PhysicalNetworkSelection.choose(listOf(verifiedWifi, cellular), next, true))
+        }
+        for (rows in listOf(
+            listOf(wifi), listOf(wifi, cellular.copy(validated = false)), listOf(wifi, cellular.copy(captive = true)),
+            listOf(verifiedWifi, cellular), listOf(verifiedWifi, verifiedWifi.copy(handle = 50)),
+            listOf(wifi.copy(captive = true), cellular), listOf(cellular),
+        )) {
+            assertNull(PhysicalNetworkSelection.afterWifiProofLoss(rows, wifi.handle, cellular.handle))
+        }
+        assertNull(PhysicalNetworkSelection.afterWifiProofLoss(listOf(wifi, cellular), null))
+        assertNull(PhysicalNetworkSelection.afterWifiProofLoss(listOf(verifiedWifi, cellular), cellular.handle))
+    }
+
     @Test fun losingTheOwnerDropsItsProofAndEqualRanksDoNotFlap() {
         val a = wifi.copy(handle = 10, validated = true)
         val b = wifi.copy(handle = 20, validated = true)

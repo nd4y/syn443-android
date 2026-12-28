@@ -1,5 +1,5 @@
 """Join a real TUN route decision to a single TCP exchange on a disposable Actions AVD."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 import re
 import secrets
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+import local_datagram_wire
 from run_local_route_import import DRIVER, PACKAGE, FixtureError, adb, check_target
 from run_vpn_process_faults import await_condition, call, vpn_stopped
 
@@ -149,7 +150,79 @@ def exchange(server):
             raise FixtureError("extra test UID connection")
 
 
-def instrument(port, step):
+def datagram_receipt(client, nonce, deadline):
+    raw = b"".join(output(client, deadline, 512)).rstrip(b"\r\n")
+    if raw == b"Result: Bundle[{result=" + nonce + b"_ok}]":
+        return
+    failed = re.fullmatch(
+        rb"Result: Bundle\[\{result=invalid_datagram_(argument|(?:timeout_)?(?:uid|permission|before|"
+        rb"(?:dns_)?udp_(?:connect|send|read|reply)|dns_tcp_(?:connect|write|read|reply)|after))\}\]", raw)
+    if failed:
+        raise FixtureError("datagram UID rejected " + failed[1].decode("ascii"))
+    raise FixtureError("datagram receipt mismatch")
+
+
+def datagrams(primary, fallback):
+    # Both listeners are ephemeral and on runner loopback. The target uses the
+    # built-in emulator alias. DNS must choose the *first* matching resolver,
+    # even when another rule and the final resolver cover the same suffix.
+    nonce = secrets.token_hex(16).encode("ascii")
+    port = primary.getsockname()[1]
+    deadline = time.monotonic() + 22
+    with process("content", "call", "--uri", "content://" + PEER + ".traffic", "--method", "local-datagram",
+                 "--arg", str(port) + "-" + nonce.decode("ascii")) as client, \
+            selectors.DefaultSelector() as selector:
+        for fd in (primary, fallback, client.stdout):
+            selector.register(fd, selectors.EVENT_READ)
+
+        # The OS may ask for reachability in the background. Discard such
+        # requests without replying, recording names or forwarding anything.
+        background = 0
+
+        def receive(sock):
+            sock.settimeout(remaining(deadline))
+            packet, address = sock.recvfrom(4097)
+            if address[0] != "127.0.0.1" or not 1 <= address[1] <= 65535 or not 0 < len(packet) <= 4096:
+                raise FixtureError("unexpected datagram source or size")
+            return packet, address
+
+        def discard():
+            nonlocal background
+            packet, _ = receive(fallback)
+            if nonce in packet.lower():
+                raise FixtureError("test DNS reached fallback")
+            background += 1
+            if background > 64:
+                raise FixtureError("too many unrelated datagrams")
+
+        step = 0
+        while step < 3:
+            ready = selector.select(remaining(deadline))
+            if not ready:
+                raise FixtureError("datagram listener timed out")
+            for key, _ in ready:
+                if key.fileobj is fallback:
+                    discard()
+                elif key.fileobj is client.stdout:
+                    datagram_receipt(client, nonce, deadline)
+                    raise FixtureError("datagram UID replied early")
+                else:
+                    with stage(("UDP exchange", "DNS over UDP", "DNS over TCP")[step]):
+                        packet, address = receive(primary)
+                        answer = local_datagram_wire.reply(packet, nonce, step)
+                        if primary.sendto(answer, address) != len(answer):
+                            raise FixtureError("datagram response truncated")
+                        step += 1
+        datagram_receipt(client, nonce, deadline)
+        selector.unregister(client.stdout)
+        while pending := selector.select(0):
+            for key, _ in pending:
+                if key.fileobj is not fallback:
+                    raise FixtureError("extra test datagram")
+                discard()
+
+
+def instrument(port, step, fallback=None):
     # Keep one instrumented UID alive to read private counters before and
     # after the exchange. Starting another instrumentation can stop the VPN.
     expected = [STATUS + b"traffic_ready", STATUS + b"traffic_armed",
@@ -181,11 +254,13 @@ def instrument(port, step):
         position += 1
 
     check_target()
-    with process("am", "instrument", "-w", "-e", "localRoutePhase", "traffic",
-                 "-e", "fixturePort", str(port), DRIVER) as runner:
+    phase = "datagram" if fallback is not None else "traffic"
+    extra = ("-e", "fixtureFallbackPort", str(fallback)) if fallback is not None else ()
+    with process("am", "instrument", "-w", "-e", "localRoutePhase", phase,
+                 "-e", "fixturePort", str(port), *extra, DRIVER) as runner:
         pending = b""
         # Include setup and final readback around the two bounded device
-        # phases (55s for activation, 70s for transfer and acknowledgement).
+        # phases (55s for activation, up to 80s for transfer and acknowledgement).
         for chunk in output(runner, time.monotonic() + 180, 65_536):
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
@@ -208,12 +283,25 @@ def live(start):
     return epoch
 
 
-def run():
+def run(datagram=False):
     with stage("emulator setup"):
         prepare()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-        server.bind(("127.0.0.1", 0))
-        server.listen(1)
+    with ExitStack() as stack:
+        def listener(kind):
+            sock = stack.enter_context(socket.socket(socket.AF_INET, kind))
+            sock.bind(("127.0.0.1", 0))
+            if not 1024 <= sock.getsockname()[1] <= 65535:
+                raise FixtureError("invalid listener port")
+            return sock
+
+        server = listener(socket.SOCK_DGRAM if datagram else socket.SOCK_STREAM)
+        fallback = None
+        if datagram:
+            fallback = listener(socket.SOCK_DGRAM)
+            if server.getsockname()[1] == fallback.getsockname()[1]:
+                raise FixtureError("DNS listeners must be distinct")
+        else:
+            server.listen(1)
         connecting = False
         start = None
 
@@ -236,7 +324,10 @@ def run():
                 with stage("preflight status"):
                     epoch = live(start)
                 with stage("application traffic"):
-                    exchange(server)
+                    if fallback is None:
+                        exchange(server)
+                    else:
+                        datagrams(server, fallback)
                 with stage("postflight status"):
                     if live(start) != epoch:
                         raise FixtureError("transport changed during trial")
@@ -248,7 +339,7 @@ def run():
 
         try:
             with stage("instrumentation"):
-                instrument(server.getsockname()[1], step)
+                instrument(server.getsockname()[1], step, fallback.getsockname()[1] if fallback is not None else None)
         finally:
             if connecting:
                 # A lost Connect acknowledgement is still a possible start.
@@ -257,12 +348,20 @@ def run():
                     call("disconnect", timeout=10)
                 with stage("VPN shutdown"):
                     await_condition(vpn_stopped, timeout=30)
-    print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
+    if datagram:
+        print("Local TUN test UID UDP, ordered DNS A/UDP and AAAA/TCP and shutdown passed", flush=True)
+    else:
+        print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
 
 
-def main():
+def main(arguments=()):
     try:
-        run()
+        if list(arguments) == ["--datagram"]:
+            run(datagram=True)
+        elif not arguments:
+            run()
+        else:
+            raise FixtureError("unknown local traffic trial")
         return 0
     except FixtureError as error:
         # All FixtureError messages are constants or exact allowlisted stages.
@@ -274,4 +373,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

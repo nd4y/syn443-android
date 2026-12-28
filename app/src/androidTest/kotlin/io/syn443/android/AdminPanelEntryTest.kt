@@ -68,16 +68,21 @@ class AdminPanelEntryTest {
     @Test fun ordinaryAccountAndLostGrantGenerationForegroundOrCompositionNeverLaunchLatePanel() {
         val granted=mutableStateOf(false);val foreground=mutableStateOf(true)
         val generation=mutableStateOf(7L);val mounted=mutableStateOf(true)
+        val visit=mutableStateOf(0L);val liveVisit=AtomicInteger()
         var reply=CompletableDeferred<String?>()
         val entered=AtomicInteger();val exited=AtomicInteger();val launched=AtomicInteger()
+        val failures=AtomicInteger()
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
+            val displayedVisit=visit.value
             if(mounted.value)AdminPanelEntry(true,granted.value,false,generation.value,foreground.value,
                 requestPanel={entered.incrementAndGet();try {reply.await()}finally {exited.incrementAndGet()}},
-                openPanel={launched.incrementAndGet()},onSeparateLogin={},onFailure={})
+                openPanel={launched.incrementAndGet()},onSeparateLogin={},onFailure={failures.incrementAndGet()},
+                visit=displayedVisit,liveVisit={liveVisit.get().toLong()==displayedVisit})
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
         compose.runOnIdle {assertEquals(0,entered.get())}
-        for((index,change) in listOf("grant","generation","foreground","composition").withIndex()) {
+        val changes=listOf("grant","generation","foreground","composition","visit","beforeFrame")
+        for((index,change) in changes.withIndex()) {
             compose.runOnIdle {reply=CompletableDeferred();granted.value=true;foreground.value=true;mounted.value=true}
             compose.onNodeWithTag("auth-admin-panel").performClick()
             compose.waitUntil(5000) {entered.get()==index+1}
@@ -86,15 +91,38 @@ class AdminPanelEntryTest {
                     "grant"->granted.value=false
                     "generation"->generation.value++
                     "foreground"->foreground.value=false
-                    else->mounted.value=false
+                    "composition"->mounted.value=false
+                    "visit"->{
+                        // Pause and resume coalesce into one frame with the same generation.
+                        foreground.value=false
+                        visit.value=liveVisit.incrementAndGet().toLong()
+                        foreground.value=true
+                    }
+                    "beforeFrame"->{
+                        // Lifecycle already advanced, but Compose still sees the previous visit.
+                        liveVisit.incrementAndGet()
+                        reply.complete(target)
+                    }
+                    else->error("unknown transition")
                 }
+                Unit
             }
             compose.waitUntil(5000) {exited.get()==index+1}
             compose.runOnIdle {reply.complete(target);assertEquals(0,launched.get())}
         }
-        compose.runOnIdle {mounted.value=true;foreground.value=true;granted.value=true}
+        // A stale click cannot replay the request, even with no new frame yet.
+        compose.onNodeWithTag("auth-admin-panel").performClick()
         compose.waitForIdle()
-        compose.runOnIdle {assertEquals(4,entered.get());assertEquals(0,launched.get())}
+        compose.runOnIdle {
+            assertEquals(changes.size,entered.get());assertEquals(0,launched.get());assertEquals(0,failures.get())
+            visit.value=liveVisit.get().toLong()
+            reply=CompletableDeferred<String?>().also {it.complete(target)}
+        }
+        compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+        compose.waitUntil(5000) {launched.get()==1}
+        compose.runOnIdle {
+            assertEquals(changes.size+1,entered.get());assertEquals(1,launched.get());assertEquals(0,failures.get())
+        }
     }
 
     @Test fun busyDuplicateDeniedAndUnavailableBrowserNeverRetryOrFallback() {

@@ -407,6 +407,69 @@ class CameraPermissionTest(unittest.TestCase):
                     camera.deny_camera()
             self.assertFalse(taps)
 
+    def test_last_press_always_has_one_read_even_if_settling_crosses_input_deadline(self):
+        root = self.prompt()
+        window = ('permission', (root[0].get('package'), 'grant', b'1'))
+        for final, error in (((False, True), None), ((False, False), 'taps=3.*pm_reads_after_last_tap=1'),
+                             ((True, True), 'Camera was granted'), ((True, False), 'Camera was granted')):
+            self.now = 0
+            taps = []
+            reads = []
+            snapshots = []
+
+            def focus():
+                snapshots.append(self.now)
+                if len(snapshots) == 6:
+                    self.now = 44.9
+                return window
+
+            def decision():
+                if len(taps) < 3:
+                    return False, False
+                reads.append(self.now)
+                return final
+
+            def press(_):
+                taps.append(self.now)
+
+            with self.subTest(final=final), patch.object(camera, 'tree', return_value=root), \
+                    patch.object(camera, 'focused_window', side_effect=focus), \
+                    patch.object(camera, 'display_size', return_value=(100, 200)), \
+                    patch.object(camera, 'installed_camera_state', side_effect=decision), \
+                    patch.object(camera, 'tap', side_effect=press), \
+                    patch.object(camera, 'short_press', side_effect=press):
+                if error:
+                    with self.assertRaisesRegex(AssertionError, error):
+                        camera.deny_camera()
+                else:
+                    camera.deny_camera()
+                self.assertEqual((6, 3, 1), (len(snapshots), len(taps), len(reads)))
+                self.assertEqual(44.9, taps[-1])
+                self.assertGreaterEqual(reads[0], 45)
+
+    def test_package_manager_answer_is_checked_if_read_straddles_input_deadline(self):
+        root = self.prompt()
+        window = ('permission', (root[0].get('package'), 'grant', b'1'))
+
+        def decision():
+            if tap.called:
+                self.assertLess(self.now, 45)
+                self.advance(1)
+                return False, True
+            return False, False
+
+        def press(_):
+            self.now = 44.4
+
+        with patch.object(camera, 'tree', side_effect=[root, root]), \
+                patch.object(camera, 'focused_window', return_value=window), \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
+                patch.object(camera, 'tap', side_effect=press) as tap, \
+                patch.object(camera, 'installed_camera_state', side_effect=decision):
+            camera.deny_camera()
+        tap.assert_called_once_with(root[1])
+        self.assertGreater(self.now, 45)
+
     def test_failed_denial_never_sends_back_to_a_foreign_or_locked_window(self):
         for focus in ('permission', 'keyguard', 'foreign', 'launcher'):
             with patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
@@ -416,9 +479,12 @@ class CameraPermissionTest(unittest.TestCase):
                     patch.object(camera, 'tree', return_value=ET.Element('hierarchy')), \
                     patch.object(camera, 'start_enrollment'), patch.object(camera, 'find_node'), \
                     patch.object(camera, 'tap'), patch.object(camera, 'focused_window', return_value=(focus, None)), \
+                    patch.object(camera, 'display_state', return_value='awake'), \
+                    patch('builtins.print') as report, \
                     patch.object(camera, 'deny_camera', side_effect=AssertionError('no denial')), \
                     self.assertRaisesRegex(AssertionError, 'no denial'):
                 camera.main()
+            report.assert_called_once_with(f'Camera terminal focus={focus}, display=awake', flush=True)
             self.assertFalse(any('KEYCODE_BACK' in call.args for call in adb.call_args_list))
 
     def test_both_alternatives_and_instrumented_denial_still_required_for_evidence(self):

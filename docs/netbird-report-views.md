@@ -158,3 +158,39 @@ The native report follows the selected group members to a TCP-capable VLESS
 outbound. Missing, cyclic or unresolved selections leave the label empty.
 Android also drops the label for inactive, inconsistent or stale reports.
 The configured transport, peer list and diagnostic results remain independent.
+
+## Open TCP connections
+
+For an active VLESS underlay, the secure NetBird screen can show two
+observations from the same refresh. One names the group's current choice
+for the next dial. The other summarizes the TCP connections still held
+by the SDK. The two names can differ after a group switches members.
+
+The root dial still runs through the normal selector or URL test. A
+per-dial observer follows its declared group choices to the first VLESS
+leaf. A later selection inside that leaf's carrier cannot replace it.
+A successful dial contributes to the count only while its connection
+wrapper is registered in the current network epoch. Close and network
+reset withdraw the observation. Failed dials never enter the count.
+
+The optional local report field `tcp_path` has exactly three fields.
+
+| State | Count | Proxy |
+| --- | --- | --- |
+| `idle` | 0 | Empty |
+| `single` | 1 to 65535 | One confirmed leaf name |
+| `multiple` | 2 to 65535 | Empty |
+| `unknown` | 0 if unavailable, otherwise the observed count | Empty |
+
+If any connection lacks complete selection evidence, the UI cannot name
+a single proxy for the set. Direct mode never includes this field. The
+fallback header cannot retain it. The Android screen drops it when the
+owner or sample becomes stale and keeps handshake, relay, and resource
+checks separate. A registered TCP connection alone cannot prove delivery.
+
+Local route profiles can have longer UTF-8 tags than managed profiles.
+Only a local owner can publish `label_limit` equal to 256 for these tags.
+The ordinary 96-byte limit and the peer name limits remain in place.
+No socket address, destination, credentials, or payloads are added. The
+per-connection tags live only in memory. The support and telemetry schemas
+remain unchanged.

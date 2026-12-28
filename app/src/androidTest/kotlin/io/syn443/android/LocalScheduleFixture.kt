@@ -76,12 +76,30 @@ internal class LocalScheduleFixture(private val context: Context) {
         bootState(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
         check(active().isEmpty())
         val saved = store.saveLocalRoutes(candidate, "none", 0L)
+        val schedule = checkNotNull(store.subscriptionTarget())
+        val downloading = checkNotNull(store.subscriptionTarget(0))
+        check(schedule.plan.digest == saved.digest && store.ownsSubscription(downloading))
+        // Saving a mode also materializes the user's effective selector choice.
+        // Do not mistake that for a different provider or re-import.
+        val selected = store.chooseLocalGroup(saved.digest, 0L, 6, 1, null)
+        check(selected.digest != saved.digest)
+        val switched = selected.subscription(1, "direct")
+        check(runCatching {
+            store.saveLocalRoutes(switched.subscription(0, "direct"), saved.digest, 0L, changedSlot = 1)
+        }.isFailure)
+        check(store.originalConfig() == saved.raw && store.ownsSubscription(downloading))
+        val next = store.saveLocalRoutes(switched, saved.digest, 0L, changedSlot = 1)
+        check(next.raw == switched.raw && !store.ownsSubscription(schedule))
+        check(store.ownsSubscription(downloading))
+        val now = System.currentTimeMillis()
+        store.storeSubscription(downloading, 0, "failed", now - elapsedMinutes[0] * 60_000L)
+        // Restore the exact input expected by the cold phase. The import must
+        // retire the request even though the document is back at its first digest.
+        check(store.saveLocalRoutes(candidate, next.digest, 0L).raw == saved.raw)
+        check(!store.ownsSubscription(downloading))
         val target = checkNotNull(store.subscriptionTarget())
         check(target.plan.digest == saved.digest)
-        val now = System.currentTimeMillis()
-        periods.indices.forEach { index ->
-            store.storeSubscription(target, index, "failed", now - elapsedMinutes[index] * 60_000L)
-        }
+        store.storeSubscription(target, 1, "failed", now - elapsedMinutes[1] * 60_000L)
         check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
         check(active().isEmpty())
     }
