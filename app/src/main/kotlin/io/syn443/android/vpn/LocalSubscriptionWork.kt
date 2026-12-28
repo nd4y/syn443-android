@@ -231,12 +231,21 @@ internal object LocalSubscriptionWork {
         next(0, true)
     }
 
+    // On a fresh install the first passive provider call can coincide with
+    // BOOT_COMPLETED. There is no local schedule to restore until a document
+    // exists. Explicit cancellations and delivered workers must still query
+    // old jobs even if the document has gone missing.
+    internal fun needsDatabase(recoveryOnly: Boolean, hasConfig: () -> Boolean): Boolean =
+        !recoveryOnly || hasConfig()
+
     // Cold start, boot, edit and retirement all use the same durable plan.
     // Read it after the asynchronous database query, never from a UI snapshot.
-    private fun sync(app: Context, hints: LocalSubscriptionCommands.Hints, done: () -> Unit) {
+    private fun sync(app: Context, hints: LocalSubscriptionCommands.Hints, done: () -> Unit,
+                     recoveryOnly: Boolean = false) {
         io.execute {
             try {
                 val store = StateStore.get(app)
+                if (!needsDatabase(recoveryOnly, store::hasStoredConfig)) return@execute done()
                 val manager = RemoteWorkManager.getInstance(app)
                 val names = listOf(LEGACY) + slots.map(::name)
                 val jobs = manager.getWorkInfos(WorkQuery.fromUniqueWorkNames(*names.toTypedArray()))
@@ -279,7 +288,9 @@ internal object LocalSubscriptionWork {
     fun reconcile(context: Context, completed: () -> Unit = {}) {
         val app = context.applicationContext
         if (!controller(app) || !LifecycleAccess.unlocked(app)) return completed()
-        commands.reconcile(completed) { done -> sync(app, LocalSubscriptionCommands.Hints(), done) }
+        commands.reconcile(completed) { done ->
+            sync(app, LocalSubscriptionCommands.Hints(), done, recoveryOnly = true)
+        }
     }
 
     fun afterBoot(context: Context, receipt: BroadcastReceiver.PendingResult?) {

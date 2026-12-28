@@ -3182,6 +3182,7 @@ if mode == 'emulator':
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {
+            'passiveRecoverySkipsOnlyUncommittedProfilesAndNeverSkipsRetirement',
             'slotTagsAndMigrationContainOnlyOrdinals',
             'reconcilesOnlyChangedSlotsAndPreservesConcurrentEdits',
             'reorderedSourcesUseJournalTimeEvenWhenTheirPeriodsMatch',

@@ -7,9 +7,12 @@ import java.io.IOException
 
 /** Called under the owning store lock. A legacy AtomicFile may have only its
  * last committed backup after a crash. A lone .new has never been committed. */
+internal fun AtomicFile.hasRouteRecord(): Boolean =
+    baseFile.exists() || File(baseFile.path + ".bak").exists()
+
 internal fun AtomicFile.openRouteRecord(): FileInputStream? {
+    if (!hasRouteRecord()) return null
     val backup = File(baseFile.path + ".bak")
-    if (!baseFile.exists() && !backup.exists()) return null
     val stream = openRead()
     if (backup.exists()) {
         // AtomicFile can log a failed rename and still open the incomplete base.

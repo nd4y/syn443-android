@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.ComponentName
+import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ListenableWorker
@@ -11,6 +12,8 @@ import io.syn443.android.vpn.BootReceiver
 import io.syn443.android.vpn.LocalSubscriptionCommands
 import io.syn443.android.vpn.LocalSubscriptionTiming
 import io.syn443.android.vpn.LocalSubscriptionWork
+import io.syn443.android.vpn.hasRouteRecord
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -19,10 +22,35 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /** No WorkManager database or subscription is modified by these tests. */
 class LocalSubscriptionWorkTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun passiveRecoverySkipsOnlyUncommittedProfilesAndNeverSkipsRetirement() {
+        val root = folder.newFolder()
+        val base = File(root, "profile")
+        val backup = File(root, "profile.bak")
+        val pending = File(root, "profile.new")
+        val config = AtomicFile(base)
+        fun recover() = LocalSubscriptionWork.needsDatabase(true, config::hasRouteRecord)
+        assertFalse(recover())
+        pending.writeText("interrupted")
+        assertFalse(recover())
+        assertTrue(LocalSubscriptionWork.needsDatabase(false) { error("must retire obsolete work") })
+        backup.writeText("previous")
+        assertTrue(recover())
+        // A presence check cannot itself consume a backup, decrypt the
+        // profile, or complete an interrupted write.
+        assertFalse(base.exists())
+        assertTrue(pending.exists())
+        assertTrue(backup.renameTo(base))
+        assertTrue(recover())
+    }
+
     @Suppress("DEPRECATION")
     @Test fun usesPrivateControllerAndOnlyRoutingMetadata() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext

@@ -266,6 +266,8 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan) = localAddresses.describe(plan)
 
+    @Synchronized internal fun hasStoredConfig(): Boolean = config.hasRouteRecord()
+
     @Synchronized internal fun subscriptionTarget(): LocalSubscriptionTarget? {
         if (policyStore.managed()) return null
         val raw = originalConfig() ?: return null
