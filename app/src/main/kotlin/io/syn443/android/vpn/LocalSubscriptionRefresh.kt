@@ -19,7 +19,9 @@ import kotlinx.coroutines.sync.withLock
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class LocalSubscriptionTarget(val plan: LocalRoutePlan, val generation: Long) {
+internal class LocalSubscriptionTarget(
+    val plan: LocalRoutePlan, val generation: Long, val request: LocalSubscriptionReads.Request? = null,
+) {
     override fun toString() = "LocalSubscriptionTarget([redacted])"
 }
 
@@ -72,7 +74,7 @@ internal object LocalSubscriptionRefresh {
     /** WorkManager is allowed to deliver replacements concurrently while an old worker retires. */
     suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = lock.withLock {
         val store = StateStore.get(context)
-        val target = store.subscriptionTarget() ?: return@withLock null
+        val target = store.subscriptionTarget(slot) ?: return@withLock null
         val selected = target.plan.subscriptions.getOrNull(slot) ?: return@withLock null
         val job = currentCoroutineContext()
         refreshDue(selected, { store.ownsSubscription(target) },

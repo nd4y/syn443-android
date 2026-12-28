@@ -16,12 +16,71 @@ import androidx.core.app.ActivityOptionsCompat
 import io.syn443.android.vpn.LocalRoutePicker
 import io.syn443.android.vpn.LocalRouteReceiver
 import io.syn443.android.vpn.LocalRouteTransfer
+import io.syn443.android.vpn.canRetryLocalRouteState
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
 class LocalRouteReceiverTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun statusRetryKeepsRecipientAndOriginalDeadline() {
+        fun failed(reason: String) = JSONObject().put("ok", false).put("error", reason)
+        val error = failed("unavailable")
+        val writable = JSONObject().put("ok", true).put("writable", true)
+        val state = mutableStateOf<JSONObject?>(writable)
+        assertTrue(canRetryLocalRouteState(failed("operation_failed"), current = true, desiredOn = false, busy = false))
+        assertFalse(canRetryLocalRouteState(error, current = false, desiredOn = false, busy = false))
+        assertFalse(canRetryLocalRouteState(error, current = true, desiredOn = true, busy = false))
+        assertFalse(canRetryLocalRouteState(error, current = true, desiredOn = false, busy = true))
+        var elapsed = 0L
+        val transfer = LocalRouteTransfer { elapsed }
+        val finished = mutableStateOf<String?>(null)
+        var reads = 0
+        ui.setContent {
+            Syn443Theme {
+                val snapshot = state.value
+                if (finished.value == null) {
+                    LocalRouteReceiver(transfer, Uri.EMPTY, writable = snapshot?.opt("writable") == true,
+                        installed = false, owns = { finished.value == null },
+                        retryState = if (canRetryLocalRouteState(snapshot, true, false, false)) {
+                            { reads++; state.value = null }
+                        } else null) { finished.value = it }
+                }
+            }
+        }
+        ui.waitUntil(20_000) {
+            ui.onAllNodesWithTag("local-routes-key-digest").fetchSemanticsNodes().size == 1
+        }
+        val fingerprint = ui.onNodeWithTag("local-routes-key-digest")
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        val retry = ui.onNodeWithTag("local-routes-retry-state")
+        val pick = ui.onNodeWithTag("local-routes-pick")
+        for (blocked in listOf(failed("managed"), JSONObject().put("ok", true).put("writable", false))) {
+            ui.runOnIdle { state.value = blocked }
+            retry.assertDoesNotExist()
+            pick.assertIsNotEnabled()
+        }
+        ui.runOnIdle { elapsed = 599_999L; state.value = error }
+        retry.assertIsEnabled().performClick()
+        retry.assertDoesNotExist()
+        pick.assertIsNotEnabled()
+        ui.runOnIdle {
+            assertEquals(1, reads)
+            assertEquals(1L, transfer.remainingMs())
+            state.value = writable
+        }
+        pick.assertIsEnabled()
+        ui.onNodeWithTag("local-routes-key-digest").assertTextEquals(fingerprint)
+        ui.runOnIdle { state.value = failed("stale"); elapsed++ }
+        retry.assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(1, reads)
+            assertTrue(finished.value.orEmpty().contains("Время переноса истекло"))
+        }
+        pick.assertDoesNotExist()
+    }
 
     @Test fun pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner() {
         val launches = mutableListOf<Int>()

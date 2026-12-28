@@ -14,6 +14,7 @@ import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -220,6 +221,13 @@ internal fun LocalMeshRegistration(enrolled: Boolean) {
         Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
 }
 
+internal fun canRetryLocalRouteState(snapshot: JSONObject?, current: Boolean, desiredOn: Boolean, busy: Boolean): Boolean =
+    current && !desiredOn && !busy && snapshot != null && snapshot.opt("ok") == false &&
+        when (snapshot.opt("error")) {
+            "unavailable", "operation_failed", "stale" -> true
+            else -> false
+        }
+
 @Composable
 internal fun LocalRouteControls(
     uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
@@ -285,7 +293,16 @@ internal fun LocalRouteControls(
 
     val owner = transfer
     if (owner != null) key(owner) {
-        LocalRouteReceiver(owner, uri, writable, installed, owns = { transfer === owner }) { message ->
+        // The panel's refresh button is behind the dialog. Repeat only its state read,
+        // keeping the same owner, deadline and reviewed bytes during the round trip.
+        fun retryState() {
+            if (transfer !== owner || state !== snapshot) return
+            state = null
+            refresh++
+        }
+        LocalRouteReceiver(owner, uri, writable, installed,
+            retryState = if (canRetryLocalRouteState(snapshot, current, desiredOn, busy)) ::retryState else null,
+            owns = { transfer === owner }) { message ->
             if (transfer === owner) {
                 transfer = null
                 unfinished = false
@@ -383,6 +400,7 @@ internal fun LocalRouteControls(
 @Composable
 internal fun LocalRouteReceiver(
     owner: LocalRouteTransfer, uri: Uri, writable: Boolean, installed: Boolean,
+    retryState: (() -> Unit)? = null,
     owns: () -> Boolean, finish: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -415,8 +433,12 @@ internal fun LocalRouteReceiver(
         expire()
         return false
     }
-    fun idle() = writable && !choosingFile && !choosingDestination && !savingRecipient &&
+    fun ready() = !choosingFile && !choosingDestination && !savingRecipient &&
         !reading && !installing && recipient.isNotEmpty()
+    fun idle() = writable && ready()
+    fun retry() {
+        if (!writable && ready() && current()) retryState?.invoke()
+    }
 
     DisposableEffect(lifecycle, owner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -487,6 +509,7 @@ internal fun LocalRouteReceiver(
     }
     LocalRouteImportDialog(recipient, preview, preview?.optBoolean("installed", installed) ?: installed,
         enabled = idle(), busy = recipient.isEmpty() || reading || savingRecipient || installing,
+        retryState = if (!writable && ready() && retryState != null) ::retry else null,
         cancel = { if (!installing && !savingRecipient) end("") },
         savingRecipient = savingRecipient, exportMessage = message,
         saveRecipient = { fingerprint ->
@@ -544,16 +567,25 @@ internal fun LocalRouteImportDialog(
     recipient: String, preview: JSONObject?, installed: Boolean, enabled: Boolean, busy: Boolean,
     cancel: () -> Unit, choose: () -> Unit, confirm: (String) -> Unit,
     saveRecipient: (String) -> Unit = {}, savingRecipient: Boolean = false, exportMessage: String = "",
+    retryState: (() -> Unit)? = null,
 ) {
     val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
-    var checked by remember(digest) { mutableStateOf(false) }
+    var checked by remember(digest, enabled) { mutableStateOf(false) }
+    val retry = retryState?.takeIf { !enabled && !busy }
     val canCancel = !busy || recipient.isNotEmpty() && preview == null && !savingRecipient
     AlertDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = { if (canCancel) cancel() },
-        title = { Text(if (preview == null) "Перенос маршрутов" else "Проверка файла") },
+        title = {
+            Text(when {
+                retry != null -> "Статус маршрутов недоступен"
+                preview == null -> "Перенос маршрутов"
+                else -> "Проверка файла"
+            })
+        },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val scroll = remember(digest) { ScrollState(0) }
+            Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (preview == null && recipient.isNotEmpty()) {
                     // This is the public SPKI only. Keep the receiver's private material out of UI state.
                     Text("Открытый ключ получателя", Modifier.testTag("local-routes-public-key")
@@ -610,7 +642,10 @@ internal fun LocalRouteImportDialog(
                 modifier = Modifier.testTag("local-routes-cancel")) { Text("Отмена") }
         },
         confirmButton = {
-            if (preview == null) {
+            if (retry != null) {
+                Button(onClick = retry, shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag("local-routes-retry-state")) { Text("Обновить статус") }
+            } else if (preview == null) {
                 Button(onClick = choose, enabled = enabled && !busy && recipient.isNotEmpty(), shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.testTag("local-routes-pick")) { Text("Выбрать файл") }
             } else {

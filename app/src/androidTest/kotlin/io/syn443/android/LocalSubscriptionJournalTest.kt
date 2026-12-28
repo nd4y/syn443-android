@@ -3,7 +3,9 @@ package io.syn443.android
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionJournal
+import io.syn443.android.vpn.LocalSubscriptionReads
 import io.syn443.android.vpn.LocalSubscriptionRefresh
+import io.syn443.android.vpn.LocalSubscriptionTarget
 import io.syn443.android.vpn.LocalSubscriptionTiming
 import io.syn443.identity.DeliveryException
 import io.syn443.identity.DeliveryFailure
@@ -17,6 +19,9 @@ import java.util.Base64
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -642,6 +647,103 @@ class LocalSubscriptionJournalTest {
                 assertTrue(journal().schedule(switched, start - 1L)[row.slot].firstAttempt)
             }
         }
+    }
+
+    @Test fun siblingModeSwitchPreservesCompletedAddressAndRevocation() = runBlocking {
+        val reads = LocalSubscriptionReads()
+        val generation = 7L
+        val hour = 3_600_000L
+        val start = 100_000L
+        var live = twoSources(60, 1440).select(6, 1)
+        val other = mapOf(live.subscriptions[1].expected.single() to listOf(8, 8, 8, 8).joinToString("."))
+        journal().record(live, 1, "ok", start, 200_000L, other)
+        for ((status, mode) in listOf(200 to "direct", 410 to "panel")) {
+            val now = if (status == 200) start else start + hour
+            val before = live
+            val source = before.subscriptions[0]
+            val request = checkNotNull(reads.capture(before, generation, 0))
+            val schedule = checkNotNull(reads.capture(before, generation))
+            val release = CompletableDeferred<Unit>()
+            var staged: String? = null
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                LocalSubscriptionRefresh.refreshDue(source,
+                    { reads.owns(request, generation, live.digest) },
+                    { journal().poll(source, now) },
+                    { current, update ->
+                        val owner = reads.forRecord(request, current.index, generation, live.raw)
+                        assertEquals(live.digest, owner.digest)
+                        journal().save(owner, current, update)
+                    }, { throw AssertionError("Unexpected early poll") }, { emptySet() },
+                ) { current, previous, _ ->
+                    val reply = if (status == 200) panelReply(key) else Reply(410, emptyMap(), byteArrayOf())
+                    val ready = LocalSubscriptionRefresh.observe(before, current, reply, now, previous)
+                    staged = ready.result
+                    release.await()
+                    ready
+                }
+            }
+            // The download is complete. Edit the sibling before allowing the final ownership check.
+            val expected = if (status == 200) "ok" else "denied"
+            assertEquals(expected, staged)
+            assertFalse(pending.isCompleted)
+            assertTrue(reads.owns(schedule, generation, before.digest))
+            live = before.subscription(1, mode)
+            reads.saved(before.digest, live, 1)
+            assertFalse(reads.owns(schedule, generation, live.digest))
+            assertThrows(IllegalArgumentException::class.java) { reads.forRecord(schedule, 0, generation, live.raw) }
+            assertTrue(reads.owns(request, generation, live.digest))
+            val siblingTiming = journal().schedule(live, now).single { it.slot == 1 }
+            release.complete(Unit)
+            val outcome = pending.await()
+            val reopened = journal()
+            val rows = reopened.describe(live, now / 1000)
+            assertEquals(expected, rows.getJSONObject(0).getString("result"))
+            assertEquals(mode, rows.getJSONObject(1).getString("mode"))
+            assertEquals(start, rows.getJSONObject(1).getLong("updatedAt"))
+            assertEquals(siblingTiming, reopened.schedule(live, now).single { it.slot == 1 })
+            val addresses = mutableMapOf(1 to other)
+            if (status == 200) {
+                assertEquals(true, outcome)
+                assertEquals(now, rows.getJSONObject(0).getLong("updatedAt"))
+                assertEquals(hour, reopened.schedule(live, now).single { it.slot == 0 }.delayMs)
+                addresses[0] = mapOf(key to address())
+            } else {
+                assertNull(outcome)
+                assertNull(reopened.poll(live.subscriptions[0], Long.MAX_VALUE))
+            }
+            assertEquals(live.withAddresses(addresses).digest, reopened.project(live, now / 1000).digest)
+        }
+    }
+
+    @Test fun activeReadRejectsOwnModeRoundTripAndReplacedOwner() {
+        val reads = LocalSubscriptionReads()
+        val generation = 7L
+        // Make panel explicit so the round trip restores the exact original digest.
+        val panel = twoSources().subscription(0, "direct").subscription(0, "panel")
+        fun capture() = checkNotNull(reads.capture(panel, generation, 0))
+        fun rejected(request: LocalSubscriptionTarget, current: LocalRoutePlan, owner: Long = generation) {
+            assertFalse(reads.owns(request, owner, current.digest))
+            assertThrows(IllegalArgumentException::class.java) { reads.forRecord(request, 0, owner, current.raw) }
+        }
+        val original = capture()
+        val direct = panel.subscription(0, "direct")
+        reads.saved(panel.digest, direct, 0)
+        assertFalse(reads.owns(original, generation, direct.digest))
+        val restored = direct.subscription(0, "panel")
+        assertEquals(panel.digest, restored.digest)
+        reads.saved(direct.digest, restored, 0)
+        rejected(original, restored)
+
+        val older = capture()
+        val latest = capture()
+        rejected(older, panel)
+        assertTrue(reads.owns(latest, generation, panel.digest))
+        reads.saved(panel.digest, LocalRoutePlan.parse(panel.raw), null)
+        rejected(latest, panel)
+        rejected(capture(), panel, generation + 1)
+        rejected(capture(), panel.subscription(1, "direct")) // uncommitted sibling edit
+        val scoped = capture()
+        assertThrows(IllegalArgumentException::class.java) { reads.forRecord(scoped, 1, generation, panel.raw) }
     }
 
     @Test fun earlyLateAndRevokedRunsStayWithinTheirSlot() = runBlocking {

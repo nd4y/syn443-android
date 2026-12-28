@@ -7,10 +7,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.LocalRecipientDocument
@@ -444,6 +448,71 @@ class LocalRouteControlsTest {
         ui.runOnIdle { assertTrue(confirmed.isEmpty()) }
         ui.onNodeWithTag("local-routes-install").performClick()
         ui.runOnIdle { assertEquals(listOf("b".repeat(64)), confirmed) }
+    }
+
+    @Test fun previewStartsAtTopAndStatusRetryRequiresFreshConfirmation() {
+        val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
+        val fixture = """{"routes":[]}""".toByteArray()
+        val digest = MessageDigest.getInstance("SHA-256").digest(fixture)
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        val review = mutableStateOf<JSONObject?>(null)
+        val writable = mutableStateOf(true)
+        val failed = mutableStateOf(false)
+        val calls = mutableListOf<String>()
+        LocalRouteTransfer().use { transfer ->
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Syn443Theme {
+                        LocalRouteImportDialog(key, review.value, installed = true, enabled = writable.value,
+                            busy = false, cancel = { fail("unexpected cancellation") },
+                            exportMessage = "Открытый ключ сохранён.\n".repeat(18),
+                            choose = {
+                                review.value = transfer.review(fixture.clone()) { method, _ ->
+                                    calls.add(method)
+                                    JSONObject().put("ok", true).put("digest", digest)
+                                        .put("subscriptions", JSONArray().put(JSONObject()))
+                                }
+                            },
+                            retryState = if (failed.value) {
+                                { calls.add("state"); failed.value = false }
+                            } else null,
+                            confirm = { reviewed ->
+                                transfer.install(reviewed) { method, extras ->
+                                    calls.add(method)
+                                    assertArrayEquals(fixture, extras.getByteArray("data"))
+                                    JSONObject().put("ok", true)
+                                }
+                            })
+                    }
+                }
+            }
+            fun scrollOffset() = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+                .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            ui.onNodeWithText("Ключ действует", substring = true).performScrollTo()
+            assertTrue(scrollOffset() > 0f)
+            ui.onNodeWithTag("local-routes-pick").performClick()
+            assertEquals(0f, scrollOffset(), 0f)
+            ui.onNodeWithText("Сверьте SHA-256", substring = true).assertIsDisplayed()
+            val checked = ui.onNodeWithTag("local-routes-reviewed")
+            val install = ui.onNodeWithTag("local-routes-install")
+            checked.performScrollTo().assertIsOff().performClick()
+            install.assertIsEnabled()
+            ui.runOnIdle { writable.value = false; failed.value = true }
+            checked.assertIsNotEnabled().assertIsOff()
+            install.assertDoesNotExist()
+            ui.onNodeWithTag("local-routes-retry-state").assertIsEnabled().performClick()
+            ui.onNodeWithTag("local-routes-retry-state").assertDoesNotExist()
+            install.assertIsNotEnabled()
+            ui.runOnIdle {
+                assertEquals(listOf("preview", "state"), calls)
+                writable.value = true
+            }
+            ui.onNodeWithTag("local-routes-file-digest").assertTextEquals(digest)
+            install.assertIsNotEnabled()
+            checked.performScrollTo().assertIsOff().performClick()
+            install.assertIsEnabled().performClick()
+            ui.runOnIdle { assertEquals(listOf("preview", "state", "install"), calls) }
+        }
     }
 
     @Test fun limitsWifiAccessToExplicitSteps() {

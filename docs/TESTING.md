@@ -43,6 +43,20 @@ with an approved profile without sources must retire both jobs in WorkManager
 and the OS. A request to an actual provider and scheduler timing on a physical
 device remain separate acceptance steps.
 
+Before the cold start, the schedule fixture saves a manual selector and
+changes one source mode while the other source holds a read. It must reject
+a second hidden change, keep the first source's attempt time, and invalidate
+its read when the original document is imported again. The journal tests
+pause between HTTP completion and storage for a successful address update
+and a provider revocation. Both outcomes must survive a sibling mode edit.
+
+The import dialog tests cover a status retry without a new key or deadline,
+the first visible review line at double font scale and a fresh confirmation
+after write access returns. Recovery tests complete a Wi-Fi check after the
+cellular callback, including a change of Android validation on the same
+physical link. A failed real check can only trigger the usual ranked choice
+of an already validated network. Device handover timing is measured separately.
+
 ## First run and VPN notifications
 
 The emulator checks that the first sign-in action distinguishes a managed

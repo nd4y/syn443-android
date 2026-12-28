@@ -116,11 +116,12 @@ internal class LocalRouteController(private val context: Context) {
         }
         if (current == null || args.getString("digest") != current.digest) throw Failure("stale")
         if (action == "subscription") {
-            val next = current.subscription(args.getInt("index", -1), requireNotNull(args.getString("mode")))
+            val slot = args.getInt("index", -1)
+            val next = current.subscription(slot, requireNotNull(args.getString("mode")))
             if (next === current) return response(current)
-            val storedPlan = store.saveLocalRoutes(next, previous, generation)
+            val storedPlan = store.saveLocalRoutes(next, previous, generation, changedSlot = slot)
             RouteSnapshot.configure(storedPlan.raw, storedPlan.digest)
-            LocalSubscriptionWork.schedule(context, changedSlot = args.getInt("index", -1))
+            LocalSubscriptionWork.schedule(context, changedSlot = slot)
             return response(storedPlan)
         }
         if (action == "home") {

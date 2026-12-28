@@ -404,7 +404,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_wifi_winner_outcomes_reject_substitution(self):
         self.assert_named_outcome_gate('WIFI_WINNER_REQUIRED', [
-            ('recovery', 3, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('recovery', 5, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
         ], 'Missing concurrent Wi-Fi selection outcomes')
 
     def test_handover_confirmation_required_rejects_substitution(self):

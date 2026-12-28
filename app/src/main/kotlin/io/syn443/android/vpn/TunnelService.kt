@@ -128,6 +128,7 @@ class TunnelService : VpnService() {
     @Volatile private var boundGeneration = -1L
     private var lastProbe = 0L
     private var internetHealthy = false
+    private val localWifiReview = PhysicalNetworkSelection.WifiReview()
     private var networkWaitReason = "network_unavailable"
     private data class PendingFailover(val scope: RouteScope, val receipt: String, val decision: RouteDecisionStamp)
     private var pendingFailover: PendingFailover? = null
@@ -1166,7 +1167,7 @@ class TunnelService : VpnService() {
             .addAction(android.app.Notification.Action.Builder(null, "Отключить", stop).build()).build()
         startForeground(443, notification)
     }
-    private fun refreshNetwork(linkEvent: Network? = null) {
+    private fun refreshNetwork(linkEvent: Network? = null, localWifiProofLost: Boolean = false) {
         if (destroyed) return
         if (retiring) {
             // Network callbacks still update the candidate map. Do not enter
@@ -1184,9 +1185,11 @@ class TunnelService : VpnService() {
             val signature = observation.linkSignature ?: return@mapNotNull null
             candidateNetwork to PhysicalProbeContext(candidate, signature)
         }.take(PhysicalNetworkSelection.MAX_CANDIDATES).toList()
-        val handle = PhysicalNetworkSelection.choose(
-            candidates.map { it.second.network }, incumbent?.networkHandle, internetHealthy, bestPhysical?.networkHandle,
-        )
+        val observed = candidates.map { it.second.network }
+        val handle = if (localWifiProofLost) {
+            PhysicalNetworkSelection.afterWifiProofLoss(observed, incumbent?.networkHandle, bestPhysical?.networkHandle)
+                ?: return
+        } else PhysicalNetworkSelection.choose(observed, incumbent?.networkHandle, internetHealthy, bestPhysical?.networkHandle)
         val (selected, context) = candidates.firstOrNull { it.second.network.handle == handle } ?: (null to null)
         physicalPathContinuity.observe(context)
         val waiting = if (selected == null && candidates.any { it.second.network.captive }) "captive_portal" else "network_unavailable"
@@ -1277,6 +1280,7 @@ class TunnelService : VpnService() {
             networkWaitReason=waiting
             network = selected
             epoch++
+            localWifiReview.changed(previousContext, context, internetHealthy)
             firstWifi = null
             measuredBaseline = null
             if (keepInFlight && pendingReadyNetwork != null) {
@@ -2302,6 +2306,7 @@ class TunnelService : VpnService() {
         handoverRecoveryProbe.pathChanged(null)
         firstWifi = null
         OverlaySnapshot.clear()
+        localWifiReview.reset()
         RouteSnapshot.cancelled();RouteSnapshot.owner(null);internetHealthy=false
         if (retiring) return
         token?.let { runCatching { host?.leaseDeadline(it, 1L) } }
@@ -2458,6 +2463,7 @@ class TunnelService : VpnService() {
             wifiReturn.observe(null)
             finalTcpRecheck.resetSeries()
             internetHealthy=false
+            localWifiReview.reset()
             phase("BlockedByPolicy","health_policy_not_authorized",generation)
             return
         }
@@ -2535,8 +2541,10 @@ class TunnelService : VpnService() {
             handler.post {
                 if (healthJob !== job) return@post
                 healthJob = null
-                if (destroyed || retiring || !ready || currentToken != token || currentEpoch != epoch ||
-                    activation != policies.read().journal.activationGeneration || !Recovery.current(store.checkpoint(), generation)) {
+                val currentPolicy = if (destroyed || retiring || !ready || currentToken != token || currentEpoch != epoch)
+                    null else policies.read()
+                if (currentPolicy == null || activation != currentPolicy.journal.activationGeneration ||
+                    !Recovery.current(store.checkpoint(), generation)) {
                     wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     return@post
@@ -2545,6 +2553,7 @@ class TunnelService : VpnService() {
                     wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     internetHealthy=false
+                    localWifiReview.reset()
                     phase("BlockedByPolicy","health_policy_not_authorized",generation)
                     return@post
                 }
@@ -2626,6 +2635,7 @@ class TunnelService : VpnService() {
                 if (!result.complete) {
                     handoverRecoveryProbe.discardAfterSuccess()
                     internetHealthy=false
+                    localWifiReview.reset()
                     phase("Recovering", "health_check_" + checkNotNull(result.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation)
                     return@post
                 }
@@ -2634,6 +2644,17 @@ class TunnelService : VpnService() {
                 val measurement = if (synthetic) null else probeContext?.network?.transport
                     ?.adaptiveNetworkMode()?.takeUnless { it == NetworkMode.UNKNOWN }
                     ?.let { ProbeMeasurement(batchDuration, it) }
+                // A synthetic success can set internetHealthy. Only a fresh, real
+                // mandatory result on this exact local session may move the tunnel.
+                val localWifiCheck = localRouteSession && !synthetic && !initialPolicy.managed && !currentPolicy.managed &&
+                    host === currentHost && currentHost != null && ownsReadyEngine(generation) &&
+                    runningConfigHash == reportHash && network == selected && pendingReadyNetwork == null &&
+                    dispatchReceipt != null && appliedLeaseDeadline == 0L &&
+                    probeContext?.network?.let { it.transport == PhysicalTransport.WIFI && !it.captive } == true &&
+                    targets.singleOrNull()?.let { it.required && it.type == "https_204" } == true &&
+                    result.observations.size == 1 && batchCompleted >= batchStarted &&
+                    FinalTcpRecheck.freshResponse(batchCompleted, SystemClock.elapsedRealtime())
+                val lostProof = localWifiReview.completed(localWifiCheck, ok, internetHealthy)
                 if (ok) {
                     handoverRecoveryProbe.succeeded(retryScope, probeContext?.network?.validated == true,
                         SystemClock.elapsedRealtime(), finalTcpRecheck.recoveredFirstTls)
@@ -2664,6 +2685,14 @@ class TunnelService : VpnService() {
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation, measurement = measurement)
+                    if (lostProof && probeContext?.network?.validated == false) {
+                        if (!Recovery.current(store.checkpoint(), generation) ||
+                            !FinalTcpRecheck.freshResponse(batchCompleted, SystemClock.elapsedRealtime())) return@post
+                        // The alternate network may have arrived before this failure.
+                        // Reuse the normal retirement fence and never schedule old-path retries.
+                        refreshNetwork(localWifiProofLost = true)
+                        if (retiring || !ready || token != currentToken || epoch != currentEpoch) return@post
+                    }
                     // A remaining Wi-Fi handover allowance must not race a
                     // reserve comparison or bypass its ordinary health backoff.
                     val handoverRequested = !confirmReserve && retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,

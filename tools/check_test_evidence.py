@@ -1878,6 +1878,8 @@ if mode in NATIVE_HANDOVER_REQUIRED:
 
 WIFI_WINNER_REQUIRED = {
     "recovery": [
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "wifiCapabilityChangeDefersTheDecisionButNeverCarriesTheVerdict"),
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "failedWifiProofReconsidersOnlyAnAlreadyValidatedWinner"),
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "validatedWifiFollowsSystemWinnerBeforeOldWifiIsLost"),
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "wifiHintNeedsObservedValidationAndCannotAuthorizeAPortal"),
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "bestCellularHintDoesNotChangeWifiPreferenceOrCellularStickiness"),
@@ -3140,6 +3142,7 @@ if mode == 'emulator':
             'validatesXhttpStringRangesAndBounds',
         },
         'LocalRouteControlsTest': {
+            'previewStartsAtTopAndStatusRetryRequiresFreshConfirmation',
             'localActivityIsRefreshableAndSeparatesSelectionFromDelivery',
             'reviewedRouteInstallsOnlyBeforeTransferDeadline',
             'expiredPreviewReplyCannotBecomeInstallable',
@@ -3160,6 +3163,7 @@ if mode == 'emulator':
             'fileAssetReadsOnlyDeclaredSliceAndClosesDescriptor',
         },
         'LocalRouteReceiverTest': {
+            'statusRetryKeepsRecipientAndOriginalDeadline',
             'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner',
         },
         'LocalRouteEnvelopeTest': {
@@ -3186,6 +3190,8 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'siblingModeSwitchPreservesCompletedAddressAndRevocation',
+            'activeReadRejectsOwnModeRoundTripAndReplacedOwner',
             'independentPeriodsSurviveModeChangeAndColdStart',
             'earlyLateAndRevokedRunsStayWithinTheirSlot',
             'backupOnlySubscriptionRecordPreservesRevocation',
