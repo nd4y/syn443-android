@@ -28,29 +28,44 @@ fetch once material is usable and no admission after logout. The epoch case chec
 foreign-key denial before erasure, durable key/cipher erasure, no secret request
 and acknowledgment only after current private proof.
 
-## Restart after SDK success
+## Interrupted setup and keyless recovery
 
-Ownership is sealed before the SDK contacts management. Once SDK Start
-succeeds, native code checks the ownership manifest and the public keys again.
-It writes a private 43-byte record atomically and syncs its directory. The
-record contains only the existing namespace-bound digest of the two public
-keys. Older installations without this record retain the previous retry path.
-The v1 ownership manifest stays readable across upgrades.
+The native directory lease serializes local and managed identity changes. The
+SDK seals the namespace and public key digest before contacting management.
+Ordinary login with the existing keys runs first. Offline construction, server
+key discovery and preparation of the registration request can retry while the
+original grant is authorized and there has been no dispatch.
 
-A restart that finds the completed record omits the setup credential even
-when the controller has yet to process the registration. The controller erases
-the pending credential and recovers the existing identity. A current private
-proof still requires the live owner, management and signal connections, and
-an assigned address. Only then can it acknowledge the original operation.
-No public API exposes the record.
+Immediately before the first registration RPC the SDK requests synchronous
+admission. The owner revalidates the manifest and keys, writes a private
+attempt record by synced rename, then reads it back. The record contains a
+fixed prefix and the existing 43-character digest. It contains no credential.
+A failed write stops dispatch. Another registration on this authentication
+context is refused even when the SDK reconnects. A canceled setup call cannot
+be sent again by the management client. Ordinary logins keep their own retry
+behavior.
 
-If Start fails before completion, an authorized retry can reuse its pending
-grant and the same keys. If Start succeeds but writing the result fails,
-the deferred worker stops automatic retries, including when its own deadline
-expired first. A process killed between upstream acceptance and durable local
-recording can leave the outcome unknown. A local file cannot make that
-remote transaction atomic. Provider-side single use, operation reconciliation
-and the existing sealed SDK identity remain necessary.
+After a possible dispatch, the only recovery path is login with the same
+sealed keys. Both local and managed owners withhold setup from the SDK, even
+if the controller retained a stale or replacement grant. The managed controller
+erases pending setup material and reconciles the original operation. A network
+failure can retry that login. A definitive server refusal on recovery requires
+an administrator to reconcile the peer before issuing a new binding.
+
+After successful Start the native owner checks the manifest, attempt state and
+keys again. The local owner commits its registered flag. The managed owner
+atomically writes and syncs its separate 43-byte start record. Only a current
+live proof with management, signal and an assigned address permits confirmation
+and acknowledgement. A failed result write stops automatic retries, including
+when the startup deadline expired first. Neither private record is exported.
+
+The attempt file remains until the owner is retired. A crash between admission
+and network transmission can leave an unused grant. A provider response lost
+in transit can leave a registered peer. Local storage cannot distinguish these
+outcomes. Existing installations without either marker use the older path
+until their next successful login or guarded request. A missing record on an
+older installation cannot retrospectively prove whether a request was sent.
+Provider-side single use and reconciliation remain necessary.
 
 Acceptance on a real provider must check the peer identity before and after
 an interrupted enrollment, key retirement, policy refresh and handover.

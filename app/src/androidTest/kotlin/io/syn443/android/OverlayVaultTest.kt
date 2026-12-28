@@ -190,6 +190,10 @@ class OverlayVaultTest {
         assertThrows(IllegalArgumentException::class.java){provisioner.registered(f.namespace,Identity.random()){true}}
         assertFalse(provisioner.toString().contains(f.binding.reference))
     }
+    private fun Fixture.markAttempt(evidence:String) {
+        val attempt=File(sdk.directory(namespace),"syn443-registration-attempt-v1")
+        attempt.writeText("attempt-v1:$evidence",Charsets.US_ASCII);Os.chmod(attempt.path,384)
+    }
     private fun startedFixture(block:(Fixture,String,File)->Unit)=fixture{f->
         val dir=f.sdk.directory(f.namespace)
         val marker=File(dir,"syn443-managed-start-v1")
@@ -202,7 +206,7 @@ class OverlayVaultTest {
             Os.chmod(manifest.path,384);Os.chmod(marker.path,384)
             block(f,evidence,marker)
         }finally {
-            for(file in listOf(marker,manifest))if(file.exists())check(file.delete())
+            for(file in listOf(marker,File(dir,"syn443-registration-attempt-v1"),manifest))if(file.exists())check(file.delete())
             check(dir.delete());check(dir.parentFile!!.delete());check(dir.parentFile!!.parentFile!!.delete())
         }
     }
@@ -236,6 +240,36 @@ class OverlayVaultTest {
         assertEquals(listOf(pending.operation),consumed)
         assertEquals(evidence,f.sdk.startedEvidence(f.namespace))
     }
+    @Test fun attemptedManagedPeerRecoversWithoutASecondGrantOrPrematureAck()=startedFixture{f,evidence,marker->
+        check(marker.delete())
+        val pending=f.vault.enrolling(f.cached())
+        f.upper.set(pending.credentialUntilMs-1)
+        // The pre-network seal alone still allows the first handoff.
+        f.restart().prepare()!!.close()
+        f.markAttempt(evidence)
+        assertNull(f.sdk.startedEvidence(f.namespace))
+        assertEquals(evidence,f.sdk.recoveryEvidence(f.namespace))
+        val consumed=mutableListOf<OverlayOperation>()
+        val candidate=f.binding.copy(reference=Identity.random(),version=2,securityEpoch=1)
+        val p=f.restart(candidate,consume={consumed+=it})
+        assertNull(f.restart().prepare())
+        val probe=checkNotNull(f.reopen().snapshot())
+        assertEquals(OverlayPhase.RECONCILING,probe.phase);assertEquals(pending.operation,probe.operation)
+        assertEquals("",probe.identityEvidence)
+        assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists())
+        assertNull(p.prepare());assertNull(f.restart().prepare())
+        assertThrows(IllegalArgumentException::class.java){p.registered(f.namespace,evidence){true}}
+        assertThrows(IllegalArgumentException::class.java){p.acknowledge()}
+        assertEquals(probe,f.reopen().snapshot());assertTrue(consumed.isEmpty())
+        marker.writeText(evidence);Os.chmod(marker.path,384)
+        assertThrows(IllegalStateException::class.java){p.registered(f.namespace,evidence){false}}
+        assertThrows(IllegalArgumentException::class.java){p.registered(f.namespace,Identity.random()){true}}
+        assertEquals(probe,f.reopen().snapshot());assertTrue(consumed.isEmpty())
+        assertEquals(OverlayPhase.ERASED,p.registered(f.namespace,evidence){true}.phase)
+        assertTrue(consumed.isEmpty())
+        assertEquals(OverlayPhase.ACKNOWLEDGED,p.acknowledge().phase)
+        assertEquals(listOf(pending.operation),consumed)
+    }
     @Test fun startedManagedPeerKeepsOldOperationAcrossCandidateAndActive()=startedFixture{f,evidence,_->
         val old=f.cached()
         val candidate=f.binding.copy(reference=Identity.random(),version=2,securityEpoch=1)
@@ -262,6 +296,24 @@ class OverlayVaultTest {
         assertNull(f.restart().prepare())
     }
     @Test fun startedManagedPeerFencesReplacementAndLateDelivery() {
+        startedFixture{f,evidence,marker->
+            check(marker.delete())
+            f.markAttempt(evidence)
+            reason(LoginStorageFailure.UNAVAILABLE){f.restart().prepare()}
+            assertEquals(f.record,f.reopen().snapshot())
+        }
+        startedFixture{f,evidence,marker->
+            check(marker.delete())
+            val p=f.restart(fetch={op->
+                assertEquals(f.record.operation,op)
+                f.markAttempt(evidence)
+                f.envelope
+            })
+            assertNull(p.prepare())
+            val probe=checkNotNull(f.reopen().snapshot())
+            assertEquals(OverlayPhase.RECONCILING,probe.phase);assertEquals(f.record.operation,probe.operation)
+            assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists())
+        }
         startedFixture{f,_,_->
             reason(LoginStorageFailure.UNAVAILABLE){f.restart().prepare()}
             val fresh=f.binding.copy(reference=Identity.random(),version=2)

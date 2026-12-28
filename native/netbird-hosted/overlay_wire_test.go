@@ -169,6 +169,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	// Capture live registration before cutting the control transport. The
 	// emergency timing interval already ended with the first verified echo.
 	evidence := hostedManagedEvidence(t, ctx, namespace)
+	requireHostedSetupAttempt(t, directory, evidence)
 	t.Run("closed_vless_no_direct_fallback", func(t *testing.T) {
 		ingress.close()
 		if !hostedManagementLive(ctx, ca) {
@@ -240,6 +241,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			return hostedPeerTransport(endpoints[0].Addr(), "direct", "", false)
 		}
 		hostedUntil(t, ctx, "managed peer did not reconnect over P2P without VLESS", ready)
+		requireHostedSetupAttempt(t, directory, evidence)
 		if hostedManagedEvidence(t, ctx, namespace) != evidence {
 			t.Fatal("managed peer identity changed across transport restart")
 		}

@@ -2204,17 +2204,17 @@ class LoginController private constructor(private val context:android.app.Applic
         for (version in versions) if(version.restrictedNetBird!=null) requireRegisteredOverlay(version,p,initial)
         val bindings=versions.mapNotNull {v->OverlayAssignments.resolve(v,p.bootstrap.serviceId,initial.ownerTag,initial.deviceId,initial.thumbprint)?.let{v.payload.contentHash to it}}.toMap()
         var s=initial
-        val started=mutableSetOf<String>()
+        val recovery=mutableSetOf<String>()
         val invalid=mutableSetOf<String>()
         for(owned in bindings.values.map{ManagedOverlay.namespace(it.address)}.distinct()) {
             if(owned !in s.overlayNamespaces) {
                 val next=LoginRecovery.claimOverlay(s,s.generation,owned)
                 s=commit(s,next);synchronized(commands){current(s);cached=s to p}
             }
-            // Read outside commands. Discard cached setup material after an SDK Start,
-            // even when a live owner has not yet delivered its identity proof.
+            // Inspect outside commands. A possible dispatch invalidates cached
+            // setup material even if Start has not returned or sent a proof.
             try {
-                if(overlaySdkStorage().startedEvidence(owned)!=null)started+=owned
+                if(overlaySdkStorage().recoveryEvidence(owned)!=null)recovery+=owned
             } catch(e:LoginStorageException) {
                 if(e.reason!=LoginStorageFailure.CORRUPT)throw e
                 invalid+=owned
@@ -2223,7 +2223,7 @@ class LoginController private constructor(private val context:android.app.Applic
         synchronized(commands) {
             current(s);overlayAuthority=OverlayAuthority(commandEpoch,s.generation,checkNotNull(assignment.time),bindings.toMap())
             val keep=overlayMaterials.filter{(hash,material)->bindings[hash]==material.binding && material.authorized() &&
-                material.namespace !in invalid && (material.launchMode!="enrolling" || material.namespace !in started) &&
+                material.namespace !in invalid && (material.launchMode!="enrolling" || material.namespace !in recovery) &&
                 (material.available() || overlayOwner?.hash==hash)}
             val removed=overlayMaterials.filterKeys{it !in keep};overlayMaterials=keep
             removed.values.forEach{it.close()}
@@ -2237,7 +2237,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val first=group.first();val record=overlayVault(first.value,first.key,s.generation).snapshot()
             // A candidate and its active predecessor can both probe the same
             // sealed identity without replacing or consuming its pending operation.
-            val canProbe=record!=null && record.operation.namespace in started && record.phase in setOf(
+            val canProbe=record!=null && record.operation.namespace in recovery && record.phase in setOf(
                 OverlayPhase.CACHED,OverlayPhase.ENROLLING,OverlayPhase.RECONCILING_ERASING,OverlayPhase.RECONCILING)
             if(canProbe || record?.phase in setOf(OverlayPhase.REGISTERED,OverlayPhase.ERASING,OverlayPhase.ERASED,OverlayPhase.ACKNOWLEDGED))group.map{it.key}
             else {

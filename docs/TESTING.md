@@ -1319,6 +1319,23 @@ B checks the deliveries and the original peer independently. The public
 job emits only fixed milestones and a final outcome after both peers exit.
 This does not test the Android permission dialog or a provider account.
 
+## Interrupted NetBird registration
+
+Exercise setup admission at the real management client call site with an
+in-memory RPC stub. Server-key failure must still allow the first dispatch.
+A canceled response, reconnection or concurrent request cannot submit a second
+setup. Denial or cancellation during journal admission prevents the first
+call. Ordinary login can still reach management.
+
+The native suites require both local and managed identities to retain a
+private attempt record through restart. Exercise malformed records, changed
+keys, storage failure, a lost reply, keyless retry after a transient outage,
+and a separate terminal rejection. Both isolated SDK fixtures compare the
+on-disk admission with the live identity. The controller test reopens an
+incomplete attempt and requires erasure without another fetch or premature
+acknowledgement. Device tests keep an unconfirmed registration warning
+separate from ordinary login rejection and stale or unavailable reports.
+
 ## Account and document picker ownership
 
 The account recreation test holds a late read through cancellation and waits for

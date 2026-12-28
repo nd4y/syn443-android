@@ -100,12 +100,20 @@ private fun NetBirdPresentation.Report.moduleLabel(): String {
     }
 }
 
-private fun NetBirdPresentation.Report.actionHint(): String? {
+private fun NetBirdPresentation.Report.actionHint(overlay: JSONObject): String? {
     if (!recentSnapshot || phase != "NeedsAction") return null
     return when (reason) {
         "identity_unavailable" -> "Не удалось прочитать или подтвердить ключи этого пира. Обратитесь к администратору."
         "identity_metadata_unavailable" -> "Не удалось подтвердить имя пира. Попросите администратора проверить привязку."
         "enrollment_rejected" -> "Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира."
+        "enrollment_unconfirmed" -> {
+            // A recent report can still belong to a retired owner or network.
+            val scoped = overlay.has("configuredInRunningProfile") || overlay.has("connectionState")
+            if (active != true || (scoped && OverlayProviderHealth.netBirdState(overlay) != NetBirdConnectionState.NEEDS_ACTION))
+                return null
+            "Регистрация NetBird не подтверждена. Одноразовый ключ повторно не отправляется. " +
+                "Попросите администратора проверить пир и при необходимости выдать новую привязку."
+        }
         "enrollment_required" -> "Для подключения нужна регистрация пира. Обратитесь к администратору."
         "capability_invalid" -> "Этот способ подключения сейчас недоступен. Проверьте конфигурацию с администратором."
         "state_unavailable", "retry_checkpoint_invalid" -> "Не удалось открыть сохранённые данные NetBird. Проверьте свободное место и перезапустите VPN."
@@ -190,7 +198,7 @@ internal fun NetBirdControls(
             AssignedResources(resources.target, resources)
         }
         if (model.stale) Text("Статус NetBird устарел или ещё не получен")
-        model.actionHint()?.let { Text(it, Modifier.testTag("netbird-action-hint")) }
+        model.actionHint(overlay)?.let { Text(it, Modifier.testTag("netbird-action-hint")) }
         model.failure?.let { Text("Последняя ошибка NetBird · $it") }
         if (model.failureTruncated == true) Text("Сообщение об ошибке ограничено", Modifier.testTag("netbird-failure-truncated"))
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {

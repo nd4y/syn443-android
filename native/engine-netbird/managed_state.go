@@ -40,6 +40,7 @@ type managedIdentity struct {
 	manifest  managedManifest
 	expected  string
 	started   bool
+	attempted bool
 }
 
 func managedDigest(value string) bool {
@@ -92,7 +93,8 @@ func readPrivateFile(path string, limit int64, syncData bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 1 || info.Size() > limit {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 1 || info.Size() > limit ||
+		registrationFileSupported && !identityFileOwned(info) {
 		return nil, errManagedIdentity
 	}
 	f, err := os.Open(path)
@@ -101,7 +103,7 @@ func readPrivateFile(path string, limit int64, syncData bool) ([]byte, error) {
 	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
+	if err != nil || !os.SameFile(info, opened) || registrationFileSupported && !identityFileOwned(opened) {
 		return nil, errManagedIdentity
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -271,12 +273,17 @@ func prepareManagedIdentity(directory, namespace string) (*managedIdentity, erro
 	if err != nil {
 		return nil, errManagedIdentity
 	}
-	return &managedIdentity{directory: directory, manifest: manifest, expected: evidence, started: started}, nil
+	attempted, err := readRegistrationAttempt(directory, manifest.IdentityEvidence)
+	if err != nil {
+		return nil, errManagedIdentity
+	}
+	return &managedIdentity{directory: directory, manifest: manifest, expected: evidence, started: started, attempted: attempted}, nil
 }
 
 func (identity *managedIdentity) seal() (string, error) {
 	actual, err := readManagedManifest(identity.directory)
-	if err != nil || actual != identity.manifest {
+	if err != nil || actual != identity.manifest ||
+		!registrationAttemptMatches(identity.directory, actual.IdentityEvidence, identity.attempted) {
 		return "", errManagedIdentity
 	}
 	evidence, err := managedConfigEvidence(identity.directory, identity.manifest.Namespace, true)
@@ -304,10 +311,12 @@ func readManagedStart(directory string, manifest managedManifest) (bool, error) 
 	return true, nil
 }
 
-func (identity *managedIdentity) completeStart() error {
-	// Keep the directory lease until Start has returned and both the
-	// pre-network seal and the post-network SDK keys have been checked.
+// The directory lease covers the pre-dispatch and post-Start checks.
+func (identity *managedIdentity) checkSealed() error {
 	dir := identity.directory
+	if validateManagedDirectory(dir, identity.manifest.Namespace) != nil {
+		return errManagedIdentity
+	}
 	actual, err := readManagedManifest(dir)
 	if err != nil || !actual.Initialized || actual != identity.manifest {
 		return errManagedIdentity
@@ -317,14 +326,22 @@ func (identity *managedIdentity) completeStart() error {
 		return errManagedIdentity
 	}
 	started, err := readManagedStart(dir, actual)
-	if err != nil || started != identity.started {
+	if err != nil || started != identity.started || !registrationAttemptMatches(dir, evidence, identity.attempted) {
 		return errManagedIdentity
 	}
-	if !started {
-		if writeManagedFile(dir, managedStartName, []byte(evidence)) != nil {
+	return nil
+}
+
+func (identity *managedIdentity) completeStart() error {
+	if err := identity.checkSealed(); err != nil {
+		return err
+	}
+	if !identity.started {
+		dir := identity.directory
+		if writeManagedFile(dir, managedStartName, []byte(identity.expected)) != nil {
 			return errManagedIdentity
 		}
-		if ok, err := readManagedStart(dir, actual); err != nil || !ok {
+		if ok, err := readManagedStart(dir, identity.manifest); err != nil || !ok {
 			return errManagedIdentity
 		}
 		identity.started = true

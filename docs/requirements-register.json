@@ -955,12 +955,17 @@
         "native/engine-netbird/managed_start_test.go",
         "native/netbird-hosted/overlay_wire_test.go",
         "native/netbird-hosted/overlay_local_identity_test.go",
+        "native/engine-netbird/registration_attempt.go",
+        "native/engine-netbird/registration_attempt_test.go",
+        "native/engine-netbird/registration_recovery_test.go",
+        "native/netbird-guard/registration_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/OverlayVaultTest.kt#attemptedManagedPeerRecoversWithoutASecondGrantOrPrematureAck",
         "native/netbird-guard/interface_discovery_test.go",
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The managed controller erases a pending setup credential after durable SDK success, including across restart. The native owner independently suppresses reuse of that credential until current registration proof reconciles the original operation. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
-      "remainingScope": "Live provider issuance, interruption, key revocation and same-peer continuity on a physical device. A process death before the durable start record still requires provider reconciliation."
+      "implementationScope": "The managed controller erases pending setup material on a possible dispatch and preserves the original operation for keyless recovery. Admission follows request preparation and precedes the RPC. The SDK guard also covers authentication retries and reconnection. Only a current live proof and the completed start record can reconcile an attempted operation. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
+      "remainingScope": "Live provider issuance, interrupted registration, key revocation and same-peer continuity on a physical device. Outcome ambiguity between admission and provider acceptance needs provider reconciliation."
     },
     {
       "id": "NB-05",
@@ -974,11 +979,16 @@
         "app/src/androidTest/kotlin/io/syn443/android/ManagedOverlayStorageTest.kt#startedMarkerRequiresExactPrivateInitializedOwner",
         "native/netbird-hosted/overlay_wire_test.go",
         "native/netbird-hosted/overlay_local_identity_test.go",
+        "native/engine-netbird/registration_attempt.go",
+        "native/engine-netbird/registration_attempt_test.go",
+        "native/engine-netbird/registration_recovery_test.go",
+        "native/netbird-guard/registration_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/OverlayVaultTest.kt#attemptedManagedPeerRecoversWithoutASecondGrantOrPrematureAck",
         "native/netbird-guard/interface_discovery_test.go",
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The device seals the public-key digest before network enrollment and rechecks it after SDK Start. Controller recovery reads the private ownership and start records without reading SDK keys. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
+      "implementationScope": "Before registration, the owner syncs a distinct private attempt record bound to the namespace and both public keys. Native recovery suppresses setup material even when an older grant is presented. Controller recovery reads the private ownership and admission records without opening SDK keys. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
       "remainingScope": "Physical provider peer continuity through changes of transport and separate key and peer retirement."
     },
     {

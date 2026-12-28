@@ -11,7 +11,7 @@ const (
 	engineAPI        = 7
 	orchestratorABI  = 1
 	proxyAdapterABI  = 1
-	engineLockSHA256 = "0c72913290a5209ba878735689be4b4ef260f9001c4816faf762f0a5261a41a0"
+	engineLockSHA256 = "786dd2e35d4c8e14c4fa3557011dd86a34c93dfc3382fccbbea046891ec47746"
 )
 
 // EngineCompatibility identifies the build's compatibility row for the host.

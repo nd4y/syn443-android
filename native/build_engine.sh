@@ -293,9 +293,28 @@ run_interface_tests() {
     done
 }
 run_interface_tests "$work/physical-interface.jsonl"
+registration_package=github.com/netbirdio/netbird/shared/management/client
+registration_source="$root/native/netbird-guard/registration_test.go"
+registration_target="$work/netbird/shared/management/client/syn443_guarded_setup_test.go"
+test ! -e "$registration_target"
+test -z "$(gofmt -l "$registration_source")"
+jq -n --arg target "$registration_target" --arg source "$registration_source" \
+    '{Replace:{($target):$source}}' >"$work/registration-test-overlay.json"
+run_registration_tests() {
+    local report=$1 test
+    local entry=TestGuardedSetupRPC
+    shift
+    go test "$@" -overlay="$work/registration-test-overlay.json" -json "$registration_package" \
+        -run "^$entry$" -count=1 | tee "$report"
+    for test in "$entry" "$entry"/{preparation,canceled,storage,interrupted,concurrent,ordinary}; do
+        jq -es --arg pkg "$registration_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
+    done
+}
+run_registration_tests "$work/registration.jsonl"
 if [[ "${SYN443_RACE:-0}" == 1 ]]; then
     run_direct_first_tests "$work/direct-first-peer-race.jsonl" -race
     run_interface_tests "$work/physical-interface-race.jsonl" -race
+    run_registration_tests "$work/registration-race.jsonl" -race
 fi
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1

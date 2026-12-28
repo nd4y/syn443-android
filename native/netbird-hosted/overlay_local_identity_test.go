@@ -91,7 +91,23 @@ func (o *directLocalOwner) confirm(t *testing.T, parent context.Context, keyless
 		(keyless || o.evidence != "") && o.evidence != value {
 		t.Fatal("local peer identity was not preserved")
 	}
+	requireHostedSetupAttempt(t, o.directory, value)
 	o.evidence = value
+}
+
+// Check the real embedded SDK used the guard. Synthetic peers with just a
+// successful Start do not exercise request admission.
+func requireHostedSetupAttempt(t *testing.T, dir, evidence string) {
+	t.Helper()
+	path := filepath.Join(dir, "syn443-registration-attempt-v1")
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode() != 0600 || info.Size() != 54 {
+		t.Fatal("hosted registration did not record an admission")
+	}
+	attempt, err := os.ReadFile(path)
+	if err != nil || string(attempt) != "attempt-v1:"+evidence {
+		t.Fatal("hosted registration admission does not match the live peer")
+	}
 }
 
 func (o *directLocalOwner) retired(t *testing.T) {

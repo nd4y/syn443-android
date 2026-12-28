@@ -391,7 +391,11 @@ func (d *Deferred) run() {
 		}
 		switch status.Code(err) {
 		case codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition:
-			d.set("NeedsAction", "enrollment_rejected", retry)
+			reason := "enrollment_rejected"
+			if peer.recoveringSetup.Load() {
+				reason = "enrollment_unconfirmed"
+			}
+			d.set("NeedsAction", reason, retry)
 			return
 		}
 		retry.Attempt = min(30, retry.Attempt+1)

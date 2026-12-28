@@ -654,6 +654,32 @@ class NetBirdProfileStateTest {
         }
         compose.onNodeWithTag("local-mesh-registration").assertTextContains("ожидает подтверждения", substring = true)
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("нужна регистрация", substring = true)
+
+        fun unconfirmed(mode: String, age: Long = 0L) = failed("enrollment_unconfirmed", age)
+            .put("mode", mode).put("configuredInRunningProfile", true).put("connectionState", "NEEDS_ACTION")
+        val hint = compose.onNodeWithTag("netbird-action-hint")
+        for (mode in listOf("direct", "vless")) {
+            compose.runOnIdle { report.value = unconfirmed(mode) }
+            compose.onNodeWithTag("netbird-transport").assertTextContains(
+                if (mode == "direct") "напрямую" else "Через VLESS", substring = true)
+            hint.assertTextContains("Регистрация NetBird не подтверждена. Одноразовый ключ повторно не отправляется. " +
+                "Попросите администратора проверить пир и при необходимости выдать новую привязку.")
+            compose.runOnIdle { report.value = unconfirmed(mode, 25_001) }
+            hint.assertDoesNotExist()
+        }
+        // A fresh receipt may outlive its network, owner or registration attempt.
+        for (snapshot in listOf(
+            unconfirmed("direct").put("connectionState", "UNKNOWN"),
+            unconfirmed("vless").put("configuredInRunningProfile", JSONObject.NULL),
+            unconfirmed("direct").put("active", false),
+            unconfirmed("vless").put("phase", "Recovering").put("connectionState", "RECOVERING"),
+            unconfirmed("direct").put("phase", "Started").put("connectionState", "DIRECT"),
+        )) {
+            compose.runOnIdle { report.value = snapshot }
+            hint.assertDoesNotExist()
+        }
+        compose.runOnIdle { report.value = failed("enrollment_rejected") }
+        hint.assertTextContains("Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира.")
     }
 
     @Test fun profileWithoutNetBirdHasOneExplanationAndConfiguredModuleKeepsItsControls() {

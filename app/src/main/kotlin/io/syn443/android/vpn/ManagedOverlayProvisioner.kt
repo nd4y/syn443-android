@@ -7,7 +7,7 @@ import io.syn443.policy.Policy
 /** Worker-owned orchestration. The caller first persists the login namespace
  * claim, then supplies current signed-policy admission. No callback may perform
  * crypto, I/O or acquire a controller/UI lock. Only the worker inspects the
- * native Start marker and its public ownership manifest. */
+ * native attempt/Start markers and their public ownership manifest. */
 internal class ManagedOverlayProvisioner(private val vault:OverlayVault,private val sdk:ManagedOverlayStorage,
     private val binding:OverlayCredentialBinding,private val generation:Long,
     private val roots:Map<String,String>,private val admitted:()->Boolean,
@@ -35,11 +35,11 @@ internal class ManagedOverlayProvisioner(private val vault:OverlayVault,private 
         if(value.phase in setOf(OverlayPhase.REGISTERED,OverlayPhase.ERASING)) {
             value=vault.eraseRegistered(value);current(value)
         }
-        val started=sdk.startedEvidence(value.operation.namespace)
+        val recovery=sdk.recoveryEvidence(value.operation.namespace)
         current(value)
         val sameGrant=value.operation.reference==binding.reference && value.operation.version==binding.version
-        if(started!=null) {
-            if(value.identityEvidence.isNotEmpty())require(started==value.identityEvidence)
+        if(recovery!=null) {
+            if(value.identityEvidence.isNotEmpty())require(recovery==value.identityEvidence)
             // A cached replacement must not enter the SDK over this identity.
             // Use the ordinary durable erasure transitions without opening it.
             if(value.phase==OverlayPhase.CACHED){value=vault.enrolling(value);current(value)}
@@ -47,17 +47,28 @@ internal class ManagedOverlayProvisioner(private val vault:OverlayVault,private 
                 throw LoginStorageException(LoginStorageFailure.UNAVAILABLE)
         }
         if(value.phase==OverlayPhase.RECONCILING_ERASING || value.phase==OverlayPhase.ENROLLING &&
-            (started!=null || sameGrant && (value.credentialUntilMs<=window().upperMs ||
+            (recovery!=null || sameGrant && (value.credentialUntilMs<=window().upperMs ||
                 runCatching{OverlayEnrollments.requireAuthorized(value,binding,generation)}.isFailure))) {
             // A missed proof can span a new setup reference. Keep the old
             // operation until current native proof allows its separate ACK.
             value=vault.reconcileExisting(value);current(value)
         }
-        if(value.phase==OverlayPhase.RECONCILING && (sameGrant || started!=null))return null
+        if(value.phase==OverlayPhase.RECONCILING && (sameGrant || recovery!=null))return null
+        // A native attempt can become durable while policy changes, a grant
+        // is delivered or its cached ciphertext is opened.
+        fun reconcileIfAttempted():Boolean {
+            if(sdk.recoveryEvidence(value.operation.namespace)==null)return false
+            current(value)
+            if(value.phase==OverlayPhase.CACHED){value=vault.enrolling(value);current(value)}
+            current(vault.reconcileExisting(value))
+            return true
+        }
         val pending=value.phase in setOf(OverlayPhase.RESERVED,OverlayPhase.CACHED,OverlayPhase.ENROLLING)
         if(value.phase in setOf(OverlayPhase.DISCARDING,OverlayPhase.DISCARDED,OverlayPhase.RECONCILING) || pending &&
             (runCatching{OverlayEnrollments.requireAuthorized(value,binding,generation)}.isFailure ||
                 value.credentialUntilMs>0 && value.credentialUntilMs<=window().upperMs)) {
+            if(value.phase in setOf(OverlayPhase.CACHED,OverlayPhase.ENROLLING,OverlayPhase.RECONCILING) &&
+                reconcileIfAttempted())return null
             if(value.phase!=OverlayPhase.DISCARDED)value=vault.discardUnregistered(value)
             current(value)
             // If dispatch never happened, the server atomically abandons this
@@ -68,8 +79,8 @@ internal class ManagedOverlayProvisioner(private val vault:OverlayVault,private 
         OverlayEnrollments.requireAuthorized(value,binding,generation)
         if(value.phase==OverlayPhase.RESERVED) {
             // A superseded, undispatched operation may still need its old ACK.
-            // Never fetch fresh setup material for an already started namespace.
-            if(started!=null || sdk.startedEvidence(value.operation.namespace)!=null)
+            // A possible dispatch already rules out fetching another grant.
+            if(recovery!=null || sdk.recoveryEvidence(value.operation.namespace)!=null)
                 throw LoginStorageException(LoginStorageFailure.UNAVAILABLE)
             current(value)
             val envelope=fetch(value.operation);current(value)
@@ -80,18 +91,12 @@ internal class ManagedOverlayProvisioner(private val vault:OverlayVault,private 
         current(value)
         if(value.phase in setOf(OverlayPhase.ERASED,OverlayPhase.ACKNOWLEDGED))return null
         require(value.phase==OverlayPhase.ENROLLING)
-        // The native owner may have completed Start during delivery or decryption.
-        fun reconcileIfStarted():Boolean {
-            if(sdk.startedEvidence(value.operation.namespace)==null)return false
-            current(value);current(vault.reconcileExisting(value))
-            return true
-        }
-        if(reconcileIfStarted())return null
+        if(reconcileIfAttempted())return null
         val time=window()
         val secret=vault.credential(value,binding,roots,time.lowerMs,time.upperMs)
         var handedOff=false
         try {
-            if(reconcileIfStarted())return null
+            if(reconcileIfAttempted())return null
             current(value);handedOff=true;return secret
         }finally{if(!handedOff)secret.close()}
     }
@@ -101,7 +106,7 @@ internal class ManagedOverlayProvisioner(private val vault:OverlayVault,private 
     fun registered(namespace:String,evidence:String,stillCurrent:()->Boolean):OverlayEnrollment {
         worker();require(namespace==ManagedOverlay.namespace(binding.address))
         require(evidence.length==43 && Policy.decode64(evidence).size==32)
-        sdk.startedEvidence(namespace)?.let{require(it==evidence)}
+        sdk.requireStartedIfMarked(namespace,evidence)
         check(stillCurrent());var value=checkNotNull(vault.snapshot());current(value)
         if(value.phase==OverlayPhase.ENROLLING)value=vault.registered(value,evidence)
         else if(value.phase==OverlayPhase.RECONCILING)value=vault.registeredRecovered(value,evidence)

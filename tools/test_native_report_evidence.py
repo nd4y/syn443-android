@@ -23,7 +23,7 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 29, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 35, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
@@ -33,6 +33,13 @@ class NativeReportEvidenceTest(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(AssertionError):
                     self.verify([r for r in self.rows() if r.get('Test') != name])
+
+    def test_interrupted_setup_and_dispatch_storage_are_mandatory(self):
+        for name in ('TestInterruptedSetupRecoversSamePeer', 'TestInterruptedSetupDistinguishesDenialAndStorage',
+                     'TestRegistrationAttemptLifecycle', 'TestRegistrationAttemptCompatibility',
+                     'TestRegistrationAttemptRejectsDamagedRecord', 'TestRegistrationAttemptRechecksIdentity'):
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                self.verify([r for r in self.rows() if r.get('Test') != name])
 
     def test_completed_start_and_lost_callback_must_be_exercised(self):
         for name in ('TestManagedRestartBeforeControllerProofSkipsSetup',

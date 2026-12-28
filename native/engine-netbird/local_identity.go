@@ -63,19 +63,23 @@ func validLocalStorage(opts OutboundOptions) bool {
 			return false
 		}
 	}
-	for _, name := range []string{"identity.lock", "config.json", "state.json", sharedRetryFile, directRetryFile, vlessRetryFile, localManifestName} {
+	for _, name := range []string{"identity.lock", "config.json", "state.json", sharedRetryFile, directRetryFile, vlessRetryFile, localManifestName, registrationAttemptName} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if !os.IsNotExist(err) && (err != nil || !info.Mode().IsRegular()) {
 			return false
 		}
 	}
-	_, err = os.Lstat(filepath.Join(dir, managedManifestName))
-	return os.IsNotExist(err)
+	for _, name := range []string{managedManifestName, managedStartName} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
 }
 
 // The private directory lock covers every transition. Keys are sealed before
-// SDK Start, but only successful authenticated Start retires the grant. This
-// record must survive even if Android never receives the Binder callback.
+// SDK Start. A separate attempt record prevents a second setup request.
+// Only successful authenticated Start sets Registered.
 type localManifest struct {
 	Version    int    `json:"version"`
 	Namespace  string `json:"localNamespace"`
@@ -124,13 +128,17 @@ func (m localManifest) save(dir string) error {
 }
 
 type localIdentity struct {
-	dir      string
-	manifest localManifest
-	expected string
+	dir       string
+	manifest  localManifest
+	expected  string
+	attempted bool
 }
 
 func prepareLocalIdentity(opts OutboundOptions) (*localIdentity, error) {
 	dir, namespace := opts.StateDirectory, opts.LocalNamespace
+	if !validLocalStorage(opts) {
+		return nil, errLocalIdentity
+	}
 	m, err := readLocalManifest(dir)
 	if os.IsNotExist(err) && opts.LocalIdentityEvidence == "" {
 		// Never adopt SDK state from an unowned or damaged directory.
@@ -158,12 +166,17 @@ func prepareLocalIdentity(opts OutboundOptions) (*localIdentity, error) {
 	if err != nil && (!os.IsNotExist(err) || m.Evidence != "") || m.Evidence != "" && evidence != m.Evidence {
 		return nil, errLocalIdentity
 	}
-	return &localIdentity{dir: dir, manifest: m, expected: evidence}, nil
+	attempted, err := readRegistrationAttempt(dir, m.Evidence)
+	if err != nil {
+		return nil, errLocalIdentity
+	}
+	return &localIdentity{dir: dir, manifest: m, expected: evidence, attempted: attempted}, nil
 }
 
 func (id *localIdentity) seal(registered bool) error {
 	actual, err := readLocalManifest(id.dir)
-	if err != nil || actual != id.manifest {
+	if err != nil || actual != id.manifest || !validLocalStorage(OutboundOptions{StateDirectory: id.dir}) ||
+		!registrationAttemptMatches(id.dir, actual.Evidence, id.attempted) {
 		return errLocalIdentity
 	}
 	evidence, err := managedConfigEvidence(id.dir, actual.Namespace, true)
@@ -187,6 +200,9 @@ func localRegistrationCurrent(opts OutboundOptions, evidence string) bool {
 	}
 	m, err := readLocalManifest(opts.StateDirectory)
 	if err != nil || !m.Registered || m.Namespace != opts.LocalNamespace || m.Evidence != evidence {
+		return false
+	}
+	if _, err = readRegistrationAttempt(opts.StateDirectory, m.Evidence); err != nil {
 		return false
 	}
 	actual, err := managedConfigEvidence(opts.StateDirectory, opts.LocalNamespace, false)
