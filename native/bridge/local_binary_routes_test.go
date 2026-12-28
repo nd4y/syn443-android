@@ -67,11 +67,9 @@ func localBinaryTraffic(t *testing.T, r *Runtime, domain string, target *wireFix
 		Source:      M.ParseSocksaddr("192.0.2.1:32100"),
 		Destination: M.ParseSocksaddr(target.listener.Addr().String()),
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.box.Router().RouteConnectionEx(ctx, router, m, nil)
-	}()
+	// RouteConnectionEx can return before the asynchronous pipes close.
+	done := make(chan struct{}, 1)
+	go r.box.Router().RouteConnectionEx(ctx, router, m, func(_ error) { done <- struct{}{} })
 	if _, err := client.Write([]byte("hop")); err != nil {
 		t.Fatal(err)
 	}
@@ -105,32 +103,6 @@ func TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements(t *testing.T
 		"/changed.srs":   localBinarySet(t, option.DefaultHeadlessRule{Domain: []string{newName}}),
 		"/addresses.srs": localBinarySet(t, option.DefaultHeadlessRule{IPCIDR: []string{"127.0.0.1/32"}}),
 	}
-	var offline atomic.Bool
-	var attempts, domains, addresses atomic.Int32
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		attempts.Add(1)
-		data, known := sets[req.URL.Path]
-		if !known || req.Method != http.MethodGet || req.Header.Get("Accept") != "application/octet-stream" || req.TLS == nil {
-			t.Error("unexpected rule set request")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if offline.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if req.URL.Path == "/addresses.srs" {
-			addresses.Add(1)
-		} else {
-			domains.Add(1)
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(data)
-	}))
-	t.Cleanup(upstream.Close)
-	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}))
-	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	t.Cleanup(probe.Close)
 	echo := func(c net.Conn) {
 		var input [3]byte
 		if _, err := io.ReadFull(c, input[:]); err == nil && string(input[:]) == "hop" {
@@ -139,18 +111,49 @@ func TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements(t *testing.T
 	}
 	matched := listenWire(t, echo)
 	other := listenTCPWire(t, "tcp4", "127.0.0.2:0", echo)
-	first, entry := countedLocalVLESS(t, "entry")
-	last, exit := countedLocalVLESS(t, "fallback")
-	last["detour"] = "regional"
 	path := filepath.Join(t.TempDir(), "routes.db")
-	remote := func(tag, name string) obj {
-		return obj{"type": "remote", "format": "binary", "url": upstream.URL + name, "tag": tag, "download_detour": "fallback", "update_interval": "24h"}
-	}
 	run := func(namespace, names, domain string, available, expectStart bool) {
 		t.Helper()
-		offline.Store(!available)
-		initial, namesBefore, ipsBefore := attempts.Load(), domains.Load(), addresses.Load()
-		initialEntry, initialExit := entry.calls.Load(), exit.calls.Load()
+		// The cache key is namespace + tag. Kotlin separately verifies how the
+		// namespace is derived from the source URLs. Give each start independent
+		// loopback endpoints so a late cancelled GET cannot enter the next run.
+		var attempts, domains, addresses atomic.Int32
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			attempts.Add(1)
+			data, known := sets[req.URL.Path]
+			if !known || req.Method != http.MethodGet || req.Header.Get("Accept") != "application/octet-stream" || req.TLS == nil {
+				t.Error("unexpected rule set request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if !available {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if req.URL.Path == "/addresses.srs" {
+				addresses.Add(1)
+			} else {
+				domains.Add(1)
+			}
+			// Force distinct sockets even when the requests are serialized.
+			w.Header().Set("Connection", "close")
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(data)
+		}))
+		defer upstream.Close()
+		ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}))
+		var probes atomic.Int32
+		probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			probes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer probe.Close()
+		first, entry := countedLocalVLESS(t, "entry")
+		last, exit := countedLocalVLESS(t, "fallback")
+		last["detour"] = "regional"
+		remote := func(tag, name string) obj {
+			return obj{"type": "remote", "format": "binary", "url": upstream.URL + name, "tag": tag, "download_detour": "fallback", "update_interval": "24h"}
+		}
 		// No explicit final. The first VLESS exit is itself reached through the
 		// same two selectors and URLTest used by the single-hop regional rules.
 		cfg, err := json.Marshal(obj{
@@ -183,7 +186,7 @@ func TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements(t *testing.T
 		defer func() { _ = r.Close() }()
 		err = r.Start()
 		if !expectStart {
-			if err == nil || attempts.Load() == initial || r.LocalActivity() != "" {
+			if err == nil || attempts.Load() == 0 || r.LocalActivity() != "" {
 				t.Fatal("unavailable replacement borrowed a prior rule set or became active")
 			}
 			return
@@ -192,10 +195,10 @@ func TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements(t *testing.T
 			t.Fatal(err)
 		}
 		if available {
-			if domains.Load() != namesBefore+1 || addresses.Load() != ipsBefore+1 || entry.calls.Load() <= initialEntry || exit.calls.Load() <= initialExit {
+			if domains.Load() != 1 || addresses.Load() != 1 || entry.calls.Load() < 2 || exit.calls.Load() != 2 {
 				t.Fatal("both fresh sets must arrive via the encrypted chain")
 			}
-		} else if attempts.Load() != initial {
+		} else if attempts.Load() != 0 {
 			t.Fatal("current cached rules were fetched again")
 		}
 		if r.LocalActivity() != `{"rules":2,"flows":[]}` {
@@ -209,7 +212,7 @@ func TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements(t *testing.T
 				groups[2].Index != 5 || groups[2].Selected != 1 {
 				t.Fatal("unexpected local group membership")
 			}
-			if groups[0].Selected == 0 {
+			if groups[0].Selected == 0 && probes.Load() > 0 {
 				break
 			}
 			if time.Now().After(until) {
