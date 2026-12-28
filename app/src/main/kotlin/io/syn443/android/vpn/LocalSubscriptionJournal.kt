@@ -74,6 +74,10 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             val status = row.blocked(nowSeconds)
                 ?: row.optString("result", "waiting").takeIf { row.optString("mode") == s.mode }
             if (status != null) item.put("result", status)
+            if (status == "panel_stale" || status == "panel_unverified") {
+                // The time of the last success survives removal of an expired copy.
+                item.put("hasConfirmedCopy", row.optJSONObject("addresses") != null)
+            }
             result.put(item)
         }
         return result
@@ -122,7 +126,12 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         if (source.isPanel && directAt > 0 && result != "denied" &&
             (evidenceTimeMs != null || result == "ok" || result == "changed") &&
             (evidenceTimeMs == null || evidenceTimeMs <= directAt || evidenceTimeMs > now)) {
-            row.put("attempt", now).put("mode", source.mode).put("result", "failed")
+            // Only a comparable timestamp can identify an older or equal copy.
+            // Missing age and clock rollback leave freshness unknown.
+            val comparable = evidenceTimeMs != null && evidenceTimeMs in 1L..directAt &&
+                directAt <= now && row.optLong("attempt", 0) <= now
+            row.put("attempt", now).put("mode", source.mode)
+                .put("result", if (comparable) "panel_stale" else "panel_unverified")
             return write(clean)
         }
         if (!source.isPanel && (patch != null || result == "exhausted" || result == "expired" || shortens)) {

@@ -56,7 +56,7 @@ internal class LocalRouteController(private val context: Context) {
         val generation = cp.generation
         val owner = if (cp.desiredOn) LifecycleAccess.localRouteOwner(generation) else null
         val previous = stored?.let { LocalRoutePlan.sha256(it) } ?: "none"
-        val current = if (LocalRoutePlan.isLocal(stored)) store.localRoutePlan(requireNotNull(stored)) else null
+        val installedLocally = LocalRoutePlan.isLocal(stored)
         fun response(plan: LocalRoutePlan?, pending: Boolean = false): JSONObject {
             val snapshot = if (pending || writable || plan == null) null else JSONArray(owner?.localGroupStatus() ?: "[]")
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
@@ -69,7 +69,15 @@ internal class LocalRouteController(private val context: Context) {
             }
             return description.put("available", true).put("ok", true)
                 .put("writable", writable).put("active", snapshot != null && snapshot.length() > 0)
-                .put("installed", if (pending) current != null else plan != null)
+                .put("installed", if (pending) installedLocally else plan != null)
+        }
+        // Never start or edit routes whose selections cannot be verified. Import is
+        // independently authorized against the readable base, generation and review.
+        val current = if (!installedLocally || action == "preview" || action == "install") null else try {
+            store.localRoutePlan(requireNotNull(stored))
+        } catch (_: LocalMeshMaterial.SelectionUnavailable) {
+            if (action != "state") throw Failure("selection_unavailable")
+            return response(null).put("installed", true).put("selectionUnavailable", true)
         }
         if (action == "state") return response(current)
         if (!writable && (action != "select" || owner == null)) throw Failure("busy")

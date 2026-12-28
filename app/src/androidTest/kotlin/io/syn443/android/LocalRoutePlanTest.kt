@@ -4,6 +4,7 @@ import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalGroupCommit
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalSelectorState
+import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -179,24 +180,22 @@ class LocalRoutePlanTest {
         assertThrows(IllegalArgumentException::class.java) { base.requireExternalRegistration() }
         assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.prepare(base, null) }
 
-        val directory = folder.newFolder()
-        fun selectors() = LocalSelectorState(directory) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
         val selected = base.select(6, 1)
-        selectors().save(base, selected)
-        val initial = selectors().apply(base).view()
-        LocalMeshMaterial.fromStorage(pending.encoded()).attach(initial)
+        val chosen = pending.withSelections(base, selected.positions())
+        val initial = chosen.effective(base) { error("legacy") }.view()
+        LocalMeshMaterial.fromStorage(chosen.encoded()).attach(initial)
         assertEquals(spent, initial.mesh().getString("setup_key"))
         assertFalse(initial.mesh().has("local_registration"))
         val namespace = initial.mesh().getString("local_namespace")
         val receipt = proof(namespace, false)
-        val enrolled = pending.confirmed(receipt.toString())
+        val enrolled = chosen.confirmed(receipt.toString())
         assertEquals(pending.document, enrolled.document)
         assertFalse(enrolled.encoded().contains(spent))
-        assertEquals(enrolled.encoded(), pending.confirmed(proof(namespace, true).toString()).encoded())
+        assertEquals(enrolled.encoded(), chosen.confirmed(proof(namespace, true).toString()).encoded())
 
         val restart = LocalMeshMaterial.fromStorage(enrolled.encoded())
         assertTrue(restart.enrolled)
-        val restored = selectors().apply(LocalRoutePlan.parse(restart.document))
+        val restored = restart.effective(LocalRoutePlan.parse(restart.document)) { error("legacy") }
         assertEquals(selected.digest, restored.digest)
         assertEquals(1, restored.positions().getInt("6"))
         val cellular = restored.view(cellular = true)
@@ -267,13 +266,95 @@ class LocalRoutePlanTest {
 
     @get:Rule val folder = TemporaryFolder()
 
+    private fun legacySelections(root: File, base: LocalRoutePlan, selected: LocalRoutePlan) {
+        val data = JSONObject().put("base", base.digest).put("positions", selected.positions()).toString()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(ByteArray(32) { it.toByte() }, "AES"))
+            updateAAD("syn443/selector-state/v1".toByteArray())
+        }
+        File(root, "vpn-local-selectors.enc").writeBytes(cipher.iv + cipher.doFinal(data.toByteArray()))
+    }
+
+    @Test fun damagedLegacySelectionAllowsOnlyAReviewedReplacement() {
+        val imported = plan()
+        val prepared = LocalMeshMaterial.prepare(imported, null)
+        val base = LocalRoutePlan.parse(prepared.document)
+        val root = folder.newFolder()
+        val legacy = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val prior = LocalMeshMaterial.fromStorage(prepared.encoded().substringAfter("\n-\n"))
+        assertTrue(prior.hasMesh)
+        assertEquals(base.raw, prior.document)
+        legacySelections(root, base, base.select(6, 1))
+        assertEquals(1, prior.effective(base, legacy::apply).positions().getInt("6"))
+        val migrated = prior.withSelections(base, prior.effective(base, legacy::apply).positions())
+        val path = requireNotNull(root.listFiles()).single()
+        for (size in listOf(0, 29, 4097)) {
+            path.writeBytes(ByteArray(size))
+            assertThrows(LocalMeshMaterial.SelectionUnavailable::class.java) { prior.effective(base, legacy::apply) }
+            val restart = LocalMeshMaterial.fromStorage(migrated.encoded())
+            assertEquals(1, restart.effective(base, legacy::apply).positions().getInt("6"))
+            val replacement = LocalMeshMaterial.prepare(imported, prior)
+            assertEquals(0, replacement.effective(base, legacy::apply).positions().getInt("6"))
+        }
+    }
+
+    @Test fun atomicSelectionIsBoundToOneDocumentAndSurvivesEnrollment() {
+        val prepared = LocalMeshMaterial.prepare(plan(), null)
+        val base = LocalRoutePlan.parse(prepared.document)
+        val namespace = base.view().mesh().getString("local_namespace")
+        val proof = proof(namespace, false).toString()
+        val positions = base.select(6, 1).positions()
+        val chosen = prepared.withSelections(base, positions)
+        val after = chosen.confirmed(proof)
+        assertEquals(after.encoded(), prepared.confirmed(proof).withSelections(base, positions).encoded())
+        assertThrows(IllegalArgumentException::class.java) { after.withSelections(base.home("tls"), positions) }
+        assertThrows(IllegalArgumentException::class.java) { after.withSelections(base, JSONObject()) }
+        assertThrows(IllegalArgumentException::class.java) { after.effective(base.home("tls")) { it } }
+        assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.fromStorage("\u0000SYN443-local-routes-v2\n" + after.encoded()) }
+        val reset = after.withSelections(base, base.positions())
+        val restored = LocalMeshMaterial.fromStorage(reset.encoded())
+        assertTrue(restored.enrolled)
+        assertEquals(base.digest, restored.effective(base) { error("legacy") }.digest)
+        assertEquals(prepared.document, restored.document)
+        assertFalse(restored.encoded().contains(JSONObject(plan().raw).mesh().getString("setup_key")))
+        val reimport = LocalMeshMaterial.prepare(plan(), after)
+        assertEquals(restored.encoded(), reimport.encoded())
+    }
+
+    @Test fun oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices() {
+        val plain = document().also {
+            it.getJSONArray("outbounds").remove(4)
+            repeat(2) { _ -> it.getJSONObject("route").getJSONArray("rules").remove(2) }
+            it.getJSONObject("local_routes").getJSONArray("applications").getJSONObject(0).put("index", 4)
+            it.getJSONObject("dns").getJSONArray("servers").remove(2)
+            it.getJSONObject("dns").getJSONArray("rules").remove(2)
+        }
+        val base = LocalRoutePlan.parse(plain.toString())
+        val fresh = LocalMeshMaterial.prepare(base, null)
+        assertFalse(fresh.hasMesh)
+        assertEquals(plain.toString(), fresh.document)
+        val chosen = fresh.withSelections(base, base.select(5, 1).positions())
+        val restart = LocalMeshMaterial.fromStorage(chosen.encoded())
+        assertFalse(restart.hasMesh)
+        assertEquals(fresh.document, restart.document)
+        assertEquals(1, restart.effective(base) { error("legacy") }.positions().getInt("5"))
+        val replacement = LocalMeshMaterial.prepare(base, restart)
+        assertEquals(0, replacement.effective(base) { error("legacy") }.positions().getInt("5"))
+        assertEquals(plain.toString(), LocalMeshMaterial.fromStorage(plain.toString()).encoded())
+        for (invalid in listOf("", "-".repeat(4097), "[]", "\n")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalMeshMaterial.fromStorage("\u0000SYN443-local-routes-v2\n" + invalid + "\n" + plain)
+            }
+        }
+    }
+
     @Test fun selectionsAreRevisionScopedAndEncrypted() {
         val p = plan()
         val root = folder.newFolder()
         val state = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
         val selection = p.select(6, 1)
         assertEquals(p.digest, state.apply(p).digest)
-        state.save(p, selection)
+        legacySelections(root, p, selection)
         assertEquals(selection.digest, state.apply(p).digest)
         assertEquals(p.home("tls").digest, state.apply(p.home("tls")).digest)
         val file = requireNotNull(root.listFiles()).single()

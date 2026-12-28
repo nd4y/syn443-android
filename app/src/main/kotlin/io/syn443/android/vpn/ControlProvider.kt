@@ -53,6 +53,7 @@ class ControlProvider : ContentProvider() {
         LifecycleAccess.recordControllerStartup(store)
         LoginController.get(checkNotNull(context)).recover()
         runCatching {RouteSnapshot.configure(store.config(),store.read().optString("configRevision"))}
+        LocalSubscriptionWork.reconcile(checkNotNull(context))
         initialized=true
     }
     override fun onCreate(): Boolean = true

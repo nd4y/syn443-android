@@ -310,6 +310,8 @@ class LocalSubscriptionJournalTest {
         for (reply in listOf(spent, expired, shorter)) {
             for (candidate in listOf(reply, reply.withAge("200000"), reply.withAge("100000"))) {
                 checkPanel(candidate)
+                val status = if (candidate === reply) "panel_unverified" else "panel_stale"
+                assertEquals(status, store.describe(panel, 1200).getJSONObject(0).getString("result"))
                 assertEquals(9000L, store.due(feed, Long.MAX_VALUE))
                 assertEquals(good, store.project(panel, 2500).digest)
             }
@@ -399,11 +401,13 @@ class LocalSubscriptionJournalTest {
         assertNotEquals(panel.digest, recent)
         cached(11_000, 13_000, fresh.withAge("1200")) // Older at request start, newer if measured from receipt.
         cached(13_000, 13_100, fresh.withAge("3000")) // Equal timestamps cannot establish freshness.
+        assertEquals("panel_stale", store.describe(panel, 13).getJSONObject(0).getString("result"))
         cached(13_300, 13_200, fresh.withAge("0")) // Local clock went backwards during the request.
+        assertEquals("panel_unverified", store.describe(panel, 13).getJSONObject(0).getString("result"))
         cached(13_400, 13_500, panelReply(key))
         cached(13_600, 13_700, fresh)
         val stale = store.describe(panel, 14).getJSONObject(0)
-        assertEquals("failed", stale.getString("result"))
+        assertEquals("panel_unverified", stale.getString("result"))
         assertEquals(10_000L, stale.getLong("updatedAt"))
         assertEquals(recent, store.project(panel, 14).digest)
         assertEquals(90L, store.due(feed, 13_700L + feed.minutes * 60_000L))
@@ -433,10 +437,60 @@ class LocalSubscriptionJournalTest {
         assertEquals(renewed, store.project(panel, 23).digest)
         store.record(direct, 0, "ok", 24_000, 120, local, evidenceTimeMs = 30_000)
         cached(25_000, 25_100, fresh.withAge("0"))
+        assertEquals("panel_unverified", store.describe(panel, 25).getJSONObject(0).getString("result"))
         assertEquals(recent, store.project(panel, 25).digest)
         cached(26_000, 26_100, fresh.withAge("bad").copy(status = 410))
         assertNull(store.due(feed, Long.MAX_VALUE))
         assertEquals(panel.digest, store.project(panel, 26).digest)
+    }
+
+    @Test fun panelFreshnessStatusesPreserveCopyDeadlineAndSchedule() {
+        val panel = plan()
+        val direct = panel.subscription(0, "direct")
+        val feed = panel.subscriptions.single()
+        val period = feed.minutes * 60_000L
+        val store = journal()
+        store.record(direct, 0, "ok", 10_000, 9000, mapOf(key to listOf(8, 8, 8, 8).joinToString(".")))
+        val saved = store.project(panel, 10).digest
+        assertNotEquals(panel.digest, saved)
+        val reply = accessReply("v1;quota=ok;expires=9900")
+        fun attempt(at: Long, response: Reply) {
+            val previous = checkNotNull(store.due(feed, at))
+            store.save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, response, at, previous))
+        }
+        fun retained(at: Long, status: String) {
+            val reopened = journal()
+            val row = reopened.describe(panel, at / 1000).getJSONObject(0)
+            assertEquals(status, row.getString("result"))
+            assertTrue(row.getBoolean("hasConfirmedCopy"))
+            assertEquals(10_000L, row.getLong("updatedAt"))
+            assertEquals(saved, reopened.project(panel, at / 1000).digest)
+            assertNull(reopened.due(feed, at + period - 1))
+            assertEquals(9000L, reopened.due(feed, at + period))
+            assertEquals("expired", reopened.describe(panel, 9000).getJSONObject(0).getString("result"))
+            assertEquals(panel.digest, reopened.project(panel, 9000).digest)
+        }
+        val first = 11_000L
+        attempt(first, reply.withAge("1001"))
+        retained(first, "panel_stale")
+        attempt(first + period, reply)
+        retained(first + period, "panel_unverified")
+        val next = first + 2 * period
+        attempt(next, reply.withAge("0"))
+        val accepted = journal().describe(panel, next / 1000).getJSONObject(0)
+        assertEquals("ok", accepted.getString("result"))
+        assertEquals(next, accepted.getLong("updatedAt"))
+        assertEquals(9900L, store.due(feed, next + period))
+        assertNotEquals(saved, store.project(panel, next / 1000).digest)
+
+        // Moving the clock behind a confirmed expiry cannot restore the removed copy.
+        store.record(direct, 0, "expired", 9_901_000, 9900)
+        attempt(9_800_000, reply.withAge("0"))
+        val rolledBack = journal().describe(panel, 9800).getJSONObject(0)
+        assertEquals("panel_unverified", rolledBack.getString("result"))
+        assertEquals(next, rolledBack.getLong("updatedAt"))
+        assertFalse(rolledBack.getBoolean("hasConfirmedCopy"))
+        assertEquals(panel.digest, store.project(panel, 9800).digest)
     }
 
     @Test fun scheduleAndResponseLimitsFollowTheSelectedSources() {

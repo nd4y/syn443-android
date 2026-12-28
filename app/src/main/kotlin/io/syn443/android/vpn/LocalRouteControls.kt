@@ -59,10 +59,11 @@ internal fun localRouteError(code: String): String = when (code) {
     "package_mismatch" -> "Список приложений на телефоне не совпадает с файлом. Проверьте приложения и повторите импорт."
     "managed" -> "Маршруты назначает администратор. Локальные изменения недоступны."
     "busy" -> "VPN или настройки ещё меняются. Дождитесь завершения операции."
-    "stale" -> "Настройки изменились. Обновите данные и повторите действие."
-    "unavailable" -> "Локальные маршруты сейчас недоступны. Обновите данные."
+    "stale" -> "Настройки изменились. Нажмите «Обновить статус» и повторите действие."
+    "unavailable" -> "Локальные маршруты сейчас недоступны. Нажмите «Обновить статус»."
+    "selection_unavailable" -> "Не удалось проверить сохранённый выбор групп. Повторно импортируйте проверенный файл маршрутов."
     "selection_failed" -> "Не удалось переключить маршрут. Проверьте текущий выбор в группе."
-    "operation_failed" -> "Не удалось подтвердить изменение. Обновите данные и проверьте настройки."
+    "operation_failed" -> "Не удалось подтвердить изменение. Нажмите «Обновить статус» и проверьте настройки."
     else -> "Не удалось проверить настройки маршрутов. Попробуйте ещё раз."
 }
 
@@ -360,6 +361,10 @@ internal fun LocalRouteControls(
             Text("Локальные маршруты", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
             if (snapshot == null || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (snapshot != null && !available) Text(localRouteError(snapshot.optString("error", "unavailable")))
+            if (available && snapshot?.opt("selectionUnavailable") == true) {
+                Text(localRouteError("selection_unavailable"), Modifier.testTag("local-routes-selection-unavailable"),
+                    color = MaterialTheme.colorScheme.error)
+            }
             if (available && installed && digest != null && snapshot != null) {
                 Text(if (snapshot.opt("active") == true) "Маршруты используются" else "Настройки сохранены")
                 RouteCounts(snapshot)
@@ -424,7 +429,7 @@ internal fun LocalRouteControls(
             }
             if (notice.isNotEmpty()) Text(notice, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             TextButton(onClick = { refresh++; notice = "" }, enabled = current && !busy,
-                shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-routes-refresh")) { Text("Обновить данные") }
+                shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("local-routes-refresh")) { Text("Обновить статус") }
         }
     }
 }
@@ -604,7 +609,7 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
         val index = source?.opt("index") as? Int
         val mode = if (source?.has("mode") == false) "panel" else source?.opt("mode")
         if (source == null || index == null || index !in 0 until Int.MAX_VALUE || mode != "panel" && mode != "direct") {
-            Text("Настройки источника недоступны. Нажмите «Обновить данные».")
+            Text("Настройки источника недоступны. Нажмите «Обновить статус».")
             continue
         }
         val size = source.optInt("size", -1)
@@ -622,6 +627,13 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                 Text(when (result) {
                     "waiting" -> "Ожидает обновления"
                     "ok" -> "Подписка обновлена"
+                    "panel_stale", "panel_unverified" -> {
+                        val reason = if (result == "panel_stale") "На панели пока нет более свежих данных."
+                            else "Не удалось проверить актуальность ответа панели."
+                        val copy = if (source.optBoolean("hasConfirmedCopy"))
+                            " Сохранена последняя подтверждённая копия." else ""
+                        "$reason$copy Следующая проверка по расписанию."
+                    }
                     "failed" -> "Не удалось обновить подписку"
                     "changed" -> "Параметры выходов изменились. Сохранены прежние адреса."
                     "denied" -> "Доступ к подписке запрещён"

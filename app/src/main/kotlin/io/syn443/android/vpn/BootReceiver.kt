@@ -10,6 +10,7 @@ class BootReceiver : BroadcastReceiver() {
         // The Direct-Boot-aware status provider reports NeedsUnlock/unknown intent.
         if(!LifecycleAccess.unlocked(context))return
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        LocalSubscriptionWork.afterBoot(context, goAsync())
         val store = StateStore.get(context)
         if (!store.checkpoint().desiredOn) return
         if (store.read().optBoolean("resumeRequired")) return

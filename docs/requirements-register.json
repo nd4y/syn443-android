@@ -472,6 +472,9 @@
         "docs/device-subscriptions.md",
         "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionProjection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionWork.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
         "tools/test_prepare_local_subscriptions.py"
       ]
@@ -2468,6 +2471,8 @@
         "tools/test_prepare_local_routes.py",
         "tools/seal_local_routes.py",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalMeshMaterial.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt"
       ]
     },

@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
@@ -10,8 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalSubscriptionControls
+import io.syn443.android.vpn.localRouteError
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -102,6 +105,46 @@ class LocalSubscriptionControlsTest {
         ui.onNodeWithTag("local-subscriptions-locked").assertDoesNotExist()
         ui.onNodeWithTag("local-subscription-0-panel").assertIsEnabled()
         ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
+    @Test fun panelFreshnessMessagesDistinguishOlderAndUnverifiedCopies() {
+        val at = 1_800_000_000_000L
+        val time = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
+            .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))
+        render(JSONArray().put(source(0, result = "panel_stale", at = at).put("hasConfirmedCopy", true))
+            .put(source(1, result = "panel_unverified", at = at).put("hasConfirmedCopy", true)))
+        val retained = " Сохранена последняя подтверждённая копия. Следующая проверка по расписанию."
+        ui.onNodeWithTag("local-subscription-0-result").performScrollTo()
+            .assertTextEquals("На панели пока нет более свежих данных." + retained)
+        ui.onNodeWithTag("local-subscription-1-result").performScrollTo()
+            .assertTextEquals("Не удалось проверить актуальность ответа панели." + retained)
+        for (index in 0..1) {
+            ui.onNodeWithTag("local-subscription-$index-time").assertTextEquals("Последнее обновление $time")
+            ui.onNodeWithTag("local-subscription-$index-panel").assertIsSelected()
+        }
+        ui.onNodeWithText("Не удалось обновить подписку").assertDoesNotExist()
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(0, result = "panel_stale", at = at)
+                .put("hasConfirmedCopy", false)).put(JSONObject())
+        }
+        ui.onNodeWithTag("local-subscription-0-result")
+            .assertTextEquals("На панели пока нет более свежих данных. Следующая проверка по расписанию.")
+        ui.onNodeWithText("Настройки источника недоступны. Нажмите «Обновить статус».").assertExists()
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
+    @Test fun localRefreshButtonNamesTheStatusOnly() {
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteControls(Uri.EMPTY, current = false, generation = null, desiredOn = false,
+                    revision = "", legacyImport = { fail("unexpected import") })
+            }
+        }
+        ui.onNodeWithTag("local-routes-refresh").assertTextEquals("Обновить статус").assertIsNotEnabled()
+        for (code in listOf("stale", "unavailable", "operation_failed")) {
+            assertTrue(localRouteError(code).contains("«Обновить статус»"))
+        }
     }
 
     @Test fun rendersSafeResultsAndRefreshesFromState() {

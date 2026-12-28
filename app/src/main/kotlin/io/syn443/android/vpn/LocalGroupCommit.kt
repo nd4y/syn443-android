@@ -15,7 +15,7 @@ internal object LocalGroupCommit {
 
     /** The binder may lose a reply even after the engine applied the new member.
      * Restore only while we still own the very same session and route epoch.
-     * If persistence started, the durable selector journal decides on restart.
+     * If persistence started, the durable route record decides on restart.
      */
     fun <T : Any> apply(
         before: Int, next: Int, current: () -> Boolean, selected: () -> Int,

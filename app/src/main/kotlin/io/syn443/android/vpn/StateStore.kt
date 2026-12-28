@@ -251,7 +251,8 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun localRoutePlan(raw: String): LocalRoutePlan {
         require(!policyStore.managed())
-        return localSelectorState.apply(LocalRoutePlan.parse(raw))
+        val record = checkNotNull(localMaterial())
+        return record.effective(LocalRoutePlan.parse(raw), localSelectorState::apply)
     }
 
     @Synchronized internal fun localEnginePlan(raw: String): LocalRoutePlan {
@@ -300,7 +301,6 @@ class StateStore private constructor(private val application: Application) {
         val base = if (next.document == plan.raw) plan else LocalRoutePlan.parse(next.document)
         if (old?.encoded() != next.encoded()) writeLocalConfig(next.document, next)
         require(localMaterial()?.encoded() == next.encoded())
-        localSelectorState.save(base, base)
         return base
     }
 
@@ -328,25 +328,34 @@ class StateStore private constructor(private val application: Application) {
         require(!policyStore.managed() && cp.generation == generation)
         if (owner == null) require(localRoutesWritable())
         else require(cp.desiredOn && LifecycleAccess.localRouteOwner(generation) === owner)
-        val base = LocalRoutePlan.parse(requireNotNull(originalConfig()))
-        val current = localSelectorState.apply(base)
+        val record = checkNotNull(localMaterial())
+        val base = LocalRoutePlan.parse(record.document)
+        val current = record.effective(base, localSelectorState::apply)
         require(current.digest == previous)
         val next = current.select(index, member)
         // The guard reads local session fields only. Never call Binder under this lock.
         require(currentSession())
-        localSelectorState.save(base, next)
-        return localSelectorState.apply(base)
+        val replacement = record.withSelections(base, next.positions())
+        if (replacement.encoded() != record.encoded()) {
+            require(currentSession())
+            writeLocalConfig(base.raw, replacement)
+        }
+        val committed = checkNotNull(localMaterial())
+        require(committed.encoded() == replacement.encoded())
+        return committed.effective(base, localSelectorState::apply)
     }
 
     private fun writeLocalConfig(raw: String, material: LocalMeshMaterial? = null) {
         require(material == null || raw == material.document)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        val digest = revision(raw)
+        val publishRevision = read().optString("configRevision") != digest
         val cleartext = (material?.encoded() ?: raw).toByteArray()
         val ciphertext = try { cipher.doFinal(cleartext) } finally { cleartext.fill(0) }
         val output = config.startWrite()
         try { output.write(cipher.iv.size); output.write(cipher.iv); output.write(ciphertext); config.finishWrite(output) }
         catch (e: Exception) { config.failWrite(output); throw e }
-        update { it.put("configRevision", revision(raw)) }
+        if (publishRevision) update { it.put("configRevision", digest) }
     }
     @Synchronized fun localConfig(raw:String,expected:String,candidate:String,apply:Boolean,debugShell:Boolean=false):JSONObject {
         if (io.syn443.android.BuildConfig.DEBUG && debugShell && apply && policyStore.managed()) {

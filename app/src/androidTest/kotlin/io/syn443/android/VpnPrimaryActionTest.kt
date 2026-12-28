@@ -13,15 +13,19 @@ import io.syn443.android.vpn.LoginControls
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.android.vpn.SignInEntry
 import io.syn443.android.vpn.vpnStoppedForAccount
+import io.syn443.android.vpn.VpnConsentHandoff
 import io.syn443.android.vpn.VpnHomeStatus
 import io.syn443.android.vpn.VpnPortalGuidance
 import io.syn443.android.vpn.VpnPrimaryAction
@@ -146,6 +150,84 @@ class VpnPrimaryActionTest {
         assertFalse(state.getBoolean("resumeRequired"))
         assertTrue(io.syn443.android.vpn.StateStore.markResumeRequired(state, 13L))
         assertTrue(state.getBoolean("resumeRequired"))
+    }
+
+    @Test fun vpnConsentDispatchesOnceWithoutWaitingForAStatusPoll() {
+        val handoff = VpnConsentHandoff()
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+        assertFalse(handoff.begin(-1, true))
+        assertFalse(handoff.begin(10, false))
+        assertTrue(handoff.begin(10, true))
+        assertFalse(handoff.begin(11, true))
+        assertEquals(10L, handoff.result(true, Lifecycle.State.RESUMED, true))
+        assertNull(handoff.result(true, Lifecycle.State.RESUMED, true))
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+
+        assertTrue(handoff.begin(12, true))
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_PAUSE, false))
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_STOP, false))
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_START, false))
+        assertNull(handoff.result(true, Lifecycle.State.STARTED, true))
+        assertFalse(handoff.begin(13, true))
+        assertEquals(12L, handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+    }
+
+    @Test fun vpnConsentDropsDeniedLockedOrAbandonedResultsUntilAnotherTap() {
+        val handoff = VpnConsentHandoff()
+        for (state in listOf(Lifecycle.State.DESTROYED, Lifecycle.State.CREATED)) {
+            assertTrue(handoff.begin(20, true))
+            assertNull(handoff.result(true, state, true))
+            assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+        }
+        assertTrue(handoff.begin(20, true))
+        assertNull(handoff.result(false, Lifecycle.State.STARTED, true))
+        assertTrue(handoff.begin(20, true))
+        assertNull(handoff.result(true, Lifecycle.State.RESUMED, false))
+        assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+        for (event in listOf(Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY)) {
+            assertTrue(handoff.begin(20, true))
+            assertNull(handoff.result(true, Lifecycle.State.STARTED, true))
+            assertNull(handoff.lifecycle(event, false))
+            assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+        }
+        val abandoned = handoff.receiver
+        assertTrue(handoff.begin(20, true))
+        handoff.abandon()
+        assertTrue(handoff.begin(21, true))
+        assertNull(handoff.result(true, Lifecycle.State.RESUMED, true, abandoned))
+        assertEquals(21L, handoff.pending)
+        assertEquals(21L, handoff.result(true, Lifecycle.State.RESUMED, true))
+    }
+
+    @Test fun vpnConsentRestoresTheOpenDialogButNeverReplaysAnApproval() {
+        lateinit var handoff: VpnConsentHandoff
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            handoff = rememberSaveable(saver = VpnConsentHandoff.saver) { VpnConsentHandoff() }
+        }
+        compose.runOnIdle {
+            assertTrue(handoff.begin(30, true))
+            handoff.abandon()
+            assertTrue(handoff.begin(31, true))
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle {
+            assertEquals(31L, handoff.pending)
+            assertEquals(1L, handoff.receiver)
+            assertFalse(handoff.begin(32, true))
+            assertNull(handoff.result(true, Lifecycle.State.CREATED, true))
+            assertNull(handoff.lifecycle(Lifecycle.Event.ON_START, false))
+            assertEquals(31L, handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+            assertTrue(handoff.begin(33, true))
+            assertNull(handoff.result(true, Lifecycle.State.STARTED, true))
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle {
+            assertNull(handoff.lifecycle(Lifecycle.Event.ON_RESUME, true))
+            assertNull(handoff.result(true, Lifecycle.State.RESUMED, true))
+            assertTrue(handoff.begin(34, true))
+        }
     }
 
     @Test fun staleConsentResultCannotLaunchAfterStopOrReplacementIntent() {

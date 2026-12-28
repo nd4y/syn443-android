@@ -48,7 +48,7 @@ class LocalRouteControlsTest {
             readLocalRouteFile(ByteArrayInputStream(ByteArray(size)))
         }
         val codes = listOf("invalid_document", "package_mismatch", "operation_failed", "managed", "busy", "stale",
-            "unavailable", "selection_failed", "untrusted private detail")
+            "unavailable", "selection_failed", "selection_unavailable", "untrusted private detail")
         val messages = codes.map(::localRouteError)
         assertEquals(codes.size, messages.distinct().size)
         assertFalse(messages.last().contains("private"))
