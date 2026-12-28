@@ -105,14 +105,22 @@ func TestRegistrationAttemptLifecycle(t *testing.T) {
 				info.Mode() != 0600 || !identityFileOwned(info) {
 				t.Fatal("attempt record format or ownership changed")
 			}
-			if !errors.Is(d.mark(), d.refusal) || d.open(false) != nil {
+			manifest := filepath.Join(d.dir, d.manifest)
+			first, err := os.Lstat(manifest)
+			if err != nil || !errors.Is(d.mark(), d.refusal) || d.open(false) != nil {
 				t.Fatal("second dispatch or missing durable attempt")
 			}
 			d.expect(t, true, false)
 			if owner == "local" && !errors.Is(d.open(true), d.refusal) {
 				t.Fatal("an attempt alone authorized a local registration receipt")
 			}
-			if !errors.Is(d.mark(), d.refusal) || d.seal() != nil || d.finish() != nil || d.open(true) != nil {
+			if !errors.Is(d.mark(), d.refusal) || d.seal() != nil {
+				t.Fatal("could not reopen the sealed identity")
+			}
+			if now, err := os.Lstat(manifest); err != nil || !os.SameFile(first, now) {
+				t.Fatal("unchanged identity was replaced during recovery")
+			}
+			if d.finish() != nil || d.open(true) != nil {
 				t.Fatal("recovery replayed a grant or failed to preserve the same keys")
 			}
 			d.expect(t, true, true)

@@ -134,10 +134,10 @@ func TestInterruptedSetupRecoversSamePeer(t *testing.T) {
 
 func TestInterruptedSetupDistinguishesDenialAndStorage(t *testing.T) {
 	for _, owner := range []string{"local", "managed"} {
-		for _, scenario := range []string{"denied", "write_failed", "transient"} {
+		for _, scenario := range []string{"denied", "write_failed", "transient", "lost_then_denied"} {
 			t.Run(owner+"/"+scenario, func(t *testing.T) {
 				opts := registrationOptions(t, owner)
-				if scenario != "write_failed" {
+				if scenario != "write_failed" && scenario != "lost_then_denied" {
 					loseSetupResponse(t, opts)
 				} else {
 					// Provision the SDK keys on the test thread, before the worker.
@@ -155,7 +155,7 @@ func TestInterruptedSetupDistinguishesDenialAndStorage(t *testing.T) {
 				}
 				d := value.(*Deferred)
 				defer d.Close()
-				var attempts atomic.Int32
+				var attempts, setupRequests atomic.Int32
 				build := func(sdk embed.Options) (peerClient, error) {
 					return &managedTestPeer{start: func(context.Context) error {
 						n := attempts.Add(1)
@@ -166,6 +166,19 @@ func TestInterruptedSetupDistinguishesDenialAndStorage(t *testing.T) {
 								t.Error("unwritable admission allowed a request")
 							}
 							return status.Error(codes.InvalidArgument, "admission failed")
+						}
+						if scenario == "lost_then_denied" && n == 1 {
+							// The first RPC lost its response. The SDK's outer
+							// login retry now sees a local setup refusal.
+							if sdk.SetupKey == "" || sdk.BeforeSetupRequest == nil || sdk.BeforeSetupRequest() != nil {
+								t.Error("initial owner could not admit the setup request")
+								return status.Error(codes.InvalidArgument, "admission failed")
+							}
+							setupRequests.Add(1)
+							if sdk.BeforeSetupRequest() == nil {
+								setupRequests.Add(1)
+							}
+							return status.Error(codes.InvalidArgument, "setup requires identity recovery")
 						}
 						if sdk.BeforeSetupRequest != nil || sdk.SetupKey != "" {
 							t.Error("retry attempted to reuse a grant")
@@ -192,11 +205,14 @@ func TestInterruptedSetupDistinguishesDenialAndStorage(t *testing.T) {
 				if scenario == "write_failed" {
 					want = "identity_unavailable"
 				}
-				if scenario == "transient" {
+				if scenario == "transient" || scenario == "lost_then_denied" {
 					count++
 				}
 				select {
 				case <-d.done:
+					if scenario == "lost_then_denied" && setupRequests.Load() != 1 {
+						t.Fatal("expected exactly one setup request before keyless recovery")
+					}
 					state := d.state.Load().(moduleState)
 					if state.Phase != "NeedsAction" || state.Reason != want || attempts.Load() != count ||
 						state.Retry.Attempt != int(count-1) || ManagedRegistrationProof() != "{}" {

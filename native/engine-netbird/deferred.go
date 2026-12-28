@@ -391,6 +391,11 @@ func (d *Deferred) run() {
 		}
 		switch status.Code(err) {
 		case codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition:
+			// After a lost reply the SDK may surface the guard's rejection of
+			// its own retry. Back off and let a new owner try the sealed keys.
+			if peer.setupAdmitted.Load() {
+				break
+			}
 			reason := "enrollment_rejected"
 			if peer.recoveringSetup.Load() {
 				reason = "enrollment_unconfirmed"

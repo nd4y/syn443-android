@@ -1336,6 +1336,28 @@ incomplete attempt and requires erasure without another fetch or premature
 acknowledgement. Device tests keep an unconfirmed registration warning
 separate from ordinary login rejection and stale or unavailable reports.
 
+### Interrupted sender process
+
+An additional scratch container runs only the interruption scenario on
+loopback. Two Go overlays are confined to the hosted test binary. The first
+blocks return from the real embedded Start after management and signal are
+connected. The other returns a boolean indicating whether setup material
+was absent in the replacement SDK.
+
+Before terminating the blocked child, the parent requires an attempt record,
+no completed start, and two distinct peer assignments in the disposable
+provider database. Each single-use credential must have been used once.
+The parent waits for a forced process exit, then reopens the same directory
+through the standard registry with the old controller plan. The recovered
+session must be keyless, deliver one fresh P2P challenge and preserve both
+assignments, public keys, addresses and usage counts. A successful response
+requires a new live proof. The same interruption is not injected into the
+emergency start timer or the direct bridge scenario.
+
+Only three ordered test outcomes plus the parent and package may pass the
+report gate. Output has no authority over the outcome. A fixed failure label
+can identify a failing stage. All other diagnostics stay in the fixture.
+
 ## Account and document picker ownership
 
 The account recreation test holds a late read through cancellation and waits for

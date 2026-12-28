@@ -67,5 +67,13 @@ until their next successful login or guarded request. A missing record on an
 older installation cannot retrospectively prove whether a request was sent.
 Provider-side single use and reconciliation remain necessary.
 
+An SDK that loses a registration response can reject its own repeated setup
+attempt. The deferred owner backs off and retries with the existing keys
+before reporting an unconfirmed enrollment. Re-sealing an unchanged owner
+preserves the manifest inode across this handover, so an overlapping
+controller read can still verify the same record.
+
+The isolated hosted process test verifies management peer IDs, public keys,
+addresses and single usage across a hard stop before the success record.
 Acceptance on a real provider must check the peer identity before and after
 an interrupted enrollment, key retirement, policy refresh and handover.

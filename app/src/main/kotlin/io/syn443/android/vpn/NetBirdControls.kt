@@ -105,13 +105,14 @@ private fun NetBirdPresentation.Report.actionHint(overlay: JSONObject): String? 
     return when (reason) {
         "identity_unavailable" -> "Не удалось прочитать или подтвердить ключи этого пира. Обратитесь к администратору."
         "identity_metadata_unavailable" -> "Не удалось подтвердить имя пира. Попросите администратора проверить привязку."
-        "enrollment_rejected" -> "Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира."
-        "enrollment_unconfirmed" -> {
+        "enrollment_rejected", "enrollment_unconfirmed" -> {
             // A recent report can still belong to a retired owner or network.
             val scoped = overlay.has("configuredInRunningProfile") || overlay.has("connectionState")
             if (active != true || (scoped && OverlayProviderHealth.netBirdState(overlay) != NetBirdConnectionState.NEEDS_ACTION))
                 return null
-            "Регистрация NetBird не подтверждена. Одноразовый ключ повторно не отправляется. " +
+            if (reason == "enrollment_rejected")
+                "Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира."
+            else "Регистрация NetBird не подтверждена. Одноразовый ключ повторно не отправляется. " +
                 "Попросите администратора проверить пир и при необходимости выдать новую привязку."
         }
         "enrollment_required" -> "Для подключения нужна регистрация пира. Обратитесь к администратору."
@@ -197,8 +198,19 @@ internal fun NetBirdControls(
             Text(model.connection, Modifier.testTag("netbird-connection"))
             AssignedResources(resources.target, resources)
         }
-        if (model.stale) Text("Статус NetBird устарел или ещё не получен")
-        model.actionHint(overlay)?.let { Text(it, Modifier.testTag("netbird-action-hint")) }
+        val hint = model.actionHint(overlay)
+        if (model.stale) {
+            Text(if (hint != null) "Данные о пирах сейчас недоступны."
+                else "Статус NetBird устарел или ещё не получен", Modifier.testTag("netbird-freshness"))
+        }
+        if (hint != null) {
+            Text(hint, Modifier.testTag("netbird-action-hint"))
+            if (model.reason == "enrollment_rejected" || model.reason == "enrollment_unconfirmed") {
+                Text("Для нового пира в локальном профиле нужен файл от администратора с новым именем пира " +
+                    "и новым одноразовым ключом. Замены одного ключа недостаточно.",
+                    Modifier.testTag("netbird-new-local-peer"), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
         model.failure?.let { Text("Последняя ошибка NetBird · $it") }
         if (model.failureTruncated == true) Text("Сообщение об ошибке ограничено", Modifier.testTag("netbird-failure-truncated"))
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {

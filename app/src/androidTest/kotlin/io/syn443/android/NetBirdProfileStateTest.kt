@@ -640,13 +640,22 @@ class NetBirdProfileStateTest {
                 NetBirdControls(report.value) { _, _ -> error("unexpected command") }
             }
         }
+        val freshness = compose.onNodeWithTag("netbird-freshness")
+        val localPeer = compose.onNodeWithTag("netbird-new-local-peer")
+        val localAdvice = "Для нового пира в локальном профиле нужен файл от администратора с новым именем пира " +
+            "и новым одноразовым ключом. Замены одного ключа недостаточно."
         compose.onNodeWithTag("local-mesh-registration").assertTextContains("ключ NetBird удалён после регистрации", substring = true)
         compose.onNodeWithTag("netbird-status").assertTextContains("требуется действие", substring = true)
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("ключи этого пира", substring = true)
+        localPeer.assertDoesNotExist()
         compose.runOnIdle { report.value = failed("enrollment_rejected") }
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("Сервер отклонил", substring = true)
+        freshness.assertTextContains("Данные о пирах сейчас недоступны.")
+        localPeer.assertTextContains(localAdvice)
         compose.runOnIdle { report.value = failed("identity_unavailable", 25_001) }
         compose.onNodeWithTag("netbird-status").assertTextContains("нет свежих данных", substring = true)
+        freshness.assertTextContains("Статус NetBird устарел или ещё не получен")
+        localPeer.assertDoesNotExist()
         compose.onNodeWithTag("netbird-action-hint").assertDoesNotExist()
         compose.runOnIdle {
             confirmed.value = false
@@ -664,12 +673,17 @@ class NetBirdProfileStateTest {
                 if (mode == "direct") "напрямую" else "Через VLESS", substring = true)
             hint.assertTextContains("Регистрация NetBird не подтверждена. Одноразовый ключ повторно не отправляется. " +
                 "Попросите администратора проверить пир и при необходимости выдать новую привязку.")
+            freshness.assertTextContains("Данные о пирах сейчас недоступны.")
+            localPeer.assertTextContains(localAdvice)
             compose.runOnIdle { report.value = unconfirmed(mode, 25_001) }
             hint.assertDoesNotExist()
+            localPeer.assertDoesNotExist()
+            freshness.assertTextContains("Статус NetBird устарел или ещё не получен")
         }
         // A fresh receipt may outlive its network, owner or registration attempt.
         for (snapshot in listOf(
             unconfirmed("direct").put("connectionState", "UNKNOWN"),
+            unconfirmed("direct").put("reason", "enrollment_rejected").put("connectionState", "UNKNOWN"),
             unconfirmed("vless").put("configuredInRunningProfile", JSONObject.NULL),
             unconfirmed("direct").put("active", false),
             unconfirmed("vless").put("phase", "Recovering").put("connectionState", "RECOVERING"),
@@ -677,6 +691,7 @@ class NetBirdProfileStateTest {
         )) {
             compose.runOnIdle { report.value = snapshot }
             hint.assertDoesNotExist()
+            localPeer.assertDoesNotExist()
         }
         compose.runOnIdle { report.value = failed("enrollment_rejected") }
         hint.assertTextContains("Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира.")

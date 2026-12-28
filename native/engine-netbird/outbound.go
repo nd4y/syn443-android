@@ -53,6 +53,7 @@ type Outbound struct {
 	directNotifierRunning     bool
 	startDone                 chan struct{}
 	startRecordFailed         atomic.Bool
+	setupAdmitted             atomic.Bool // This owner durably admitted its first setup RPC.
 	recoveringSetup           atomic.Bool
 	startCancel               context.CancelFunc
 	releaseIdentity           func()
@@ -341,6 +342,8 @@ func (o *Outbound) recordSetup(ctx context.Context, mark func() error) func() er
 				o.startRecordFailed.Store(true)
 				return
 			}
+			// Cancellation after this point cannot prove the request was unsent.
+			o.setupAdmitted.Store(true)
 			allowed = true
 		})
 		if !allowed {

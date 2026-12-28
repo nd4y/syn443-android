@@ -291,7 +291,9 @@ func (identity *managedIdentity) seal() (string, error) {
 		return "", errManagedIdentity
 	}
 	actual.Initialized, actual.IdentityEvidence = true, evidence
-	if writeManagedManifest(identity.directory, actual) != nil {
+	// A controller reading a valid attempt also checks that the manifest
+	// inode stays stable. Recovery must not replace an unchanged file.
+	if actual != identity.manifest && writeManagedManifest(identity.directory, actual) != nil {
 		return "", errManagedIdentity
 	}
 	identity.manifest, identity.expected = actual, evidence
