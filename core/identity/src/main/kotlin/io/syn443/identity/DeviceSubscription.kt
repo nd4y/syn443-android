@@ -115,6 +115,7 @@ object DeviceSubscription {
         fun validate() {
             require(identifier.matches(jobId) && identifier.matches(lease) && until in 1L..9_007_199_254_740L)
             require(networkModes.size in 1..4 && networkModes.distinct().size==networkModes.size && modes.containsAll(networkModes))
+            credential.validate()
             validators?.validate()
         }
         private fun prefix()="$jobId\n$lease\n".toByteArray(Charsets.US_ASCII)

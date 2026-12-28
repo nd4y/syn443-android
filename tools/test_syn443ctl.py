@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import subprocess
+import traceback
 import unittest
 from unittest.mock import patch
 
@@ -512,6 +513,80 @@ class AdbControlTest(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(output.getvalue())["error"], "invalid_arguments")
+
+    def test_local_routes_rejected_before_status_or_staging(self):
+        source = {"panel": {"token": "synthetic-marker"}, "direct": {"url": "https://source.example/fixture"}}
+        document = {"local_routes": {"subscriptions": [source]}, "outbounds": []}
+        payload = json.dumps(document).encode()
+        for operation in ("config-plan", "config-apply"):
+            for receipt in (False, True):
+                args = ["--serial", "synthetic", *(["--receipt"] if receipt else []), operation, "--file", "fixture"]
+                if operation == "config-apply":
+                    args += ["--expected-revision", "none", "--expected-candidate", hashlib.sha256(payload).hexdigest()]
+                with self.subTest(operation=operation, receipt=receipt), \
+                        patch("syn443ctl.open", return_value=io.BytesIO(payload), create=True), \
+                        patch("syn443ctl.subprocess.run") as adb, patch.object(syn443ctl.Device, "_stage") as stage, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(syn443ctl.main(args), 2)
+                    adb.assert_not_called()
+                    stage.assert_not_called()
+                    expected = {"schemaVersion": 2 if receipt else 1, "operation": operation, "error": "invalid_config_file"}
+                    if receipt:
+                        expected.update(state="rejected", revision=None)
+                    self.assertEqual(json.loads(out.getvalue()), expected)
+                    self.assertEqual(err.getvalue(), "")
+
+    def test_library_config_rejects_reserved_fields_without_adb(self):
+        device = syn443ctl.Device("synthetic", 3)
+        payloads = (b'{"local_routes":null}', br'{"\u006cocal\u005froutes":{}}',
+                    b'{"wrapper":[{"LOCAL_ROUTES":false}]}', b'{"local_routes":{},"local_routes":null}')
+        with patch.object(device, "_stage") as stage, patch("syn443ctl.subprocess.run") as adb:
+            for operation in ("config-plan", "config-apply"):
+                for payload in payloads:
+                    with self.subTest(operation=operation):
+                        with self.assertRaises(syn443ctl.ControlError) as rejected:
+                            device.config(operation, payload, "none", hashlib.sha256(payload).hexdigest())
+                        self.assertEqual(rejected.exception.code, "invalid_config_file")
+            stage.assert_not_called()
+            adb.assert_not_called()
+
+    def test_provider_import_methods_are_not_cli_or_library_operations(self):
+        device = syn443ctl.Device("synthetic", 3)
+        payload = b'{"local_routes":{}}'
+        for method in ("config-plan-file", "config-apply-file", "import", "import-file"):
+            with self.subTest(method=method), patch("syn443ctl.subprocess.run") as adb, \
+                    patch.object(device, "_stage") as stage, contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(syn443ctl.main(["--serial", "synthetic", method, "--file", "fixture"]), 2)
+                self.assertEqual(json.loads(out.getvalue())["error"], "invalid_arguments")
+                self.assertEqual(err.getvalue(), "")
+                with self.assertRaises(syn443ctl.ControlError):
+                    device.call(method, payload.decode())
+                with self.assertRaises(syn443ctl.ControlError):
+                    device.config(method, payload, "none", hashlib.sha256(payload).hexdigest())
+                stage.assert_not_called()
+                adb.assert_not_called()
+
+    def test_config_input_does_not_chain_sensitive_read_or_parse_errors(self):
+        location = "https://source.example/private-marker"
+        for source in (OSError(location), io.BytesIO(b'{"url":"' + location.encode() + b'"'), io.BytesIO(b"\xff")):
+            with patch("syn443ctl.open", side_effect=[source], create=True):
+                try:
+                    syn443ctl.config_input(location)
+                except syn443ctl.ControlError as error:
+                    self.assertEqual((error.code, error.exit_status), ("invalid_config_file", 2))
+                    self.assertIsNone(error.__cause__)
+                    self.assertIsNone(error.__context__)
+                    self.assertNotIn(location, traceback.format_exc())
+                else:
+                    self.fail("invalid configuration accepted")
+
+    def test_config_input_preserves_ordinary_bytes_and_size_limit(self):
+        payload = b'{"outbounds":[{"type":"direct","tag":"local_routes"}]}'.ljust(syn443ctl.MAX_CONFIG)
+        with patch("syn443ctl.open", return_value=io.BytesIO(payload), create=True):
+            self.assertEqual(syn443ctl.config_input("fixture"), (payload, hashlib.sha256(payload).hexdigest()))
+        with patch("syn443ctl.open", return_value=io.BytesIO(payload + b" "), create=True), self.assertRaises(syn443ctl.ControlError):
+            syn443ctl.config_input("fixture")
 
     def test_config_is_staged_on_stdin_with_hashes_and_unique_cleanup(self):
         device = syn443ctl.Device("synthetic-device", 3)

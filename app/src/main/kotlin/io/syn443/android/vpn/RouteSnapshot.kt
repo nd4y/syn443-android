@@ -40,7 +40,7 @@ object RouteSnapshot {
     internal class AdaptiveTarget
     private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,
                            val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean,
-                           val selectorMembers: Set<String>, val canConfirm: Boolean) {
+                           val selectorMembers: Set<String>, val canConfirm: Boolean, val label: String) {
         val adaptiveTarget = if (required && type == "syn443-adaptive") AdaptiveTarget() else null
     }
     // The native runner stops at the first unsuccessful check. A route-level
@@ -282,12 +282,25 @@ object RouteSnapshot {
         if(revision==hash && rows.isNotEmpty()) return
         val unproven = inspectRows(config, null)
         failover=ManagedFailoverPlan.read(config)
-        val outbounds=config.getJSONArray("outbounds")
+        val local = config.has("local_routes")
+        val declared = config.getJSONArray("outbounds")
+        val endpoints = if (local) config.optJSONArray("endpoints") else null
+        // Keep the native route IDs stable. WireGuard is appended after the
+        // ordinary outbounds and may appear in detours or as a rule target.
+        val outbounds = if (endpoints == null || endpoints.length() == 0) declared else JSONArray().apply {
+            require(endpoints.length() == 1)
+            val endpoint = endpoints.getJSONObject(0)
+            require(endpoint.getString("type") == "wireguard")
+            for (i in 0 until declared.length()) put(declared.getJSONObject(i))
+            put(endpoint)
+        }
         val tags=(0 until outbounds.length()).associate {outbounds.getJSONObject(it).getString("tag") to "route-${it+1}"}
         val profiles=config.optJSONArray("route_checks") ?: JSONArray()
         val byTag=(0 until profiles.length()).associate {profiles.getJSONObject(it).getString("outbound") to profiles.getJSONObject(it)}
         val route=config.optJSONObject("route");val rules=route?.optJSONArray("rules") ?: JSONArray()
-        val staticAssignment = outbounds.length() in 1..64 && tags.size == outbounds.length() &&
+        val finalTag = if (local && route?.has("final") != true) declared.getJSONObject(0).getString("tag")
+            else route?.optString("final")
+        val staticAssignment = !local && outbounds.length() in 1..64 && tags.size == outbounds.length() &&
             !config.has("adaptive_routes") && !config.has("route_failover")
         rows=(0 until outbounds.length()).map {i->
             val o=outbounds.getJSONObject(i);val tag=o.getString("tag");val p=byTag[tag]
@@ -309,9 +322,12 @@ object RouteSnapshot {
                 val members = o.getJSONArray("outbounds")
                 (0 until members.length()).map { checkNotNull(tags[members.getString(it)]) }.toSet()
             } else emptySet()
-            Row(checkNotNull(tags[tag]),tag,o.getString("type"),p?.optBoolean("required")==true,checks,profile,chain,
-                (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(route?.optString("final")==tag) 1 else 0,
-                assignedCheckEligible, selectorMembers, tag !in unproven)
+            // Only the private group picker receives a local profile's names.
+            // The common report (including debug shell status) uses stable IDs.
+            val id = checkNotNull(tags[tag])
+            Row(id,tag,o.getString("type"),p?.optBoolean("required")==true,checks,profile,chain,
+                (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(finalTag==tag) 1 else 0,
+                assignedCheckEligible, selectorMembers, tag !in unproven, if (local) id else tag.take(80))
         }
         mixedRows = if (config.has("adaptive_routes")) rows.filter { it.type != "syn443-adaptive" && it.configured() } else emptyList()
         revision=hash;invalidate()
@@ -870,7 +886,7 @@ object RouteSnapshot {
             if (sample != null) measuredPaths[row.id]?.let { retained ->
                 for (i in 0 until retained.length()) path.put(retained.get(i))
             }
-            JSONObject().put("id",row.id).put("label",row.tag.take(80)).put("type",row.type).put("required",row.required).put("state",state.name.lowercase(java.util.Locale.ROOT))
+            JSONObject().put("id",row.id).put("label",row.label).put("type",row.type).put("required",row.required).put("state",state.name.lowercase(java.util.Locale.ROOT))
                 .put("configured",row.configured()).put("chain",JSONArray(row.chain)).put("routingRules",row.rules)
                 .put("individualCheck",currentSnapshot && row.individuallyCheckable())
                 .put("checkPending",checking)

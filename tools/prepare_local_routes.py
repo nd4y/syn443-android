@@ -1,0 +1,232 @@
+"""Convert a verified running NekoBox snapshot to a reviewed, device-local route plan.
+
+Call prepare() with in-memory data. CLI input is the same mapping as JSON over stdin.
+Default output contains only counters and hashes. --recipient and --output create
+an encrypted, receiver-bound file. No public SDK configuration or plaintext file.
+"""
+import argparse
+import copy
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("unverified local route input")
+
+
+def distinct(items):
+    values = {}
+    seen = set()
+    for name, value in items:
+        require(name.casefold() not in seen)
+        seen.add(name.casefold())
+        values[name] = value
+    return values
+
+
+def fingerprint(config):
+    # NekoBox emits the checked document with Gson pretty-printing and without HTML escaping.
+    raw = json.dumps(config, ensure_ascii=False, indent=2, allow_nan=False)
+    return hashlib.sha256(raw.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").encode()).hexdigest()
+
+
+def encode(payload):
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _mapping(bindings, resolved, rules):
+    source = {}
+    for i, row in enumerate(rules):
+        if "user_id" in row:
+            ids = row["user_id"]
+            require(isinstance(ids, list) and ids and len(ids) == len(set(ids)) and
+                    all(type(uid) is int and uid > 0 for uid in ids))
+            source[i] = set(ids)
+    require(isinstance(bindings, list) and isinstance(resolved, dict))
+    out = []
+    packages = set()
+    for group in bindings:
+        require(isinstance(group, list) and group and len(set(group)) == len(group))
+        require(all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+", name) for name in group))
+        packages.update(group)
+        owners = {resolved[name] for name in group if name in resolved}
+        match = [i for i in source if owners == source[i]]
+        require(len(match) == 1)
+        out.append({"index": match[0], "packages": group[:]})
+    require(set(resolved) <= packages and all(type(v) is int and v > 0 for v in resolved.values()))
+    require(len(out) == len(source) == len(set(item["index"] for item in out)))
+    return sorted(out, key=lambda group: group["index"])
+
+
+def _subscriptions(values, outputs):
+    import base64
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    def inspect_endpoint(spec):
+        target = urlsplit(spec["url"])
+        require(target.scheme == "https" and target.hostname and "." in target.hostname)
+        require(target.username is None and target.password is None and target.port in (None, 443))
+        require(not target.fragment and all(33 <= ord(c) <= 126 for c in spec["url"]))
+        if "networks" in spec:
+            networks = spec["networks"]
+            require(type(networks) is list and 1 <= len(networks) <= 4 and len(set(networks)) == len(networks))
+            for network in networks:
+                ip = ipaddress.ip_network(network)
+                require(ip.num_addresses == 1 and str(ip) == network and
+                        any(ip.subnet_of(space) for space in private if space.version == ip.version))
+        return target
+
+    # Only RFC 1918 private space and IPv6 unique-local addresses are eligible.
+    private = (ipaddress.IPv4Network((10 << 24, 8)), ipaddress.IPv4Network(((172 << 24) + (16 << 16), 12)),
+               ipaddress.IPv4Network(((192 << 24) + (168 << 16), 16)), ipaddress.IPv6Network("fc00::/7"))
+    require(type(values) is list and 1 <= len(values) <= 16)
+    keys, positions, readers, providers, clients = set(), set(), set(), set(), set()
+    for entry in values:
+        require(set(entry) == {"minutes", "panel", "direct", "slots"})
+        require(type(entry["minutes"]) is int and 60 <= entry["minutes"] <= 10080)
+        panel, owner = entry["panel"], entry["direct"]
+        require(set(panel) <= {"url", "networks", "token"} and set(owner) <= {"url", "networks", "clientId"})
+        endpoint, provider = inspect_endpoint(panel), inspect_endpoint(owner)
+        require(endpoint.path == "/v1/local/addresses" and not endpoint.query and endpoint.hostname != provider.hostname)
+        require(owner["url"] not in providers)
+        providers.add(owner["url"])
+        token = panel["token"]
+        require(re.fullmatch(r"[a-zA-Z0-9_-]{43}", token) and token not in readers)
+        require(base64.urlsafe_b64encode(base64.urlsafe_b64decode(token + "=")).decode() == token + "=")
+        readers.add(token)
+        if "clientId" in owner:
+            uid = owner["clientId"]
+            require(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", uid))
+            require(uid not in clients)
+            clients.add(uid)
+        require(type(entry["slots"]) is list and 1 <= len(entry["slots"]) <= 64)
+        for binding in entry["slots"]:
+            require(set(binding) == {"index", "key"})
+            i, key = binding["index"], binding["key"]
+            require(type(i) is int and 0 <= i < len(outputs) and outputs[i]["type"] == "vless" and i not in positions)
+            require(re.fullmatch("[0-9a-f]{64}", key) and key not in keys)
+            keys.add(key)
+            positions.add(i)
+    return copy.deepcopy(values)
+
+
+def prepare(*, render, status, event, selected, groups, resolved, preferences, metered, registration,
+            home_mode, proof=None, subscriptions=None):
+    """No network access and no mutation of the caller's input. Return (bytes, safe preview)."""
+    try:
+        require(status["state"] == "Connected" and status["desiredConnected"] is True)
+        require(render["revision"] and render["revision"] == status["runningRevision"] == event["revision"])
+        require(render["profileId"] == status["runningProfile"] == event["profileId"])
+        config = render["config"]
+        sha = fingerprint(config)
+        require(sha == event["configSha256"])
+        require(set(config) == {"log", "inbounds", "outbounds", "endpoints", "experimental", "route", "dns"})
+        require(set(config["experimental"]) <= {"cache_file", "clash_api"})
+        cache = config["experimental"]["cache_file"]
+        require(set(cache) <= {"enabled", "path", "store_fakeip"} and cache["enabled"] is True)
+        require(len(config["inbounds"]) == 1)
+        tun = dict(config["inbounds"][0])
+        require(tun["type"] == "tun" and tun["stack"] == "gvisor" and tun["strict_route"] is True)
+        tun.pop("interface_name")
+        require(type(metered) is bool and type(tun["mtu"]) is int)
+        flags = {"bypassLan": False, "proxyApps": False, "ipv6Mode": "0", "mtu": str(tun["mtu"]),
+                 "strictRoute": True, "appendHttpProxy": False, "requireProxyInVPN": False}
+        require(all(type(preferences[k]) is type(v) and preferences[k] == v for k, v in flags.items()))
+        copied = copy.deepcopy({k: config[k] for k in ("outbounds", "endpoints", "route", "dns")})
+        rules = copied["route"]["rules"]
+        outputs = copied["outbounds"]
+        require(len(rules) == event["ruleCount"] and len(outputs) == event["outboundCount"] and
+                len(copied["dns"]["servers"]) == event["dnsServerCount"])
+        require(isinstance(selected, dict))
+        for node in outputs:
+            if node["type"] == "selector":
+                choice = selected[node["tag"]]
+                require(choice in node["outbounds"])
+                node["default"] = choice
+        # The old peer's state directory, registration and local API are not portable.
+        overlays = [node for node in outputs if node["type"] == "netbird"]
+        require(len(overlays) == 1 and set(registration) == {"hostname", "setup_key", "management_url"})
+        mesh = overlays[0]
+        require(mesh["management_url"] == registration["management_url"])
+        require(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", registration["hostname"]))
+        require(mesh["hostname"].casefold() != registration["hostname"].casefold())
+        require(re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", registration["setup_key"]))
+        require(mesh["setup_key"].casefold() != registration["setup_key"].casefold())
+        mesh.pop("state_directory")
+        mesh.update(registration)
+        applications = _mapping(groups, resolved, rules)
+        require(home_mode in {"ssid", "tls"} and (home_mode != "tls" or proof is not None))
+        options = {"version": 1, "source_sha256": sha, "tun": tun, "metered": metered,
+                   "applications": applications, "home_mode": home_mode, "block_inbound": True}
+        if proof is not None:
+            require(set(proof) == {"address", "port", "hostname", "spkiSha256"})
+            options["proof"] = proof
+        if subscriptions is not None:
+            options["subscriptions"] = _subscriptions(subscriptions, outputs)
+        copied["local_routes"] = options
+        raw = encode(copied)
+        require(0 < len(raw) <= 262144)
+        return raw, {
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "source": sha, "routeRules": len(rules), "dnsRules": len(copied["dns"]["rules"]),
+            "dnsServers": len(copied["dns"]["servers"]), "outbounds": len(outputs),
+            "endpoints": len(copied["endpoints"]), "selectors": sum(n["type"] == "selector" for n in outputs),
+            "apps": len({name for group in groups for name in group}), "installed": len(resolved),
+            "subscriptions": len(options.get("subscriptions", [])), "homeMode": home_mode, "tlsAvailable": proof is not None, "blockInbound": True,
+        }
+    except Exception:
+        pass
+    raise ValueError("unverified local route input")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--recipient", help="Public recipient SPKI from the client")
+    group.add_argument("--recipient-file", type=Path, help="Local recipient public key exported by the client")
+    parser.add_argument("--recipient-sha256", help="Compare the DER fingerprint shown by the receiving device")
+    parser.add_argument("--output", type=Path, help="New encrypted file outside any checkout")
+    args = parser.parse_args()
+    try:
+        recipient = args.recipient
+        if args.recipient_file is not None:
+            require(args.recipient_file.is_file())
+            with args.recipient_file.open("rb") as stream:
+                encoded = stream.read(601)
+            require(0 < len(encoded) <= 600)
+            recipient = encoded.decode("ascii")
+        if recipient is not None:
+            from seal_local_routes import recipient_fingerprint
+            observed = recipient_fingerprint(recipient)
+            if args.recipient_sha256 is not None:
+                require(args.recipient_sha256.lower() == observed)
+            if args.output is None:
+                print(json.dumps({"recipientSha256": observed}, separators=(",", ":")))
+                return 0
+        else:
+            require(args.output is None and args.recipient_sha256 is None)
+        data = sys.stdin.buffer.read(1_048_577)
+        require(len(data) <= 1_048_576)
+        raw, report = prepare(**json.loads(data.decode("utf-8"), object_pairs_hook=distinct))
+        if args.output is not None:
+            from seal_local_routes import seal
+            parent = args.output.parent.resolve(strict=True)
+            require(not any((path / ".git").exists() for path in (parent, *parent.parents)))
+            require(args.output.name not in ("", ".", ".."))
+            blob = seal(recipient, raw)
+            with (parent / args.output.name).open("xb") as stream:
+                stream.write(blob)
+        print(json.dumps(report, separators=(",", ":")))
+    except Exception:
+        print("Input, recipient, or destination rejected. No route details logged.", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

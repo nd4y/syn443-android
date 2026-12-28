@@ -9,6 +9,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import io.syn443.recovery.Checkpoint
+import io.syn443.recovery.Recovery
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -108,8 +109,10 @@ class StateStore private constructor(private val application: Application) {
     private val policyStore = RuntimePolicies(application)
     private val state = AtomicFile(File(directory, "vpn-intent.json"))
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
-    @Synchronized fun read(): JSONObject = if (!state.baseFile.exists()) JSONObject().put("desiredOn", false).put("generation", 0) else
-        JSONObject(state.openRead().bufferedReader().use { it.readText() })
+    private val localAddresses = LocalSubscriptionJournal(directory, ::key)
+    private val localSelectorState = LocalSelectorState(directory, ::key)
+    @Synchronized fun read(): JSONObject = state.openRouteRecord()?.bufferedReader()?.use { JSONObject(it.readText()) }
+        ?: JSONObject().put("desiredOn", false).put("generation", 0)
     @Synchronized fun update(block: (JSONObject) -> Unit): JSONObject {
         val value = read(); block(value)
         write(value)
@@ -235,13 +238,124 @@ class StateStore private constructor(private val application: Application) {
         require(!policyStore.managed()) { "managed_policy_locked" }
         require(!checkpoint().desiredOn) { "stop before importing" }
         require(raw.toByteArray().size <= 262_144) { "configuration too large" }
+        require(!LocalRoutePlan.isLocal(raw) && !LocalRoutePlan.isLocal(originalConfig()))
         EngineConfig.validate(raw)
+        writeLocalConfig(raw)
+    }
+
+    @Synchronized internal fun localRoutesWritable(): Boolean {
+        val state = read()
+        return !checkpoint(state).desiredOn && !policyStore.managed() &&
+            LifecycleAccess.engineStatus(application, state).opt("engineActive") == false
+    }
+
+    @Synchronized internal fun localRoutePlan(raw: String): LocalRoutePlan {
+        require(!policyStore.managed())
+        val record = checkNotNull(localMaterial())
+        return record.effective(LocalRoutePlan.parse(raw), localSelectorState::apply)
+    }
+
+    @Synchronized internal fun localEnginePlan(raw: String): LocalRoutePlan {
+        val plan = localRoutePlan(raw)
+        if (plan.subscriptions.isEmpty()) return plan
+        LocalSubscriptionWork.schedule(application, subscriptions = plan.subscriptions)
+        // The authorized document is still usable if the optional local cache
+        // is missing or damaged. Never pass an unverified patch to the engine.
+        return try { localAddresses.project(plan) } catch (_: Exception) { plan }
+    }
+
+    @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan) = localAddresses.describe(plan)
+
+    @Synchronized internal fun subscriptionTarget(): LocalSubscriptionTarget? {
+        if (policyStore.managed()) return null
+        val raw = originalConfig() ?: return null
+        if (!LocalRoutePlan.isLocal(raw)) return null
+        val plan = LocalRoutePlan.parse(raw)
+        if (plan.subscriptions.isEmpty()) return null
+        return LocalSubscriptionTarget(plan, checkpoint().generation)
+    }
+
+    @Synchronized internal fun subscriptionDue(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): Long? {
+        require(ownsSubscription(target))
+        return localAddresses.due(source, now)
+    }
+
+    @Synchronized internal fun ownsSubscription(target: LocalSubscriptionTarget): Boolean {
+        val state = read()
+        return !policyStore.managed() && checkpoint(state).generation == target.generation &&
+            state.optString("configRevision") == target.plan.digest
+    }
+
+    @Synchronized internal fun storeSubscription(target: LocalSubscriptionTarget, index: Int, result: String, now: Long,
+                                                expiry: Long = 0, patch: Map<String, String>? = null,
+                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null) {
+        require(ownsSubscription(target) && originalConfig() == target.plan.raw)
+        localAddresses.record(target.plan, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs)
+    }
+
+    @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long): LocalRoutePlan {
+        require(localRoutesWritable() && checkpoint().generation == generation)
+        val old = localMaterial()
+        require((old?.document?.let(::revision) ?: "none") == previous)
+        val next = LocalMeshMaterial.prepare(plan, old)
+        val base = if (next.document == plan.raw) plan else LocalRoutePlan.parse(next.document)
+        if (old?.encoded() != next.encoded()) writeLocalConfig(next.document, next)
+        require(localMaterial()?.encoded() == next.encoded())
+        return base
+    }
+
+    @Synchronized internal fun attachLocalMesh(raw: String, projected: JSONObject) {
+        require(!policyStore.managed())
+        val material = checkNotNull(localMaterial())
+        require(material.document == raw)
+        material.attach(projected)
+    }
+
+    @Synchronized internal fun confirmLocalMesh(generation: Long, digest: String, proof: String): Boolean {
+        require(!policyStore.managed() && Recovery.current(checkpoint(), generation))
+        val current = checkNotNull(localMaterial())
+        require(current.hasMesh && revision(current.document) == digest)
+        val next = current.confirmed(proof)
+        if (next !== current) writeLocalConfig(next.document, next)
+        return localMaterial()?.encoded() == next.encoded()
+    }
+
+    @Synchronized internal fun localMeshEnrolled() = !policyStore.managed() && localMaterial()?.enrolled == true
+
+    @Synchronized internal fun chooseLocalGroup(previous: String, generation: Long, index: Int, member: Int,
+                                                owner: TunnelService?, currentSession: () -> Boolean = { true }): LocalRoutePlan {
+        val cp = checkpoint()
+        require(!policyStore.managed() && cp.generation == generation)
+        if (owner == null) require(localRoutesWritable())
+        else require(cp.desiredOn && LifecycleAccess.localRouteOwner(generation) === owner)
+        val record = checkNotNull(localMaterial())
+        val base = LocalRoutePlan.parse(record.document)
+        val current = record.effective(base, localSelectorState::apply)
+        require(current.digest == previous)
+        val next = current.select(index, member)
+        // The guard reads local session fields only. Never call Binder under this lock.
+        require(currentSession())
+        val replacement = record.withSelections(base, next.positions())
+        if (replacement.encoded() != record.encoded()) {
+            require(currentSession())
+            writeLocalConfig(base.raw, replacement)
+        }
+        val committed = checkNotNull(localMaterial())
+        require(committed.encoded() == replacement.encoded())
+        return committed.effective(base, localSelectorState::apply)
+    }
+
+    private fun writeLocalConfig(raw: String, material: LocalMeshMaterial? = null) {
+        require(material == null || raw == material.document)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val ciphertext = cipher.doFinal(raw.toByteArray())
+        val digest = revision(raw)
+        val publishRevision = read().optString("configRevision") != digest
+        val cleartext = (material?.encoded() ?: raw).toByteArray()
+        val ciphertext = try { cipher.doFinal(cleartext) } finally { cleartext.fill(0) }
         val output = config.startWrite()
         try { output.write(cipher.iv.size); output.write(cipher.iv); output.write(ciphertext); config.finishWrite(output) }
         catch (e: Exception) { config.failWrite(output); throw e }
-        update { it.put("configRevision", revision(raw)) }
+        if (publishRevision) update { it.put("configRevision", digest) }
     }
     @Synchronized fun localConfig(raw:String,expected:String,candidate:String,apply:Boolean,debugShell:Boolean=false):JSONObject {
         if (io.syn443.android.BuildConfig.DEBUG && debugShell && apply && policyStore.managed()) {
@@ -250,6 +364,7 @@ class StateStore private constructor(private val application: Application) {
         require(!policyStore.managed() && !checkpoint().desiredOn && !read().optBoolean("engineActive"))
         val previous=originalConfig()?.let(::revision) ?: "none"
         require(previous==expected && revision(raw)==candidate)
+        require(!LocalRoutePlan.isLocal(raw) && !LocalRoutePlan.isLocal(originalConfig()))
         EngineConfig.validate(raw)
         val changed=previous!=candidate
         if(apply && changed) {
@@ -263,15 +378,19 @@ class StateStore private constructor(private val application: Application) {
             .put("outboundCount",parsed.getJSONArray("outbounds").length())
             .put("configuredCheckCount",parsed.optJSONArray("route_checks")?.length() ?: 0)
     }
-    @Synchronized fun originalConfig(): String? {
-        if (!config.baseFile.exists()) return null
-        val bytes = config.openRead().use { it.readBytes() }
+    private fun localMaterial(): LocalMeshMaterial? {
+        val bytes = config.openRouteRecord()?.use { it.readBytes() } ?: return null
         require(bytes.size >= 30) { "stored configuration is truncated" }
         val size = bytes[0].toInt() and 255
         require(size == 12 && bytes.size > size + 17)
-        val raw = Cipher.getInstance("AES/GCM/NoPadding").apply {
+        val plaintext = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(1, size + 1)))
-        }.doFinal(bytes.copyOfRange(size + 1, bytes.size)).toString(Charsets.UTF_8)
+        }.doFinal(bytes, size + 1, bytes.size - size - 1)
+        return try { LocalMeshMaterial.fromStorage(plaintext.decodeToString(throwOnInvalidSequence = true)) }
+        finally { plaintext.fill(0) }
+    }
+    @Synchronized fun originalConfig(): String? {
+        val raw = localMaterial()?.document ?: return null
         val digest = revision(raw)
         if (!policyStore.managed() && read().optString("configRevision") != digest) update { it.put("configRevision", digest) }
         return raw

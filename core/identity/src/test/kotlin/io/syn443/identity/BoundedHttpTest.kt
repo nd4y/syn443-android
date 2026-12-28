@@ -105,7 +105,8 @@ class BoundedHttpTest {
         assertThrows(DeliveryException::class.java) {reply("HTTP/1.1 401 Unauthorized\r\nDPoP-Nonce: first\r\nDPoP-Nonce: second\r\n\r\n").single("dpop-nonce")}
     }
     private fun tlsRequest(host:String="localhost",factory:SSLSocketFactory=trusted,status:Int=200,body:ByteArray?=null,
-        route:HttpRoute?=null,query:String?=null,wireResponse:String?=null):Reply {
+        route:HttpRoute?=null,query:String?=null,wireResponse:ByteArray?=null,
+        maxBytes:Int=DeviceSubscription.MAX_BODY):Reply {
         val server=serverContext.serverSocketFactory.createServerSocket(0,2,InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         val worker=Executors.newSingleThreadExecutor {r->Thread(r).apply {isDaemon=true}}
         val serving=worker.submit {runCatching {server.accept().use {socket->socket.soTimeout=2000
@@ -113,12 +114,12 @@ class BoundedHttpTest {
             fun line():String {val text=StringBuilder();while(true){val c=input.read();require(c>=0 && ++size<32768);if(c==10)return text.toString().trimEnd('\r');text.append(c.toChar())}}
             while(true) {val text=line();if(first){assertEquals((if(body==null)"GET" else "POST")+" /test"+(query?.let {"?$it"}?:"")+" HTTP/1.1",text);first=false};if(text.startsWith("Content-Length: "))length=text.substringAfter(": ").toInt();if(text.isEmpty())break}
             if(body!=null) {assertEquals(body.size,length);assertArrayEquals(body,input.readNBytes(length))}
-            socket.outputStream.write((wireResponse?:"HTTP/1.1 $status Test\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").toByteArray())
+            socket.outputStream.write(wireResponse?:"HTTP/1.1 $status Test\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
         }}}
         return try {BoundedHttp().use {
             val url="https://$host:${server.localPort}/test"
             if(query==null)it.exchange(if(body==null)"GET" else "POST",url,body=body,factory=factory,route=route)
-            else it.subscription(URI("$url?$query"),emptyMap(),BoundedHttp.Scope(),5_000,checkNotNull(route),factory)
+            else it.subscription(URI("$url?$query"),emptyMap(),BoundedHttp.Scope(),5_000,checkNotNull(route),factory,maxBytes)
         }}
         finally {server.close();serving.get(4,TimeUnit.SECONDS);worker.shutdownNow()}
     }
@@ -136,6 +137,31 @@ class BoundedHttpTest {
         assertThrows(DeliveryException::class.java) {response(raw.inputStream(),clear.size-1,allowGzip=true)}
         assertThrows(DeliveryException::class.java) {response(raw.inputStream(),clear.size)}
     }
+    @Test fun subscriptionTlsEnforcesPerRequestWireAndInflatedLimits() {
+        val route=object:HttpRoute {
+            override fun resolve(host:String)=listOf(InetAddress.getByAddress(byteArrayOf(127,0,0,1)))
+            override fun bind(socket:Socket)=Unit
+            override fun check()=Unit
+        }
+        val limit=65_536
+        fun read(wire:ByteArray,maxBytes:Int=limit)=tlsRequest(
+            route=route,query="id=synthetic",wireResponse=wire,maxBytes=maxBytes)
+        fun gzip(size:Int):ByteArray {
+            val compressed=ByteArrayOutputStream().apply {
+                GZIPOutputStream(this).use {it.write(ByteArray(size))}
+            }.toByteArray()
+            check(compressed.size<limit)
+            return "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.size}\r\n\r\n".toByteArray()+compressed
+        }
+        assertEquals(limit,read(gzip(limit)).body.size)
+        val oversized=gzip(limit+1)
+        // The wire frame fits. Only the decoded size exceeds the panel's limit.
+        assertEquals(DeliveryFailure.PROTOCOL,assertThrows(DeliveryException::class.java) {read(oversized)}.reason)
+        assertEquals(limit+1,read(oversized,8*1024*1024).body.size)
+        // Missing bytes would be EOF if the length were checked only after reading.
+        val headers="HTTP/1.1 200 OK\r\nContent-Length: ${limit+1}\r\n\r\n".toByteArray()
+        assertEquals(DeliveryFailure.PROTOCOL,assertThrows(DeliveryException::class.java) {read(headers)}.reason)
+    }
     @Test fun emptyProviderTlsReportsExpiryAndRejectsPayloadOnNoContent() {
         val route=object:HttpRoute {
             override fun resolve(host:String)=listOf(InetAddress.getByAddress(byteArrayOf(127,0,0,1)))
@@ -149,14 +175,14 @@ class BoundedHttpTest {
         for(status in listOf(200,204)) {
             val length=if(status==200)"Content-Length: 0\r\n" else ""
             val wire="HTTP/1.1 $status Test\r\n"+length+headers
-            val reply=tlsRequest(route=route,query="id=synthetic",wireResponse=wire)
+            val reply=tlsRequest(route=route,query="id=synthetic",wireResponse=wire.toByteArray())
             val frame=lease.conditionalFrame(reply)
             assertEquals("""{"empty":true,"quota":"$quota","status":$status}""",frame.copyOfRange(96,frame.size).decodeToString())
         }
         for(length in listOf("","Content-Length: 0\r\n","Content-Length: 1\r\n")) {
             val wire="HTTP/1.1 204 Test\r\n"+length+headers+"x"
             assertEquals(DeliveryFailure.PROTOCOL,assertThrows(DeliveryException::class.java) {
-                tlsRequest(route=route,query="id=synthetic",wireResponse=wire)
+                tlsRequest(route=route,query="id=synthetic",wireResponse=wire.toByteArray())
             }.reason)
         }
     }

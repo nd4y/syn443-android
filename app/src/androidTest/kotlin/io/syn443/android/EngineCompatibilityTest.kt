@@ -8,7 +8,7 @@ import org.junit.Test
 
 class EngineCompatibilityTest {
     private companion object {
-        const val TESTED_API = 4
+        const val TESTED_API = 6
     }
 
     @Test fun packagedEngineMatchesCurrentHostBeforeOpeningATunnel() {
@@ -19,6 +19,8 @@ class EngineCompatibilityTest {
         val fields = Bridge.engineCompatibility().split('/')
         assertTrue(fields.size == 6)
         assertTrue(fields[1] == TESTED_API.toString())
+        assertTrue(fields[4] == "2")
+        assertFalse(EngineCompatibility.accepts(fields.toMutableList().apply { set(4, "1") }.joinToString("/")))
         for (previous in 1 until TESTED_API) {
             assertFalse(EngineCompatibility.accepts(fields.toMutableList().apply { set(1, previous.toString()) }.joinToString("/")))
         }

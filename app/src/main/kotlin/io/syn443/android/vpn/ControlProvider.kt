@@ -41,6 +41,7 @@ class ControlProvider : ContentProvider() {
     private class ForegroundPolicyRenewalRequired : IllegalStateException()
 
     private val resources by lazy { ResourceDiagnostics(checkNotNull(context).applicationContext) }
+    private val localRoutes by lazy { LocalRouteController(checkNotNull(context).applicationContext) }
     private val bundleShell = io.syn443.android.support.BundleShellConnection()
     private var explicitConnectGeneration = -1L
     private var initialized=false
@@ -52,6 +53,7 @@ class ControlProvider : ContentProvider() {
         LifecycleAccess.recordControllerStartup(store)
         LoginController.get(checkNotNull(context)).recover()
         runCatching {RouteSnapshot.configure(store.config(),store.read().optString("configRevision"))}
+        LocalSubscriptionWork.reconcile(checkNotNull(context))
         initialized=true
     }
     override fun onCreate(): Boolean = true
@@ -138,6 +140,11 @@ class ControlProvider : ContentProvider() {
             // An availability read must not start account recovery. These commands
             // belong only to the app, including on builds with debug shell access.
             when (method) {
+                "local-routes" -> {
+                    require(caller == Process.myUid())
+                    initializeUnlocked()
+                    return localRoutes.call(arg, extras)
+                }
                 "auth-netbird-availability" -> {
                     require(caller == Process.myUid() && extras == null)
                     val owner = requireNotNull(arg)
@@ -238,7 +245,7 @@ class ControlProvider : ContentProvider() {
                 val store = StateStore.get(context)
                 val raw = checkNotNull(store.config())
                 var selected: String? = null
-                val result = LocalRouteExplanation.describe(raw, query) { selected = it }
+                val result = LocalRouteExplanation.describe(raw, query, LocalRoutePlan.packages(context)) { selected = it }
                 val revision = io.syn443.policy.Policy.hash(raw)
                 // A revocation or replacement concurrent with evaluation invalidates the answer.
                 require(store.config() == raw)

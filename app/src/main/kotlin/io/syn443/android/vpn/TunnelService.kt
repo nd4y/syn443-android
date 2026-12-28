@@ -78,6 +78,17 @@ class TunnelService : VpnService() {
     private var lastPolicyCheck = -10_000L
     private var nextFastPolicyAdmission = 0L
     private var firstPolicyWakeAt = 0L
+    @Volatile private var localRouteSession = false
+    private var localMeshConfirmed: String? = null
+    private var localTun: LocalTun? = null
+    private val localRoutes: LocalRouteRuntime = LocalRouteRuntime(this, handler) {
+        if (!destroyed && !retiring && localRouteSession && dispatchReceipt != null &&
+            runCatching { localRoutesChanged() }.getOrDefault(true)) {
+            retire(false)
+        }
+    }
+
+    private fun localRoutesChanged() = localRoutes.needsReplacement(recheckPackages = true)
     @Volatile private var runningConfigHash = ""
     private var runningHasSetup=false
     private var runningOverlayMode=""
@@ -706,6 +717,42 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
+    private fun <T> withLocalRouteHost(denied: T, request: (IEngineHost, String, () -> Boolean) -> T): T {
+        val session = token ?: return denied
+        val owner = host ?: return denied
+        val generation = boundGeneration
+        val observedEpoch = epoch
+        fun current() = localRouteSession && ownsReadyEngine(generation) && session == token && owner === host &&
+            observedEpoch == epoch && network != null && pendingReadyNetwork == null && appliedLeaseDeadline == 0L &&
+            Recovery.current(store.checkpoint(), generation) && !policies.managed()
+        return runCatching {
+            if (!current()) return denied
+            val result = request(owner, session, ::current)
+            if (current()) result else denied
+        }.getOrDefault(denied)
+    }
+
+    internal fun localGroupStatus(): String =
+        withLocalRouteHost("[]") { owner, session, _ -> owner.localGroups(session) ?: "[]" }
+
+    internal fun commitLocalGroup(generation: Long, digest: String, index: Int, before: Int, member: Int): LocalRoutePlan? =
+        withLocalRouteHost<LocalRoutePlan?>(null) { owner, session, current ->
+            if (index < 0 || generation != boundGeneration) return@withLocalRouteHost null
+            LocalGroupCommit.apply(before, member, current,
+                selected = { LocalGroupCommit.selected(owner.localGroups(session) ?: "[]", index) },
+                switch = { choice -> owner.selectLocalGroup(session, index, choice) },
+                persist = { store.chooseLocalGroup(digest, generation, index, member, this, current) },
+                reload = {
+                    handler.post {
+                        if (session == token && owner === host && ownsReadyEngine(generation) && localRouteSession &&
+                            Recovery.current(store.checkpoint(), generation) && !policies.managed()) {
+                            refreshAfterRetirement = true
+                            retire(false)
+                        }
+                    }
+                })
+        }
+
     private fun networkApplyOwner(now: Long, includeStarted: Boolean = false): NetworkApplyTiming.Owner? {
         val session = token ?: return null
         val generation = boundGeneration
@@ -1190,6 +1237,14 @@ class TunnelService : VpnService() {
         }
         val previousContext = probeContext
         val pathChanged = PhysicalProbeContext.pathChanged(previousContext, context)
+        if (pathChanged && localRouteSession && dispatchReceipt != null) {
+            // The overlay selected at launch must never dial directly on a new cellular path.
+            // Fence the *old* Network first. Re-sample after its engine drains, retaining the TUN.
+            refreshAfterRetirement = true
+            retire(false)
+            localRoutes.reset()
+            return
+        }
         var cellularWakeAt: Long? = null
         var steadyCellularWakeAt: Long? = null
         val refreshValidated = refreshLateWifi(context, pathChanged)
@@ -1324,7 +1379,10 @@ class TunnelService : VpnService() {
             if (retiring) return // The bounded drain loop owns retirement progress.
             if (host != null) {
                 if ((!ready && now - startAt > 15_000) || (ready && now - lastPulse > 35_000)) failed("native_progress_timeout")
-                else if (now - lastPulse > 8_000) runCatching { host?.pulse(checkNotNull(token)) }.onFailure { failed("native_ipc_failed") }
+                else if (now - lastPulse > 8_000) runCatching {
+                    val session = checkNotNull(token)
+                    host?.pulse(session, localRouteSession && localMeshConfirmed == session)
+                }.onFailure { failed("native_ipc_failed") }
                 if (periodicProbeDue(now)) probe(fromTick = true)
                 if(ready && network!=null)checkRoutes(detectorTick=true)
             } else reconcile()
@@ -1648,7 +1706,19 @@ class TunnelService : VpnService() {
             var launchStamp: OverlayRuntimeMaterial.Stamp? = null
             val transition = replacement
             var held = false
-            val rendered = if (transition == null) {
+            val local = if (LocalRoutePlan.isLocal(raw)) {
+                require(transition == null && !policies.managed())
+                store.localEnginePlan(checkNotNull(raw))
+            } else null
+            val rendered = if (local != null) {
+                val projected = localRoutes.render(local, checkNotNull(network),
+                    checkNotNull(probeContext).network.transport, cp.generation, epoch)
+                if (local.overlayTags.isNotEmpty()) store.attachLocalMesh(checkNotNull(raw), projected)
+                launchRoutes = NetBirdWifiRoutes.configured(projected, local.overlayTags)
+                summary = EffectiveConfig.fromRendered(projected)
+                projected.toString()
+            } else if (transition == null) {
+                localRoutes.reset()
                 policies.render(raw, noBackupFilesDir, { launchRoutes = it }, { launchStamp = it },
                     held = { held = true }) { summary = it }
             } else {
@@ -1684,7 +1754,9 @@ class TunnelService : VpnService() {
                 }
                 if (!allowed) { abandonUnboundDispatch(dispatch); phase("Recovering", "native_restart_budget"); return }
             }
-            if (!blackhole(cp.generation, runningConfigHash)) { abandonUnboundDispatch(dispatch); return }
+            if (!blackhole(cp.generation, runningConfigHash, local?.tun)) { abandonUnboundDispatch(dispatch); return }
+            if (local != null) require(pendingLeaseDeadline == 0L && !policies.managed())
+            localRouteSession = local != null
             appliedLeaseDeadline = pendingLeaseDeadline
             token = UUID.randomUUID().toString()
             stableSince = 0; successes = 0; lastProbe = 0
@@ -1748,6 +1820,30 @@ class TunnelService : VpnService() {
     private var pendingLeaseDeadline = 0L
     @Volatile private var appliedLeaseDeadline = -1L
     private val platform = object : IPlatform.Stub() {
+        private fun currentRouteSession(session: String): Boolean =
+            Binder.getCallingUid() == Process.myUid() && !destroyed && !retiring && session == token
+
+        override fun routeNetworkHandle(session: String, interfaceName: String, interfaceIndex: Int): Long {
+            check(currentRouteSession(session))
+            val selected = checkNotNull(network)
+            val observedEpoch = epoch
+            check(connectivity.getLinkProperties(selected)?.interfaceName == interfaceName &&
+                NetworkInterface.getByName(interfaceName)?.index == interfaceIndex)
+            check(currentRouteSession(session) && network == selected && epoch == observedEpoch)
+            return selected.networkHandle
+        }
+
+        override fun connectionOwnerUid(
+            session: String, protocol: Int, source: String, sourcePort: Int, destination: String, destinationPort: Int,
+        ): Int {
+            if (!currentRouteSession(session)) return -1
+            val observedEpoch = epoch
+            val uid = RouteOwnerLookup.find(protocol, source, sourcePort, destination, destinationPort) { ip, local, remote ->
+                connectivity.getConnectionOwnerUid(ip, local, remote)
+            }
+            return if (currentRouteSession(session) && observedEpoch == epoch) uid else -1
+        }
+
         override fun claimPeerStart(session: String, latestStartMs: Long): Boolean =
             Binder.getCallingUid() == Process.myUid() && session == token && peerStarts.isInitialized() &&
                 peerStarts.value.claim(latestStartMs)
@@ -1783,6 +1879,13 @@ class TunnelService : VpnService() {
             handler.post {
             if(session!=token || !ready || retiring || destroyed || !Recovery.current(store.checkpoint(),boundGeneration))return@post
             val generation=boundGeneration;val hash=runningConfigHash
+            if (localRouteSession) {
+                if (session != localMeshConfirmed && pendingReadyNetwork == null && !policies.managed() &&
+                    runCatching { store.confirmLocalMesh(generation, hash, raw) }.getOrDefault(false)) {
+                    localMeshConfirmed = session
+                }
+                return@post
+            }
             LoginController.get(this@TunnelService).overlayIdentity(session,hash,raw) {
                 session==token && generation==boundGeneration && hash==runningConfigHash && ready && !retiring && !destroyed
             }
@@ -1891,7 +1994,7 @@ class TunnelService : VpnService() {
             val selectedEpoch = epoch
             val n = network ?: return false
             fun current() = !destroyed && !retiring && session == token && generation == boundGeneration &&
-                selectedEpoch == epoch && n == network
+                selectedEpoch == epoch && n == network && (!localRouteSession || localRoutes.allowsNewSocket())
             if (!current() || !store.checkpoint().let { it.desiredOn && it.generation == generation }) return false
             return try {
                 if (!current() || !protect(it.fd)) return false
@@ -2137,7 +2240,8 @@ class TunnelService : VpnService() {
                 nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)
                 check(verifiedPid())
                 checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
-                    session, underlay.name, underlay.index, deadline, generation, startNetworkEpoch, platform)
+                    session, underlay.name, underlay.index, deadline, generation, startNetworkEpoch,
+                    localRouteSession && deadline == 0L && !policies.managed(), platform)
                 clearUnderlayWait()
                 pendingConfig = null // The controller never retains a serialized setup-key copy after dispatch.
                 authorized = true
@@ -2255,6 +2359,8 @@ class TunnelService : VpnService() {
         stopWindow = null
         hostToken = null
         connection = null
+        localRouteSession = false
+        localMeshConfirmed = null
         binding = false; host = null; token = null; hostPid = 0; pidIdentity = null; retiring = false; boundGeneration = -1
         pendingConfig = null
         handler.removeCallbacks(drain)
@@ -2264,6 +2370,8 @@ class TunnelService : VpnService() {
         val refresh = refreshAfterRetirement
         refreshAfterRetirement = false
         if (!stopped.desiredOn) {
+            localRoutes.reset()
+            localTun = null
             tun?.close(); tun = null
             store.event("Off", "user_stop", epoch, stopped.generation)
             stopForeground(STOP_FOREGROUND_REMOVE); foreground = false
@@ -2609,12 +2717,27 @@ class TunnelService : VpnService() {
             store.event("NeedsAction", "explicit_resume_required", epoch, generation, requireExplicitResume = true)
         return false
     }
-    private fun blackhole(generation: Long = store.checkpoint().generation, engineHash: String? = null): Boolean = store.serialized {
+    private fun blackhole(generation: Long = store.checkpoint().generation, engineHash: String? = null,
+                          profile: LocalTun? = null): Boolean = store.serialized {
         if (!allowsDeferredFirstTunnel(generation, engineHash)) return@serialized false
-        if (tun == null) tun = Builder().setSession("SYN443").setMtu(1400)
-            .addAddress("192.0.2.1", 30).addAddress("fd00:443::1", 126)
-            .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("192.0.2.2")
-            .setBlocking(false).establish() ?: error("VPN unavailable")
+        val changed = if (profile == null) localTun != null else !profile.sameAs(localTun)
+        if (tun == null || engineHash != null && changed) {
+            val builder = Builder().setSession("SYN443")
+            if (profile == null) {
+                builder.setMtu(1400).addAddress("192.0.2.1", 30).addAddress("fd00:443::1", 126)
+                    .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("192.0.2.2")
+            } else {
+                // No IPv6 address, route or allowFamily: Android blocks the unused family.
+                builder.setMtu(profile.mtu).addAddress(profile.address, 30)
+                    .addRoute("0.0.0.0", 0).addDnsServer(profile.dns).setMetered(profile.metered)
+                network?.let { builder.setUnderlyingNetworks(arrayOf(it)) }
+            }
+            val replacementTun = builder.setBlocking(false).establish() ?: error("VPN unavailable")
+            val previousTun = tun
+            tun = replacementTun
+            localTun = profile
+            runCatching { previousTun?.close() }
+        }
         if (engineHash != null && store.read().optBoolean("permitOnlyConnect"))
             store.update { it.remove("permitOnlyConnect") }
         true
@@ -2879,6 +3002,7 @@ class TunnelService : VpnService() {
         }
     }
     override fun onDestroy() {
+        localRoutes.close()
         discardReplacement()
         cancelRestrictedCheck()
         if (restrictedWorker.isInitialized()) restrictedWorker.value.shutdown()

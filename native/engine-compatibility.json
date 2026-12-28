@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "supported": [
     {
-      "engineApi": 4,
+      "engineApi": 6,
       "orchestrator": 1,
       "proxyAdapter": 1,
-      "netBirdAdapter": 1,
-      "aidlSha256": "8d125eff5fa6c1dbc01e70eb7faba595fbd23f585209bec96aff8cb570254cae",
+      "netBirdAdapter": 2,
+      "aidlSha256": "9676d4f1d15c46261260f7fa3082ba0b896cad08e3cdff4f2493ec955d30d277",
       "engineLockSha256": "92cd5fd6ef0936c371a520f4514b57acca705cbf4ccf6cdc9331375b95ba9438"
     }
   ]

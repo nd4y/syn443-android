@@ -353,6 +353,8 @@ class Device:
         return subprocess.run(command, capture_output=True, timeout=self.timeout, check=False)
 
     def call(self, operation, argument=None):
+        if not self.local_read and operation not in METHODS:
+            raise ControlError("unsupported_operation", 4)
         if self.local_read and (operation not in LOCAL_READ_OPERATIONS or argument is not None and operation not in OVERLAY_READS):
             raise ControlError("unsupported_operation", 4)
         method = operation if self.local_read else METHODS[operation]
@@ -495,6 +497,10 @@ class Device:
             return False
 
     def config(self, operation, payload, base, candidate):
+        if self.local_read or operation not in CONFIG:
+            raise ControlError("unsupported_operation", 4)
+        # Library callers can bypass config_input. Check before staging or cleanup.
+        check_legacy_config(payload)
         nonce = secrets.token_hex(16)
         try:
             if not self._stage(STAGE.format(nonce), base64.b64encode(payload) + b"\n"):
@@ -1032,17 +1038,34 @@ def follow(device, duration, interval):
             time.sleep(min(remaining, interval))
 
 
+def check_legacy_config(payload):
+    """Reserve sealed route documents for the in-app importer, even under a wrapper."""
+    def fields(pairs):
+        obj = unique_pairs(pairs)
+        if any(key.casefold() == "local_routes" for key in obj):
+            raise ValueError("reserved field")
+        return obj
+
+    try:
+        if isinstance(payload, bytes) and 1 <= len(payload) <= MAX_CONFIG:
+            document = json.loads(payload.decode("utf-8"), object_pairs_hook=fields,
+                                  parse_constant=invalid_constant, parse_float=finite_float)
+            if isinstance(document, dict):
+                return
+    except (ValueError, RecursionError):
+        pass
+    # Never attach a decoder exception carrying the source document.
+    raise ControlError("invalid_config_file", 2)
+
+
 def config_input(path):
     try:
         with open(path, "rb") as source:
             payload = source.read(MAX_CONFIG + 1)
-        if not 1 <= len(payload) <= MAX_CONFIG:
-            raise ValueError("size")
-        document = json.loads(payload.decode("utf-8"), parse_constant=invalid_constant)
-        if not isinstance(document, dict):
-            raise ValueError("shape")
-    except (OSError, ValueError, RecursionError) as err:
-        raise ControlError("invalid_config_file", 2) from err
+    except (OSError, ValueError):
+        # A file error can contain a private path or a mistaken subscription URL.
+        payload = None
+    check_legacy_config(payload)
     return payload, hashlib.sha256(payload).hexdigest()
 
 

@@ -8,25 +8,62 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 
+private const val SUBSCRIPTION_AGENT = "SYN443-Subscription/1"
+private val subscriptionClientId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+private fun validHeader(value:String,maximum:Int)=value.length in 1..maximum && value.all {it.code in 32..126}
+
+/** A non-empty clientId is an explicit, provider-approved virtual client
+ * for this source. Nothing here derives or rotates a device identifier. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable data class SubscriptionCredential(val url:String,val headers:Map<String,String> = emptyMap(),
-    val redirectOrigins:List<String> = emptyList(),val allowedNetworks:List<String> = emptyList(),val rootCa:String="") {
+    val redirectOrigins:List<String> = emptyList(),val allowedNetworks:List<String> = emptyList(),val rootCa:String="",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val clientId:String="") {
     override fun toString()="SubscriptionCredential([redacted])"
+
+    /** Offline validation of the identity and source-supplied headers only.
+     * The download checks each URL, network address, redirect and TLS policy. */
+    fun validate() { checkedHeaders() }
+
+    internal fun checkedHeaders():Map<String,String> {
+        require(clientId.isEmpty() || subscriptionClientId.matches(clientId))
+        require(headers.size<=4)
+        val supplied=headers.toMap()
+        require(supplied.size<=4 && supplied.keys.map {it.lowercase(Locale.ROOT)}.distinct().size==supplied.size)
+        for ((key,value) in supplied) {
+            require(key.all {it.code in 33..126} && validHeader(value,4096))
+            when (key.lowercase(Locale.ROOT)) {
+                "authorization","x-api-key","accept" -> Unit
+                "user-agent" -> require(clientId.isEmpty() || value==SUBSCRIPTION_AGENT)
+                else -> throw IllegalArgumentException("invalid_subscription_header")
+            }
+        }
+        return supplied
+    }
 }
 
 /** Captures one route for the whole transfer. Redirects never reuse its prior
  * DNS result, and credentials are never forwarded to a different origin. */
 class SubscriptionDownload internal constructor(private val request:(URI,Map<String,String>,BoundedHttp.Scope,Long,HttpRoute,SSLSocketFactory)->Reply) {
-    constructor(http:BoundedHttp):this(http::subscription)
+    constructor(http:BoundedHttp):this(http,DeviceSubscription.MAX_BODY)
+
+    /** Limit both the wire body and decompressed bytes on every hop. */
+    constructor(http:BoundedHttp,maxBytes:Int):this({uri,headers,scope,timeoutMs,route,factory->
+        http.subscription(uri,headers,scope,timeoutMs,route,factory,maxBytes)
+    }) {
+        require(maxBytes in 1..DeviceSubscription.MAX_BODY)
+    }
 
     fun fetch(credential:SubscriptionCredential,route:HttpRoute,scope:IdentityScope,blockedOrigins:Set<String>,
-        etag:String="",lastModified:String=""):Reply {
+        etag:String="",lastModified:String="",strictOrigin:Boolean=false):Reply {
         val initial=sourceUrl(credential.url)
-        require(credential.redirectOrigins.size<=3 && credential.headers.size<=4 && blockedOrigins.size<=8)
+        require(credential.redirectOrigins.size<=3 && blockedOrigins.size<=8)
         val redirects=credential.redirectOrigins.map {
             val uri=sourceUrl(it);require(uri.rawPath.isEmpty() && uri.rawQuery==null);origin(uri)
         }.toSet()
@@ -37,9 +74,18 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
             override fun bind(socket:Socket)=route.bind(socket)
             override fun check()=route.check()
         }
-        val originalHeaders=credential.headers.toMap()
-        require(originalHeaders.keys.map {it.lowercase(Locale.ROOT)}.distinct().size==originalHeaders.size)
-        require(originalHeaders.all {(name,value)->name.lowercase(Locale.ROOT) in setOf("authorization","x-api-key","user-agent","accept") && validHeader(value,4096)})
+        // Take a fresh validated snapshot even after lease validation: a caller
+        // may have supplied a mutable header map.
+        val supplied=credential.checkedHeaders()
+        val shared=credential.clientId.isNotEmpty()
+        val forwarded=if (shared) mapOf("User-Agent" to SUBSCRIPTION_AGENT,"Accept" to "*/*")
+            else supplied.filterKeys {it.lowercase(Locale.ROOT) in setOf("accept","user-agent")}
+        val originalHeaders=if (shared) supplied.toMutableMap().apply {
+            keys.removeAll {it.equals("User-Agent",ignoreCase=true)}
+            put("User-Agent",SUBSCRIPTION_AGENT)
+            if (keys.none {it.equals("Accept",ignoreCase=true)}) put("Accept","*/*")
+            put("X-HWID",credential.clientId)
+        } else supplied
         require(etag.isEmpty() || validHeader(etag,512))
         require(lastModified.isEmpty() || validHeader(lastModified,128))
         val tls=subscriptionTrust(credential.rootCa)
@@ -49,12 +95,24 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
         repeat(4) {hop->
             val target=origin(current)
             require(target !in blocked && (target==first || target in redirects))
-            val headers=originalHeaders.filterKeys {credentialsAllowed || it.lowercase(Locale.ROOT) in setOf("accept","user-agent")}.toMutableMap()
+            val headers=(if(credentialsAllowed)originalHeaders else forwarded).toMutableMap()
             if(hop==0 && etag.isNotEmpty())headers["If-None-Match"]=etag
             if(hop==0 && lastModified.isNotEmpty())headers["If-Modified-Since"]=lastModified
             val remaining=30_000-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)
             if(remaining<=0)throw DeliveryException(DeliveryFailure.DEADLINE)
             val reply=scope.request {request(current,headers,it,remaining,bound,tls)}
+            if(strictOrigin) {
+                try {
+                    // A conditional 304 does not change the pinned request URL.
+                    if(reply.status in 300..399)require(reply.status==304 &&
+                        (etag.isNotEmpty() || lastModified.isNotEmpty()) && reply.body.isEmpty())
+                    if(reply.status==200 || reply.status==204 || reply.status==304)SubscriptionLimits.userInfo(reply)
+                    return reply
+                } catch(failure:IllegalArgumentException) {
+                    reply.body.fill(0)
+                    throw failure
+                }
+            }
             if(reply.status !in setOf(301,302,303,307,308)) {
                 if(reply.status==304)require(hop==0 && (etag.isNotEmpty() || lastModified.isNotEmpty()) && reply.body.isEmpty())
                 return if(hop==0)reply else reply.copy(headers=reply.headers.filterKeys {
@@ -70,7 +128,6 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
         throw DeliveryException(DeliveryFailure.PROTOCOL)
     }
 
-    private fun validHeader(value:String,maximum:Int)=value.length in 1..maximum && value.all {it.code in 32..126}
     private fun origin(uri:URI)=uri.host.lowercase(Locale.ROOT) to (if(uri.port==-1)443 else uri.port)
     private fun relativeLocation(raw:String):URI {
         require(raw.length in 1..8192 && raw.all {it.code in 33..126})

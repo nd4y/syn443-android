@@ -202,6 +202,29 @@ func stopBounded(peer *Outbound, timeout time.Duration) error {
 		return errors.New("overlay cleanup deadline")
 	}
 }
+
+const (
+	sharedRetryFile = "syn443-retry.json"
+	directRetryFile = "syn443-direct-retry.json"
+	vlessRetryFile  = "syn443-vless-retry.json"
+)
+
+// Use one enrollment budget until the controller has durably acknowledged
+// ownership. For an enrolled local peer the two underlays fail independently:
+// a failed detour cannot delay direct recovery, or clear its retry budget.
+func retryCheckpoint(options OutboundOptions) string {
+	name := sharedRetryFile
+	if options.LocalNamespace != "" && options.LocalIdentityEvidence != "" {
+		switch options.ConnectionMode {
+		case "direct":
+			name = directRetryFile
+		case "vless":
+			name = vlessRetryFile
+		}
+	}
+	return filepath.Join(options.StateDirectory, name)
+}
+
 func (d *Deferred) run() {
 	defer close(d.done)
 	if d.options.HoldForPath {
@@ -220,11 +243,15 @@ func (d *Deferred) run() {
 			return
 		}
 	}
+	if d.options.LocalNamespace != "" && !validLocalStorage(d.options) {
+		d.set("NeedsAction", "identity_unavailable", retry)
+		return
+	}
 	if err := os.MkdirAll(d.options.StateDirectory, 0700); err != nil {
 		d.set("NeedsAction", "state_unavailable", retry)
 		return
 	}
-	path := filepath.Join(d.options.StateDirectory, "syn443-retry.json")
+	path := retryCheckpoint(d.options)
 	if data, err := os.ReadFile(path); err == nil {
 		if len(data) > 4096 || json.Unmarshal(data, &retry) != nil || retry.Attempt < 0 || retry.Attempt > 30 || retry.Next < 0 {
 			d.set("NeedsAction", "retry_checkpoint_invalid", retryState{})
@@ -254,7 +281,7 @@ func (d *Deferred) run() {
 		if d.ctx.Err() != nil {
 			return
 		}
-		if strings.TrimSpace(d.options.SetupKey) == "" {
+		if d.options.LocalNamespace == "" && strings.TrimSpace(d.options.SetupKey) == "" {
 			if _, err := os.Stat(filepath.Join(d.options.StateDirectory, "config.json")); err != nil {
 				d.set("NeedsAction", "enrollment_required", retry)
 				return
@@ -355,7 +382,7 @@ func (d *Deferred) run() {
 			d.set("NeedsAction", "identity_metadata_unavailable", retry)
 			return
 		}
-		if d.options.RecoverExisting && errors.Is(err, errManagedIdentity) {
+		if d.options.RecoverExisting && errors.Is(err, errManagedIdentity) || errors.Is(err, errLocalIdentity) {
 			d.set("NeedsAction", "identity_unavailable", retry)
 			return
 		}

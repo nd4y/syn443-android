@@ -2,4 +2,4 @@
 package netbird
 
 // AdapterABI identifies the NetBird adapter contract used by the bridge.
-const AdapterABI = 1
+const AdapterABI = 2

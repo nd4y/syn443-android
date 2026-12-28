@@ -1,0 +1,460 @@
+package io.syn443.android
+
+import android.util.AtomicFile
+import io.syn443.android.vpn.openRouteRecord
+import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalGroupCommit
+import io.syn443.android.vpn.LocalMeshMaterial
+import io.syn443.android.vpn.LocalSelectorState
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import io.syn443.android.vpn.RouteSnapshot
+import java.io.File
+import java.util.Base64
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalRoutePlanTest {
+    private val root = File("/test-app/private")
+    private fun array(vararg values: Any) = JSONArray(values.toList())
+    private fun key(seed: Int) = Base64.getEncoder().encodeToString(ByteArray(32) { (it + seed).toByte() })
+    private fun local(last: Int) = listOf(10, 250, 0, last).joinToString(".")
+    private fun node(type: String, tag: String) = JSONObject().put("type", type).put("tag", tag)
+
+    internal fun document(): JSONObject {
+        val wifi = JSONObject().put("network_type", array("wifi")).put("protocol", array("netbird")).put("outbound", "lan")
+        val mobile = JSONObject().put("network_type", array("cellular")).put("protocol", array("netbird")).put("outbound", "pool")
+        val overlay = node("netbird", "mesh").put("hostname", "test-device").put("connection_mode", "routing")
+            .put("setup_key", UUID(1, 2).toString()).put("management_url", "https://management.example.invalid")
+            .put("routing_rules", array(wifi, mobile))
+        fun hop(id: Int) = node("vless", "hop$id").put("server", "192.0.2.$id").put("server_port", 443)
+            .put("tls", JSONObject().put("enabled", true).put("server_name", "proxy.example.invalid"))
+            .put("uuid", UUID(2, id.toLong()).toString()).put("packet_encoding", "")
+        val outer = hop(1).put("detour", "pool").put("transport", JSONObject().put("type", "ws")
+            .put("path", "/example").put("headers", JSONObject().put("Host", "ws.example.invalid")))
+        val pool = node("urltest", "pool").put("outbounds", array("hop2", "hop3"))
+            .put("url", "https://probe.example.invalid/ok").put("udp_url", "udp://192.0.2.53:53?name=probe.example.invalid")
+            .put("interval", "3m").put("idle_timeout", "3m").put("tolerance", 100)
+        val selector = node("selector", "pick").put("outbounds", array("pool", "lan")).put("default", "pool")
+        val peer = JSONObject().put("address", "192.0.2.98").put("port", 51820)
+            .put("public_key", key(2)).put("pre_shared_key", key(3)).put("persistent_keepalive_interval", 25)
+            .put("allowed_ips", array("0.0.0.0/0", "::/0"))
+        val tunnel = node("wireguard", "home").put("detour", "pool").put("private_key", key(1)).put("mtu", 1420)
+            .put("address", array("198.51.100.1/24")).put("peers", array(peer))
+        val tun = node("tun", "tun-in").put("auto_route", true).put("strict_route", true)
+            .put("address", array(local(1) + "/28")).put("stack", "gvisor").put("mtu", 1500)
+            .put("endpoint_independent_nat", true)
+        val pin = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
+        val proof = JSONObject().put("hostname", "home.example.invalid").put("address", local(10))
+            .put("spkiSha256", pin).put("port", 443)
+        val options = JSONObject().put("version", 1).put("source_sha256", "a".repeat(64)).put("tun", tun)
+            .put("metered", false).put("block_inbound", true).put("home_mode", "ssid").put("proof", proof)
+            .put("applications", array(JSONObject().put("index", 6).put("packages", array("example.one", "example.two"))))
+        fun host() = JSONObject().put("domain", array("device.example.invalid"))
+        fun lan() = host().put("wifi_ssid", array("Example")).put("network_type", array("wifi"))
+        val rules = array(JSONObject().put("action", "sniff").put("inbound", array("tun-in")),
+            JSONObject().put("action", "hijack-dns").put("port", array(53)), wifi, mobile,
+            lan().put("outbound", "lan"), host().put("outbound", "home"),
+            JSONObject().put("user_id", array(12001)).put("outbound", "pick"),
+            JSONObject().put("rule_set", array("list")).put("outbound", "pick"))
+        val remote = node("remote", "list").put("format", "binary").put("download_detour", "hop1")
+            .put("url", "https://rules.example.invalid/example.srs").put("update_interval", "24h")
+        val route = JSONObject().put("rules", rules).put("rule_set", array(remote)).put("auto_detect_interface", true)
+            .put("concurrent_dial", false).put("override_android_vpn", true)
+        val servers = array(JSONObject().put("tag", "physical").put("address", "local").put("detour", "lan"),
+            node("udp", "inner").put("server", "198.51.100.53").put("server_port", 53).put("detour", "home"),
+            node("netbird", "overlay").put("outbound", "mesh"))
+        val dns = JSONObject().put("servers", servers).put("final", "physical").put("independent_cache", true)
+            .put("reverse_mapping", true).put("rules", array(lan().put("server", "physical"), host().put("server", "inner"),
+                JSONObject().put("domain_suffix", array("mesh.example.invalid")).put("server", "overlay")))
+        return JSONObject().put("outbounds", array(outer, pool, hop(2), hop(3), overlay, node("direct", "lan"), selector))
+            .put("local_routes", options).put("endpoints", array(tunnel)).put("route", route).put("dns", dns)
+    }
+
+    private fun plan() = LocalRoutePlan.parse(document().toString())
+    private fun LocalRoutePlan.view(cellular: Boolean = false, verified: Boolean = false) =
+        render(root, cellular, verified, resolve({ 12001 }))
+
+    @Test fun localSnapshotIncludesTunnelAndHidesPrivateLabels() {
+        val source = document()
+        val endpoint = "Тестовый туннель 🛰"
+        val selector = "Тестовый выбор"
+        source.getJSONArray("endpoints").getJSONObject(0).put("tag", endpoint)
+        source.getJSONArray("outbounds").getJSONObject(6).put("tag", selector)
+        val route = source.getJSONObject("route")
+        val rules = route.getJSONArray("rules")
+        rules.getJSONObject(5).put("outbound", endpoint)
+        for (i in 6..7) rules.getJSONObject(i).put("outbound", selector)
+        source.getJSONObject("dns").getJSONArray("servers").getJSONObject(1).put("detour", endpoint)
+        val status = JSONObject().put("desiredOn", false).put("engineActive", false)
+        fun configure() {
+            val checked = LocalRoutePlan.parse(source.toString())
+            RouteSnapshot.configure(checked.raw, checked.digest)
+            status.put("configRevision", checked.digest)
+        }
+        RouteSnapshot.owner(null)
+        try {
+            configure()
+            for (ownStatus in listOf(false, true)) {
+                val report = RouteSnapshot.view(status, includeManual = ownStatus,
+                    includeIngressDependencies = ownStatus, includeStability = ownStatus)
+                assertFalse(report.toString().contains(endpoint) || report.toString().contains(selector))
+                val rows = report.getJSONArray("routes")
+                assertEquals(8, rows.length())
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    assertEquals("route-" + (i + 1), row.getString("id"))
+                    assertEquals(row.getString("id"), row.getString("label"))
+                    assertFalse(row.getBoolean("configured"))
+                }
+                assertEquals(1, rows.getJSONObject(0).getInt("routingRules"))
+                assertEquals(2, rows.getJSONObject(6).getInt("routingRules"))
+                val tunnel = rows.getJSONObject(7)
+                assertEquals("wireguard", tunnel.getString("type"))
+                assertEquals(1, tunnel.getInt("routingRules"))
+                assertEquals(array("route-8", "route-2").toString(), tunnel.getJSONArray("chain").toString())
+            }
+            route.put("final", endpoint)
+            configure()
+            val changed = RouteSnapshot.view(status).getJSONArray("routes")
+            assertEquals(0, changed.getJSONObject(0).getInt("routingRules"))
+            assertEquals(2, changed.getJSONObject(7).getInt("routingRules"))
+
+            val ordinary = JSONObject().put("outbounds", array(node("direct", "standard"))).toString()
+            RouteSnapshot.configure(ordinary, LocalRoutePlan.sha256(ordinary))
+            val original = RouteSnapshot.view(status).getJSONArray("routes")
+            assertEquals(1, original.length())
+            assertEquals("standard", original.getJSONObject(0).getString("label"))
+            assertEquals(0, original.getJSONObject(0).getInt("routingRules"))
+        } finally {
+            RouteSnapshot.owner(null)
+            RouteSnapshot.configure(null, "")
+        }
+    }
+
+    @Test fun preservesOrderAndBothPaths() {
+        val source = document()
+        val p = LocalRoutePlan.parse(source.toString())
+        assertEquals(local(1), p.tun.address)
+        assertEquals(local(2), p.tun.dns)
+        assertEquals(1500, p.tun.mtu)
+        assertFalse(p.tun.metered)
+        for (mobile in listOf(false, true)) {
+            val value = p.view(cellular = mobile)
+            assertFalse(value.has("local_routes"))
+            assertEquals(source.getJSONObject("route").toString(), value.getJSONObject("route").toString())
+            assertEquals("hop1", value.getJSONArray("outbounds").getJSONObject(0).getString("tag"))
+            val mesh = value.getJSONArray("outbounds").getJSONObject(4)
+            assertEquals(if (mobile) "vless" else "direct", mesh.getString("connection_mode"))
+            assertEquals(if (mobile) "pool" else "", mesh.optString("detour"))
+            assertFalse(mesh.has("routing_rules"))
+            assertTrue(mesh.getString("state_directory").startsWith(root.path + "/netbird/"))
+            assertFalse(value.getJSONObject("experimental").has("clash_api"))
+            assertFalse(value.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).has("detour"))
+        }
+        assertFalse(p.describe().toString().contains("example.invalid"))
+        assertEquals(source.toString(), p.raw)
+    }
+
+    private fun JSONObject.mesh() = getJSONArray("outbounds").getJSONObject(4)
+
+    private fun proof(namespace: String, keyless: Boolean, seed: Int = 0): JSONObject = JSONObject()
+        .put("localNamespace", namespace)
+        .put("identityEvidence", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + seed).toByte() }))
+        .put("keyless", keyless)
+
+    @Test fun localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery() {
+        val imported = plan().also { it.requireExternalRegistration() }
+        val spent = JSONObject(imported.raw).mesh().getString("setup_key")
+        val pending = LocalMeshMaterial.prepare(imported, null)
+        val base = LocalRoutePlan.parse(pending.document)
+        assertFalse(pending.document.contains(spent))
+        assertFalse(pending.enrolled)
+        assertThrows(IllegalArgumentException::class.java) { base.requireExternalRegistration() }
+        assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.prepare(base, null) }
+
+        val selected = base.select(6, 1)
+        val chosen = pending.withSelections(base, selected.positions())
+        val initial = chosen.effective(base) { error("legacy") }.view()
+        LocalMeshMaterial.fromStorage(chosen.encoded()).attach(initial)
+        assertEquals(spent, initial.mesh().getString("setup_key"))
+        assertFalse(initial.mesh().has("local_registration"))
+        val namespace = initial.mesh().getString("local_namespace")
+        val receipt = proof(namespace, false)
+        val enrolled = chosen.confirmed(receipt.toString())
+        assertEquals(pending.document, enrolled.document)
+        assertFalse(enrolled.encoded().contains(spent))
+        assertEquals(enrolled.encoded(), chosen.confirmed(proof(namespace, true).toString()).encoded())
+
+        val restart = LocalMeshMaterial.fromStorage(enrolled.encoded())
+        assertTrue(restart.enrolled)
+        val restored = restart.effective(LocalRoutePlan.parse(restart.document)) { error("legacy") }
+        assertEquals(selected.digest, restored.digest)
+        assertEquals(1, restored.positions().getInt("6"))
+        val cellular = restored.view(cellular = true)
+        restart.attach(cellular)
+        assertEquals(initial.mesh().getString("state_directory"), cellular.mesh().getString("state_directory"))
+        assertFalse(cellular.mesh().has("setup_key"))
+        assertEquals(receipt.getString("identityEvidence"), cellular.mesh().getString("local_identity_evidence"))
+        val again = restart.confirmed(proof(namespace, true).toString())
+        assertTrue(again === restart)
+        assertFalse(LocalMeshMaterial.prepare(imported, restart).encoded().contains(spent))
+        val changed = LocalMeshMaterial.prepare(base.home("tls"), restart)
+        assertTrue(changed.enrolled)
+        assertFalse(changed.encoded().contains(spent))
+        assertFalse(changed.toString().contains(receipt.getString("identityEvidence")))
+    }
+
+    @Test fun localMeshNeverTrustsAnUnboundOrReplayedReceipt() {
+        val pending = LocalMeshMaterial.prepare(plan(), null)
+        val scope = LocalRoutePlan.parse(pending.document).view().mesh().getString("local_namespace")
+        val valid = proof(scope, false)
+        val enrolled = pending.confirmed(valid.toString())
+        for (invalid in listOf(
+            proof("netbird/" + "f".repeat(64), true),
+            proof(scope, true).put("identityEvidence", "invalid"),
+            proof(scope, true).put("keyless", 1),
+            proof(scope, true).put("managedNamespace", scope),
+        )) assertThrows(IllegalArgumentException::class.java) { pending.confirmed(invalid.toString()) }
+        assertThrows(IllegalArgumentException::class.java) { enrolled.confirmed(valid.toString()) }
+        assertThrows(IllegalArgumentException::class.java) { enrolled.confirmed(proof(scope, true, 1).toString()) }
+        val other = document().also { it.mesh().put("hostname", "another-device") }
+        val replacement = LocalMeshMaterial.prepare(LocalRoutePlan.parse(other.toString()), enrolled)
+        assertFalse(replacement.enrolled)
+        assertThrows(IllegalArgumentException::class.java) { replacement.confirmed(valid.toString()) }
+        val otherView = LocalRoutePlan.parse(replacement.document).view()
+        assertThrows(IllegalArgumentException::class.java) { enrolled.attach(otherView) }
+        val mixed = document().also { it.mesh().put("local_registration", true) }
+        assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(mixed.toString()) }
+    }
+
+    @Test fun bindsOnlyConfiguredPackages() {
+        val p = plan()
+        val seen = mutableSetOf<String>()
+        val shared = p.resolve({ seen.add(it); 12001 }, importing = true)
+        assertEquals(setOf("example.one", "example.two"), seen)
+        assertEquals(setOf(12001), shared[6])
+        assertThrows(LocalRoutePlan.PackageMismatch::class.java) { p.resolve({ 12003 }, importing = true) }
+        val value = p.render(root, false, false, p.resolve({ if (it == "example.two") 12005 else null }))
+        assertEquals(12005, value.getJSONObject("route").getJSONArray("rules").getJSONObject(6).getJSONArray("user_id").getInt(0))
+        val removed = p.render(root, false, false, p.resolve({ null })).getJSONObject("route").getJSONArray("rules")
+        assertEquals(7, removed.length())
+        assertTrue(removed.getJSONObject(6).has("rule_set"))
+    }
+
+    @Test fun protectsHomeAndKeepsWireGuardFallback() {
+        val p = plan()
+        assertTrue(p.matches("Example"))
+        assertFalse(p.matches("example"))
+        assertFalse(p.matches(null))
+        val strict = p.home("tls")
+        val denied = strict.view()
+        assertEquals("home", denied.getJSONObject("route").getJSONArray("rules").getJSONObject(4).getString("outbound"))
+        assertEquals("inner", denied.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getString("server"))
+        for (enabled in listOf(strict.view(verified = true), strict.home("ssid").view(), p.view())) {
+            assertEquals("lan", enabled.getJSONObject("route").getJSONArray("rules").getJSONObject(4).getString("outbound"))
+            assertEquals("physical", enabled.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getString("server"))
+        }
+    }
+
+    @get:Rule val folder = TemporaryFolder()
+
+    private fun legacySelections(root: File, base: LocalRoutePlan, selected: LocalRoutePlan) {
+        val data = JSONObject().put("base", base.digest).put("positions", selected.positions()).toString()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(ByteArray(32) { it.toByte() }, "AES"))
+            updateAAD("syn443/selector-state/v1".toByteArray())
+        }
+        File(root, "vpn-local-selectors.enc").writeBytes(cipher.iv + cipher.doFinal(data.toByteArray()))
+    }
+
+    @Test fun damagedLegacySelectionAllowsOnlyAReviewedReplacement() {
+        val imported = plan()
+        val prepared = LocalMeshMaterial.prepare(imported, null)
+        val base = LocalRoutePlan.parse(prepared.document)
+        val root = folder.newFolder()
+        val legacy = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val prior = LocalMeshMaterial.fromStorage(prepared.encoded().substringAfter("\n-\n"))
+        assertTrue(prior.hasMesh)
+        assertEquals(base.raw, prior.document)
+        legacySelections(root, base, base.select(6, 1))
+        assertEquals(1, prior.effective(base, legacy::apply).positions().getInt("6"))
+        val migrated = prior.withSelections(base, prior.effective(base, legacy::apply).positions())
+        val path = requireNotNull(root.listFiles()).single()
+        for (size in listOf(0, 29, 4097)) {
+            path.writeBytes(ByteArray(size))
+            assertThrows(LocalMeshMaterial.SelectionUnavailable::class.java) { prior.effective(base, legacy::apply) }
+            val restart = LocalMeshMaterial.fromStorage(migrated.encoded())
+            assertEquals(1, restart.effective(base, legacy::apply).positions().getInt("6"))
+            val replacement = LocalMeshMaterial.prepare(imported, prior)
+            assertEquals(0, replacement.effective(base, legacy::apply).positions().getInt("6"))
+        }
+    }
+
+    @Test fun atomicSelectionIsBoundToOneDocumentAndSurvivesEnrollment() {
+        val prepared = LocalMeshMaterial.prepare(plan(), null)
+        val base = LocalRoutePlan.parse(prepared.document)
+        val namespace = base.view().mesh().getString("local_namespace")
+        val proof = proof(namespace, false).toString()
+        val positions = base.select(6, 1).positions()
+        val chosen = prepared.withSelections(base, positions)
+        val after = chosen.confirmed(proof)
+        assertEquals(after.encoded(), prepared.confirmed(proof).withSelections(base, positions).encoded())
+        assertThrows(IllegalArgumentException::class.java) { after.withSelections(base.home("tls"), positions) }
+        assertThrows(IllegalArgumentException::class.java) { after.withSelections(base, JSONObject()) }
+        assertThrows(IllegalArgumentException::class.java) { after.effective(base.home("tls")) { it } }
+        assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.fromStorage("\u0000SYN443-local-routes-v2\n" + after.encoded()) }
+        val reset = after.withSelections(base, base.positions())
+        val restored = LocalMeshMaterial.fromStorage(reset.encoded())
+        assertTrue(restored.enrolled)
+        assertEquals(base.digest, restored.effective(base) { error("legacy") }.digest)
+        assertEquals(prepared.document, restored.document)
+        assertFalse(restored.encoded().contains(JSONObject(plan().raw).mesh().getString("setup_key")))
+        val reimport = LocalMeshMaterial.prepare(plan(), after)
+        assertEquals(restored.encoded(), reimport.encoded())
+    }
+
+    @Test fun oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices() {
+        val plain = document().also {
+            it.getJSONArray("outbounds").remove(4)
+            repeat(2) { _ -> it.getJSONObject("route").getJSONArray("rules").remove(2) }
+            it.getJSONObject("local_routes").getJSONArray("applications").getJSONObject(0).put("index", 4)
+            it.getJSONObject("dns").getJSONArray("servers").remove(2)
+            it.getJSONObject("dns").getJSONArray("rules").remove(2)
+        }
+        val base = LocalRoutePlan.parse(plain.toString())
+        val fresh = LocalMeshMaterial.prepare(base, null)
+        assertFalse(fresh.hasMesh)
+        assertEquals(plain.toString(), fresh.document)
+        val chosen = fresh.withSelections(base, base.select(5, 1).positions())
+        val restart = LocalMeshMaterial.fromStorage(chosen.encoded())
+        assertFalse(restart.hasMesh)
+        assertEquals(fresh.document, restart.document)
+        assertEquals(1, restart.effective(base) { error("legacy") }.positions().getInt("5"))
+        val replacement = LocalMeshMaterial.prepare(base, restart)
+        assertEquals(0, replacement.effective(base) { error("legacy") }.positions().getInt("5"))
+        assertEquals(plain.toString(), LocalMeshMaterial.fromStorage(plain.toString()).encoded())
+        for (invalid in listOf("", "-".repeat(4097), "[]", "\n")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalMeshMaterial.fromStorage("\u0000SYN443-local-routes-v2\n" + invalid + "\n" + plain)
+            }
+        }
+    }
+
+    @Test fun interruptedAtomicWritesRecoverOnlyCommittedRouteState() {
+        val root = folder.newFolder()
+        fun record(name: String) = File(root, name)
+        val file = AtomicFile(record("record"))
+        assertEquals(null, file.openRouteRecord())
+        record("record.new").writeText("incomplete")
+        assertEquals(null, file.openRouteRecord())
+        record("record.bak").writeText("approved")
+        assertEquals("approved", file.openRouteRecord()?.bufferedReader()?.use { it.readText() })
+        assertFalse(record("record.bak").exists())
+        record("record.bak").writeText("confirmed")
+        assertEquals("confirmed", file.openRouteRecord()?.bufferedReader()?.use { it.readText() })
+
+        val base = plan()
+        val state = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val selected = base.select(6, 1)
+        legacySelections(root, base, selected)
+        val saved = record("vpn-local-selectors.enc")
+        val backup = record(saved.name + ".bak")
+        assertTrue(saved.renameTo(backup))
+        assertEquals(selected.digest, state.apply(base).digest)
+        assertTrue(saved.renameTo(backup))
+        backup.writeBytes(ByteArray(40))
+        assertThrows(Exception::class.java) { state.apply(base) }
+    }
+
+    @Test fun selectionsAreRevisionScopedAndEncrypted() {
+        val p = plan()
+        val root = folder.newFolder()
+        val state = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val selection = p.select(6, 1)
+        assertEquals(p.digest, state.apply(p).digest)
+        legacySelections(root, p, selection)
+        assertEquals(selection.digest, state.apply(p).digest)
+        assertEquals(p.home("tls").digest, state.apply(p.home("tls")).digest)
+        val file = requireNotNull(root.listFiles()).single()
+        val bytes = file.readBytes()
+        assertFalse(bytes.decodeToString().contains(p.digest))
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        file.writeBytes(bytes)
+        assertThrows(Exception::class.java) { state.apply(p) }
+    }
+
+    @Test fun lostSelectorRepliesRestoreOnlyTheOwningSession() {
+        var selected = 0
+        var live = true
+        var writes = 0
+        var reloads = 0
+        fun apply(change: (Int) -> Boolean) = LocalGroupCommit.apply(
+            0, 1, { live }, { selected }, change, { ++writes }, { reloads++ }
+        )
+        // A failed Binder reply is not proof that the engine rejected the request.
+        assertEquals(null, apply { selected = it; it == 0 })
+        assertEquals(0, selected)
+        assertEquals(0, writes)
+        assertEquals(0, reloads)
+        assertEquals(null, apply { selected = it; if (it == 1) error("reply lost") else true })
+        assertEquals(0, selected)
+        assertEquals(0, reloads)
+        assertEquals(null, apply { selected = it; live = false; true })
+        assertEquals(1, selected) // No compensating mutation on the new network epoch.
+        assertEquals(1, reloads)
+        assertEquals(0, writes)
+        selected = 0
+        live = true
+        assertEquals(null, LocalGroupCommit.apply<Int>(0, 1, { live }, { selected },
+            { selected = it; true }, { error("disk write") }, { reloads++ }))
+        assertEquals(2, reloads)
+        selected = 0
+        assertEquals(1, apply { selected = it; true })
+        assertEquals(1, selected)
+        assertEquals(1, writes)
+        assertEquals(2, reloads)
+    }
+
+    @Test fun onlySelectorsAcceptChanges() {
+        val p = plan()
+        val next = p.select(6, 1)
+        assertNotEquals(p.digest, next.digest)
+        assertEquals(0, p.describe().getJSONArray("groups").getJSONObject(1).getInt("selected"))
+        assertEquals(1, next.describe().getJSONArray("groups").getJSONObject(1).getInt("selected"))
+        val report = array(JSONObject().put("index", 1).put("manual", false).put("size", 2)
+            .put("selected", 1).put("udp", 0))
+        val live = next.describe(report).getJSONArray("groups").getJSONObject(0)
+        assertEquals(1, live.getInt("selected"))
+        assertEquals(0, live.getInt("udp"))
+        assertThrows(IllegalArgumentException::class.java) { p.select(1, 0) }
+        assertThrows(IndexOutOfBoundsException::class.java) { p.select(6, 2) }
+    }
+
+    @Test fun refusesUntrustedOptionsAndMalformedInput() {
+        val input = document()
+        val raw = input.toString()
+        val bad = listOf(raw.replaceFirst("{", "{\"route\":{},"),
+            raw.replaceFirst("{", "{\"LOCAL_ROUTES\":{},"),
+            raw.replace("\"version\":1", "\"version\":\"1\""), raw + " {}",
+            raw.replace("\"block_inbound\":true", "\"block_inbound\":false"),
+            JSONObject(raw).put("experimental", JSONObject()).toString(),
+            JSONObject(raw).put("inbounds", JSONArray()).toString(),
+            JSONObject(raw).apply { getJSONArray("outbounds").getJSONObject(4).put("state_directory", "/test") }.toString(),
+            JSONObject(raw).apply { getJSONObject("route").getJSONArray("rule_set").getJSONObject(0).put("url", "file:///test") }.toString())
+        for (text in bad) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(text) }
+            assertEquals("invalid_local_route_document", failure.message)
+            assertEquals(null, failure.cause)
+        }
+    }
+}

@@ -55,6 +55,7 @@ type Outbound struct {
 	releaseIdentity           func()
 	releaseProcess            func()
 	identityEvidence          string
+	localKeyless              bool
 	held                      *heldPeerBinding
 	startup                   startupTrace
 }
@@ -90,6 +91,9 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	}
 	if options.StateDirectory == "" || !filepath.IsAbs(options.StateDirectory) {
 		return nil, errors.New("netbird requires an absolute persistent state_directory")
+	}
+	if !validLocalOptions(tag, options) {
+		return nil, errLocalIdentity
 	}
 	if options.ManagedNamespace != "" && validateManagedPath(options.StateDirectory, options.ManagedNamespace) != nil {
 		return nil, errManagedIdentity
@@ -155,7 +159,11 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 	if o.options.ManagedNamespace != "" && validateManagedParents(o.options.StateDirectory, o.options.ManagedNamespace) != nil {
 		return errManagedIdentity
 	}
-	if strings.TrimSpace(o.options.SetupKey) == "" {
+	if o.options.LocalNamespace != "" {
+		if !validLocalStorage(o.options) {
+			return errLocalIdentity
+		}
+	} else if strings.TrimSpace(o.options.SetupKey) == "" {
 		info, err := os.Stat(filepath.Join(o.options.StateDirectory, "config.json"))
 		if err != nil || info.IsDir() {
 			return errors.New("netbird setup_key is required for first enrollment")
@@ -175,7 +183,13 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 	o.releaseIdentity = releaseIdentity
 	o.mu.Unlock()
 	var ownedIdentity *managedIdentity
-	if o.options.ManagedNamespace != "" {
+	var local *localIdentity
+	if o.options.LocalNamespace != "" {
+		local, err = prepareLocalIdentity(o.options)
+		if err != nil {
+			return errLocalIdentity
+		}
+	} else if o.options.ManagedNamespace != "" {
 		if o.options.RecoverExisting {
 			manifest, readErr := readManagedManifest(o.options.StateDirectory)
 			evidence, configErr := managedConfigEvidence(o.options.StateDirectory, o.options.ManagedNamespace, false)
@@ -221,6 +235,12 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 		LogLevel:       "warn",
 		LogOutput:      logWriter{logger: o.logger, secret: o.options.SetupKey, startup: &o.startup},
 	}
+	if local != nil && local.manifest.Registered {
+		// The prior Start completed even if Android died before it could
+		// replace its encrypted grant with the registration receipt.
+		opts.SetupKey = ""
+		opts.LogOutput = logWriter{logger: o.logger, startup: &o.startup}
+	}
 	if o.options.ConnectionMode == "direct" {
 		opts.UnderlayDialer = nil
 		opts.DirectResolver = PhysicalResolver
@@ -234,6 +254,10 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 	o.mu.Lock()
 	o.client = client
 	o.mu.Unlock()
+	if local != nil && local.seal(false) != nil {
+		u.Close()
+		return errLocalIdentity
+	}
 	if ownedIdentity != nil {
 		evidence, sealErr := ownedIdentity.seal()
 		if sealErr != nil {
@@ -252,10 +276,20 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 		u.Close()
 		return fmt.Errorf("start netbird (%s): %w", o.options.ConnectionMode, err)
 	}
+	// Close waits for startDone before releasing the process and directory
+	// locks. Persist the outcome of an authenticated Start even if Stop raced.
+	if local != nil && local.seal(true) != nil {
+		u.Close()
+		return errLocalIdentity
+	}
 	o.mu.Lock()
 	if o.closed {
 		o.mu.Unlock()
 		return net.ErrClosed
+	}
+	if local != nil {
+		o.identityEvidence = local.expected
+		o.localKeyless = opts.SetupKey == ""
 	}
 	o.ready = true
 	runtimePeer.Lock()

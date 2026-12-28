@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +70,57 @@ internal fun JSONObject.vpnStoppedForAccount(available: Boolean?): Boolean =
     available == true && opt("desiredOn") == false &&
         (opt("phase") == "Off" || (!has("phase") && vpnIntentGeneration() == 0L)) &&
         opt("engineStateKnown") == true && opt("engineActive") == false
+
+/** Main-thread handoff. Only a request still owned by the system dialog
+ * survives recreation. A delivered result is consumed by the first resume. */
+internal class VpnConsentHandoff(restored: Long = -1L, receiverId: Long = 0L) {
+    var pending by mutableLongStateOf(restored)
+        private set
+    var receiver by mutableLongStateOf(receiverId)
+        private set
+    private var approved: Long? = null
+    private var restoring = restored >= 0
+
+    fun begin(generation: Long, foreground: Boolean): Boolean {
+        if (!foreground || generation < 0 || pending >= 0 || approved != null) return false
+        pending = generation
+        return true
+    }
+
+    fun abandon() {
+        pending = -1L
+        approved = null
+        receiver++
+    }
+
+    fun result(granted: Boolean, state: Lifecycle.State, unlocked: Boolean, source: Long = receiver): Long? {
+        if (source != receiver) return null
+        val generation = pending.takeIf { it >= 0 } ?: return null
+        pending = -1L
+        if (!granted || !unlocked) return null
+        if (state == Lifecycle.State.RESUMED) return generation
+        // A restored launcher can deliver its saved result during registration.
+        if (state == Lifecycle.State.STARTED || restoring && state == Lifecycle.State.CREATED) approved = generation
+        return null
+    }
+
+    fun lifecycle(event: Lifecycle.Event, foreground: Boolean): Long? {
+        // Opening the permission dialog can stop our Activity. Keep its request
+        // until a result arrives, but never carry an approval across another stop.
+        if (event == Lifecycle.Event.ON_CREATE) return null
+        restoring = false
+        if (event == Lifecycle.Event.ON_START) return null
+        val generation = approved
+        approved = null
+        return generation?.takeIf { event == Lifecycle.Event.ON_RESUME && foreground }
+    }
+
+    companion object {
+        val saver = listSaver<VpnConsentHandoff, Long>(
+            save = { listOf(it.pending, it.receiver) }, restore = { VpnConsentHandoff(it[0], it[1]) },
+        )
+    }
+}
 
 @Composable
 fun VpnControls(
@@ -137,30 +189,43 @@ fun VpnControls(
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
-    var consentPending by rememberSaveable { mutableStateOf(-1L) }
-    var consentApproved by rememberSaveable { mutableStateOf(-1L) }
+    val handoff = rememberSaveable(saver = VpnConsentHandoff.saver) { VpnConsentHandoff() }
     var tileConsentHandled by rememberSaveable { mutableStateOf(-1L) }
-    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val generation = consentPending
-        consentPending = -1L
-        if (generation >= 0) {
-            if (result.resultCode == Activity.RESULT_OK) consentApproved = generation
-            else message = "Нужно разрешение Android на VPN"
-        }
+    fun unlocked() = context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+    fun isForeground() = lifecycle.currentState == Lifecycle.State.RESUMED && unlocked()
+    fun resumeConsent(generation: Long) {
+        // The controller rechecks the OS grant, intent generation and policy.
+        val resumed = command("resume", generation.toString())
+        if (resumed != null) {
+            updateIntent(resumed)
+            if (resumed.vpnStatusObject()?.optString("phase") != "NeedsAction") askNotifications()
+        } else message = "Проверьте состояние VPN. Если требуется разрешение, нажмите «Разрешить VPN»."
     }
+    DisposableEffect(lifecycle, handoff) {
+        val observer = LifecycleEventObserver { _, event ->
+            handoff.lifecycle(event, event == Lifecycle.Event.ON_RESUME && isForeground())?.let(::resumeConsent)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val receiver = handoff.receiver
+    val consent by rememberUpdatedState(key(receiver) {
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (receiver != handoff.receiver || handoff.pending < 0) return@rememberLauncherForActivityResult
+            val granted = result.resultCode == Activity.RESULT_OK
+            if (!granted) message = "Нужно разрешение Android на VPN"
+            handoff.result(granted, lifecycle.currentState, unlocked(), receiver)?.let(::resumeConsent)
+        }
+    })
     fun requestConsent(generation: Long): Boolean {
-        if (consentPending >= 0 || consentApproved >= 0) return false
-        val intent = VpnService.prepare(context)
-        if (intent == null) {
-            consentApproved = generation
-        } else {
-            consentPending = generation
-            try {
-                consent.launch(intent)
-            } catch (_: RuntimeException) {
-                consentPending = -1L
-                message = "Откройте системное разрешение VPN ещё раз"
-            }
+        if (!handoff.begin(generation, isForeground())) return false
+        try {
+            val intent = VpnService.prepare(context)
+            if (intent == null) handoff.result(true, lifecycle.currentState, unlocked())?.let(::resumeConsent)
+            else consent.launch(intent)
+        } catch (_: RuntimeException) {
+            handoff.abandon()
+            message = "Откройте системное разрешение VPN ещё раз"
         }
         return true
     }
@@ -209,22 +274,12 @@ fun VpnControls(
             val current = withContext(Dispatchers.IO) { readStatus(includeHistory, retryHistory) }
             homeStatus = homeStatus.afterPoll(current)
             currentHistoryView = readHistoryView.takeIf { includeHistory && detailsOpen && historyView === it }
-            val foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+            val foreground = isForeground()
             // An ordinary status read has no effect without the unconsumed
             // receipt from a tap and a current permit. The Activity owns start.
             val pending = homeStatus.status.readyPolicyConnectId(homeStatus.available == true && foreground)
             if (pending != null) {
                 command("connect-renewed", pending)?.let(::finishConnect)
-            }
-            val approved = consentApproved
-            if (approved >= 0 && foreground) {
-                consentApproved = -1L
-                val resumed = command("resume", approved.toString())
-                if (resumed != null) {
-                    updateIntent(resumed)
-                    if (resumed.vpnStatusObject()?.optString("phase") != "NeedsAction") askNotifications()
-                } else message = "Ожидание разрешения закончено. Проверьте состояние VPN."
             }
             if (foreground && homeStatus.available == true && consentGeneration >= 0 &&
                 consentGeneration != tileConsentHandled && homeStatus.status.opt("desiredOn") == true &&
@@ -268,9 +323,17 @@ fun VpnControls(
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }, modifier = Modifier.testTag("report-problem")) { Text("Сообщить о проблеме") }
             if (statusAvailable == true && desiredOn == true) {
-                if (phase == "NeedsPermission") TextButton(shapes = ButtonDefaults.shapes(), onClick = {
-                    status.vpnIntentGeneration()?.let(::requestConsent)
-                }) { Text("Разрешить VPN") }
+                if (phase == "NeedsPermission") {
+                    if (handoff.pending >= 0) TextButton(shapes = ButtonDefaults.shapes(), onClick = {
+                        // Retire the lost dialog's launcher before accepting a new generation.
+                        handoff.abandon()
+                        tileConsentHandled = consentGeneration
+                        message = "Нажмите «Разрешить VPN», чтобы повторить запрос."
+                    }) { Text("Сбросить запрос разрешения VPN") }
+                    else TextButton(shapes = ButtonDefaults.shapes(), onClick = {
+                        status.vpnIntentGeneration()?.let(::requestConsent)
+                    }) { Text("Разрешить VPN") }
+                }
                 if (phase == "NeedsAction" && (status.optBoolean("resumeRequired") || reason == "os_start_restricted"))
                     TextButton(shapes = ButtonDefaults.shapes(), onClick = ::requestConnect) { Text("Возобновить подключение") }
             }
@@ -308,6 +371,14 @@ fun VpnControls(
             }
             // Only the tap requests a reveal. Polls and restored scroll positions keep their place.
             if (revealOnOpen && headingPlaced) LaunchedEffect(Unit) { heading.bringIntoView() }
+            // Keep the receiver composed while the local document picker covers this Activity.
+            if (policy?.opt("managed") == false && phase != "NeedsUnlock") {
+                LocalRouteControls(controlUri, visible && statusAvailable == true, status.vpnIntentGeneration(),
+                    desiredOn == true, status.optString("configRevision")) {
+                    runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
+                        .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
+                }
+            }
             if (visible && statusAvailable == true && phase != "NeedsUnlock") {
                 key(status.optString("configRevision"), status.optLong("generation"), status.optLong("networkEpoch"),
                     policy?.optString("source"), policy?.optString("phase"), policy?.optString("activeRevision"),
@@ -389,10 +460,6 @@ fun VpnControls(
                     Text("$date: $reason")
                 }
             }
-            Button(shapes = ButtonDefaults.shapes(), onClick = {
-                runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
-                    .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
-            }, enabled = statusAvailable == true && desiredOn == false && policy?.optBoolean("managed") != true) { Text("Импорт конфигурации движка") }
         }
     }
 }

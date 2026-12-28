@@ -1,0 +1,628 @@
+package io.syn443.android
+
+import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalSubscription
+import io.syn443.android.vpn.LocalSubscriptionJournal
+import io.syn443.android.vpn.LocalSubscriptionRefresh
+import io.syn443.android.vpn.LocalSubscriptionWork
+import io.syn443.identity.Reply
+import io.syn443.identity.SubscriptionLimits
+import java.io.File
+import java.util.Base64
+import java.util.UUID
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class LocalSubscriptionJournalTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val secret = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+    private val key = "a".repeat(64)
+    private val token = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
+    private val hostname = "access.example"
+    private val path = "https://$hostname/source"
+    private fun document(edit: (JSONObject) -> Unit = {}): JSONObject {
+        val document = LocalRoutePlanTest().document()
+        val row = JSONObject().put("minutes", 60)
+            .put("panel", JSONObject().put("url", "https://panel.example/v1/local/addresses").put("token", token))
+            .put("direct", JSONObject().put("url", path).put("clientId", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+                .put("networks", JSONArray().put(listOf(10, 4, 3, 5).joinToString(".") + "/32")))
+            .put("slots", JSONArray().put(JSONObject().put("index", 2).put("key", key)))
+        edit(row)
+        document.getJSONObject("local_routes").put("subscriptions", JSONArray().put(row))
+        return document
+    }
+    private fun plan() = LocalRoutePlan.parse(document().toString())
+    private fun journal() = LocalSubscriptionJournal(folder.root) { secret }
+    private fun address() = listOf(1, 1, 1, 1).joinToString(".")
+
+    private fun twoSources(): LocalRoutePlan {
+        val doc = document { it.put("minutes", 720) }
+        val rows = doc.getJSONObject("local_routes").getJSONArray("subscriptions")
+        val other = JSONObject(rows.getJSONObject(0).toString()).put("minutes", 120)
+        other.getJSONObject("panel").put("token", Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(ByteArray(32) { (it + 1).toByte() }))
+        other.getJSONObject("direct").put("url", path + "/second").remove("clientId")
+        other.getJSONArray("slots").getJSONObject(0).put("key", "b".repeat(64)).put("index", 3)
+        rows.put(other)
+        return LocalRoutePlan.parse(doc.toString())
+    }
+
+    private fun panelReply(slot: String, quota: String? = null): Reply {
+        val headers = mutableMapOf("content-type" to listOf("application/json"))
+        if (quota != null) headers["subscription-userinfo"] = listOf(quota)
+        val exits = JSONArray().put(JSONObject().put("key", slot).put("server", address()))
+        return Reply(200, headers, JSONObject().put("version", 1).put("exits", exits).toString().toByteArray())
+    }
+
+    private fun accessReply(value: String, status: Int = 200, slot: String = key): Reply {
+        val source = panelReply(slot)
+        return Reply(status, source.headers + ("SYN443-Feed-Access" to listOf(value)),
+            if (status == 200) source.body else byteArrayOf())
+    }
+
+    private fun Reply.withAge(ms: String) = copy(headers = headers + ("SYN443-Feed-Age-Ms" to listOf(ms)))
+
+    private fun LocalSubscriptionJournal.save(base: LocalRoutePlan, source: LocalSubscription,
+                                              update: LocalSubscriptionRefresh.Observation) =
+        record(base, source.index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
+            update.evidenceTimeMs)
+
+    @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
+        val base = plan()
+        val feed = base.subscriptions.single()
+        assertTrue(feed.isPanel)
+        assertFalse(feed.credential.headers.containsKey("X-HWID"))
+        val direct = base.subscription(0, LocalSubscription.DIRECT)
+        assertNotEquals(base.digest, direct.digest)
+        assertEquals(path, direct.subscriptions.single().credential.url)
+        assertEquals(feed.id, direct.subscriptions.single().id)
+        assertTrue(direct.subscriptions.single().credential.clientId.isNotEmpty())
+        assertFalse(direct.subscriptions.single().credential.headers.containsKey("Authorization"))
+        assertTrue(direct.subscription(0, "panel").subscriptions.single().isPanel)
+        val rendered = direct.render(File(folder.root, "app"), false, false, direct.resolve({ 12345 }))
+        for (text in listOf(rendered.toString(), base.describe().toString(), feed.toString())) {
+            for (sensitive in listOf(token, hostname, "clientId", "panel.example", key)) {
+                assertFalse(text.contains(sensitive))
+            }
+        }
+        assertFalse(rendered.has("local_routes"))
+    }
+
+    @Test fun onlyScopedEgressAndSingleVlessAssignmentsAreAdmitted() {
+        val changes = listOf<(JSONObject) -> Unit>(
+            { it.getJSONObject("panel").put("url", "https://panel.example/v1/other") },
+            { it.getJSONObject("panel").put("token", "x".repeat(43)) },
+            { it.getJSONObject("direct").put("clientId", "") },
+            { it.getJSONObject("direct").put("url", "http://source.example/") },
+            { it.getJSONObject("direct").put("headers", JSONObject()) },
+            { it.getJSONObject("direct").put("networks", JSONArray().put(listOf(10, 4, 3, 5).joinToString(".") + "/24")) },
+            { it.getJSONArray("slots").getJSONObject(0).put("index", 1) },
+            { it.getJSONArray("slots").put(JSONObject().put("key", key).put("index", 3)) },
+            { it.put("minutes", 59) },
+            { it.put("mode", "implicit") },
+        )
+        for (change in changes) {
+            val failure = assertThrows(IllegalArgumentException::class.java) {
+                LocalRoutePlan.parse(document(change).toString())
+            }
+            assertFalse(failure.toString().contains(token))
+        }
+    }
+
+    @Test fun backupOnlySubscriptionRecordPreservesRevocation() {
+        val base = plan()
+        val source = base.subscriptions.single()
+        journal().record(base, 0, "denied", 100_000L)
+        val file = File(folder.root, "vpn-local-addresses.enc")
+        assertTrue(file.renameTo(File(file.path + ".bak")))
+        assertNull(journal().due(source, 1_000_000L))
+        assertEquals("denied", journal().describe(base).getJSONObject(0).getString("result"))
+        assertTrue(file.isFile)
+    }
+
+    @Test fun addressRotationIsSealedAndOnlyAffectsNextEngine() {
+        val base = plan()
+        val store = journal()
+        val feed = base.subscriptions.single()
+        val now = 100_000L
+        assertEquals(0L, store.due(feed, now))
+        val data = JSONObject().put("version", 1)
+            .put("exits", JSONArray().put(JSONObject().put("key", key).put("server", address())))
+        val update = feed.project(data.toString().toByteArray())
+        store.record(base, 0, "ok", now, 10_000L, update)
+        val edited = journal().project(base, 100L)
+        assertEquals(base.digest, store.project(base, 10_000L).digest)
+        val expected = JSONObject(base.raw)
+        expected.getJSONArray("outbounds").getJSONObject(2).put("server", address())
+        assertEquals(expected.toString(), edited.raw)
+        assertNotEquals(edited.digest, base.digest)
+        assertEquals(base.digest, plan().digest)
+        assertNull(store.due(feed, now + 3_599_999L))
+        assertEquals(10_000L, store.due(feed, now + 3_600_000L))
+        assertEquals(10_000L, store.due(base.subscription(0, "direct").subscriptions.single(), now + 1))
+        val encrypted = File(folder.root, "vpn-local-addresses.enc").readBytes()
+        assertFalse(encrypted.decodeToString().contains(address()))
+        val other = LocalSubscriptionJournal(folder.root) { SecretKeySpec(ByteArray(32) { 3 }, "AES") }
+        assertThrows(Exception::class.java) { other.project(base) }
+        val fresh = LocalRoutePlan.parse(document { it.getJSONObject("direct").put("url", path + "/changed") }.toString())
+        assertEquals(fresh.digest, store.project(fresh).digest)
+    }
+
+    @Test fun failureKeepsKnownAddressesAndDenialNeverFallsBack() {
+        val base = plan()
+        val store = journal()
+        val good = mapOf(key to address())
+        store.record(base, 0, "ok", 1_000L, patch = good)
+        val expected = store.project(base).digest
+        for (bad in listOf(emptyMap(), mapOf("b".repeat(64) to address()), mapOf(key to "edge.example"), mapOf(key to "127.0.0.1"))) {
+            assertThrows(IllegalArgumentException::class.java) { store.record(base, 0, "ok", 2_000L, patch = bad) }
+        }
+        for (failure in listOf("changed", "failed", "denied")) {
+            store.record(base, 0, failure, 3_000L)
+            val item = store.describe(base).getJSONObject(0)
+            assertEquals(1_000L, item.getLong("updatedAt"))
+            assertEquals(failure, item.getString("result"))
+            assertEquals(if (failure == "denied") base.digest else expected, store.project(base).digest)
+        }
+        assertNull(store.due(base.subscriptions.single(), Long.MAX_VALUE))
+        assertNull(store.due(base.subscription(0, "direct").subscriptions.single(), Long.MAX_VALUE))
+    }
+
+    @Test fun panelRejectsNonJsonAndCredentialDenialBeforeParsing() {
+        val json = Reply(200, mapOf("content-type" to listOf("application/json; charset=utf-8")), byteArrayOf(1))
+        assertEquals(55L, LocalSubscriptionRefresh.validate(json, true, 50L, 55L))
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(json.copy(headers = emptyMap()), true, 50, 0)
+        }
+        for (panel in listOf(true, false)) {
+            for (status in listOf(401, 403, 404, 429, 503)) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    LocalSubscriptionRefresh.validate(json.copy(status = status), panel, 50, 0)
+                }
+            }
+            assertThrows(SubscriptionLimits.Denied::class.java) {
+                LocalSubscriptionRefresh.validate(json.copy(status = 410), panel, 50, 0)
+            }
+        }
+    }
+
+    @Test fun panelAccessHeaderBindsStatusAndRejectsAmbiguity() {
+        val base = plan()
+        fun observe(reply: Reply) = LocalSubscriptionRefresh.observe(base, base.subscriptions.single(), reply, 50_000L, 75)
+        val valid = "v1;quota=ok;expires=9007199254740991"
+        val accepted = accessReply(valid)
+        val fresh = observe(accepted)
+        assertTrue(fresh.quotaVerified)
+        assertEquals(9_007_199_254_740_991L, fresh.expiry)
+        val retained = observe(accessReply("v1;quota=unknown;expires=0"))
+        assertFalse(retained.quotaVerified)
+        assertEquals(75L, retained.expiry)
+        assertEquals("expired", observe(accessReply("v1;quota=unknown;expires=50", 204)).result)
+        val skew = observe(accessReply("v1;quota=ok;expires=51", 204))
+        assertEquals("failed", skew.result)
+        assertEquals(51L, skew.expiry)
+        assertNull(skew.patch)
+        assertFalse(skew.quotaVerified)
+        assertEquals(75L, observe(accessReply(valid, 204)).expiry)
+        val spent = observe(accessReply("v1;quota=spent;expires=0", 204))
+        assertEquals("exhausted", spent.result)
+        assertEquals(75L, spent.expiry)
+        assertNull(spent.patch)
+        val outage = accessReply("v1;quota=unknown;expires=60", 503)
+        val shortened = observe(outage)
+        assertEquals("failed", shortened.result)
+        assertEquals(60L, shortened.expiry)
+        assertNull(shortened.patch)
+        assertFalse(shortened.quotaVerified)
+        assertEquals(60L, LocalSubscriptionRefresh.validate(outage, true, 50, 0))
+        assertEquals(45L, LocalSubscriptionRefresh.validate(outage, true, 50, 45))
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(outage, false, 50, 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(accepted, false, 50, 0)
+        }
+        for (invalid in listOf("", "v2;quota=ok;expires=100", "v1;quota=OK;expires=100",
+            "v1;quota=spent;expires=1", "v1;quota=ok;expires=00", "v1;quota=ok;expires=-1",
+            "v1;quota=ok;expires=9007199254740992", "v1;quota=ok;expires=100;expires=200",
+            "v1;quota=ok;expires=100 ", "$valid,$valid")) {
+            assertThrows(IllegalArgumentException::class.java) { observe(accessReply(invalid)) }
+        }
+        val mixed = accepted.copy(headers = accepted.headers + ("Subscription-USERINFO" to listOf("")))
+        for (bad in listOf(mixed,
+            accepted.copy(headers = accepted.headers + ("syn443-feed-access" to listOf(valid))),
+            accepted.copy(headers = accepted.headers + ("SYN443-Feed-Access" to listOf(valid, valid))),
+            accessReply("v1;quota=unknown;expires=0", 204), accessReply("v1;quota=spent;expires=0", 204).copy(body = accepted.body),
+            outage.copy(body = accepted.body), outage.copy(status = 401), outage.copy(status = 502),
+            outage.copy(headers = outage.headers + ("syn443-feed-access" to listOf(valid))),
+            accessReply("v1;quota=unknown;expires=0", 503), accessReply(valid, 503),
+            accessReply("v1;quota=spent;expires=60", 503), accessReply("v1;quota=spent;expires=0", 401))) {
+            assertThrows(IllegalArgumentException::class.java) { observe(bad) }
+        }
+        assertEquals(9_007_199_254_740_991L, observe(accepted.withAge("2147483647")).expiry)
+        for (age in listOf("", "01", "-1", "+0", "10 ", "0,0", "2147483648", "00000000000")) {
+            assertThrows(IllegalArgumentException::class.java) { observe(accepted.withAge(age)) }
+        }
+        val timed = accepted.withAge("1")
+        assertEquals(49_999L, observe(outage.withAge("1")).evidenceTimeMs)
+        for (bad in listOf(panelReply(key).withAge("0"), outage.withAge("0").copy(status = 401),
+            timed.copy(headers = timed.headers + ("syn443-feed-age-ms" to listOf("1"))),
+            timed.copy(headers = timed.headers + ("SYN443-Feed-Age-Ms" to listOf("1", "1"))))) {
+            assertThrows(IllegalArgumentException::class.java) { observe(bad) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(panelReply(key).withAge("0"), false, 50, 0)
+        }
+        assertEquals("denied", observe(mixed.withAge("invalid").copy(status = 410)).result)
+    }
+
+    @Test fun inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline() {
+        val panel = plan()
+        val feed = panel.subscriptions.single()
+        val known = "v1;quota=unknown;expires=0;ceiling=5000"
+        fun update(previous: Long, at: Long = 4600, value: String = known) =
+            LocalSubscriptionRefresh.observe(panel, feed, accessReply(value).withAge("0"), at * 1000, previous)
+        val store = journal()
+        val first = update(0)
+        assertEquals("ok", first.result)
+        assertEquals(5000L, first.expiry)
+        assertFalse(first.quotaVerified)
+        store.save(panel, feed, first)
+        assertNull(journal().due(feed, 5_000_000))
+        assertNotEquals(panel.digest, journal().project(panel, 4999).digest)
+        assertEquals(panel.digest, journal().project(panel, 5000).digest)
+        assertEquals("expired", journal().describe(panel, 5000).getJSONObject(0).getString("result"))
+        assertEquals(4800L, update(4800).expiry)
+        assertEquals(5000L, update(6000).expiry)
+        assertEquals("expired", update(4500).result)
+        assertEquals("expired", update(0, 5000).result)
+        assertTrue(update(0, value = known.replace("unknown", "ok")).quotaVerified)
+        for (bad in listOf("0", "05000", "-1", "9007199254740992", "8000;ceiling=9000")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                update(0, value = known.substringBeforeLast("=") + "=" + bad)
+            }
+        }
+        for (bad in listOf(accessReply(known.replace("expires=0", "expires=8000")), accessReply(known, 204),
+            accessReply(known, 503), accessReply(known.replace("unknown", "spent"), 204))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalSubscriptionRefresh.observe(panel, feed, bad, 4_600_000, 0)
+            }
+        }
+    }
+
+    @Test fun cachedRestrictionCannotUndoANewerDirectRenewal() {
+        val panel = plan()
+        val direct = panel.subscription(0, "direct")
+        val feed = panel.subscriptions.single()
+        val spent = accessReply("v1;quota=spent;expires=2000", 204)
+        val shorter = accessReply("v1;quota=unknown;expires=1400", 503)
+        val expired = accessReply("v1;quota=unknown;expires=1190", 204)
+        val store = journal()
+        store.record(direct, 0, "ok", 1_100_000, 9000, mapOf(key to address()), quotaVerified = true)
+        val good = store.project(panel, 1100).digest
+        assertNotEquals(panel.digest, good)
+        fun checkPanel(reply: Reply) {
+            val until = checkNotNull(journal().due(feed, Long.MAX_VALUE))
+            val update = LocalSubscriptionRefresh.observe(panel, feed, reply, 1_200_200, until, 1_200_000)
+            journal().save(panel, feed, update)
+        }
+        for (reply in listOf(spent, expired, shorter)) {
+            for (candidate in listOf(reply, reply.withAge("200000"), reply.withAge("100000"))) {
+                checkPanel(candidate)
+                val status = if (candidate === reply) "panel_unverified" else "panel_stale"
+                assertEquals(status, store.describe(panel, 1200).getJSONObject(0).getString("result"))
+                assertEquals(9000L, store.due(feed, Long.MAX_VALUE))
+                assertEquals(good, store.project(panel, 2500).digest)
+            }
+        }
+        checkPanel(shorter.withAge("99999"))
+        assertEquals(1400L, store.due(feed, Long.MAX_VALUE))
+        assertEquals(good, store.project(panel, 1300).digest)
+        checkPanel(spent.withAge("0"))
+        assertEquals(panel.digest, store.project(panel, 1300).digest)
+        assertEquals("exhausted", store.describe(panel, 1300).getJSONObject(0).getString("result"))
+        assertEquals(1400L, store.due(feed, Long.MAX_VALUE))
+    }
+
+    @Test fun panelQuotaRenewalSurvivesModeChanges() {
+        fun link(host: String) = "vless://" + UUID(2, 2) + "@" + host + ":443?security=tls#hop2"
+        val slot = LocalRoutePlan.sha256(link("_"))
+        val panel = LocalRoutePlan.parse(document { it.getJSONArray("slots").getJSONObject(0).put("key", slot) }.toString())
+        val direct = panel.subscription(0, "direct")
+        val store = journal()
+        fun source(at: Long, plan: LocalRoutePlan, reply: Reply) {
+            val feed = plan.subscriptions.single()
+            val previous = checkNotNull(store.due(feed, Long.MAX_VALUE))
+            store.save(plan, feed, LocalSubscriptionRefresh.observe(plan, feed, reply, at * 1000, previous))
+        }
+        fun device(at: Long, used: Int, expires: Int) = source(at, direct, Reply(200, mapOf(
+            "subscription-userinfo" to listOf("upload=0;download=$used;total=10;expire=$expires")
+        ), link(address()).toByteArray()))
+        fun server(at: Long, quota: String, expires: Int, status: Int = 200) {
+            val reply = accessReply("v1;quota=$quota;expires=$expires", status, slot)
+            source(at, panel, if (status == 200) reply.withAge("0") else reply)
+        }
+        fun blocked(at: Long) {
+            for (plan in listOf(panel, direct)) assertEquals(plan.digest, store.project(plan, at).digest)
+        }
+        device(10, 1, 120)
+        val good = store.project(panel, 10).digest
+        assertNotEquals(panel.digest, good)
+        device(12, 10, 120)
+        server(13, "unknown", 0)
+        blocked(13)
+        server(14, "ok", 0)
+        assertEquals(good, store.project(panel, 14).digest)
+        assertEquals(120L, store.due(panel.subscriptions.single(), Long.MAX_VALUE))
+        // One response can report both an expired lease and a spent quota.
+        server(16, "spent", 15, 204)
+        server(17, "unknown", 300, 503)
+        blocked(17)
+        server(17, "ok", 0)
+        blocked(17)
+        server(18, "unknown", 300)
+        blocked(18)
+        source(19, panel, accessReply("v1;quota=ok;expires=300").withAge("0")) // wrong exit
+        blocked(19)
+        server(20, "ok", 300)
+        assertEquals(good, store.project(panel, 20).digest)
+        server(21, "unknown", 260, 503)
+        assertEquals("failed", store.describe(panel, 21).getJSONObject(0).getString("result"))
+        assertEquals(good, store.project(panel, 259).digest)
+        blocked(260)
+        server(21, "unknown", 500, 503)
+        blocked(260)
+        server(22, "unknown", 21, 204)
+        device(23, 1, 0)
+        blocked(23)
+        device(24, 1, 400)
+        assertEquals(good, store.project(panel, 24).digest)
+        server(25, "unknown", 0, 410)
+        blocked(25)
+        assertNull(store.due(direct.subscriptions.single(), Long.MAX_VALUE))
+    }
+
+    @Test fun olderPanelCannotReplaceDirectEvidence() {
+        val panel = plan()
+        val direct = panel.subscription(0, "direct")
+        val feed = panel.subscriptions.single()
+        val fresh = accessReply("v1;quota=ok;expires=120")
+        val local = mapOf(key to listOf(8, 8, 8, 8).joinToString("."))
+        val store = journal()
+        fun cached(start: Long, end: Long, reply: Reply) {
+            val previous = checkNotNull(store.due(feed, Long.MAX_VALUE))
+            val update = LocalSubscriptionRefresh.observe(panel, feed, reply, end, previous, start)
+            // Read the encrypted state again on each commit, including after a mode switch.
+            journal().save(panel, feed, update)
+        }
+        store.record(direct, 0, "ok", 10_000, 90, local)
+        val recent = store.project(panel, 10).digest
+        assertNotEquals(panel.digest, recent)
+        cached(11_000, 13_000, fresh.withAge("1200")) // Older at request start, newer if measured from receipt.
+        cached(13_000, 13_100, fresh.withAge("3000")) // Equal timestamps cannot establish freshness.
+        assertEquals("panel_stale", store.describe(panel, 13).getJSONObject(0).getString("result"))
+        cached(13_300, 13_200, fresh.withAge("0")) // Local clock went backwards during the request.
+        assertEquals("panel_unverified", store.describe(panel, 13).getJSONObject(0).getString("result"))
+        cached(13_400, 13_500, panelReply(key))
+        cached(13_600, 13_700, fresh)
+        val stale = store.describe(panel, 14).getJSONObject(0)
+        assertEquals("panel_unverified", stale.getString("result"))
+        assertEquals(10_000L, stale.getLong("updatedAt"))
+        assertEquals(recent, store.project(panel, 14).digest)
+        assertEquals(90L, store.due(feed, 13_700L + feed.minutes * 60_000L))
+        cached(15_000, 15_100, fresh.withAge("4999"))
+        val renewed = store.project(panel, 15).digest
+        assertNotEquals(recent, renewed)
+        assertNotEquals(panel.digest, renewed)
+        assertEquals(120L, store.due(feed, Long.MAX_VALUE))
+
+        store.record(direct, 0, "changed", 16_000, 20)
+        store.record(panel, 0, "failed", 16_100)
+        cached(16_200, 16_300, accessReply("v1;quota=unknown;expires=120", 503))
+        store.record(panel, 0, "failed", 16_400)
+        cached(17_000, 17_100, fresh.withAge("2000"))
+        assertEquals(20L, store.due(feed, Long.MAX_VALUE))
+        cached(17_200, 17_300, accessReply("v1;quota=ok;expires=0").withAge("0"))
+        assertEquals("ok", store.describe(panel, 17).getJSONObject(0).getString("result"))
+        assertEquals(20L, store.due(feed, Long.MAX_VALUE))
+        assertEquals(panel.digest, store.project(panel, 20).digest)
+        store.record(direct, 0, "exhausted", 18_000, 20)
+        cached(19_000, 19_100, fresh.withAge("1500"))
+        assertEquals("exhausted", store.describe(panel, 19).getJSONObject(0).getString("result"))
+        store.record(direct, 0, "expired", 21_000, 20)
+        cached(22_000, 22_100, fresh.withAge("2000"))
+        assertEquals(panel.digest, store.project(panel, 22).digest)
+        cached(23_000, 23_100, fresh.withAge("0"))
+        assertEquals(renewed, store.project(panel, 23).digest)
+        store.record(direct, 0, "ok", 24_000, 120, local, evidenceTimeMs = 30_000)
+        cached(25_000, 25_100, fresh.withAge("0"))
+        assertEquals("panel_unverified", store.describe(panel, 25).getJSONObject(0).getString("result"))
+        assertEquals(recent, store.project(panel, 25).digest)
+        cached(26_000, 26_100, fresh.withAge("bad").copy(status = 410))
+        assertNull(store.due(feed, Long.MAX_VALUE))
+        assertEquals(panel.digest, store.project(panel, 26).digest)
+    }
+
+    @Test fun panelFreshnessStatusesPreserveCopyDeadlineAndSchedule() {
+        val panel = plan()
+        val direct = panel.subscription(0, "direct")
+        val feed = panel.subscriptions.single()
+        val period = feed.minutes * 60_000L
+        val store = journal()
+        store.record(direct, 0, "ok", 10_000, 9000, mapOf(key to listOf(8, 8, 8, 8).joinToString(".")))
+        val saved = store.project(panel, 10).digest
+        assertNotEquals(panel.digest, saved)
+        val reply = accessReply("v1;quota=ok;expires=9900")
+        fun attempt(at: Long, response: Reply) {
+            val previous = checkNotNull(store.due(feed, at))
+            store.save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, response, at, previous))
+        }
+        fun retained(at: Long, status: String) {
+            val reopened = journal()
+            val row = reopened.describe(panel, at / 1000).getJSONObject(0)
+            assertEquals(status, row.getString("result"))
+            assertTrue(row.getBoolean("hasConfirmedCopy"))
+            assertEquals(10_000L, row.getLong("updatedAt"))
+            assertEquals(saved, reopened.project(panel, at / 1000).digest)
+            assertNull(reopened.due(feed, at + period - 1))
+            assertEquals(9000L, reopened.due(feed, at + period))
+            assertEquals("expired", reopened.describe(panel, 9000).getJSONObject(0).getString("result"))
+            assertEquals(panel.digest, reopened.project(panel, 9000).digest)
+        }
+        val first = 11_000L
+        attempt(first, reply.withAge("1001"))
+        retained(first, "panel_stale")
+        attempt(first + period, reply)
+        retained(first + period, "panel_unverified")
+        val next = first + 2 * period
+        attempt(next, reply.withAge("0"))
+        val accepted = journal().describe(panel, next / 1000).getJSONObject(0)
+        assertEquals("ok", accepted.getString("result"))
+        assertEquals(next, accepted.getLong("updatedAt"))
+        assertEquals(9900L, store.due(feed, next + period))
+        assertNotEquals(saved, store.project(panel, next / 1000).digest)
+
+        // Moving the clock behind a confirmed expiry cannot restore the removed copy.
+        store.record(direct, 0, "expired", 9_901_000, 9900)
+        attempt(9_800_000, reply.withAge("0"))
+        val rolledBack = journal().describe(panel, 9800).getJSONObject(0)
+        assertEquals("panel_unverified", rolledBack.getString("result"))
+        assertEquals(next, rolledBack.getLong("updatedAt"))
+        assertFalse(rolledBack.getBoolean("hasConfirmedCopy"))
+        assertEquals(panel.digest, store.project(panel, 9800).digest)
+    }
+
+    @Test fun scheduleAndResponseLimitsFollowTheSelectedSources() {
+        val sources = twoSources().subscriptions
+        assertEquals(120L, LocalSubscriptionWork.intervalMinutes(sources))
+        assertEquals(720L, LocalSubscriptionWork.intervalMinutes(sources.take(1)))
+        assertEquals(60L, LocalSubscriptionWork.intervalMinutes(plan().subscriptions))
+        assertEquals(65_536, LocalSubscriptionRefresh.maxBytes(true))
+        assertEquals(8 * 1024 * 1024, LocalSubscriptionRefresh.maxBytes(false))
+        val reply = panelReply(key).copy(body = ByteArray(65_537))
+        assertThrows(IllegalArgumentException::class.java) { LocalSubscriptionRefresh.validate(reply, true, 50, 0) }
+        assertEquals(0L, LocalSubscriptionRefresh.validate(reply, false, 50, 0))
+
+        fun link(host: String) = "vless://" + UUID(2, 2) + "@" + host + ":443?security=tls#hop2"
+        val slot = LocalRoutePlan.sha256(link("_"))
+        val doc = document { it.getJSONArray("slots").getJSONObject(0).put("key", slot) }
+        val panel = LocalRoutePlan.parse(doc.toString())
+        val direct = panel.subscription(0, "direct")
+        val raw = Reply(200, emptyMap(), link(address()).toByteArray())
+        val fromDevice = LocalSubscriptionRefresh.observe(direct, direct.subscriptions.single(), raw, 50_000L, 0)
+        val fromPanel = LocalSubscriptionRefresh.observe(panel, panel.subscriptions.single(), panelReply(slot), 50_000L, 0)
+        assertEquals(mapOf(slot to address()), fromDevice.patch)
+        assertEquals(fromDevice.patch, fromPanel.patch)
+        assertEquals("changed", LocalSubscriptionRefresh.observe(direct, direct.subscriptions.single(),
+            panelReply(slot), 50_000L, 0).result)
+    }
+
+    @Test fun transientFailuresPreserveAddressesAndDoNotDelayOtherSources() = runBlocking {
+        val base = twoSources()
+        val store = journal()
+        store.record(base, 0, "ok", 1_000L, patch = mapOf(key to address()))
+        for (status in listOf(401, 403, 404, 503, 0)) {
+            val attempts = mutableListOf<Int>()
+            val completed = LocalSubscriptionRefresh.refreshDue(base, { true }, { 0L },
+                { source, update -> store.save(base, source, update) }, { error("Live sources") }) { source, previous ->
+                attempts += source.index
+                val reply = if (source.index == 0) {
+                    if (status == 0) throw java.io.IOException()
+                    panelReply(key).copy(status = status)
+                } else panelReply("b".repeat(64))
+                LocalSubscriptionRefresh.observe(base, source, reply, 10_000L, previous)
+            }
+            assertEquals(true, completed)
+            assertEquals(listOf(0, 1), attempts)
+            val items = store.describe(base)
+            assertEquals("failed", items.getJSONObject(0).getString("result"))
+            assertEquals(1_000L, items.getJSONObject(0).getLong("updatedAt"))
+            assertEquals("ok", items.getJSONObject(1).getString("result"))
+            val outputs = JSONObject(store.project(base).raw).getJSONArray("outbounds")
+            for (i in 2..3) assertEquals(address(), outputs.getJSONObject(i).getString("server"))
+        }
+        val first = base.subscriptions.first()
+        store.record(base, 0, "failed", 1_000L)
+        assertNull(store.due(first, 1_000L + 15 * 60_000L))
+        assertEquals(0L, store.due(first, 1_000L + first.minutes * 60_000L))
+        assertEquals(0L, store.due(base.subscription(0, "direct").subscriptions.first(), 1_001L))
+    }
+
+    @Test fun expiredAndExhaustedSourcesRequireConfirmedRenewal() {
+        val base = plan()
+        val feed = base.subscriptions.single()
+        val store = journal()
+        val direct = base.subscription(0, "direct")
+        val valid = "upload=1;download=2;total=10"
+        fun report(at: Long, previous: Long, quota: String?) {
+            val update = LocalSubscriptionRefresh.observe(base, feed, panelReply(key, quota), at * 1000, previous)
+            store.save(base, feed, update)
+        }
+        fun status(at: Long, plan: LocalRoutePlan = base) = store.describe(plan, at).getJSONObject(0).getString("result")
+        report(10, 0, "$valid;expire=100")
+        val good = store.project(base, 99).digest
+        assertNotEquals(base.digest, good)
+        assertEquals("ok", status(99))
+        assertEquals("expired", status(100))
+        assertEquals("expired", status(100, direct))
+        assertEquals(base.digest, store.project(base, 100).digest)
+        assertEquals(100L, store.due(feed, 3_610_000L))
+        report(101, 100, null)
+        assertEquals("expired", status(101))
+        store.record(base, 0, "changed", 102_000L, 300)
+        assertEquals("expired", status(102))
+        assertEquals(100L, store.due(feed, 4_000_000L))
+        report(103, 100, "$valid;expire=300")
+        assertEquals(good, store.project(base, 103).digest)
+        report(104, 300, "upload=1;download=9;total=10")
+        assertEquals("exhausted", status(104, direct))
+        assertEquals(base.digest, store.project(base, 104).digest)
+        assertEquals(300L, store.due(feed, 4_000_000L))
+        store.record(base, 0, "failed", 105_000L)
+        report(106, 300, null)
+        assertEquals("exhausted", status(106))
+        assertEquals(base.digest, store.project(base, 106).digest)
+        assertEquals(103_000L, store.describe(base, 106).getJSONObject(0).getLong("updatedAt"))
+        report(107, 300, valid)
+        assertEquals("ok", status(107))
+        assertEquals(good, store.project(base, 107).digest)
+        // A quota reset alone must not undo an earlier, shorter expiry.
+        report(108, 300, "upload=1;download=9;total=10;expire=109")
+        assertEquals("exhausted", status(108))
+        assertEquals("expired", status(109))
+        assertEquals(109L, store.due(feed, 4_000_000L))
+        report(110, 109, valid)
+        assertEquals(base.digest, store.project(base, 110).digest)
+        report(111, 109, "$valid;expire=400")
+        assertEquals(good, store.project(base, 111).digest)
+    }
+
+    @Test fun refreshChecksOwnershipCancellationAndRevokedRetirement() = runBlocking {
+        val base = plan()
+        val store = journal()
+        var owned = true
+        suspend fun refresh(read: (LocalSubscription) -> Reply) = LocalSubscriptionRefresh.refreshDue(
+            base, { owned }, { store.due(it, 10_000L) }, { source, update -> store.save(base, source, update) },
+            { store.describe(base).getJSONObject(0).getString("result") == "denied" }
+        ) { source, previous -> LocalSubscriptionRefresh.observe(base, source, read(source), 10_000L, previous) }
+        assertEquals(false, refresh { owned = false; panelReply(key) })
+        owned = true
+        assertTrue(runCatching { refresh { throw CancellationException() } }.exceptionOrNull() is CancellationException)
+        assertEquals("waiting", store.describe(base).getJSONObject(0).getString("result"))
+        assertNull(refresh { panelReply(key).copy(status = 410) })
+        assertNull(refresh { error("Revoked source must not be fetched") })
+        assertNull(store.due(base.subscription(0, "direct").subscriptions.single(), Long.MAX_VALUE))
+    }
+}

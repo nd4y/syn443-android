@@ -1,5 +1,22 @@
 # Testing and release gates
 
+## Local route import in a fresh emulator install
+
+Each supported API runs two test-only driver calls after ordinary instrumentation.
+The first uses an encrypted synthetic document and the same app-UID provider as
+the route screen. It rejects a mismatched package owner and an unreviewed install,
+checks the preview without mutating state, saves the profile and a manual selection,
+and leaves another replacement at the preview step. The host stops the package,
+verifies the controller is absent and starts the second phase. The chosen member
+and base document must survive. The uncommitted review must be lost before its
+ten-minute expiry. A newly reviewed replacement must allow both home modes.
+
+This fixture never starts a VPN, uses a real subscription or registers a peer.
+It runs only on the disposable Actions AVD, between two fresh installations.
+Only exact successful phase results pass. The host never prints untrusted driver
+output. Physical handover, network traffic and return to the original client
+remain separate acceptance steps.
+
 ## First run and VPN notifications
 
 The emulator checks that the first sign-in action distinguishes a managed

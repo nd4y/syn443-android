@@ -649,7 +649,23 @@ if mode=="identity":
         ('io.syn443.identity.BoundedHttpTest','subscriptionHtmlLeavesProfilesEmptyAndNotModifiedFramesIntact'),
         ('io.syn443.identity.BoundedHttpTest','emptyProviderTlsReportsExpiryAndRejectsPayloadOnNoContent'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
+        ('io.syn443.identity.BoundedHttpTest','subscriptionTlsEnforcesPerRequestWireAndInflatedLimits'),
+        ('io.syn443.identity.SubscriptionDownloadTest','subscriptionByteLimitCannotExceedDeviceBudget'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
+        ('io.syn443.identity.SubscriptionDownloadTest','strictOriginStopsBeforeAnyRedirectAndClearsItsBody'),
+        ('io.syn443.identity.SubscriptionDownloadTest','subscriptionResponsePreservesJsonAndRejectsDuplicateQuotaInStrictMode'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientLeasePreservesLegacyEncodingAndRedactsIdentity'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientRedirectsDropIdentityAndCustomAcceptPermanently'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientRefusalNeverRetriesWithAnotherIdentity'),
+        ('io.syn443.identity.SubscriptionDownloadTest','virtualClientRejectsMalformedIdsAndHeaderOverridesBeforeDispatch'),
+        ('io.syn443.identity.SubscriptionLimitsTest','ambiguousMalformedAndOverflowingLimitsNeverDiscloseInput'),
+        ('io.syn443.identity.SubscriptionLimitsTest','confirmedExhaustionUsesUnsignedCountersAndZeroMeansUnlimited'),
+        ('io.syn443.identity.SubscriptionLimitsTest','missingOrZeroExpiryKeepsTheLastDeadlineUntilExplicitRenewal'),
+        ('io.syn443.identity.SubscriptionProjectionTest','bothRejectPrivateAddressesAndAmbiguousNames'),
+        ('io.syn443.identity.SubscriptionProjectionTest','cachedRequiresExactTypedUniqueExitSet'),
+        ('io.syn443.identity.SubscriptionProjectionTest','directKeepsAllNonHostBytesAndSupportsBothBase64Alphabets'),
+        ('io.syn443.identity.SubscriptionProjectionTest','directRejectsMissingChangedOrDuplicateSlots'),
+        ('io.syn443.identity.SubscriptionProjectionTest','projectionBoundsUtf8AndSlotCountWithoutLeakingInput'),
         ('io.syn443.identity.SubscriptionDownloadTest','privateAddressesRequireExplicitScopeAndNeverAllowMetadataOrLoopback'),
         ('io.syn443.identity.SubscriptionDownloadTest','validatorsAreScopedToTheOriginalRepresentationEvenOnSameOriginRedirect'),
         ('io.syn443.identity.SubscriptionDownloadTest','redirectRechecksResolvedAddressesAndNeverRestoresRemovedCredentials')} <= {
@@ -2799,6 +2815,9 @@ if mode == "emulator":
         ("io.syn443.android.LoginControllerTest", "waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists"),
         ("io.syn443.android.VpnPrimaryActionTest", "waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff"),
         ("io.syn443.android.VpnPrimaryActionTest", "staleConsentResultCannotLaunchAfterStopOrReplacementIntent"),
+        ("io.syn443.android.VpnPrimaryActionTest", "vpnConsentDispatchesOnceWithoutWaitingForAStatusPoll"),
+        ("io.syn443.android.VpnPrimaryActionTest", "vpnConsentDropsDeniedLockedOrAbandonedResultsUntilAnotherTap"),
+        ("io.syn443.android.VpnPrimaryActionTest", "vpnConsentRestoresTheOpenDialogButNeverReplaysAnApproval"),
         ("io.syn443.android.VpnPrimaryActionTest", "lateMarkerDenialCannotFenceStopOrItsReplacementConnect"),
         ("io.syn443.android.VpnPrimaryActionTest", "foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration"),
         ("io.syn443.android.LoginControllerTest", "firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation"),
@@ -3086,3 +3105,136 @@ if mode == 'emulator':
         ('io.syn443.android.TransportPathsTest', 'explicitRoutesBlockUnsupportedPacketsAndLocalKeyFiles'),
     }
     assert transport_paths <= set(identities), 'Missing mandatory Android transport path checks'
+
+if mode == 'emulator':
+    # One packaged instrumentation run already executes every source method.
+    # Pin this feature's source and successful XML outcomes independently of totals.
+    from run_packaged_instrumentation import source_inventory
+    local_route_tests = {
+        'LocalOrderedDnsTest': {
+            'checksBootstrapBindingOrderCyclesAndResolverOptions',
+            'checksNumericAddressesPortsAndHttpsAuthorityAndPath',
+            'keepsWifiExceptionsBeforeFallbackAndRequiresAnExactHomeSubset',
+            'rejectsCoercionUnsupportedOptionsAndOversizedDocuments',
+            'requiresDistinctTagsAndRealTargetsOfTheExpectedKind',
+            'requiresExplicitArrayMatchersAndKnownRuleSets',
+            'validatesMixedServersAndKeepsOrderedSourceUnchanged',
+        },
+        'LocalProxyOptionsTest': {
+            'validatesDirectAndSelectorWithoutCoercion',
+            'validatesRealityAndEncryptionWire',
+            'validatesTlsWebSocketAndResolver',
+            'validatesUrlTestTargetsAndIntervals',
+            'validatesXhttpStringRangesAndBounds',
+        },
+        'LocalRouteControlsTest': {
+            'bindsPreviewAndErasesEachCopy',
+            'distinguishesManualGroupsAndAutomaticSelections',
+            'limitsWifiAccessToExplicitSteps',
+            'pickerBoundsAndSafeErrors',
+            'showsPublicRecipientAndRequiresReviewedDigest',
+            'publicRecipientExportIsLocalAndExpiresWithTransfer',
+        },
+        'LocalRouteEnvelopeTest': {
+            'admitsOnlyOneConcurrentOpen',
+            'enforcesBoundsClosureAndMonotonicExpiry',
+            'opensMaximumOnceAndPreservesOnlyPublicIdentity',
+            'rejectsForeignOrTamperedEnvelopeWithoutDetail',
+        },
+        'LocalRouteExplanationTest': {
+            'skipsSniffAndUsesFirstOutboundWhenFinalIsImplicit',
+            'explainsDnsInterceptionWithoutGuessingSniffedProtocol',
+            'bindsApplicationsByCurrentUidIncludingSharedPackages',
+            'keepsUnobservedHomeAndSourceConditionsIndeterminate',
+            'separatesTypedDnsFromOutboundLookupsAndPredefinedAnswers',
+            'honorsRuleAndMatcherBoundsWithoutFallingThrough',
+            'preservesOrdinaryProfilesAndRedactsImportedAliases',
+        },
+        'LocalSubscriptionControlsTest': {
+            'panelFreshnessMessagesDistinguishOlderAndUnverifiedCopies',
+            'localRefreshButtonNamesTheStatusOnly',
+            'disablesModeChangesWhileVpnIsActive',
+            'distinguishesSourcesAndOnlySavesModeChanges',
+            'previewsPanelRefreshBeforeInstallation',
+            'rendersSafeResultsAndRefreshesFromState',
+        },
+        'LocalSubscriptionJournalTest': {
+            'backupOnlySubscriptionRecordPreservesRevocation',
+            'panelFreshnessStatusesPreserveCopyDeadlineAndSchedule',
+            'addressRotationIsSealedAndOnlyAffectsNextEngine',
+            'failureKeepsKnownAddressesAndDenialNeverFallsBack',
+            'onlyScopedEgressAndSingleVlessAssignmentsAreAdmitted',
+            'panelFirstAndDirectAreExplicitAndPrivate',
+            'panelRejectsNonJsonAndCredentialDenialBeforeParsing',
+            'transientFailuresPreserveAddressesAndDoNotDelayOtherSources',
+            'expiredAndExhaustedSourcesRequireConfirmedRenewal',
+            'panelAccessHeaderBindsStatusAndRejectsAmbiguity',
+            'panelQuotaRenewalSurvivesModeChanges',
+            'olderPanelCannotReplaceDirectEvidence',
+            'inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline',
+            'cachedRestrictionCannotUndoANewerDirectRenewal',
+            'refreshChecksOwnershipCancellationAndRevokedRetirement',
+            'scheduleAndResponseLimitsFollowTheSelectedSources',
+        },
+        'LocalSubscriptionWorkTest': {
+            'reconcilesPeriodAndInterruptedModeChanges',
+            'recoveryCannotSupersedeRestartOrCancellation',
+            'doesNotRetireANewerSchedule',
+            'mapsControllerUnlockAndRefreshOutcomes',
+            'serializesRemoteCompletionAndKeepsLatestIntent',
+            'usesPrivateControllerAndOnlyRoutingMetadata',
+        },
+        'LocalNetworkPermissionTest': {
+            'declaresPermissionOnAndroid17',
+            'hidesUnsupportedAndGrantedActions',
+            'refreshesOnResumeWithoutRequesting',
+            'requestsOnlyOnTapAndExplainsDenial',
+        },
+        'LocalRoutePlanTest': {
+            'interruptedAtomicWritesRecoverOnlyCommittedRouteState',
+            'damagedLegacySelectionAllowsOnlyAReviewedReplacement',
+            'atomicSelectionIsBoundToOneDocumentAndSurvivesEnrollment',
+            'oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices',
+            'bindsOnlyConfiguredPackages',
+            'localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery',
+            'localMeshNeverTrustsAnUnboundOrReplayedReceipt',
+            'lostSelectorRepliesRestoreOnlyTheOwningSession',
+            'onlySelectorsAcceptChanges',
+            'preservesOrderAndBothPaths',
+            'protectsHomeAndKeepsWireGuardFallback',
+            'refusesUntrustedOptionsAndMalformedInput',
+            'localSnapshotIncludesTunnelAndHidesPrivateLabels',
+            'selectionsAreRevisionScopedAndEncrypted',
+        },
+        'LocalWireGuardTest': {
+            'addressesAndAllowedNetworksBothConstrainWireGuardFamilies',
+            'directNumericDnsMustMatchOneWireGuardPeer',
+            'detouredVlessResolvesItsNameLocallyOnlyWithAnExplicitBinding',
+            'endpointAndPeerAllowOnlyBoundedUserspaceOptions',
+            'legacyDnsUsesFirstOutboundAndRequiresAnEarlierBootstrapTransport',
+            'legacySuccessIsAnAnswerOnlyAndCannotOwnAnOutboundOrResolver',
+            'localDnsChecksReferencesAndRealTransportsInBothFormats',
+            'namedAndLiteralPeersDistinguishDnsReferencesFromLookups',
+            'reviewedEndpointDoesNotBecomeAnOrdinaryOrAssignedOutbound',
+            'wireGuardUsesEveryUdpCarrierAndSharesTheHopAndCycleBudget',
+        },
+        'RoutingPlatformTest': {
+            'connectionOwnerUsesOriginalTupleAndNeverResolvesNames',
+            'inactiveBinderDoesNotGrantLocalGroupControl',
+            'onlySelectedWifiCanRefreshOrClearAnExactMatch',
+            'packagedBridgeRequestsNetworkIdentityOnStartupAndHandover',
+        },
+    }
+    local_route_package = 'io.syn443.android.'
+    expected_routes = {(local_route_package + owner, name)
+                       for owner, names in local_route_tests.items() for name in names}
+
+    def local_route_cases(cases):
+        return {(owner, name) for owner, name in cases
+                if owner.startswith(local_route_package + 'LocalRoute')
+                or owner.startswith(local_route_package + 'LocalSubscription')
+                or owner.removeprefix(local_route_package) in local_route_tests}
+
+    assert local_route_cases(source_inventory(root)) == expected_routes, 'Local route source inventory drift'
+    assert local_route_cases(identities) == expected_routes, 'Missing or unexpected local route outcomes'
+    print(f'Local routes verified in {len(local_route_tests)} Android classes with {len(expected_routes)} outcomes')
