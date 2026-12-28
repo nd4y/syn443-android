@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.LocalOrderedDns
+import io.syn443.android.vpn.LocalRoutePlan
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -61,6 +62,100 @@ class LocalOrderedDnsTest {
         val error = assertThrows(IllegalArgumentException::class.java) { validate(dns) }
         assertEquals("invalid_local_dns", error.message)
         assertNull(error.cause)
+    }
+
+    private fun JSONObject.withRules(vararg rules: JSONObject) = put("rules", JSONArray(rules.toList()))
+
+    private fun rejectRules(vararg rules: JSONObject) = reject { it.withRules(*rules) }
+
+    @Test fun rejectsNetBirdDnsShadowAcrossNamesAndSuffixes() {
+        val zone = "mesh.example.invalid"
+        val host = "nas.$zone"
+        val mesh = rule("mesh-dns", "domain_suffix", zone)
+        rejectRules(rule("physical", "domain", host), mesh)
+        rejectRules(rule("plain", "domain_suffix", "example.invalid"), rule("mesh-dns", "domain", host))
+        rejectRules(rule("wire", "domain_suffix", ".lab.$zone"), mesh)
+        rejectRules(rule("plain", "domain", host).put("domain", array("ok.invalid", host)),
+            mesh.put("domain_suffix", array("other.invalid", zone)))
+        rejectRules(rule("plain", "domain", "NAS.$zone"), rule("mesh-dns", "domain", host))
+        rejectRules(rule("mesh-dns", "domain", "NAS.$zone"), rule("physical", "domain_suffix", zone))
+
+        // Exercise the same rejection through the local document parser.
+        val source = LocalRoutePlanTest().document()
+        val dns = source.getJSONObject("dns")
+        val overlay = dns.rule(2)
+        val physical = rule("physical", "domain", host)
+        dns.withRules(overlay, physical)
+        LocalRoutePlan.parse(source.toString())
+        dns.withRules(physical, overlay)
+        val error = assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(source.toString()) }
+        assertEquals("invalid_local_route_document", error.message)
+        assertNull(error.cause)
+    }
+
+    @Test fun keepsNetBirdDnsLabelAndApexBoundaries() {
+        val zone = "mesh.example.invalid"
+        val mesh = rule("mesh-dns", "domain_suffix", ".$zone")
+        validate(document().withRules(rule("physical", "domain", zone), mesh))
+        validate(document().withRules(rule("plain", "domain_suffix", ".$zone"), rule("mesh-dns", "domain", zone)))
+        validate(document().withRules(rule("plain", "domain_suffix", "other$zone"),
+            rule("wire", "domain", "non-$zone"), rule("mesh-dns", "domain_suffix", zone)))
+        validate(document().withRules(rule("physical", "domain", "nas.$zone"), rule("mesh-dns", "domain", zone)))
+        rejectRules(rule("physical", "domain", "nas.$zone"), mesh)
+        rejectRules(rule("physical", "domain", zone), rule("mesh-dns", "domain_suffix", zone))
+        rejectRules(rule("physical", "domain_suffix", zone), mesh)
+        rejectRules(rule("physical", "domain_suffix", ".$zone"), rule("mesh-dns", "domain_suffix", zone))
+    }
+
+    @Test fun checksNetBirdDnsOnlyOnSharedWifiScopes() {
+        val zone = "mesh.example.invalid"
+        val physical = rule("physical", "domain", "nas.$zone").onWifi()
+        val mesh = rule("mesh-dns", "domain_suffix", zone).onWifi()
+        rejectRules(physical, rule("mesh-dns", "domain_suffix", zone))
+        rejectRules(rule("plain", "domain", "nas.$zone"), mesh)
+        validate(document().withRules(physical, mesh.put("wifi_ssid", array("Lab 2"))))
+        rejectRules(physical, mesh.put("wifi_ssid", array("Lab 2", home)))
+
+        // An earlier private exception only covers the same SSIDs.
+        val first = rule("mesh-dns", "domain", "nas.$zone").onWifi()
+        val second = rule("plain", "domain_suffix", "example.invalid")
+        validate(document().withRules(first, second, rule("mesh-dns", "domain", "nas.$zone")
+            .onWifi().put("domain", array("nas.$zone", "other.invalid"))))
+        rejectRules(first, second, rule("mesh-dns", "domain", "nas.$zone"))
+        validate(document().withRules(first, second))
+
+        // The last of 64 SSIDs is distinct from the catch-all network.
+        val homes = List(64) { "Lab-$it" }
+        physical.put("wifi_ssid", JSONArray(homes))
+        mesh.put("wifi_ssid", array(homes.last()))
+        val dns = document().withRules(physical, mesh)
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalOrderedDns.validate(dns, paths, setOf("names"), homes.toSet())
+        }
+        physical.put("wifi_ssid", JSONArray(homes.dropLast(1)))
+        LocalOrderedDns.validate(dns, paths, setOf("names"), homes.toSet())
+    }
+
+    @Test fun checksNetBirdDnsOrderWithOpaqueMatchersAndLargeLists() {
+        val zone = "mesh.example.invalid"
+        val mesh = rule("mesh-dns", "domain_suffix", zone)
+        for (wide in listOf(rule("boot", "outbound", "any"), rule("named", "rule_set", "names"))) {
+            rejectRules(wide, mesh)
+            rejectRules(rule("mesh-dns", "domain", "nas.$zone"), wide, mesh)
+            val dns = document().withRules(mesh, wide, rule("mesh-dns", "domain", "nas.$zone"))
+            val source = dns.toString()
+            validate(dns)
+            assertEquals(source, dns.toString())
+        }
+        rejectRules(rule("mesh-dns", "rule_set", "names"), rule("physical", "domain", "nas.$zone"), mesh)
+
+        val zones = JSONArray(List(2048) { "n$it.$zone" })
+        val hosts = JSONArray(List(2048) { "host.n$it.other.invalid" })
+        val early = rule("plain", "domain", "other.invalid").put("domain", hosts)
+        mesh.put("domain_suffix", zones)
+        validate(document().withRules(early, mesh))
+        hosts.put(2047, "host.n2047.$zone")
+        rejectRules(early, mesh)
     }
 
     @Test fun validatesMixedServersAndKeepsOrderedSourceUnchanged() {

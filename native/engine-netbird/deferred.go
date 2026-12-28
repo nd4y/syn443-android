@@ -382,7 +382,10 @@ func (d *Deferred) run() {
 			d.set("NeedsAction", "identity_metadata_unavailable", retry)
 			return
 		}
-		if d.options.RecoverExisting && errors.Is(err, errManagedIdentity) || errors.Is(err, errLocalIdentity) {
+		// Stop has drained Start. Its result may have arrived after the
+		// startup deadline. Do not retry with a pending setup credential
+		// when the SDK succeeded but could not commit the start marker.
+		if peer.startRecordFailed.Load() || errors.Is(err, errManagedIdentity) || errors.Is(err, errLocalIdentity) {
 			d.set("NeedsAction", "identity_unavailable", retry)
 			return
 		}

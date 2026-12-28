@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.Context
+import android.system.Os
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +33,7 @@ class OverlayVaultTest {
         val roots=mapOf("fixture-root" to Base64.getEncoder().encodeToString(key.public.encoded))
         val binding=OverlayCredentialBinding(OverlayAddress("fixture",Identity.hash(area.toByteArray()),"device-12345","home","netbird","resource","tenant",1,"https://overlay.example.invalid"),Identity.random(),Identity.random(),1,0,now+120_000)
         val namespace=ManagedOverlay.namespace(binding.address)
+        val sdk=ManagedOverlayStorage(context,area)
         val authorized=AtomicBoolean(true)
         val upper=AtomicLong(now)
         val vault=OverlayVault(context,namespace,{authorized.get()},{upper.get()},area)
@@ -172,7 +174,7 @@ class OverlayVaultTest {
 
     @Test fun managedProvisionerPersistsBeforeFetchAndErasesBeforeIndependentConsumption()=fixture{f->
         var fetches=0;var consumptions=0;var offline=true
-        val provisioner=ManagedOverlayProvisioner(f.vault,f.binding,4,f.roots,{f.authorized.get()},{TimeWindow(now,f.upper.get())},
+        val provisioner=ManagedOverlayProvisioner(f.vault,f.sdk,f.binding,4,f.roots,{f.authorized.get()},{TimeWindow(now,f.upper.get())},
             {op->assertEquals(f.record.operation,op);assertEquals(OverlayPhase.RESERVED,f.vault.snapshot()!!.phase);fetches++;f.envelope},
             {op->assertEquals(f.record.operation,op);assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists());consumptions++;if(offline)throw java.io.IOException("synthetic lost consumption response")})
         provisioner.prepare()!!.use{secret->secret.useValue{assertEquals(f.value,it.toString(Charsets.US_ASCII))}}
@@ -188,10 +190,124 @@ class OverlayVaultTest {
         assertThrows(IllegalArgumentException::class.java){provisioner.registered(f.namespace,Identity.random()){true}}
         assertFalse(provisioner.toString().contains(f.binding.reference))
     }
+    private fun startedFixture(block:(Fixture,String,File)->Unit)=fixture{f->
+        val dir=f.sdk.directory(f.namespace)
+        val marker=File(dir,"syn443-managed-start-v1")
+        val manifest=File(dir,"syn443-managed-identity.json")
+        val evidence=Identity.random()
+        check(dir.mkdirs())
+        try {
+            manifest.writeText("""{"schemaVersion":1,"namespace":"${f.namespace}","initialized":true,"identityEvidence":"$evidence"}""")
+            marker.writeText(evidence)
+            Os.chmod(manifest.path,384);Os.chmod(marker.path,384)
+            block(f,evidence,marker)
+        }finally {
+            for(file in listOf(marker,manifest))if(file.exists())check(file.delete())
+            check(dir.delete());check(dir.parentFile!!.delete());check(dir.parentFile!!.parentFile!!.delete())
+        }
+    }
+    private fun Fixture.restart(permit:OverlayCredentialBinding=binding,generation:Long=4,
+        fetch:(OverlayOperation)->String={error("unexpected fetch")},
+        consume:(OverlayOperation)->Unit={error("unexpected consumption")})=
+        ManagedOverlayProvisioner(reopen(),sdk,permit,generation,roots,{authorized.get()},
+            {TimeWindow(upper.get(),upper.get())},fetch,consume)
+
+    @Test fun startedManagedPeerErasesValidGrantBeforeLiveProof()=startedFixture{f,evidence,marker->
+        val pending=f.vault.enrolling(f.cached())
+        f.upper.set(pending.credentialUntilMs-1)
+        marker.writeText(Identity.random())
+        reason(LoginStorageFailure.CORRUPT){f.restart().prepare()}
+        assertEquals(pending,f.reopen().snapshot())
+        marker.writeText(evidence)
+        val consumed=mutableListOf<OverlayOperation>()
+        val p=f.restart(consume={consumed+=it})
+        assertNull(p.prepare())
+        val probe=checkNotNull(f.reopen().snapshot())
+        assertEquals(OverlayPhase.RECONCILING,probe.phase);assertEquals(pending.operation,probe.operation)
+        assertEquals("",probe.identityEvidence)
+        assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists())
+        assertThrows(IllegalArgumentException::class.java){p.acknowledge()}
+        assertThrows(IllegalArgumentException::class.java){p.registered(f.namespace,Identity.random()){true}}
+        assertThrows(IllegalStateException::class.java){p.registered(f.namespace,evidence){false}}
+        assertTrue(consumed.isEmpty());assertEquals(probe,f.vault.snapshot())
+        assertNull(f.restart().prepare())
+        assertEquals(OverlayPhase.ERASED,p.registered(f.namespace,evidence){true}.phase)
+        assertEquals(OverlayPhase.ACKNOWLEDGED,p.acknowledge().phase)
+        assertEquals(listOf(pending.operation),consumed)
+        assertEquals(evidence,f.sdk.startedEvidence(f.namespace))
+    }
+    @Test fun startedManagedPeerKeepsOldOperationAcrossCandidateAndActive()=startedFixture{f,evidence,_->
+        val old=f.cached()
+        val candidate=f.binding.copy(reference=Identity.random(),version=2,securityEpoch=1)
+        val consumed=mutableListOf<OverlayOperation>()
+        assertNull(f.restart(candidate).prepare())
+        val probe=checkNotNull(f.reopen().snapshot())
+        assertEquals(OverlayPhase.RECONCILING,probe.phase);assertEquals(old.operation,probe.operation)
+        assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists())
+        for(binding in listOf(f.binding,candidate,candidate.copy(securityEpoch=2))) {
+            assertNull(f.restart(binding).prepare())
+            assertEquals(probe,f.vault.snapshot())
+        }
+        assertThrows(IllegalArgumentException::class.java){f.restart(candidate,5).prepare()}
+        assertThrows(IllegalArgumentException::class.java){f.restart(candidate.copy(keyThumbprint=Identity.random())).prepare()}
+        f.authorized.set(false)
+        reason(LoginStorageFailure.STALE){f.restart(candidate).prepare()}
+        f.authorized.set(true)
+        assertEquals(probe,f.vault.snapshot())
+        val p=f.restart(candidate,consume={consumed+=it})
+        assertEquals(old.operation,p.registered(f.namespace,evidence){true}.operation)
+        assertTrue(consumed.isEmpty())
+        assertEquals(OverlayPhase.ACKNOWLEDGED,p.acknowledge().phase)
+        assertEquals(listOf(old.operation),consumed)
+        assertNull(f.restart().prepare())
+    }
+    @Test fun startedManagedPeerFencesReplacementAndLateDelivery() {
+        startedFixture{f,_,_->
+            reason(LoginStorageFailure.UNAVAILABLE){f.restart().prepare()}
+            val fresh=f.binding.copy(reference=Identity.random(),version=2)
+            val consumed=mutableListOf<OverlayOperation>()
+            val p=f.restart(fresh,consume={
+                consumed+=it
+                if(consumed.size==1)throw java.io.IOException("lost reply")
+            })
+            assertThrows(java.io.IOException::class.java){p.prepare()}
+            assertEquals(OverlayPhase.DISCARDED,f.vault.snapshot()!!.phase)
+            reason(LoginStorageFailure.UNAVAILABLE){p.prepare()}
+            assertEquals(listOf(f.record.operation,f.record.operation),consumed)
+            assertEquals(OverlayPhase.RESERVED,f.vault.snapshot()!!.phase)
+            assertEquals(fresh.reference,f.vault.snapshot()!!.operation.reference)
+            assertFalse(File(f.directory,"credential.bin").exists())
+        }
+        startedFixture{f,evidence,marker->
+            check(marker.delete())
+            val p=f.restart(fetch={op->
+                assertEquals(f.record.operation,op)
+                marker.writeText(evidence);Os.chmod(marker.path,384)
+                f.envelope
+            })
+            assertNull(p.prepare())
+            val probe=checkNotNull(f.reopen().snapshot())
+            assertEquals(OverlayPhase.RECONCILING,probe.phase)
+            assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists())
+            val retiring=f.vault.retiring(probe)
+            assertThrows(IllegalArgumentException::class.java){p.prepare()}
+            assertThrows(IllegalArgumentException::class.java){p.registered(f.namespace,evidence){true}}
+            assertEquals(retiring,f.reopen().snapshot())
+        }
+        startedFixture{f,evidence,marker->
+            val old=f.vault.enrolling(f.cached())
+            f.vault.registered(old,evidence)
+            marker.writeText(Identity.random())
+            reason(LoginStorageFailure.CORRUPT){f.restart().prepare()}
+            assertEquals(OverlayPhase.ERASED,f.reopen().snapshot()!!.phase)
+            assertFalse(f.store().containsAlias(f.alias));assertFalse(File(f.directory,"credential.bin").exists())
+            assertTrue(marker.isFile)
+        }
+    }
     @Test fun expiredUnconfirmedGrantErasesBeforeExistingIdentityProbeAndNeverFetchesAReplacement()=fixture{f->
         val old=f.vault.enrolling(f.cached());f.upper.set(now+60_000)
         var fetches=0;var consumes=0
-        val p=ManagedOverlayProvisioner(f.vault,f.binding,4,f.roots,{f.authorized.get()},{TimeWindow(f.upper.get(),f.upper.get())},
+        val p=ManagedOverlayProvisioner(f.vault,f.sdk,f.binding,4,f.roots,{f.authorized.get()},{TimeWindow(f.upper.get(),f.upper.get())},
             {fetches++;error("expired enrollment must probe existing identity")},{op->assertEquals(old.operation,op);consumes++})
         assertNull(p.prepare());val probe=f.vault.snapshot()!!
         assertEquals(OverlayPhase.RECONCILING,probe.phase);assertEquals(old.operation,probe.operation)
@@ -215,7 +331,7 @@ class OverlayVaultTest {
     @Test fun changedSecurityEpochProbesSameIdentityWithoutBorrowingGrantOrAcknowledgingBeforeNativeProof()=fixture{f->
         val old=f.vault.enrolling(f.cached());var fetches=0;var consumes=0
         val rotated=f.binding.copy(securityEpoch=1)
-        fun provisioner(binding:OverlayCredentialBinding)=ManagedOverlayProvisioner(f.vault,binding,4,f.roots,
+        fun provisioner(binding:OverlayCredentialBinding)=ManagedOverlayProvisioner(f.vault,f.sdk,binding,4,f.roots,
             {f.authorized.get()},{TimeWindow(f.upper.get(),f.upper.get())},
             {fetches++;error("changed authority must not re-fetch the old grant")},{op->assertEquals(old.operation,op);consumes++})
         assertThrows(IllegalArgumentException::class.java){provisioner(rotated.copy(keyThumbprint=Identity.random())).prepare()}
@@ -254,7 +370,7 @@ class OverlayVaultTest {
         val sdk=ManagedOverlayStorage(context,f.area).directory(f.namespace);check(sdk.mkdirs())
         val sentinel=File(sdk,"sdk-private-marker");sentinel.writeBytes(byteArrayOf(13,15,17))
         var fetches=0;var consumed=0;val operations=mutableListOf<OverlayOperation>();val setupValue=UUID.randomUUID().toString()
-        val provisioner=ManagedOverlayProvisioner(f.reopen(),fresh,4,f.roots,{f.authorized.get()},{TimeWindow(f.upper.get(),f.upper.get())},
+        val provisioner=ManagedOverlayProvisioner(f.reopen(),f.sdk,fresh,4,f.roots,{f.authorized.get()},{TimeWindow(f.upper.get(),f.upper.get())},
             {op->fetches++;assertEquals(fresh.reference,op.reference);assertEquals(op,f.vault.snapshot()!!.operation);f.envelopeFor(fresh,now+60_000,setupValue)},
             {op->operations+=op;consumed++;assertEquals(old.operation,op);assertFalse(f.store().containsAlias(f.alias));if(consumed==1)throw java.io.IOException("synthetic lost ACK")})
         try {
@@ -269,7 +385,7 @@ class OverlayVaultTest {
     }
     @Test fun managedProvisionerRejectsLateFetchAndNativeProofAfterCancellation()=fixture{f->
         var consumptions=0
-        val provisioner=ManagedOverlayProvisioner(f.vault,f.binding,4,f.roots,{f.authorized.get()},{TimeWindow(now,now)},
+        val provisioner=ManagedOverlayProvisioner(f.vault,f.sdk,f.binding,4,f.roots,{f.authorized.get()},{TimeWindow(now,now)},
             {f.authorized.set(false);f.envelope},{consumptions++})
         reason(LoginStorageFailure.STALE){provisioner.prepare()};assertEquals(f.record,f.vault.snapshot())
         assertFalse(File(f.directory,"credential.bin").exists());f.authorized.set(true)

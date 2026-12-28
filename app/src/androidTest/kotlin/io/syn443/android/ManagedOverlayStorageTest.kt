@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.Context
+import android.system.Os
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -41,6 +42,73 @@ class ManagedOverlayStorageTest {
                 else if(file.exists())check(file.delete())
             }
             if(root.exists())remove(root)
+        }
+    }
+    private fun Fixture.rejectMarker() {
+        val error=assertThrows(LoginStorageException::class.java){storage.startedEvidence(namespace)}
+        assertEquals(LoginStorageFailure.CORRUPT,error.reason)
+        assertNull(error.cause)
+    }
+    @Test fun startedMarkerRequiresExactPrivateInitializedOwner() {
+        Fixture().use{f->
+            assertNull(f.storage.startedEvidence(f.namespace))
+            assertFalse(f.directory.exists())
+            f.populate()
+            val manifest=File(f.directory,"syn443-managed-identity.json")
+            val marker=File(f.directory,"syn443-managed-start-v1")
+            Os.chmod(manifest.path,384)
+            assertNull(f.storage.startedEvidence(f.namespace))
+            for(invalid in listOf("",f.evidence.dropLast(1),f.evidence+"\n",f.evidence+"=",Identity.random(),
+                "A".repeat(42)+"B","A".repeat(42)+"!")) {
+                marker.writeText(invalid);Os.chmod(marker.path,384)
+                f.rejectMarker()
+            }
+            marker.writeText(f.evidence)
+            Os.chmod(marker.path,416) // owner read/write plus group read
+            f.rejectMarker()
+            Os.chmod(marker.path,384)
+            Os.chmod(manifest.path,416)
+            f.rejectMarker()
+            Os.chmod(manifest.path,384)
+            assertEquals(f.evidence,ManagedOverlayStorage(context,f.area).startedEvidence(f.namespace))
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val error=assertThrows(LoginStorageException::class.java){f.storage.startedEvidence(f.namespace)}
+                assertEquals(LoginStorageFailure.WRONG_THREAD,error.reason)
+            }
+            assertTrue(f.storage.retire(f.namespace,f.evidence){true})
+            assertFalse(f.directory.exists())
+        }
+    }
+    @Test fun startedMarkerRejectsLinksAndForeignManifestBeforeRetirement() {
+        Fixture().use{f->
+            f.populate()
+            val marker=File(f.directory,"syn443-managed-start-v1")
+            val manifest=File(f.directory,"syn443-managed-identity.json")
+            val valid=manifest.readText()
+            marker.writeText(f.evidence);Os.chmod(marker.path,384);Os.chmod(manifest.path,384)
+            for(bad in listOf(valid.replace(f.namespace,"managed-netbird/"+Identity.random()),
+                valid.replace(f.evidence,Identity.random()),valid.replace("true","false").replace(f.evidence,""),
+                valid.replace("\"schemaVersion\":1","\"schemaVersion\":2"),valid+"\n")) {
+                manifest.writeText(bad);f.rejectMarker()
+            }
+            assertFalse(f.storage.retire(f.namespace,f.evidence){true})
+            assertTrue(marker.isFile)
+            check(manifest.delete());f.rejectMarker()
+            manifest.writeText(valid);Os.chmod(manifest.path,384)
+            for(file in listOf(marker,manifest,f.directory)) {
+                val target=File(f.root,"moved")
+                check(file.renameTo(target))
+                try {
+                    Files.createSymbolicLink(file.toPath(),target.toPath())
+                    f.rejectMarker()
+                    assertFalse(f.storage.retire(f.namespace,f.evidence){true})
+                    assertTrue(target.exists())
+                }finally {
+                    if(Files.isSymbolicLink(file.toPath()))check(file.delete())
+                    check(target.renameTo(file))
+                }
+            }
+            assertEquals(f.evidence,f.storage.startedEvidence(f.namespace))
         }
     }
     @Test fun ownedNamespaceRetiresUnderLockAndLeavesEverySiblingAndOperatorFileUntouched() {

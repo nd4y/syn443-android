@@ -1440,6 +1440,20 @@ inline credentials. The server key is never learned from a connection.
 The patched SSH race suite requires cancellation of a stalled handshake
 and verifies that closing a previous session cannot clear its replacement.
 
+Local DNS import checks first-match ownership for NetBird names. Android
+cases cover exact names, suffixes with and without the apex, list overlap,
+unrelated label boundaries, overlapping Wi-Fi scopes, catch-all and opaque
+rules, 64 SSIDs and 2,048-entry lists. The protected rule may precede the
+provider lists. A conflict rejects the document without rewriting the order.
+
+The managed restart tests distinguish a failed attempt from a successful
+Start that lost its controller handoff. The ordinary and race Go streams
+must each include six managed start cases. They cover a still-valid grant,
+a concurrent stop, changed keys, incomplete or foreign markers, lost storage
+and a late result after timeout. Android cases exercise the private marker,
+Keystore erasure and acknowledgement after live proof. Keep physical
+confirmation of the same provider peer separate from these fixtures.
+
 Direct NetBird permits a 2 to 30 second `direct_ice_timeout_seconds` setting.
 Omission preserves eight seconds. This setting belongs to one direct lease.
 It cannot enable a direct fallback from a VLESS underlay.

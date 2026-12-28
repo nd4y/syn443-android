@@ -23,10 +23,18 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 17, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 23, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
+
+    def test_completed_start_and_lost_callback_must_be_exercised(self):
+        for name in ('TestManagedRestartBeforeControllerProofSkipsSetup',
+                     'TestManagedStopDuringSuccessfulStartKeepsKeylessRecovery'):
+            with self.subTest(name=name):
+                rows = [r for r in self.rows() if r.get('Test') != name]
+                with self.assertRaises(AssertionError):
+                    self.verify(rows)
 
     def test_missing_failed_skipped_duplicate_and_foreign_outcomes_are_rejected(self):
         for action in ('fail', 'skip'):

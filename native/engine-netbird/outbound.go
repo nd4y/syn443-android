@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netbirdio/netbird/client/embed"
@@ -51,6 +52,7 @@ type Outbound struct {
 	directNetworkChanged      bool
 	directNotifierRunning     bool
 	startDone                 chan struct{}
+	startRecordFailed         atomic.Bool
 	startCancel               context.CancelFunc
 	releaseIdentity           func()
 	releaseProcess            func()
@@ -235,9 +237,9 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 		LogLevel:       "warn",
 		LogOutput:      logWriter{logger: o.logger, secret: o.options.SetupKey, startup: &o.startup},
 	}
-	if local != nil && local.manifest.Registered {
-		// The prior Start completed even if Android died before it could
-		// replace its encrypted grant with the registration receipt.
+	if (local != nil && local.manifest.Registered) || (ownedIdentity != nil && ownedIdentity.started) {
+		// A prior Start completed even if the controller died before
+		// erasing its encrypted grant or collecting the live proof.
 		opts.SetupKey = ""
 		opts.LogOutput = logWriter{logger: o.logger, startup: &o.startup}
 	}
@@ -279,8 +281,14 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 	// Close waits for startDone before releasing the process and directory
 	// locks. Persist the outcome of an authenticated Start even if Stop raced.
 	if local != nil && local.seal(true) != nil {
+		o.startRecordFailed.Store(true)
 		u.Close()
 		return errLocalIdentity
+	}
+	if ownedIdentity != nil && ownedIdentity.completeStart() != nil {
+		o.startRecordFailed.Store(true)
+		u.Close()
+		return errManagedIdentity
 	}
 	o.mu.Lock()
 	if o.closed {

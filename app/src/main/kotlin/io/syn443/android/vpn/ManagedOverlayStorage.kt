@@ -2,6 +2,11 @@ package io.syn443.android.vpn
 
 import android.content.Context
 import android.os.Looper
+import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructStat
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.serialization.json.*
@@ -14,11 +19,13 @@ import java.nio.file.attribute.BasicFileAttributes
  * Neither imported paths nor directory contents can select a namespace. The
  * caller supplies its authenticated derivation and durable retirement fence. */
 internal class ManagedOverlayStorage(private val context:Context,area:String="") {
+    private val base:File
     private val root:File
     init {
         require(area.isEmpty() || io.syn443.android.BuildConfig.DEBUG && area.matches(Regex("test-[a-z0-9-]{1,40}")))
-        val base=if(area.isEmpty())context.noBackupFilesDir else File(context.noBackupFilesDir,area)
-        root=File(base.canonicalFile,"managed-netbird")
+        val app=context.noBackupFilesDir.canonicalFile
+        base=if(area.isEmpty())app else File(app,area)
+        root=File(base,"managed-netbird")
     }
     fun directory(namespace:String):File {
         require(namespace.startsWith("managed-netbird/"))
@@ -32,6 +39,55 @@ internal class ManagedOverlayStorage(private val context:Context,area:String="")
     }
     private fun attributes(file:File)=Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
     private fun exists(file:File)=Files.exists(file.toPath(),LinkOption.NOFOLLOW_LINKS)
+    private fun inspect(file:File):StructStat? = try { Os.lstat(file.path) } catch(e:ErrnoException) {
+        if(e.errno!=OsConstants.ENOENT)throw e
+        null
+    }
+    private fun sameFile(a:StructStat,b:StructStat)=a.st_dev==b.st_dev && a.st_ino==b.st_ino &&
+        a.st_uid==b.st_uid && a.st_mode==b.st_mode
+    private fun privateRecord(file:File,before:StructStat,size:Int):ByteArray {
+        fun matches(value:StructStat)=sameFile(before,value) && value.st_nlink.toLong()==1L && value.st_size==size.toLong()
+        require(OsConstants.S_ISREG(before.st_mode) && before.st_uid==Process.myUid() &&
+            (before.st_mode and 63)==0 && matches(before))
+        val flags=OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+        val fd=Os.open(file.path,flags,0)
+        try {
+            require(matches(Os.fstat(fd)))
+            val bytes=ByteArray(size+1)
+            var count=0
+            while(count<bytes.size) {
+                val n=Os.read(fd,bytes,count,bytes.size-count)
+                if(n==0)break
+                require(n>0);count+=n
+            }
+            require(count==size && matches(Os.fstat(fd)) && matches(checkNotNull(inspect(file))))
+            return bytes.copyOf(size)
+        }finally {Os.close(fd)}
+    }
+    /** A successful SDK Start forbids reusing a setup grant. It cannot confirm
+     * enrollment. Only inspect the two native public records, never SDK keys. */
+    fun startedEvidence(namespace:String):String? {
+        worker()
+        try {
+            val selected=directory(namespace)
+            val parents=listOf(base,root,selected).map { dir->
+                val info=inspect(dir) ?: return null
+                require(OsConstants.S_ISDIR(info.st_mode) && info.st_uid==Process.myUid())
+                dir to info
+            }
+            val marker=File(selected,"syn443-managed-start-v1")
+            val before=inspect(marker) ?: return null
+            val evidence=Policy.utf8(privateRecord(marker,before,43))
+            require(evidence.length==43 && Policy.decode64(evidence).size==32)
+            // Native v1 accepts only this exact wire encoding, including field order.
+            val expected="""{"schemaVersion":1,"namespace":"$namespace","initialized":true,"identityEvidence":"$evidence"}""".toByteArray(Charsets.US_ASCII)
+            val manifest=File(selected,"syn443-managed-identity.json")
+            val actual=privateRecord(manifest,checkNotNull(inspect(manifest)),expected.size)
+            require(actual.contentEquals(expected) && sameFile(before,checkNotNull(inspect(marker))))
+            for((dir,info) in parents)require(sameFile(info,checkNotNull(inspect(dir))))
+            return evidence
+        } catch(_:Exception){throw LoginStorageException(LoginStorageFailure.CORRUPT)}
+    }
     private fun ownedManifest(file:File,namespace:String,evidence:String?) {
         val bytes=file.inputStream().use{it.readBytesBounded(1024)}
         val o=Canonical.parse(Policy.utf8(bytes)).jsonObject
@@ -59,6 +115,7 @@ internal class ManagedOverlayStorage(private val context:Context,area:String="")
         identityEvidence?.let{require(it.length==43 && Policy.decode64(it).size==32)}
         return NativeRetirement.withReleased(context) {
             if(!stillRetiring())return@withReleased false
+            startedEvidence(namespace)?.let{require(identityEvidence==null || identityEvidence==it)}
             if(!exists(root))return@withReleased true
             require(attributes(root).isDirectory && !attributes(root).isSymbolicLink)
             if(!exists(selected))return@withReleased true
