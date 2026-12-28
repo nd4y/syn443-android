@@ -74,7 +74,8 @@ def validate_request(data, step, port, ca):
         if not separator or key in headers:
             raise FixtureError("invalid or duplicate feed header")
         headers[key] = value
-    expected = {b"host": f"{host}:{port}".encode("ascii"), b"connection": b"close"}
+    expected = {b"host": f"{host}:{port}".encode("ascii"), b"connection": b"close",
+                b"accept-encoding": b"gzip"}
     if host == DIRECT:
         expected.update({b"accept": b"*/*", b"user-agent": b"SYN443-Subscription/1",
                          b"x-hwid": b"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
@@ -84,7 +85,7 @@ def validate_request(data, step, port, ca):
                          b"authorization": b"Bearer " + token})
     # Exact maps also reject conditional headers, body framing and credentials
     # crossing from one origin to the other, regardless of field-name casing.
-    if headers.pop(b"accept-encoding", None) not in (b"gzip, identity", b"gzip") or headers != expected:
+    if headers != expected:
         raise FixtureError("unexpected feed headers")
 
 

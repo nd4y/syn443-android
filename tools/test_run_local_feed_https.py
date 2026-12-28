@@ -19,7 +19,7 @@ TOKEN = base64.urlsafe_b64encode(hashlib.sha256(CA).digest()).rstrip(b"=")
 HWID = b"X-HWID: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 AUTH = b"Authorization: Bearer " + TOKEN
 PANEL = (b"GET /v1/local/addresses HTTP/1.1\r\nHost: panel.example.invalid:24317\r\n"
-         b"Connection: close\r\nAccept-Encoding: gzip, identity\r\nAccept: application/json\r\n"
+         b"Connection: close\r\nAccept-Encoding: gzip\r\nAccept: application/json\r\n"
          b"User-Agent: SYN443-Address/1\r\n" + AUTH + b"\r\n\r\n")
 DIRECT = (b"GET /source HTTP/1.1\r\nHost: access.example.invalid:24317\r\nConnection: close\r\n"
           b"Accept-Encoding: gzip\r\nAccept: */*\r\nUser-Agent: SYN443-Subscription/1\r\n" + HWID + b"\r\n\r\n")
@@ -101,7 +101,9 @@ class LocalFeedHttpsTest(unittest.TestCase):
             (0, PANEL.replace(AUTH, AUTH + b"\r\n" + HWID)), (1, DIRECT.replace(HWID, HWID + b"\r\n" + AUTH)),
             (0, PANEL.replace(AUTH, AUTH + b"\r\n" + AUTH.lower())),
             (1, DIRECT.replace(HWID, HWID + b"\r\nCookie: synthetic")),
-            (0, PANEL.replace(b"gzip, identity", b"identity")), (1, DIRECT.replace(b"close", b"keep-alive")),
+            (0, PANEL.replace(b"gzip", b"identity")), (1, DIRECT.replace(b"close", b"keep-alive")),
+            (1, DIRECT.replace(b"gzip", b"gzip, identity")), (1, DIRECT.replace(b"gzip", b"br")),
+            (1, DIRECT.replace(b"Accept-Encoding: gzip\r\n", b"")),
             (0, PANEL.replace(b"application/json", b"*/*")), (1, DIRECT.replace(b"/1\r\n", b"/2\r\n")),
             (0, PANEL.replace(b"\r\n", b"\n")), (1, DIRECT + b"body"), (0, PANEL + DIRECT),
         ):
