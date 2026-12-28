@@ -79,6 +79,7 @@ class TunnelService : VpnService() {
     private var nextFastPolicyAdmission = 0L
     private var firstPolicyWakeAt = 0L
     @Volatile private var localRouteSession = false
+    private var localMeshConfirmed: String? = null
     private var localTun: LocalTun? = null
     private val localRoutes: LocalRouteRuntime = LocalRouteRuntime(this, handler) {
         if (!destroyed && !retiring && localRouteSession && dispatchReceipt != null &&
@@ -1696,6 +1697,7 @@ class TunnelService : VpnService() {
             val rendered = if (local != null) {
                 val projected = localRoutes.render(local, checkNotNull(network),
                     checkNotNull(probeContext).network.transport, cp.generation, epoch)
+                if (local.overlayTags.isNotEmpty()) store.attachLocalMesh(checkNotNull(raw), projected)
                 launchRoutes = NetBirdWifiRoutes.configured(projected, local.overlayTags)
                 summary = EffectiveConfig.fromRendered(projected)
                 projected.toString()
@@ -1861,6 +1863,13 @@ class TunnelService : VpnService() {
             handler.post {
             if(session!=token || !ready || retiring || destroyed || !Recovery.current(store.checkpoint(),boundGeneration))return@post
             val generation=boundGeneration;val hash=runningConfigHash
+            if (localRouteSession) {
+                if (session != localMeshConfirmed && pendingReadyNetwork == null && !policies.managed() &&
+                    runCatching { store.confirmLocalMesh(generation, hash, raw) }.getOrDefault(false)) {
+                    localMeshConfirmed = session
+                }
+                return@post
+            }
             LoginController.get(this@TunnelService).overlayIdentity(session,hash,raw) {
                 session==token && generation==boundGeneration && hash==runningConfigHash && ready && !retiring && !destroyed
             }
@@ -2335,6 +2344,7 @@ class TunnelService : VpnService() {
         hostToken = null
         connection = null
         localRouteSession = false
+        localMeshConfirmed = null
         binding = false; host = null; token = null; hostPid = 0; pidIdentity = null; retiring = false; boundGeneration = -1
         pendingConfig = null
         handler.removeCallbacks(drain)

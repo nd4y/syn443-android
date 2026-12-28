@@ -24,6 +24,18 @@ class SubscriptionDownloadTest {
     private fun lease(credential:SubscriptionCredential)=DeviceSubscription.Lease(
         Identity.random(),Identity.random(),60,listOf("wifi"),credential)
 
+    @Test fun subscriptionByteLimitCannotExceedDeviceBudget() {
+        BoundedHttp().use {http->
+            SubscriptionDownload(http)
+            for(limit in listOf(1,65_536,8*1024*1024,DeviceSubscription.MAX_BODY)) {
+                SubscriptionDownload(http,maxBytes=limit)
+            }
+            for(limit in listOf(-1,0,DeviceSubscription.MAX_BODY+1,Int.MAX_VALUE)) {
+                assertThrows(IllegalArgumentException::class.java) { SubscriptionDownload(http,maxBytes=limit) }
+            }
+        }
+    }
+
     @Test fun strictOriginStopsBeforeAnyRedirectAndClearsItsBody() {
         val mirror="https://mirror.example.invalid"
         val credential=SubscriptionCredential(source,redirectOrigins=listOf(mirror),clientId=client)

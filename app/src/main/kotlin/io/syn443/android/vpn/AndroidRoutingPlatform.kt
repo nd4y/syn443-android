@@ -15,7 +15,6 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Looper
 import android.system.OsConstants
-import bridge.RoutingPlatform
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -77,18 +76,18 @@ internal class AndroidRoutingPlatform(
     private val controller: IPlatform,
     private val session: String,
     private val changed: (AndroidRoutingPlatform) -> Unit,
-) : RoutingPlatform, AutoCloseable {
+) : AutoCloseable {
     private val connectivity = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
     private val wifi = LocalRouteWifiObserver(context) { changed(this) }
 
-    override fun ownerUid(protocol: Int, source: String, sourcePort: Int, destination: String, destinationPort: Int): Int =
+    fun ownerUid(protocol: Int, source: String, sourcePort: Int, destination: String, destinationPort: Int): Int =
         try {
             controller.connectionOwnerUid(session, protocol, source, sourcePort, destination, destinationPort)
         } catch (_: Exception) {
             -1
         }
 
-    override fun networkState(name: String, index: Int, includeWifi: Boolean): String {
+    fun networkState(name: String, index: Int, includeWifi: Boolean): String {
         val handle = controller.routeNetworkHandle(session, name, index)
         val network = Network.fromNetworkHandle(handle)
         val caps = checkNotNull(connectivity.getNetworkCapabilities(network))

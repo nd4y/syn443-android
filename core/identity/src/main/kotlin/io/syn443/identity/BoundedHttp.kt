@@ -137,9 +137,10 @@ class BoundedHttp:AutoCloseable {
     }
 
     internal fun subscription(uri:URI,headers:Map<String,String>,scope:Scope,timeoutMs:Long,route:HttpRoute,
-        factory:SSLSocketFactory):Reply {
+        factory:SSLSocketFactory,maxBytes:Int=DeviceSubscription.MAX_BODY):Reply {
         require(timeoutMs in 1..30_000 && uri.scheme=="https" && uri.host!=null)
-        return exchangeUri("GET",uri,headers,null,scope,timeoutMs,DeviceSubscription.MAX_BODY,factory,route,true) {_,_,_->
+        require(maxBytes in 1..DeviceSubscription.MAX_BODY)
+        return exchangeUri("GET",uri,headers,null,scope,timeoutMs,maxBytes,factory,route,true) {_,_,_->
             error("Subscription request requires a captured route")
         }
     }

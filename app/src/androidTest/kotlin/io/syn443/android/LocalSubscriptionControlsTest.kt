@@ -117,6 +117,8 @@ class LocalSubscriptionControlsTest {
             "failed" to "Не удалось обновить подписку",
             "changed" to "Параметры выходов изменились. Сохранены прежние адреса.",
             "denied" to "Доступ к подписке запрещён",
+            "expired" to "Срок подписки истёк",
+            "exhausted" to "Лимит трафика исчерпан",
             "private-error" to "Статус подписки неизвестен",
         )) {
             ui.runOnIdle { sources.value = JSONArray().put(source(0, "direct", result, at)) }

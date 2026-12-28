@@ -11,6 +11,7 @@ import android.os.SystemClock
 import bridge.Bridge
 import bridge.Runtime
 import bridge.Protector
+import bridge.RoutingPlatform
 import io.syn443.host.NativeLaunchGuard
 import io.syn443.host.RouteReportWindow
 import java.io.File
@@ -312,7 +313,9 @@ class EngineHostService : Service() {
                         (0 until outbounds.length()).none { outbounds.getJSONObject(it).has("managed_namespace") }
                     managedProofEnabled=(0 until outbounds.length()).any {
                         val outbound=outbounds.getJSONObject(it)
-                        outbound.optString("managed_namespace").isNotEmpty() &&
+                        if (local) outbound.optString("type") == "netbird" &&
+                            outbound.optString("local_namespace").isNotEmpty()
+                        else outbound.optString("managed_namespace").isNotEmpty() &&
                             (outbound.optString("setup_key").isNotEmpty() || outbound.optBoolean("recover_existing",false))
                     }
                     lockFile = RandomAccessFile(File(noBackupFilesDir, "engine-owner.lock"), "rw")
@@ -332,7 +335,12 @@ class EngineHostService : Service() {
                         }
                         override fun exchangeDNS(query: ByteArray): ByteArray = platform.exchangeDNS(query, session)
                         override fun physicalInterfaces(): String = platform.physicalInterfaces(session)
-                    }, routing, name, index, desiredLease, local)
+                    }, object : RoutingPlatform {
+                        override fun ownerUid(protocol: Int, source: String, sourcePort: Int, destination: String, destinationPort: Int) =
+                            routing.ownerUid(protocol, source, sourcePort, destination, destinationPort)
+                        override fun networkState(name: String, index: Int, includeWifi: Boolean) =
+                            routing.networkState(name, index, includeWifi)
+                    }, name, index, desiredLease, local)
                     synchronized(controlLock) {
                         engine = created
                         // Revocation received during construction must precede the first packet.

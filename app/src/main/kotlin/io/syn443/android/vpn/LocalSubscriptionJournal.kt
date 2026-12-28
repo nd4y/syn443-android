@@ -51,7 +51,17 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     private fun JSONObject.entry(source: LocalSubscription): JSONObject =
         optJSONObject(source.id) ?: JSONObject()
 
-    fun describe(plan: LocalRoutePlan): JSONArray {
+    private fun JSONObject.blocked(nowSeconds: Long): String? {
+        val expiry = optLong("until", 0)
+        return when {
+            optString("result") == "denied" -> "denied"
+            expiry > 0 && expiry <= nowSeconds -> "expired"
+            optBoolean("quotaBlocked") -> "exhausted"
+            else -> null
+        }
+    }
+
+    fun describe(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000): JSONArray {
         val result = JSONArray()
         if (plan.subscriptions.isEmpty()) return result
         val state = try { read() } catch (_: Exception) {
@@ -61,9 +71,9 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         for (s in plan.subscriptions) {
             val row = state.entry(s)
             val item = s.describe().put("updatedAt", row.optLong("updatedAt", 0))
-            if (row.optString("mode") == s.mode || row.optString("result") == "denied") {
-                item.put("result", row.optString("result", "waiting"))
-            }
+            val status = row.blocked(nowSeconds)
+                ?: row.optString("result", "waiting").takeIf { row.optString("mode") == s.mode }
+            if (status != null) item.put("result", status)
             result.put(item)
         }
         return result
@@ -73,9 +83,8 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         val row = read().entry(source)
         if (row.optString("result") == "denied") return null
         val last = row.optLong("attempt", 0)
-        val status = row.optString("result")
-        val interval = if (status == "failed") 15L else source.minutes.toLong()
-        if (row.optString("mode") == source.mode && last > 0 && now - last in 0L until interval * 60_000L) return null
+        // Expiry and quota exhaustion still permit a scheduled check for renewal.
+        if (row.optString("mode") == source.mode && last > 0 && now - last in 0L until source.minutes * 60_000L) return null
         return row.optLong("until", 0)
     }
 
@@ -85,8 +94,7 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         val patches = linkedMapOf<Int, Map<String, String>>()
         for (s in plan.subscriptions) {
             val row = state.entry(s)
-            val expiry = row.optLong("until", 0)
-            if (row.optString("result") == "denied" || expiry > 0 && expiry <= nowSeconds) continue
+            if (row.blocked(nowSeconds) != null) continue
             val body = row.optJSONObject("addresses") ?: continue
             patches[s.index] = body.keys().asSequence().associateWith { body.getString(it) }
         }
@@ -94,23 +102,33 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     }
 
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
-               expiry: Long = 0, patch: Map<String, String>? = null) {
+               expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false) {
         val source = plan.subscriptions[index]
-        require(result in setOf("ok", "changed", "failed", "denied"))
+        require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
+        if (result == "expired") require(expiry in 1..(now / 1000))
         val state = read()
         val clean = JSONObject()
         // Discard all previous source scopes on the next commit.
         plan.subscriptions.forEach { clean.put(it.id, state.entry(it)) }
         val row = clean.entry(source)
         require(row.optString("result") != "denied")
-        if (patch != null) {
-            require(expiry == 0L || expiry > now / 1000)
+        val previous = row.optLong("until", 0)
+        if (result == "exhausted") row.put("quotaBlocked", true)
+        if (result == "denied" || result == "expired" || result == "exhausted") row.remove("addresses")
+        val verified = !row.optBoolean("quotaBlocked") || quotaVerified
+        if (patch != null && verified) {
+            require(expiry > now / 1000 || expiry == 0L && previous == 0L)
             plan.withAddresses(mapOf(index to patch))
+            row.remove("quotaBlocked")
             row.put("addresses", JSONObject(patch)).put("updatedAt", now)
+            row.put("until", expiry)
+        } else if (expiry > 0 && (previous == 0L || expiry < previous)) {
+            // An unaccepted replacement can shorten, but never extend, the old lease.
+            row.put("until", expiry)
         }
-        if (expiry > 0) row.put("until", expiry)
-        row.put("attempt", now).put("mode", source.mode).put("result", result)
+        val status = if (patch != null && !verified) "exhausted" else result
+        row.put("attempt", now).put("mode", source.mode).put("result", status)
         write(clean)
     }
 }

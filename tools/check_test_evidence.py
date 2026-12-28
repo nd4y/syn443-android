@@ -649,6 +649,8 @@ if mode=="identity":
         ('io.syn443.identity.BoundedHttpTest','subscriptionHtmlLeavesProfilesEmptyAndNotModifiedFramesIntact'),
         ('io.syn443.identity.BoundedHttpTest','emptyProviderTlsReportsExpiryAndRejectsPayloadOnNoContent'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
+        ('io.syn443.identity.BoundedHttpTest','subscriptionTlsEnforcesPerRequestWireAndInflatedLimits'),
+        ('io.syn443.identity.SubscriptionDownloadTest','subscriptionByteLimitCannotExceedDeviceBudget'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
         ('io.syn443.identity.SubscriptionDownloadTest','strictOriginStopsBeforeAnyRedirectAndClearsItsBody'),
         ('io.syn443.identity.SubscriptionDownloadTest','subscriptionResponsePreservesJsonAndRejectsDuplicateQuotaInStrictMode'),
@@ -3156,6 +3158,10 @@ if mode == 'emulator':
             'onlyScopedEgressAndSingleVlessAssignmentsAreAdmitted',
             'panelFirstAndDirectAreExplicitAndPrivate',
             'panelRejectsNonJsonAndCredentialDenialBeforeParsing',
+            'transientFailuresPreserveAddressesAndDoNotDelayOtherSources',
+            'expiredAndExhaustedSourcesRequireConfirmedRenewal',
+            'refreshChecksOwnershipCancellationAndRevokedRetirement',
+            'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {
             'doesNotRetireANewerSchedule',
@@ -3171,6 +3177,8 @@ if mode == 'emulator':
         },
         'LocalRoutePlanTest': {
             'bindsOnlyConfiguredPackages',
+            'localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery',
+            'localMeshNeverTrustsAnUnboundOrReplayedReceipt',
             'onlySelectorsAcceptChanges',
             'preservesOrderAndBothPaths',
             'protectsHomeAndKeepsWireGuardFallback',

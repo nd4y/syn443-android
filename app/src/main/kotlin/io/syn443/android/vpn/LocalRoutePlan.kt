@@ -83,6 +83,14 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
             .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
+        fun validSetupKey(value: String) = uuid.matches(value)
+
+        fun namespace(node: JSONObject): String {
+            val key = sha256(listOf("local-v1", node.text("management_url", 2048), node.text("hostname"), node.text("tag"))
+                .joinToString("\u0000"))
+            return "netbird/$key"
+        }
+
         fun parse(raw: String): LocalRoutePlan = try {
             LocalRoutePlan(raw, LocalRouteDocument.decode(raw)).apply { validate() }
         } catch (_: Exception) {
@@ -166,10 +174,13 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     }
 
     private fun checkMesh(node: JSONObject, nbRules: List<JSONObject>) {
-        node.fields("type", "tag", "management_url", "hostname", "setup_key", "connection_mode", "routing_rules")
+        node.fields("type", "tag", "management_url", "hostname", "setup_key", "connection_mode", "routing_rules",
+            "local_registration")
         require(node.text("connection_mode") == "routing" && name.matches(node.text("hostname")))
         https(node.text("management_url", 2048), origin = true)
-        require(uuid.matches(node.text("setup_key")))
+        if (node.has("local_registration")) {
+            require(node.flag("local_registration") && !node.has("setup_key"))
+        } else require(validSetupKey(node.text("setup_key")))
         val branchesByNetwork = node.array("routing_rules", 2, 2)
         require(nbRules.size == branchesByNetwork.length())
         for (i in nbRules.indices) {
@@ -249,6 +260,10 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         }
     }
 
+    fun requireExternalRegistration() {
+        mesh?.let { require(branches.getValue(it).has("setup_key")) }
+    }
+
     private fun project(cellular: Boolean): JSONObject {
         val config = JSONObject(raw)
         config.remove("local_routes")
@@ -257,6 +272,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             val node = outbounds.getJSONObject(i)
             if (node.getString("type") == "netbird") {
                 node.remove("routing_rules")
+                node.remove("local_registration")
                 node.put("connection_mode", if (cellular) "vless" else "direct")
                 if (cellular) node.put("detour", networks.getValue("cellular"))
             }
@@ -271,9 +287,9 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         for (i in 0 until outbounds.length()) {
             val node = outbounds.getJSONObject(i)
             if (node.getString("type") != "netbird") continue
-            val key = sha256(listOf("local-v1", node.text("management_url", 2048), node.text("hostname"), node.text("tag"))
-                .joinToString("\u0000"))
-            node.put("state_directory", File(root, "netbird/$key").absolutePath)
+            val scope = namespace(node)
+            node.put("local_namespace", scope)
+            node.put("state_directory", File(root, scope).absolutePath)
         }
         val servers = config.getJSONObject("dns").getJSONArray("servers")
         for (i in 0 until servers.length()) {

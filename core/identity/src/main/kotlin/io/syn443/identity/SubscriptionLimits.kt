@@ -3,7 +3,9 @@ package io.syn443.identity
 /** Quota evidence belongs to one source. Check it before parsing a response
  * body, including a provider's empty response or an error page with HTTP 200. */
 object SubscriptionLimits {
-    class Denied : Exception("subscription_denied")
+    // Both conditions can be true in a single header. Keep the validated
+    // deadline even when exhausted quota also prevents using the response.
+    class Denied(val deadline: Long = 0, val exhausted: Boolean = false) : Exception("subscription_denied")
 
     private const val MAX_EXPIRY = 9_007_199_254_740_991L
     private val fields = setOf("upload", "download", "total", "expire")
@@ -44,10 +46,10 @@ object SubscriptionLimits {
             val total = values["total"] ?: invalid()
             val expiry = values["expire"] ?: 0uL
             if (up > ULong.MAX_VALUE - down || expiry > MAX_EXPIRY.toULong()) invalid()
-            if (total > 0uL && up + down >= total) throw Denied()
             if (expiry > 0uL) deadline = expiry.toLong()
+            if (total > 0uL && up + down >= total) throw Denied(deadline, exhausted = true)
         }
-        if (deadline > 0 && deadline <= nowSeconds) throw Denied()
+        if (deadline > 0 && deadline <= nowSeconds) throw Denied(deadline)
         return deadline
     }
 }

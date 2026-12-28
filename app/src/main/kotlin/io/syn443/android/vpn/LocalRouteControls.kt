@@ -191,11 +191,19 @@ internal fun LocalRouteControls(
     }
     LaunchedEffect(current, generation, desiredOn, revision, refresh, busy) {
         if (!current || busy) return@LaunchedEffect
+        var waitingChecks = 0
         do {
             val reply = withContext(Dispatchers.IO) { resolver.localRoutes(uri, "state", null) }
             state = reply
-            if (reply.opt("ok") != true || !desiredOn && reply.opt("writable") == true ||
-                desiredOn && reply.opt("installed") != true) break
+            if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
+            if (!desiredOn && reply.opt("writable") == true) {
+                val sources = reply.optJSONArray("subscriptions") ?: break
+                val pending = (0 until sources.length()).any {
+                    sources.optJSONObject(it)?.optString("result", "waiting") == "waiting"
+                }
+                // Follow the initial scheduled download only while this panel is visible.
+                if (!pending || ++waitingChecks > 10) break
+            }
             // The native owner may appear after the first observation of a new VPN generation.
             delay(if (reply.opt("active") == true) 10_000L else 3_000L)
         } while (true)
@@ -281,6 +289,11 @@ internal fun LocalRouteControls(
             if (available && installed && digest != null && snapshot != null) {
                 Text(if (snapshot.opt("active") == true) "Маршруты используются" else "Настройки сохранены")
                 RouteCounts(snapshot)
+                if (snapshot.has("meshEnrolled")) {
+                    Text(if (snapshot.opt("meshEnrolled") == true) "Пир NetBird зарегистрирован. Одноразовый ключ удалён."
+                        else "Пир NetBird ожидает подтверждения регистрации.",
+                        Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
+                }
                 LocalNetworkPermission(current && !busy)
                 LocalHomeMode(snapshot, writable) { mode ->
                     if (writable) runOnce {
@@ -530,9 +543,11 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                     "failed" -> "Не удалось обновить подписку"
                     "changed" -> "Параметры выходов изменились. Сохранены прежние адреса."
                     "denied" -> "Доступ к подписке запрещён"
+                    "expired" -> "Срок подписки истёк"
+                    "exhausted" -> "Лимит трафика исчерпан"
                     else -> "Статус подписки неизвестен"
                 }, Modifier.testTag("$tag-result"), style = MaterialTheme.typography.bodyMedium,
-                    color = if (result == "failed" || result == "denied" || result == "changed")
+                    color = if (result in setOf("failed", "denied", "changed", "expired", "exhausted"))
                         MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                 Text(when {
                     updated == 0L -> "Обновлений ещё не было"

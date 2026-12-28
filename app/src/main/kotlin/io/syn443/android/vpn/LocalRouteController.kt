@@ -61,6 +61,9 @@ internal class LocalRouteController(private val context: Context) {
             val snapshot = if (pending || writable || plan == null) null else JSONArray(owner?.localGroupStatus() ?: "[]")
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
             val description = plan?.describe(snapshot) ?: JSONObject()
+            if (plan != null && !pending && plan.overlayTags.isNotEmpty()) {
+                description.put("meshEnrolled", store.localMeshEnrolled())
+            }
             if (plan != null && !pending && plan.subscriptions.isNotEmpty()) {
                 description.put("subscriptions", store.subscriptionStatus(plan))
             }
@@ -77,7 +80,9 @@ internal class LocalRouteController(private val context: Context) {
             val candidate = try {
                 val data = requireNotNull(args.getByteArray("data"))
                 require(data.size in 2..LocalRouteDocument.LIMIT)
-                LocalRoutePlan.parse(data.decodeToString(throwOnInvalidSequence = true))
+                LocalRoutePlan.parse(data.decodeToString(throwOnInvalidSequence = true)).also {
+                    it.requireExternalRegistration()
+                }
             } catch (_: Exception) {
                 throw Failure("invalid_document")
             }
@@ -91,11 +96,11 @@ internal class LocalRouteController(private val context: Context) {
             if (accepted == null || accepted.base != previous || accepted.generation != generation ||
                 now - accepted.at !in 0L..600_000L || accepted.digest != candidate.digest ||
                 args.getString("digest") != accepted.digest) throw Failure("stale")
-            store.saveLocalRoutes(candidate, previous, generation)
+            val installed = store.saveLocalRoutes(candidate, previous, generation)
             if (candidate.subscriptions.isEmpty()) LocalSubscriptionWork.cancel(context)
-            else LocalSubscriptionWork.schedule(context, restart = true)
-            RouteSnapshot.configure(candidate.raw, candidate.digest)
-            return response(candidate)
+            else LocalSubscriptionWork.schedule(context, subscriptions = candidate.subscriptions, restart = true)
+            RouteSnapshot.configure(installed.raw, installed.digest)
+            return response(installed)
         }
         if (current == null || args.getString("digest") != current.digest) throw Failure("stale")
         if (action == "subscription") {
@@ -103,7 +108,7 @@ internal class LocalRouteController(private val context: Context) {
             if (next !== current) {
                 store.saveLocalRoutes(next, previous, generation)
                 RouteSnapshot.configure(next.raw, next.digest)
-                LocalSubscriptionWork.schedule(context, restart = true)
+                LocalSubscriptionWork.schedule(context, subscriptions = next.subscriptions, restart = true)
             }
             return response(next)
         }

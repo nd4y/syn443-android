@@ -100,11 +100,15 @@ internal object LocalSubscriptionWork {
         RemoteListenableWorker.ARGUMENT_CLASS_NAME to RemoteWorkerService::class.java.name,
     )
 
-    fun schedule(context: Context, restart: Boolean = false) {
+    internal fun intervalMinutes(subscriptions: List<LocalSubscription>): Long =
+        subscriptions.minOf { it.minutes }.toLong()
+
+    fun schedule(context: Context, subscriptions: List<LocalSubscription>, restart: Boolean = false) {
         val app = context.applicationContext
         if (!controller(app) || !LifecycleAccess.unlocked(app)) return
+        val minutes = intervalMinutes(subscriptions)
         commands.submit { done ->
-            val request = PeriodicWorkRequestBuilder<LocalSubscriptionWorker>(1, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<LocalSubscriptionWorker>(minutes, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .setInputData(input(app))
@@ -127,7 +131,7 @@ internal object LocalSubscriptionWork {
         controller(app), { LifecycleAccess.unlocked(app) },
         { withContext(Dispatchers.IO) { LocalSubscriptionRefresh.run(app) } },
     ) { done ->
-        // The source disappeared. Retire only this instance, never a successor.
+        // No sources remain eligible. Retire only this instance, never a successor.
         RemoteWorkManager.getInstance(app).cancelWorkById(id).addListener({ done() }, direct)
     }
 }

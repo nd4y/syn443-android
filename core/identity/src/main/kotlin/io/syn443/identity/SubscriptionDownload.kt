@@ -51,7 +51,14 @@ private fun validHeader(value:String,maximum:Int)=value.length in 1..maximum && 
 /** Captures one route for the whole transfer. Redirects never reuse its prior
  * DNS result, and credentials are never forwarded to a different origin. */
 class SubscriptionDownload internal constructor(private val request:(URI,Map<String,String>,BoundedHttp.Scope,Long,HttpRoute,SSLSocketFactory)->Reply) {
-    constructor(http:BoundedHttp):this(http::subscription)
+    constructor(http:BoundedHttp):this(http,DeviceSubscription.MAX_BODY)
+
+    /** Limit both the wire body and decompressed bytes on every hop. */
+    constructor(http:BoundedHttp,maxBytes:Int):this({uri,headers,scope,timeoutMs,route,factory->
+        http.subscription(uri,headers,scope,timeoutMs,route,factory,maxBytes)
+    }) {
+        require(maxBytes in 1..DeviceSubscription.MAX_BODY)
+    }
 
     fun fetch(credential:SubscriptionCredential,route:HttpRoute,scope:IdentityScope,blockedOrigins:Set<String>,
         etag:String="",lastModified:String="",strictOrigin:Boolean=false):Reply {

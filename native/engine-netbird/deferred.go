@@ -220,6 +220,10 @@ func (d *Deferred) run() {
 			return
 		}
 	}
+	if d.options.LocalNamespace != "" && !validLocalStorage(d.options) {
+		d.set("NeedsAction", "identity_unavailable", retry)
+		return
+	}
 	if err := os.MkdirAll(d.options.StateDirectory, 0700); err != nil {
 		d.set("NeedsAction", "state_unavailable", retry)
 		return
@@ -254,7 +258,7 @@ func (d *Deferred) run() {
 		if d.ctx.Err() != nil {
 			return
 		}
-		if strings.TrimSpace(d.options.SetupKey) == "" {
+		if d.options.LocalNamespace == "" && strings.TrimSpace(d.options.SetupKey) == "" {
 			if _, err := os.Stat(filepath.Join(d.options.StateDirectory, "config.json")); err != nil {
 				d.set("NeedsAction", "enrollment_required", retry)
 				return
@@ -355,7 +359,7 @@ func (d *Deferred) run() {
 			d.set("NeedsAction", "identity_metadata_unavailable", retry)
 			return
 		}
-		if d.options.RecoverExisting && errors.Is(err, errManagedIdentity) {
+		if d.options.RecoverExisting && errors.Is(err, errManagedIdentity) || errors.Is(err, errLocalIdentity) {
 			d.set("NeedsAction", "identity_unavailable", retry)
 			return
 		}

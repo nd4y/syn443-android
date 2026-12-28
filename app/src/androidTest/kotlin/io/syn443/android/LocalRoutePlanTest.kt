@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalSelectorState
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Rule
@@ -158,6 +159,73 @@ class LocalRoutePlanTest {
         }
         assertFalse(p.describe().toString().contains("example.invalid"))
         assertEquals(source.toString(), p.raw)
+    }
+
+    private fun JSONObject.mesh() = getJSONArray("outbounds").getJSONObject(4)
+
+    private fun proof(namespace: String, keyless: Boolean, seed: Int = 0): JSONObject = JSONObject()
+        .put("localNamespace", namespace)
+        .put("identityEvidence", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + seed).toByte() }))
+        .put("keyless", keyless)
+
+    @Test fun localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery() {
+        val imported = plan().also { it.requireExternalRegistration() }
+        val spent = JSONObject(imported.raw).mesh().getString("setup_key")
+        val pending = LocalMeshMaterial.prepare(imported, null)
+        val base = LocalRoutePlan.parse(pending.document)
+        assertFalse(pending.document.contains(spent))
+        assertFalse(pending.enrolled)
+        assertThrows(IllegalArgumentException::class.java) { base.requireExternalRegistration() }
+        assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.prepare(base, null) }
+
+        val initial = base.view()
+        LocalMeshMaterial.fromStorage(pending.encoded()).attach(initial)
+        assertEquals(spent, initial.mesh().getString("setup_key"))
+        assertFalse(initial.mesh().has("local_registration"))
+        val namespace = initial.mesh().getString("local_namespace")
+        val receipt = proof(namespace, false)
+        val enrolled = pending.confirmed(receipt.toString())
+        assertEquals(pending.document, enrolled.document)
+        assertFalse(enrolled.encoded().contains(spent))
+        assertEquals(enrolled.encoded(), pending.confirmed(proof(namespace, true).toString()).encoded())
+
+        val restart = LocalMeshMaterial.fromStorage(enrolled.encoded())
+        assertTrue(restart.enrolled)
+        val cellular = base.view(cellular = true)
+        restart.attach(cellular)
+        assertEquals(initial.mesh().getString("state_directory"), cellular.mesh().getString("state_directory"))
+        assertFalse(cellular.mesh().has("setup_key"))
+        assertEquals(receipt.getString("identityEvidence"), cellular.mesh().getString("local_identity_evidence"))
+        val again = restart.confirmed(proof(namespace, true).toString())
+        assertTrue(again === restart)
+        assertFalse(LocalMeshMaterial.prepare(imported, restart).encoded().contains(spent))
+        val changed = LocalMeshMaterial.prepare(base.home("tls"), restart)
+        assertTrue(changed.enrolled)
+        assertFalse(changed.encoded().contains(spent))
+        assertFalse(changed.toString().contains(receipt.getString("identityEvidence")))
+    }
+
+    @Test fun localMeshNeverTrustsAnUnboundOrReplayedReceipt() {
+        val pending = LocalMeshMaterial.prepare(plan(), null)
+        val scope = LocalRoutePlan.parse(pending.document).view().mesh().getString("local_namespace")
+        val valid = proof(scope, false)
+        val enrolled = pending.confirmed(valid.toString())
+        for (invalid in listOf(
+            proof("netbird/" + "f".repeat(64), true),
+            proof(scope, true).put("identityEvidence", "invalid"),
+            proof(scope, true).put("keyless", 1),
+            proof(scope, true).put("managedNamespace", scope),
+        )) assertThrows(IllegalArgumentException::class.java) { pending.confirmed(invalid.toString()) }
+        assertThrows(IllegalArgumentException::class.java) { enrolled.confirmed(valid.toString()) }
+        assertThrows(IllegalArgumentException::class.java) { enrolled.confirmed(proof(scope, true, 1).toString()) }
+        val other = document().also { it.mesh().put("hostname", "another-device") }
+        val replacement = LocalMeshMaterial.prepare(LocalRoutePlan.parse(other.toString()), enrolled)
+        assertFalse(replacement.enrolled)
+        assertThrows(IllegalArgumentException::class.java) { replacement.confirmed(valid.toString()) }
+        val otherView = LocalRoutePlan.parse(replacement.document).view()
+        assertThrows(IllegalArgumentException::class.java) { enrolled.attach(otherView) }
+        val mixed = document().also { it.mesh().put("local_registration", true) }
+        assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(mixed.toString()) }
     }
 
     @Test fun bindsOnlyConfiguredPackages() {
