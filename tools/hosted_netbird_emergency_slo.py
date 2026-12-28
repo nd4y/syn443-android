@@ -10,7 +10,8 @@ from recovery_slo import ROOT, unique_fields, write
 PACKAGE = "io.syn443/netbird-hosted"
 TEST = "TestHostedNetBirdEmergencyRelay"
 CASES = (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
-         TEST + "/closed_vless_no_direct_fallback", TEST + "/managed_identity_restart_without_key", TEST)
+         TEST + "/managed_peer_dns", TEST + "/closed_vless_no_direct_fallback",
+         TEST + "/managed_identity_restart_without_key", TEST)
 SETUP_TIMEOUT_REASONS = {
     "local management did not return a server key over TLS",
     "second SDK peer did not publish both userspace listeners",
@@ -29,6 +30,17 @@ REASONS = SETUP_TIMEOUT_REASONS | {
     "missing or unbound managed registration",
     "managed registration read timed out",
     "invalid managed identity evidence",
+    "second SDK peer did not supply a valid DNS name",
+    "managed DNS peer identity did not match",
+    "managed DNS transport unavailable",
+    "physical DNS control failed",
+    "SDK peer DNS A mismatch",
+    "SDK peer DNS AAAA mismatch",
+    "routed peer DNS A mismatch",
+    "routed peer DNS AAAA mismatch",
+    "unexpected physical DNS exchange",
+    "closed VLESS peer DNS check failed",
+    "routed peer DNS reply did not reach the assigned listener",
 }
 RESTART_STAGES = {
     "owner-stopped", "entrance-drained", "outbound-ready", "identity-confirmed",
@@ -97,7 +109,7 @@ def summarize(lines, exit_code):
         outcome, elapsed = ("timeout" if timed_out else "interrupted"), None
     else:
         outcome, elapsed = ("setup_timeout" if timed_out or setup_timed_out else "not_started"), None
-    # The restart is meaningful only after proving the closed VLESS path.
+    # Require the peer DNS check before cutting VLESS and proving recovery.
     fixture_passed = (exit_code == 0 and terminal == [(PACKAGE, case) for case in CASES]
                       and results == Counter({(case, "pass"): 1 for case in CASES}))
     return report(outcome, elapsed, fixture_passed), results, reasons

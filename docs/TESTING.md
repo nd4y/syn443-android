@@ -1229,8 +1229,22 @@ peers own separate processes and use userspace WireGuard.
 The SYN443 peer uses its emergency VLESS outbound. The test checks its reported
 management, signal and relayed peer state, then sends a fresh nonce to each of
 two overlay TCP listeners and checks their receipts and the VLESS ingress byte
-count. It closes the VLESS entrance and its active connections before trying a
-fresh request, while the same TLS-verified management RPC still succeeds.
+count. The receiver publishes its own assigned name inside the disposable
+fixture. The sender checks that name and address against the single active
+peer. It queries both the SDK DNS adapter and the registered DNS router
+with caching disabled. The A reply must identify that receiver. The
+IPv4-only peer must have an empty successful AAAA reply. A further nonce
+must reach the second listener using the address from the router's reply.
+
+The test closes the VLESS entrance and its active connections before trying
+a fresh request, while the same TLS-verified management RPC still succeeds.
+It asks the router for the A record once more. A local peer map may still
+return the exact address. A closed transport or an explicit refusal or
+server error with no answers is also allowed after the cut. Neither is
+evidence of a working connection. A timeout does not count. The instrumented
+physical adapter must answer exactly one unrelated control lookup and
+observe no other lookups through shutdown. The container has no external
+network. This count covers that adapter, not every Android resolver.
 
 The test container has only loopback, runs without Linux capabilities, and uses
 temporary files for the local CA, registration keys and SQLite. Only named test
@@ -1242,7 +1256,7 @@ planned Linux loopback attempt (NFR-02 / ENG-07). With the expected receiver
 and TLS VLESS ingress ready, the Go monotonic timer starts at the emergency
 overlay adapter start request. The first fresh nonce echo ends the interval
 when the expected relay and forwarded VLESS bytes corroborate delivery. The
-complete emergency test still has to prove the second endpoint and rejection
+complete test still has to prove the second endpoint, DNS and rejection
 after the VLESS entrance closes. Then it must stop the first managed owner
 and verify that no live registration receipt remains. A direct SDK restart
 from the same directory, without a setup key, must recover the same identity
