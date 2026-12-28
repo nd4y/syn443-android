@@ -3164,6 +3164,8 @@ if mode == 'emulator':
             'panelAccessHeaderBindsStatusAndRejectsAmbiguity',
             'panelQuotaRenewalSurvivesModeChanges',
             'olderPanelCannotReplaceDirectEvidence',
+            'inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline',
+            'cachedRestrictionCannotUndoANewerDirectRenewal',
             'refreshChecksOwnershipCancellationAndRevokedRetirement',
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },

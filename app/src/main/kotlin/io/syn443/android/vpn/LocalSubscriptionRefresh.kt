@@ -111,7 +111,7 @@ internal object LocalSubscriptionRefresh {
         // bound for cached data. A clock rollback cannot make a cache newer.
         val evidenceTime = when {
             !source.isPanel -> maxOf(requestStartedAt, at)
-            reply.status != 200 -> null
+            reply.status != 200 && reply.status != 204 && reply.status != 503 -> null
             age == null || requestStartedAt <= age || requestStartedAt > at -> 0L
             else -> requestStartedAt - age
         }
@@ -125,7 +125,9 @@ internal object LocalSubscriptionRefresh {
             }
             return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime)
         }
-        if (reply.status == 503 || reply.status == 204) return Observation("failed", at, access.deadline)
+        if (reply.status == 503 || reply.status == 204) {
+            return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime)
+        }
         val patch = try {
             // Validate both network projections and DNS dependencies before committing.
             source.project(reply.body).also { plan.withAddresses(mapOf(source.index to it)) }
@@ -136,7 +138,9 @@ internal object LocalSubscriptionRefresh {
     }
 
     private const val MAX_DEADLINE = 9_007_199_254_740_991L
-    private val feedAccess = Regex("v1;quota=(ok|spent|unknown);expires=(0|[1-9][0-9]{0,15})")
+    private val feedAccess = Regex(
+        "v1;quota=(ok|spent|unknown);expires=(0|[1-9][0-9]{0,15})(?:;ceiling=([1-9][0-9]{0,15}))?"
+    )
     private val feedAge = Regex("0|[1-9][0-9]{0,9}")
     private class Access(val deadline: Long, val quotaVerified: Boolean)
 
@@ -144,7 +148,8 @@ internal object LocalSubscriptionRefresh {
         if (reply.status == 410) return null
         val ages = reply.headers.filterKeys { it.equals("SYN443-Feed-Age-Ms", ignoreCase = true) }.values
         if (ages.isEmpty()) return null
-        require(panel && reply.status == 200 && reply.headers.keys.any { it.equals("SYN443-Feed-Access", true) })
+        require(panel && (reply.status == 200 || reply.status == 204 || reply.status == 503) &&
+            reply.headers.keys.any { it.equals("SYN443-Feed-Access", true) })
         val raw = requireNotNull(ages.singleOrNull()?.singleOrNull())
         require(feedAge.matches(raw))
         return requireNotNull(raw.toIntOrNull()).toLong()
@@ -170,13 +175,22 @@ internal object LocalSubscriptionRefresh {
             val quota = match.groupValues[1]
             val explicit = match.groupValues[2].toLong()
             require(explicit <= MAX_DEADLINE)
+            // A deadline inherited from a previous upstream response can bind a new
+            // reader, but is never evidence of renewal for an existing reader.
+            val ceiling = match.groups[3]?.value?.toLong()
+            if (ceiling != null) require(reply.status == 200 && explicit == 0L && ceiling <= MAX_DEADLINE)
             if (reply.status == 503 || (reply.status == 204 && quota != "spent" && explicit > nowSeconds)) {
                 // A failed projection, or a deadline just ahead of the phone's clock,
                 // can shorten a lease, never authorize addresses or renew access.
                 require(reply.body.isEmpty() && (reply.status == 204 || quota == "unknown") && explicit > 0)
                 return Access(if (previousSeconds == 0L) explicit else minOf(previousSeconds, explicit), false)
             }
-            val deadline = if (explicit == 0L) previousSeconds else explicit
+            val deadline = when {
+                explicit > 0L -> explicit
+                ceiling == null -> previousSeconds
+                previousSeconds == 0L -> ceiling
+                else -> minOf(previousSeconds, ceiling)
+            }
             val spent = quota == "spent"
             if (reply.status == 204) {
                 require(reply.body.isEmpty() && (spent || explicit in 1L..nowSeconds))

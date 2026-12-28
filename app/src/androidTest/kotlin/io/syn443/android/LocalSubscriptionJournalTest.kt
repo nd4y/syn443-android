@@ -245,7 +245,8 @@ class LocalSubscriptionJournalTest {
             assertThrows(IllegalArgumentException::class.java) { observe(accepted.withAge(age)) }
         }
         val timed = accepted.withAge("1")
-        for (bad in listOf(panelReply(key).withAge("0"), outage.withAge("0"),
+        assertEquals(49_999L, observe(outage.withAge("1")).evidenceTimeMs)
+        for (bad in listOf(panelReply(key).withAge("0"), outage.withAge("0").copy(status = 401),
             timed.copy(headers = timed.headers + ("syn443-feed-age-ms" to listOf("1"))),
             timed.copy(headers = timed.headers + ("SYN443-Feed-Age-Ms" to listOf("1", "1"))))) {
             assertThrows(IllegalArgumentException::class.java) { observe(bad) }
@@ -254,6 +255,72 @@ class LocalSubscriptionJournalTest {
             LocalSubscriptionRefresh.validate(panelReply(key).withAge("0"), false, 50, 0)
         }
         assertEquals("denied", observe(mixed.withAge("invalid").copy(status = 410)).result)
+    }
+
+    @Test fun inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline() {
+        val panel = plan()
+        val feed = panel.subscriptions.single()
+        val known = "v1;quota=unknown;expires=0;ceiling=5000"
+        fun update(previous: Long, at: Long = 4600, value: String = known) =
+            LocalSubscriptionRefresh.observe(panel, feed, accessReply(value).withAge("0"), at * 1000, previous)
+        val store = journal()
+        val first = update(0)
+        assertEquals("ok", first.result)
+        assertEquals(5000L, first.expiry)
+        assertFalse(first.quotaVerified)
+        store.save(panel, feed, first)
+        assertNull(journal().due(feed, 5_000_000))
+        assertNotEquals(panel.digest, journal().project(panel, 4999).digest)
+        assertEquals(panel.digest, journal().project(panel, 5000).digest)
+        assertEquals("expired", journal().describe(panel, 5000).getJSONObject(0).getString("result"))
+        assertEquals(4800L, update(4800).expiry)
+        assertEquals(5000L, update(6000).expiry)
+        assertEquals("expired", update(4500).result)
+        assertEquals("expired", update(0, 5000).result)
+        assertTrue(update(0, value = known.replace("unknown", "ok")).quotaVerified)
+        for (bad in listOf("0", "05000", "-1", "9007199254740992", "8000;ceiling=9000")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                update(0, value = known.substringBeforeLast("=") + "=" + bad)
+            }
+        }
+        for (bad in listOf(accessReply(known.replace("expires=0", "expires=8000")), accessReply(known, 204),
+            accessReply(known, 503), accessReply(known.replace("unknown", "spent"), 204))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalSubscriptionRefresh.observe(panel, feed, bad, 4_600_000, 0)
+            }
+        }
+    }
+
+    @Test fun cachedRestrictionCannotUndoANewerDirectRenewal() {
+        val panel = plan()
+        val direct = panel.subscription(0, "direct")
+        val feed = panel.subscriptions.single()
+        val spent = accessReply("v1;quota=spent;expires=2000", 204)
+        val shorter = accessReply("v1;quota=unknown;expires=1400", 503)
+        val expired = accessReply("v1;quota=unknown;expires=1190", 204)
+        val store = journal()
+        store.record(direct, 0, "ok", 1_100_000, 9000, mapOf(key to address()), quotaVerified = true)
+        val good = store.project(panel, 1100).digest
+        assertNotEquals(panel.digest, good)
+        fun checkPanel(reply: Reply) {
+            val until = checkNotNull(journal().due(feed, Long.MAX_VALUE))
+            val update = LocalSubscriptionRefresh.observe(panel, feed, reply, 1_200_200, until, 1_200_000)
+            journal().save(panel, feed, update)
+        }
+        for (reply in listOf(spent, expired, shorter)) {
+            for (candidate in listOf(reply, reply.withAge("200000"), reply.withAge("100000"))) {
+                checkPanel(candidate)
+                assertEquals(9000L, store.due(feed, Long.MAX_VALUE))
+                assertEquals(good, store.project(panel, 2500).digest)
+            }
+        }
+        checkPanel(shorter.withAge("99999"))
+        assertEquals(1400L, store.due(feed, Long.MAX_VALUE))
+        assertEquals(good, store.project(panel, 1300).digest)
+        checkPanel(spent.withAge("0"))
+        assertEquals(panel.digest, store.project(panel, 1300).digest)
+        assertEquals("exhausted", store.describe(panel, 1300).getJSONObject(0).getString("result"))
+        assertEquals(1400L, store.due(feed, Long.MAX_VALUE))
     }
 
     @Test fun panelQuotaRenewalSurvivesModeChanges() {
