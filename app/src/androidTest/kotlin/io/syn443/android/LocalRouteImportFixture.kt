@@ -48,8 +48,9 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 failure = "schedule_missing"
                 val ids = fixture.awaitRestored()
                 failure = "schedule_modes_failed"
-                val returned = switchSubscriptionModes(committed)
-                check(fixture.awaitRestored() == ids)
+                val returned = switchSubscriptionModes(committed) {
+                    check(fixture.awaitRestored() == ids)
+                }
                 failure = "schedule_replace_failed"
                 install(replacement, stored(replacement), returned)
                 failure = "schedule_retire_failed"
@@ -348,7 +349,23 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     // Cross the real controller boundary while the VPN is off. A revoked
     // slot is deliberately used so neither mode can schedule an immediate
     // download. The HTTP fixture separately exercises both network paths.
-    private fun switchSubscriptionModes(original: LocalRoutePlan): LocalRoutePlan {
+    private fun switchSubscriptionModes(original: LocalRoutePlan, verifyJobs: () -> Unit): LocalRoutePlan {
+        fun completed(expected: LocalRoutePlan): Long {
+            val result = call("state", Bundle())
+            description(result, expected)
+            return result.getLong("scheduleEditsApplied")
+        }
+        fun awaitEdit(expected: LocalRoutePlan, previous: Long) {
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            while (true) {
+                val count = completed(expected)
+                if (count == previous + 1) break
+                check(count == previous && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(100)
+            }
+            verifyJobs()
+        }
+        val baseline = completed(original)
         check(original.subscriptions.size == 3 && original.subscriptions.all { it.isPanel })
         fun request(plan: LocalRoutePlan, mode: String) = call("subscription", Bundle().apply {
             putString("digest", plan.digest)
@@ -358,6 +375,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val direct = original.subscription(2, "direct")
         check(direct.digest != original.digest && !direct.subscriptions[2].isPanel)
         description(request(original, "direct"), direct)
+        awaitEdit(direct, baseline)
         state(direct)
         rejected(request(original, "panel"), "stale")
         state(direct)
@@ -365,6 +383,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         check(returned.digest != direct.digest && returned.subscriptions.all { it.isPanel })
         check(returned.subscriptions.map { it.id } == original.subscriptions.map { it.id })
         description(request(direct, "panel"), returned)
+        awaitEdit(returned, baseline + 1)
         state(returned)
         return returned
     }
@@ -403,6 +422,10 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             if (!preview) {
                 fields += "meshEnrolled"
                 check(value.opt("meshEnrolled") == false)
+                if (plan.subscriptions.isNotEmpty()) {
+                    fields += "scheduleEditsApplied"
+                    check(value.getLong("scheduleEditsApplied") >= 0)
+                }
             }
             check(value.opt("digest") == plan.digest && value.opt("homeMode") == plan.homeMode)
             check(value.opt("hasHome") == true && value.opt("tlsAvailable") == true)

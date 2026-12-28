@@ -18,9 +18,11 @@ import androidx.work.multiprocess.RemoteListenableWorker
 import androidx.work.multiprocess.RemoteWorkerService
 import androidx.work.multiprocess.RemoteWorkManager
 import androidx.work.workDataOf
+import io.syn443.android.BuildConfig
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -129,6 +131,10 @@ internal object LocalSubscriptionWork {
     private const val PREFIX = "$LEGACY-v2-"
     private val slots = 0 until LocalSubscription.MAX_SOURCES
     private val commands = LocalSubscriptionCommands()
+    // Debug-only same-UID observation. An existing pair of jobs can look
+    // correct even while the pass following a change is still queued.
+    private val appliedEdits = if (BuildConfig.DEBUG) AtomicLong() else null
+    internal fun completedEditPasses(): Long? = appliedEdits?.get()
     private val io = Dispatchers.IO.asExecutor()
 
     private fun controller(context: Context) =
@@ -155,6 +161,7 @@ internal object LocalSubscriptionWork {
     internal sealed interface Operation
     internal class Install(val timing: LocalSubscriptionTiming, val policy: ExistingPeriodicWorkPolicy) : Operation
     internal class Cancel(val id: UUID) : Operation
+    internal enum class Outcome { APPLIED, STALE, FAILED }
     internal class Changes(val installs: List<Install>, val retire: List<UUID>, val legacy: List<UUID>)
 
     internal fun changes(desired: List<LocalSubscriptionTiming>, existing: List<WorkInfo>, now: Long,
@@ -213,16 +220,17 @@ internal object LocalSubscriptionWork {
     // One writer waits for the remote database. A failed operation cannot
     // suppress other sources or remove the migration trigger prematurely.
     internal fun applyChanges(changes: Changes, current: () -> Boolean,
-                              submit: (Operation, (Boolean) -> Unit) -> Unit, done: (stale: Boolean) -> Unit) {
+                              submit: (Operation, (Boolean) -> Unit) -> Unit, done: (Outcome) -> Unit) {
         val operations: List<Operation> = changes.installs + changes.retire.map(::Cancel)
         fun next(index: Int, succeeded: Boolean) {
             val operation = when {
                 index < operations.size -> operations[index]
-                !succeeded || index - operations.size >= changes.legacy.size -> return done(false)
+                !succeeded -> return done(Outcome.FAILED)
+                index - operations.size >= changes.legacy.size -> return done(Outcome.APPLIED)
                 else -> Cancel(changes.legacy[index - operations.size])
             }
             try {
-                if (!current()) return done(true)
+                if (!current()) return done(Outcome.STALE)
                 submit(operation) { ok -> next(index + 1, succeeded && ok) }
             } catch (_: Exception) {
                 next(index + 1, false)
@@ -267,11 +275,14 @@ internal object LocalSubscriptionWork {
                                 is Cancel -> manager.cancelWorkById(change.id)
                             }
                             operation.addListener({ complete(runCatching { operation.get() }.isSuccess) }, io)
-                        }) { stale ->
+                        }) { outcome ->
+                            if (outcome == Outcome.APPLIED && hints.edited.isNotEmpty()) {
+                                appliedEdits?.incrementAndGet()
+                            }
                             done()
                             // A Connect can change the generation while this
                             // pass is pending and its own recovery is coalesced.
-                            if (stale) reconcile(app)
+                            if (outcome == Outcome.STALE) reconcile(app)
                         }
                     } catch (_: Exception) { done() }
                 }, io)

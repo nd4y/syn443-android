@@ -73,6 +73,7 @@ internal class LocalRouteController(private val context: Context) {
             }
             if (plan != null && !pending && plan.subscriptions.isNotEmpty()) {
                 description.put("subscriptions", store.subscriptionStatus(plan))
+                LocalSubscriptionWork.completedEditPasses()?.let { description.put("scheduleEditsApplied", it) }
             }
             return description.put("available", true).put("ok", true)
                 .put("writable", writable).put("active", readback?.active == true)

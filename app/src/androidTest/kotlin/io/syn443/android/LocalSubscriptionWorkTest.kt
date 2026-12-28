@@ -134,12 +134,17 @@ class LocalSubscriptionWorkTest {
 
         fun apply(failFirst: Boolean, changeOwner: Boolean): List<LocalSubscriptionWork.Operation> {
             val sent = mutableListOf<LocalSubscriptionWork.Operation>()
-            var stale: Boolean? = null
+            var observed: LocalSubscriptionWork.Outcome? = null
             work.applyChanges(changes, { !changeOwner || sent.isEmpty() }, { operation, complete ->
                 sent += operation
                 complete(!failFirst || sent.size > 1)
-            }) { stale = it }
-            assertEquals(changeOwner, stale)
+            }) { observed = it }
+            val expected = when {
+                changeOwner -> LocalSubscriptionWork.Outcome.STALE
+                failFirst -> LocalSubscriptionWork.Outcome.FAILED
+                else -> LocalSubscriptionWork.Outcome.APPLIED
+            }
+            assertEquals(expected, observed)
             return sent
         }
         val success = apply(failFirst = false, changeOwner = false)
