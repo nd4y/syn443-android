@@ -4,6 +4,10 @@ from pathlib import Path
 import sys
 
 TRANSPORT_REQUIRED = {
+    'TestWireGuardInboundGuardCannotShadowApplicationTun',
+    'TestWireGuardProbeRequiresUDPOnEveryCarrierAndKeepsExistingIDs',
+    'TestWireGuardEndpointUsesVerifiedURLTestDatagramPath',
+    'TestWireGuardLocalRepliesSurviveRejectedPeerFlows',
     'TestLocalActivityBounds',
     'TestLocalActivityConcurrentAccountingAndRetirement',
     'TestLocalActivityOnlyForLiveLocalRuntime',

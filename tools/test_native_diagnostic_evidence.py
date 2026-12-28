@@ -13,6 +13,10 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         for case in ('TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements',
+                     'TestWireGuardInboundGuardCannotShadowApplicationTun',
+                     'TestWireGuardProbeRequiresUDPOnEveryCarrierAndKeepsExistingIDs',
+                     'TestWireGuardEndpointUsesVerifiedURLTestDatagramPath',
+                     'TestWireGuardLocalRepliesSurviveRejectedPeerFlows',
                      'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
                      'TestLocalActivityTracksTUNRuleIdentityAndDefault',
                      'TestLocalGroupsObserveURLTestButCannotOverrideIt',
@@ -29,7 +33,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(200, verify(rows, names, package))
+        self.assertEqual(204, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):

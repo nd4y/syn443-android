@@ -1350,12 +1350,21 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 200 Go run/pass pairs in each of the
-ordinary and race streams. Eleven cover local routing. They include two real
+The native transport matrix requires 204 Go run/pass pairs in each of the
+ordinary and race streams. Fifteen cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
 counts, then repeats the checks with a warm cache, a changed source URL
 and a return to the original cache. It uses no public rule service.
+
+Four cases cover the userspace WireGuard endpoint, its inbound guard,
+the datagram capability of the carrier and an authenticated peer exchange.
+The latter uses two ephemeral identities and a local VLESS server with a
+distinct loopback source address. The peer exchanges TCP and UDP payloads,
+then initiates independent flows back to the same ports on the client.
+Both must reach the real guard after decryption without reaching the local
+listeners. The original sockets must still exchange new payloads afterwards.
+Neither a failed peer dial nor a handshake alone satisfies these assertions.
 
 The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
