@@ -173,9 +173,14 @@ install_fresh_vpn_fixture
 # Exercise the real same-UID import IPC in its own empty, disposable install.
 # Do not leave a local profile for any managed or competing-VPN scenario.
 python3 tools/run_local_route_import.py
-python3 tools/run_local_route_traffic.py
-# Disposable runner HTTPS only. The test APK retains no trust or subscription state.
-python3 tools/run_local_feed_https.py
+# Always retain a failure. The HTTPS trial independently checks that the
+# tunnel is off. Scheduling runs in its own clean install even after a failure.
+local_failed=0
+python3 tools/run_local_route_traffic.py || local_failed=1
+python3 tools/run_local_feed_https.py || local_failed=1
+install_fresh_vpn_fixture
+python3 tools/run_local_route_import.py --schedule || local_failed=1
+if [ "$local_failed" != 0 ]; then exit 1; fi
 install_fresh_vpn_fixture
 if [ "$emulator_sdk" = 35 ]; then
   # Each fixture must remove only its owned mappings and leave no state for the next.

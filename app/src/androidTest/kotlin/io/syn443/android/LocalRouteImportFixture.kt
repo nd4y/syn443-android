@@ -20,7 +20,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     @Suppress("DEPRECATION")
     fun run(phase: String): String = try {
         check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
-        check(phase == "import" || phase == "restore")
+        check(phase in setOf("import", "restore", "seed", "schedule"))
         failure = "package_failed"
         check(testPackage == target.packageName + ".test")
         val uid = target.packageManager.getApplicationInfo(testPackage, 0).uid
@@ -31,7 +31,30 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val base = stored(first)
         val selected = base.select(6, 1)
         check(base.digest != first.digest && selected.digest != base.digest && base.homeMode == "ssid")
-        if (phase == "import") {
+        if (phase == "seed" || phase == "schedule") {
+            val fixture = LocalScheduleFixture(target)
+            val source = fixture.document(first)
+            if (phase == "seed") {
+                failure = "seed_failed"
+                fixture.seed(source)
+                "seed_ok"
+            } else {
+                failure = "schedule_state_failed"
+                fixture.beforeColdRead()
+                val committed = stored(source)
+                // A normal state read starts the controller. No explicit calls
+                // to WorkManager scheduling are made by this fixture.
+                state(committed)
+                failure = "schedule_missing"
+                val ids = fixture.awaitRestored()
+                failure = "schedule_replace_failed"
+                install(replacement, stored(replacement), committed)
+                failure = "schedule_retire_failed"
+                fixture.awaitRetired(ids)
+                state(stored(replacement))
+                "schedule_ok"
+            }
+        } else if (phase == "import") {
             failure = "initial_failed"
             state(null)
             failure = "package_check_failed"
@@ -95,6 +118,11 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         check(testPackage == target.packageName + ".test")
         val uid = target.packageManager.getApplicationInfo(testPackage, 0).uid
         check(uid > 0 && uid != Process.myUid())
+        failure = "local_permission_failed"
+        if (Build.VERSION.SDK_INT >= 37) {
+            check(target.checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
         val received = java.io.File(target.cacheDir, "local-route-traffic-received")
         if (received.exists()) check(received.isFile && received.delete())
 
@@ -283,7 +311,14 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(value.opt("digest") == plan.digest && value.opt("homeMode") == plan.homeMode)
             check(value.opt("hasHome") == true && value.opt("tlsAvailable") == true)
             check(value.opt("routes") == 8 && value.opt("dnsRules") == 3 && value.opt("applications") == 1)
-            check(value.getJSONArray("subscriptions").length() == 0)
+            val subscriptions = value.getJSONArray("subscriptions")
+            check(subscriptions.length() == plan.subscriptions.size)
+            plan.subscriptions.forEachIndexed { index, expected ->
+                val row = subscriptions.getJSONObject(index)
+                check(row.opt("index") == index && row.opt("minutes") == expected.minutes)
+                check(row.opt("mode") == "panel" && row.opt("size") == 1)
+                check(row.opt("result") == "failed" && row.getLong("updatedAt") == 0L)
+            }
             val groups = value.getJSONArray("groups")
             check(groups.length() == 2)
             fun group(index: Int, id: Int, name: String, selected: Int, members: List<String>) {

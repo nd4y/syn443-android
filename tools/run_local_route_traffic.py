@@ -13,12 +13,10 @@ from run_local_route_import import DRIVER, PACKAGE, FixtureError, adb, check_tar
 from run_vpn_process_faults import await_condition, call, vpn_stopped
 
 PEER = PACKAGE + ".test"
-# Android Emulator's built-in alias for the host loopback, never a configurable destination.
-ALIAS = socket.inet_ntoa(bytes((10, 0, 2, 2)))
 RECEIVED = "cache/local-route-traffic-received"
 FAILURES = frozenset({
     b"unsupported", b"package_failed", b"document_failed", b"import_failed",
-    b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed",
+    b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed", b"local_permission_failed",
 })
 STATUS = b"INSTRUMENTATION_STATUS: localRoutePhase="
 RESULT = b"INSTRUMENTATION_RESULT: localRoutePhase="
@@ -78,38 +76,77 @@ def output(child, deadline, budget):
         raise FixtureError("emulator process failed")
 
 
+@contextmanager
+def stage(label):
+    """Callers supply fixed stages. Never log subprocess data or OS exceptions."""
+    try:
+        yield
+    except FixtureError:
+        raise
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise FixtureError(label + " timed out") from None
+    except (OSError, subprocess.SubprocessError):
+        raise FixtureError(label + " unavailable") from None
+    except Exception:
+        raise FixtureError(label + " rejected") from None
+
+
+def peer_receipt(client, nonce, deadline):
+    raw = b"".join(output(client, deadline, 512)).rstrip(b"\r\n")
+    if raw == b"Result: Bundle[{result=" + nonce + b"_ok}]":
+        return
+    failed = re.fullmatch(rb"Result: Bundle\[\{result=invalid_local_(argument|reply|"
+                          rb"(?:timeout_)?(?:uid|permission|before|connect|write|read|eof|after))\}\]", raw)
+    if failed:
+        raise FixtureError("test UID rejected " + failed[1].decode("ascii"))
+    raise FixtureError("TCP response mismatch")
+
+
 def exchange(server):
     nonce = secrets.token_hex(16).encode("ascii")
     request = b"SYN443 request " + nonce + b"\n"
     reply = b"SYN443 response " + nonce + b"\n"
-    deadline = time.monotonic() + 12
-    port = str(server.getsockname()[1])
-    # Keep stdin open until the client has received the complete answer.
-    # An immediate pipe EOF can close toybox nc before a response arrives.
-    with process("-T", "run-as", PEER, "toybox", "nc", "-w", "8", ALIAS, port) as client:
-        client.stdin.write(request)
-        client.stdin.flush()
-        server.settimeout(remaining(deadline))
-        connection, peer = server.accept()
+    deadline = time.monotonic() + 18
+    port = server.getsockname()[1]
+    if not 1024 <= port <= 65535:
+        raise FixtureError("invalid listener port")
+    # Use an Android component running as the test APK, not a shell process
+    # with a changed UID. It verifies the local VPN before and after the socket.
+    with process("content", "call", "--uri", "content://" + PEER + ".traffic", "--method", "local-probe",
+                 "--arg", str(port) + "-" + nonce.decode("ascii")) as client, \
+            selectors.DefaultSelector() as selector:
+        selector.register(server, selectors.EVENT_READ)
+        selector.register(client.stdout, selectors.EVENT_READ)
+        ready = selector.select(remaining(deadline))
+        if not ready:
+            raise FixtureError("test UID or listener timed out")
+        if not any(key.fileobj is server for key, _ in ready):
+            # A provider refusal can arrive before accept. A positive receipt
+            # here would not prove the TCP challenge crossed the tunnel.
+            peer_receipt(client, nonce, deadline)
+            raise FixtureError("test UID replied before exchange")
+        with stage("TCP accept"):
+            server.settimeout(remaining(deadline))
+            connection, peer = server.accept()
         with connection:
             if peer[0] != "127.0.0.1":
                 raise FixtureError("unexpected TCP peer")
             pending = request
-            while pending:
+            with stage("TCP challenge"):
+                while pending:
+                    connection.settimeout(remaining(deadline))
+                    part = connection.recv(len(pending) + 1)
+                    if not part or not pending.startswith(part):
+                        raise FixtureError("TCP challenge mismatch")
+                    pending = pending[len(part):]
+            with stage("TCP answer"):
                 connection.settimeout(remaining(deadline))
-                part = connection.recv(len(pending) + 1)
-                if not part or not pending.startswith(part):
-                    raise FixtureError("TCP challenge mismatch")
-                pending = pending[len(part):]
-            connection.settimeout(remaining(deadline))
-            connection.sendall(reply)
-        received = bytearray()
-        for part in output(client, deadline, len(reply)):
-            received.extend(part)
-            if len(received) == len(reply):
-                client.stdin.close()
-        if received != reply:
-            raise FixtureError("TCP response mismatch")
+                connection.sendall(reply)
+        with stage("test UID receipt"):
+            peer_receipt(client, nonce, deadline)
+        selector.unregister(client.stdout)
+        if selector.select(0):
+            raise FixtureError("extra test UID connection")
 
 
 def instrument(port, step):
@@ -170,7 +207,8 @@ def live(start):
 
 
 def run():
-    prepare()
+    with stage("emulator setup"):
+        prepare()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         server.bind(("127.0.0.1", 0))
         server.listen(1)
@@ -181,33 +219,42 @@ def run():
             nonlocal connecting, start
             check_target()
             if position == 0:
-                before = call("test-health", "synthetic-http", timeout=8)
+                with stage("synthetic health setup"):
+                    before = call("test-health", "synthetic-http", timeout=8)
                 if before.get("testHealth") is not True or before.get("desiredOn") is not False:
                     raise FixtureError("synthetic VPN fixture unavailable")
                 connecting = True
-                start = call("connect", timeout=12)
+                with stage("VPN start"):
+                    start = call("connect", timeout=12)
                 if (start.get("desiredOn") is not True or type(start.get("generation")) is not int or
                         not re.fullmatch("[a-f0-9]{64}", start.get("configRevision", "")) or
                         start["configRevision"] != before.get("configRevision")):
                     raise FixtureError("VPN start not confirmed")
             else:
-                epoch = live(start)
-                exchange(server)
-                if live(start) != epoch:
-                    raise FixtureError("transport changed during trial")
+                with stage("preflight status"):
+                    epoch = live(start)
+                with stage("application traffic"):
+                    exchange(server)
+                with stage("postflight status"):
+                    if live(start) != epoch:
+                        raise FixtureError("transport changed during trial")
                 # Only after the full exchange may the app compare the two
                 # TUN snapshots and finish. A TCP echo alone cannot pass.
-                if adb("shell", "run-as", PACKAGE, "touch", RECEIVED, timeout=5):
-                    raise FixtureError("delivery acknowledgement failed")
+                with stage("delivery acknowledgement"):
+                    if adb("shell", "run-as", PACKAGE, "touch", RECEIVED, timeout=5):
+                        raise FixtureError("delivery acknowledgement failed")
 
         try:
-            instrument(server.getsockname()[1], step)
+            with stage("instrumentation"):
+                instrument(server.getsockname()[1], step)
         finally:
             if connecting:
                 # A lost Connect acknowledgement is still a possible start.
                 check_target()
-                call("disconnect", timeout=10)
-                await_condition(vpn_stopped, timeout=30)
+                with stage("VPN stop"):
+                    call("disconnect", timeout=10)
+                with stage("VPN shutdown"):
+                    await_condition(vpn_stopped, timeout=30)
     print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
 
 

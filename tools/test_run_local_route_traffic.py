@@ -1,6 +1,7 @@
 import io
 import os
 import unittest
+from types import SimpleNamespace
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,7 @@ PORT = 24567
 NONCE = "c" * 32
 REQUEST = b"SYN443 request " + NONCE.encode() + b"\n"
 RESPONSE = b"SYN443 response " + NONCE.encode() + b"\n"
+RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_ok}]\n"
 READY = fixture.STATUS + b"traffic_ready\r\nINSTRUMENTATION_STATUS_CODE: 2\r\n"
 ARMED = fixture.STATUS + b"traffic_armed\nINSTRUMENTATION_STATUS_CODE: 2\n"
 OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
@@ -41,7 +43,12 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.popen = self.enterContext(patch.object(fixture.subprocess, "Popen", side_effect=self.process))
         self.enterContext(patch.object(fixture, "output", side_effect=self.output))
         self.frames = READY + ARMED + OK
-        self.echo = RESPONSE
+        self.listener = [(SimpleNamespace(fileobj=self.server), 1)]
+        self.provider = [(SimpleNamespace(fileobj=self.client.stdout), 1)]
+        selector = self.enterContext(patch.object(fixture.selectors, "DefaultSelector"))
+        self.selector = selector.return_value.__enter__.return_value
+        self.selector.select.side_effect = [self.listener, []]
+        self.echo = RECEIPT
         self.epochs = iter([4, 4])
 
     def adb(self, *args, **kwargs):
@@ -59,7 +66,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
                 return b""
         if args == ("shell", "run-as", fixture.PACKAGE, "touch", "cache/local-route-traffic-received"):
             self.stream.sendall.assert_called_once_with(RESPONSE)
-            self.client.stdin.close.assert_called_once_with()
+            self.selector.unregister.assert_called_once_with(self.client.stdout)
             return b""
         self.fail("unexpected emulator operation")
 
@@ -82,8 +89,8 @@ class LocalRouteTrafficTest(unittest.TestCase):
                               "-e", "fixturePort", str(PORT), fixture.DRIVER), args)
             child = self.runner
         else:
-            alias = ".".join(map(str, (10, 0, 2, 2)))
-            self.assertEqual(("-T", "run-as", fixture.PEER, "toybox", "nc", "-w", "8", alias, str(PORT)), args)
+            self.assertEqual(("content", "call", "--uri", "content://io.syn443.android.test.traffic",
+                              "--method", "local-probe", "--arg", str(PORT) + "-" + NONCE), args)
             child = self.client
         child.__enter__.return_value = child
         child.poll.return_value = 0
@@ -96,9 +103,8 @@ class LocalRouteTrafficTest(unittest.TestCase):
                 yield self.frames[i:i+11]
         else:
             self.assertIs(child, self.client)
-            self.assertEqual(len(RESPONSE), budget)
-            self.stream.sendall.assert_called_once_with(RESPONSE)
-            self.client.stdin.close.assert_not_called()
+            self.assertEqual(512, budget)
+            self.client.stdin.write.assert_not_called()
             yield self.echo[:2]
             yield self.echo[2:]
 
@@ -106,8 +112,10 @@ class LocalRouteTrafficTest(unittest.TestCase):
         fixture.run()
         self.assertEqual([fixture.PACKAGE, fixture.PEER], [c[3] for c in self.commands if "grant" in c])
         self.server.bind.assert_called_once_with(("127.0.0.1", 0))
-        self.client.stdin.write.assert_called_once_with(REQUEST)
-        self.assertEqual(["am", "test-health", "connect", "status", "-T", "status", "shell", "disconnect"],
+        self.client.stdin.write.assert_not_called()
+        self.stream.sendall.assert_called_once_with(RESPONSE)
+        self.selector.unregister.assert_called_once_with(self.client.stdout)
+        self.assertEqual(["am", "test-health", "connect", "status", "content", "status", "shell", "disconnect"],
                          [c[0] for c in self.commands if c[0] not in ("shell", "emu") or "touch" in c])
         self.shutdown.assert_called_once_with(fixture.vpn_stopped, timeout=30)
         self.assertNotIn(NONCE, self.console.getvalue())
@@ -131,16 +139,55 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.control.side_effect = [{"desiredOn": False, "testHealth": True}, TimeoutError("private"), {}]
         self.assertEqual(1, fixture.main())
         self.assertNotIn("private", self.errors.getvalue())
+        self.assertIn("VPN start timed out", self.errors.getvalue())
         self.assertFalse(any("grant" in c for c in self.commands))
         self.assertEqual(["test-health", "connect", "disconnect"], [c.args[0] for c in self.control.call_args_list])
         self.shutdown.assert_called_once_with(fixture.vpn_stopped, timeout=30)
         self.client.stdin.write.assert_not_called()
 
     def test_neither_server_write_nor_route_receipt_can_substitute_for_delivery(self):
-        self.echo = RESPONSE[:-1]
+        self.echo = RECEIPT[:-2]
         self.assertRaisesRegex(fixture.FixtureError, "response mismatch", fixture.run)
         self.assertFalse(any("touch" in c for c in self.commands))
         self.shutdown.assert_called_once()
+
+    def test_early_failure_is_classified_before_accept_without_printing_the_nonce(self):
+        for reason in (b"uid", b"permission", b"connect", b"timeout_connect", b"before", b"timeout_before"):
+            self.selector.select.side_effect = [self.provider]
+            self.echo = b"Result: Bundle[{result=invalid_local_" + reason + b"}]\r\n"
+            with self.assertRaisesRegex(fixture.FixtureError, "^test UID rejected " + reason.decode() + "$"):
+                fixture.exchange(self.server)
+        self.server.accept.assert_not_called()
+        self.assertNotIn(NONCE, self.errors.getvalue())
+
+    def test_unknown_stale_mixed_and_premature_acknowledgements_are_not_delivery(self):
+        for raw in (RECEIPT, RECEIPT + RECEIPT, RECEIPT.replace(b"c" * 32, b"e" * 32),
+                    b"Result: Bundle[{result=invalid_local_private}]", b"", RESPONSE):
+            self.selector.select.side_effect = [self.provider]
+            self.echo = raw
+            with self.assertRaises(fixture.FixtureError) as failure:
+                fixture.exchange(self.server)
+            self.assertNotIn("private", str(failure.exception))
+            self.assertNotIn(NONCE, str(failure.exception))
+        self.server.accept.assert_not_called()
+
+    def test_missed_listener_and_extra_connections_do_not_authorize_a_receipt(self):
+        self.selector.select.side_effect = [[]]
+        with self.assertRaisesRegex(fixture.FixtureError, "test UID or listener timed out"):
+            fixture.exchange(self.server)
+        self.selector.select.side_effect = [self.listener, self.listener]
+        with self.assertRaisesRegex(fixture.FixtureError, "extra test UID connection"):
+            fixture.run()
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_connection_failure_and_cleanup_are_sanitized(self):
+        self.stream.recv.side_effect = TimeoutError("private")
+        self.assertEqual(1, fixture.main())
+        self.assertIn("TCP challenge timed out", self.errors.getvalue())
+        self.assertNotIn("private", self.errors.getvalue())
+        self.shutdown.assert_called_once()
+        self.assertFalse(any("touch" in c for c in self.commands))
 
     def test_wrong_challenge_cannot_authorize_an_answer(self):
         self.stream.recv.side_effect = [b"private"]
@@ -163,6 +210,13 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.assertEqual(1, sum("touch" in c for c in self.commands))
         self.shutdown.assert_called_once()
         self.assertEqual("", self.console.getvalue())
+
+    def test_local_permission_failure_cannot_start_the_vpn(self):
+        self.frames = fixture.RESULT + b"local_permission_failed\nINSTRUMENTATION_CODE: 0"
+        self.assertEqual(1, fixture.main())
+        self.assertIn("local_permission_failed", self.errors.getvalue())
+        self.control.assert_not_called()
+        self.shutdown.assert_not_called()
 
     def test_bad_progress_cannot_be_overridden_by_success_or_trigger_delivery(self):
         for code in (b"-1", b"-2", b"-3", b"-4", b"", b"private", b"2 extra"):

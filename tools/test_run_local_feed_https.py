@@ -152,6 +152,14 @@ class LocalFeedHttpsTest(unittest.TestCase):
         feed.run()
         self.assertEqual(self.tls.sendall.call_count, 4)
 
+    def test_exchange_error_reports_only_stage_and_step(self):
+        self.selector.select.side_effect = [self.incoming]
+        self.context.wrap_socket.side_effect = OSError("private")
+        self.assertEqual(1, feed.main())
+        self.assertIn("HTTPS exchange 1 unavailable", self.errors.getvalue())
+        self.assertNotIn("private", self.errors.getvalue())
+        self.tls.sendall.assert_not_called()
+
     def test_deadline_and_request_size_fail_closed(self):
         self.selector.select.side_effect = [[]]
         self.assertEqual(feed.main(), 1)

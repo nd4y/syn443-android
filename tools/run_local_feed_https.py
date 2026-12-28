@@ -16,7 +16,7 @@ import time
 import uuid
 
 from run_local_route_import import DRIVER, FixtureError, check_target
-from run_local_route_traffic import output, prepare, process, remaining
+from run_local_route_traffic import output, prepare, process, remaining, stage
 from run_vpn_process_faults import vpn_stopped
 
 PANEL = "panel.example.invalid"
@@ -171,20 +171,24 @@ def instrument(server, context, ca, deadline):
                         raise FixtureError("feed request count mismatch")
                     return
                 server.settimeout(remaining(deadline))
-                exchange(server, context, step, port, ca, deadline)
+                with stage("HTTPS exchange " + str(step + 1)):
+                    exchange(server, context, step, port, ca, deadline)
                 step += 1
 
 
 def run():
-    prepare()
-    if not vpn_stopped():
-        raise FixtureError("VPN must be off before feed trial")
+    with stage("emulator and VPN preflight"):
+        prepare()
+        if not vpn_stopped():
+            raise FixtureError("VPN must be off before feed trial")
     deadline = time.monotonic() + 120
-    context, ca = certificates(deadline)
+    with stage("temporary HTTPS certificates"):
+        context, ca = certificates(deadline)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         server.bind(("127.0.0.1", 0))
         server.listen(1)
-        instrument(server, context, ca, deadline)
+        with stage("feed instrumentation"):
+            instrument(server, context, ca, deadline)
     check_target()
     if not vpn_stopped():
         raise FixtureError("unexpected VPN after feed trial")

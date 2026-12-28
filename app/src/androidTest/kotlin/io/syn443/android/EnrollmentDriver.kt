@@ -134,7 +134,7 @@ class EnrollmentDriver:AndroidJUnitRunner() {
                     sendStatus(2, Bundle().apply { putString("localRoutePhase", step) })
                 }
             } else driver.run(phase)
-            val ok = result == "import_ok" || result == "restore_ok" || result == "traffic_ok"
+            val ok = phase in setOf("import", "restore", "traffic", "seed", "schedule") && result == "${phase}_ok"
             finish(if (ok) android.app.Activity.RESULT_OK else 0,
                 Bundle().apply { putString("localRoutePhase", result) })
             return
