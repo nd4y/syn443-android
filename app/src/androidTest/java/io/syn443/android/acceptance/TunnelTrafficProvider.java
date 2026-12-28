@@ -58,7 +58,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     @SuppressWarnings("deprecation")
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        if ("local-probe".equals(method)) {
+        boolean datagram = "local-datagram".equals(method);
+        if (datagram || "local-probe".equals(method)) {
             if (Binder.getCallingUid() != 2000 || (extras != null && !extras.isEmpty())
                     || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
                 throw new SecurityException();
@@ -66,7 +67,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
             long identity = Binder.clearCallingIdentity();
             try {
                 Bundle reply = new Bundle();
-                reply.putString("result", localProbe(getContext(), arg));
+                reply.putString("result", localProbe(getContext(), arg, datagram));
                 return reply;
             } finally {
                 Binder.restoreCallingIdentity(identity);
@@ -247,44 +248,46 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return active.equals(connectivity.getActiveNetwork()) ? active : null;
     }
 
-    private static String localProbe(Context context, String argument) {
-        long deadline = SystemClock.elapsedRealtime() + 12_000L;
+    private static String localProbe(Context context, String argument, boolean datagram) {
+        long deadline = SystemClock.elapsedRealtime() + (datagram ? 16_000L : 12_000L);
+        String invalid = datagram ? "invalid_datagram_" : "invalid_local_";
         if (argument == null || argument.length() < 37 || argument.length() > 38
-                || !argument.matches("[1-9][0-9]{3,4}-[a-f0-9]{32}")) return "invalid_local_argument";
+                || !argument.matches("[1-9][0-9]{3,4}-[a-f0-9]{32}")) return invalid + "argument";
         int separator = argument.indexOf('-');
         int port = Integer.parseInt(argument.substring(0, separator));
-        if (port < 1024 || port > 65535) return "invalid_local_argument";
+        if (port < 1024 || port > 65535) return invalid + "argument";
         String nonce = argument.substring(separator + 1);
         AtomicReference<String> stage = new AtomicReference<>("uid");
         // Bound the whole operation, including Binder observations and writes
         // which SO_TIMEOUT alone cannot interrupt. Closing aborts pending I/O.
         ExecutorService worker = Executors.newSingleThreadExecutor();
-        try (Socket socket = new Socket()) {
+        try (Socket socket = new Socket();
+             LocalDatagramProbe datagrams = datagram ? new LocalDatagramProbe() : null) {
             Future<String> reply = worker.submit(() ->
-                    localExchange(context, socket, port, nonce, deadline, stage));
-            String value = reply.get(signedRemaining(deadline), TimeUnit.MILLISECONDS);
+                    localExchange(context, socket, datagrams, port, nonce, deadline, stage));
+            String failure = reply.get(signedRemaining(deadline), TimeUnit.MILLISECONDS);
             signedRemaining(deadline);
-            return value;
+            return failure == null ? nonce + "_ok" : invalid + failure;
         } catch (SocketTimeoutException | TimeoutException timeout) {
-            return "invalid_local_timeout_" + stage.get();
+            return invalid + "timeout_" + stage.get();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return "invalid_local_" + stage.get();
+            return invalid + stage.get();
         } catch (ExecutionException failure) {
             if (failure.getCause() instanceof SocketTimeoutException || SystemClock.elapsedRealtime() >= deadline) {
-                return "invalid_local_timeout_" + stage.get();
+                return invalid + "timeout_" + stage.get();
             }
-            return "invalid_local_" + stage.get();
+            return invalid + stage.get();
         } catch (IOException | RuntimeException failure) {
-            return "invalid_local_" + stage.get();
+            return invalid + stage.get();
         } finally {
             worker.shutdownNow();
         }
     }
 
     @SuppressWarnings("deprecation")
-    private static String localExchange(Context context, Socket socket, int port, String nonce, long deadline,
-                                        AtomicReference<String> stage)
+    private static String localExchange(Context context, Socket socket, LocalDatagramProbe datagrams,
+                                        int port, String nonce, long deadline, AtomicReference<String> stage)
             throws IOException, InterruptedException, PackageManager.NameNotFoundException {
         ApplicationInfo target = context.getPackageManager().getApplicationInfo("io.syn443.android", 0);
         ApplicationInfo self = context.getApplicationInfo();
@@ -292,13 +295,13 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 || self.uid == target.uid || self.uid < Process.FIRST_APPLICATION_UID
                 || (target.flags & self.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0
                 || context.checkSelfPermission(Manifest.permission.DUMP) != PackageManager.PERMISSION_DENIED) {
-            return "invalid_local_uid";
+            return "uid";
         }
         stage.set("permission");
         if (context.checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED
                 || context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED
                 || (Build.VERSION.SDK_INT >= 37 && context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                    != PackageManager.PERMISSION_GRANTED)) return "invalid_local_permission";
+                    != PackageManager.PERMISSION_GRANTED)) return "permission";
         stage.set("before");
         ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
         // LocalRoutePlanTest + LocalTun. The builder projects the input to /30.
@@ -308,16 +311,29 @@ public final class TunnelTrafficProvider extends ContentProvider {
         Network vpn;
         while ((vpn = localTunnel(connectivity, client, dns)) == null) {
             long wait = readyBy - SystemClock.elapsedRealtime();
-            if (wait <= 0) return "invalid_local_before";
+            if (wait <= 0) return "before";
             Thread.sleep(Math.min(100L, wait));
         }
 
+        InetAddress alias = InetAddress.getByAddress(new byte[]{10, 0, 2, 2});
+        if (datagrams == null) {
+            String failure = localStream(socket, client, alias, port, nonce, deadline, stage);
+            if (failure != null) return failure;
+        } else {
+            datagrams.exchange(socket, client, alias, dns, port, nonce, deadline, stage);
+        }
+        stage.set("after");
+        return vpn.equals(localTunnel(connectivity, client, dns)) ? null : "after";
+    }
+
+    private static String localStream(Socket socket, InetAddress client, InetAddress alias,
+                                      int port, String nonce, long deadline, AtomicReference<String> stage)
+            throws IOException {
         byte[] request = ("SYN443 request " + nonce + "\n").getBytes(StandardCharsets.US_ASCII);
         byte[] expected = ("SYN443 response " + nonce + "\n").getBytes(StandardCharsets.US_ASCII);
-        InetAddress alias = InetAddress.getByAddress(new byte[]{10, 0, 2, 2});
         stage.set("connect");
         socket.connect(new InetSocketAddress(alias, port), signedRemaining(deadline));
-        if (!client.equals(socket.getLocalAddress())) return "invalid_local_connect";
+        if (!client.equals(socket.getLocalAddress())) return "connect";
         stage.set("write");
         signedRemaining(deadline);
         socket.getOutputStream().write(request);
@@ -328,16 +344,13 @@ public final class TunnelTrafficProvider extends ContentProvider {
         while (offset < actual.length) {
             socket.setSoTimeout(signedRemaining(deadline));
             int count = input.read(actual, offset, actual.length - offset);
-            if (count <= 0) return "invalid_local_read";
+            if (count <= 0) return "read";
             offset += count;
         }
-        if (!Arrays.equals(expected, actual)) return "invalid_local_reply";
+        if (!Arrays.equals(expected, actual)) return "reply";
         stage.set("eof");
         socket.setSoTimeout(signedRemaining(deadline));
-        if (input.read() != -1) return "invalid_local_reply";
-        stage.set("after");
-        if (!vpn.equals(localTunnel(connectivity, client, dns))) return "invalid_local_after";
-        return nonce + "_ok";
+        return input.read() == -1 ? null : "reply";
     }
 
     private static Network requireTunnel(ConnectivityManager connectivity) throws IOException {
@@ -377,7 +390,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         }
     }
 
-    private static int signedRemaining(long deadline) throws SocketTimeoutException {
+    static int signedRemaining(long deadline) throws SocketTimeoutException {
         long remaining = deadline - SystemClock.elapsedRealtime();
         if (remaining <= 0) throw new SocketTimeoutException();
         return (int) remaining;

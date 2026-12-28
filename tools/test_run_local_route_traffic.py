@@ -23,6 +23,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, GITHUB_ACTIONS="true", SYN443_CI_AVD="syn443-ci"))
         self.console = self.enterContext(redirect_stdout(io.StringIO()))
         self.errors = self.enterContext(redirect_stderr(io.StringIO()))
+        self.datagram = False
         self.commands = []
         self.hardware, self.sdk, self.uid = b"ranchu", b"37", b"10002"
         self.enterContext(patch.object(guard, "adb", side_effect=self.adb))
@@ -65,7 +66,10 @@ class LocalRouteTrafficTest(unittest.TestCase):
             if args == ("shell", "pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK"):
                 return b""
         if args == ("shell", "run-as", fixture.PACKAGE, "touch", "cache/local-route-traffic-received"):
-            self.stream.sendall.assert_called_once_with(RESPONSE)
+            if self.datagram:
+                self.assertEqual(3, self.server.sendto.call_count)
+            else:
+                self.stream.sendall.assert_called_once_with(RESPONSE)
             self.selector.unregister.assert_called_once_with(self.client.stdout)
             return b""
         self.fail("unexpected emulator operation")
@@ -85,12 +89,15 @@ class LocalRouteTrafficTest(unittest.TestCase):
         args = tuple(argv[3:])
         self.commands.append(args)
         if args[0] == "am":
-            self.assertEqual(("am", "instrument", "-w", "-e", "localRoutePhase", "traffic",
-                              "-e", "fixturePort", str(PORT), fixture.DRIVER), args)
+            phase = "datagram" if self.datagram else "traffic"
+            extra = ("-e", "fixtureFallbackPort", str(PORT + 1)) if self.datagram else ()
+            self.assertEqual(("am", "instrument", "-w", "-e", "localRoutePhase", phase,
+                              "-e", "fixturePort", str(PORT), *extra, fixture.DRIVER), args)
             child = self.runner
         else:
             self.assertEqual(("content", "call", "--uri", "content://io.syn443.android.test.traffic",
-                              "--method", "local-probe", "--arg", str(PORT) + "-" + NONCE), args)
+                              "--method", "local-datagram" if self.datagram else "local-probe",
+                              "--arg", str(PORT) + "-" + NONCE), args)
             child = self.client
         child.__enter__.return_value = child
         child.poll.return_value = 0
@@ -107,6 +114,105 @@ class LocalRouteTrafficTest(unittest.TestCase):
             self.client.stdin.write.assert_not_called()
             yield self.echo[:2]
             yield self.echo[2:]
+
+    def datagram_case(self):
+        self.datagram = True
+        self.fallback = MagicMock()
+        self.fallback.getsockname.return_value = ("127.0.0.1", PORT + 1)
+        primary, sink = MagicMock(), MagicMock()
+        primary.__enter__.return_value = self.server
+        sink.__enter__.return_value = self.fallback
+        self.socket.side_effect = [primary, sink]
+        self.background = [(SimpleNamespace(fileobj=self.fallback), 1)]
+        self.selector.select.side_effect = [self.listener, self.background, self.listener, self.listener, []]
+        self.fallback.recvfrom.return_value = (b"unrelated", ("127.0.0.1", 12543))
+        self.peer = ("127.0.0.1", 21569)
+        self.server.recvfrom.side_effect = [(bytes([i]), self.peer) for i in range(3)]
+        self.server.sendto.side_effect = lambda answer, peer: len(answer)
+
+        # The wire parser has a separate suite. Prove these precise packets,
+        # invocation order and the acknowledgement path independently here.
+        def respond(packet, nonce, step):
+            if nonce != NONCE.encode() or packet != bytes([step]):
+                raise ValueError("unapproved input")
+            return b"answer-" + packet
+
+        self.reply = self.enterContext(patch.object(fixture.local_datagram_wire, "reply", side_effect=respond))
+
+    def test_udp_and_both_dns_decisions_require_full_exchange_before_ack(self):
+        self.datagram_case()
+        self.assertEqual(0, fixture.main(["--datagram"]))
+        self.assertEqual(2, self.socket.call_count)
+        self.assertTrue(all(c.args == (fixture.socket.AF_INET, fixture.socket.SOCK_DGRAM)
+                            for c in self.socket.call_args_list))
+        for listener in (self.server, self.fallback):
+            listener.bind.assert_called_once_with(("127.0.0.1", 0))
+            listener.listen.assert_not_called()
+        self.fallback.sendto.assert_not_called()
+        self.assertEqual([(b"answer-" + bytes([i]), self.peer) for i in range(3)],
+                         [c.args for c in self.server.sendto.call_args_list])
+        self.assertEqual([0, 1, 2], [c.args[2] for c in self.reply.call_args_list])
+        self.assertEqual(1, sum("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once_with(fixture.vpn_stopped, timeout=30)
+        self.assertNotIn(NONCE, self.console.getvalue())
+
+    def test_nonce_in_fallback_fails_even_after_provider_receipt(self):
+        self.datagram_case()
+        self.selector.select.side_effect = [self.listener] * 3 + [self.background]
+        self.fallback.recvfrom.return_value = (b"query " + NONCE.upper().encode(), self.peer)
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.assertIn("test DNS reached fallback", self.errors.getvalue())
+        self.fallback.sendto.assert_not_called()
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_udp_rejects_receipt_before_complete_exchange(self):
+        self.datagram_case()
+        self.selector.select.side_effect = [self.listener, self.provider]
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.assertIn("replied early", self.errors.getvalue())
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_udp_does_not_ack_truncated_response(self):
+        self.datagram_case()
+        self.server.sendto.side_effect = [0]
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.assertIn("response truncated", self.errors.getvalue())
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_udp_rejects_non_loopback_datagram_before_parsing(self):
+        self.datagram_case()
+        self.server.recvfrom.side_effect = [(b"synthetic", ("192.0.2.1", 21569))]
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.reply.assert_not_called()
+        self.server.sendto.assert_not_called()
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_udp_rejects_wrong_wire_order_without_logging_packet(self):
+        self.datagram_case()
+        self.server.recvfrom.side_effect = [(b"\x00", self.peer), (b"\x02", self.peer)]
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.assertIn("DNS over UDP rejected", self.errors.getvalue())
+        self.assertNotIn("unapproved input", self.errors.getvalue())
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_datagram_receipt_rejects_stale_mixed_and_unknown_codes(self):
+        for self.echo in (b"", RECEIPT + RECEIPT, RECEIPT.replace(b"c" * 32, b"e" * 32),
+                          b"Result: Bundle[{result=invalid_datagram_unapproved}]"):
+            with self.assertRaisesRegex(fixture.FixtureError, "^datagram receipt mismatch$"):
+                fixture.datagram_receipt(self.client, NONCE.encode(), 1)
+        for stage in (b"argument", b"timeout_udp_read", b"dns_udp_reply", b"dns_tcp_connect", b"after"):
+            self.echo = b"Result: Bundle[{result=invalid_datagram_" + stage + b"}]\n"
+            with self.assertRaisesRegex(fixture.FixtureError, "^datagram UID rejected " + stage.decode() + "$"):
+                fixture.datagram_receipt(self.client, NONCE.encode(), 1)
+
+    def test_unrecognized_datagram_switch_never_accesses_device(self):
+        self.assertEqual(1, fixture.main(["--datagram", "extra"]))
+        self.assertFalse(self.commands)
 
     def test_requires_matching_rule_and_real_peer_response_before_acknowledgement(self):
         fixture.run()
