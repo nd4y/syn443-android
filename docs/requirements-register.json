@@ -775,8 +775,18 @@
         "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt",
         "native/bridge/local_xhttp_wire_test.go",
         "tools/check_native_diagnostic_evidence.py",
-        "docs/xhttp-wire-matrix.md"
-      ]
+        "docs/xhttp-wire-matrix.md",
+        "native/bridge/proxy_dns_ipv6_wire_test.go",
+        "native/bridge/vless_ssh_wire_test.go",
+        "native/bridge/dns_wire_test.go",
+        "native/bridge/socks_udp_wire_test.go",
+        "tools/test_native_diagnostic_evidence.py",
+        "tools/run_enrolled_vpn.py",
+        "tools/run_route_lifecycle.py",
+        "tools/test_enrolled_driver.py",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java"
+      ],
+      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve."
     },
     {
       "id": "PROTO-02",
@@ -822,10 +832,19 @@
         "app/src/androidTest/kotlin/io/syn443/android/SecondUidSwitchFixture.kt",
         "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
         "tools/run_local_route_traffic.py",
-        "tools/test_run_local_route_traffic.py"
+        "tools/test_run_local_route_traffic.py",
+        "native/bridge/proxy_dns_ipv6_wire_test.go",
+        "native/bridge/vless_ssh_wire_test.go",
+        "native/bridge/dns_wire_test.go",
+        "native/bridge/socks_udp_wire_test.go",
+        "tools/check_native_diagnostic_evidence.py",
+        "tools/test_native_diagnostic_evidence.py",
+        "tools/run_enrolled_vpn.py",
+        "tools/run_route_lifecycle.py",
+        "tools/test_enrolled_driver.py"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
-      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic."
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve."
     },
     {
       "id": "PROTO-04",
@@ -3525,9 +3544,17 @@
         "tools/check_native_diagnostic_evidence.py",
         "docs/xhttp-wire-matrix.md",
         "app/src/androidTest/kotlin/io/syn443/android/SecondUidSwitchFixture.kt",
-        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java"
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "native/bridge/proxy_dns_ipv6_wire_test.go",
+        "native/bridge/vless_ssh_wire_test.go",
+        "native/bridge/dns_wire_test.go",
+        "native/bridge/socks_udp_wire_test.go",
+        "tools/test_native_diagnostic_evidence.py",
+        "tools/run_enrolled_vpn.py",
+        "tools/run_route_lifecycle.py",
+        "tools/test_enrolled_driver.py"
       ],
-      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6.",
+      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve.",
       "remainingScope": "Physical endpoint and handover checks, and coverage of the full declared transport matrix remain open."
     },
     {

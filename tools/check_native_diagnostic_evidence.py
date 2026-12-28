@@ -40,6 +40,8 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredSSHKeyThroughXHTTP',
     'TestRegisteredSSHRejectsUnsafeConfiguration',
     'TestRegisteredVLESSIPv6Loopback',
+    'TestRegisteredSSHIPv6Loopback',
+    'TestRegisteredProxyDNSAAAAIPv6',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
     'TestRegisteredDNSAAAAThroughXHTTP',
@@ -58,6 +60,11 @@ TRANSPORT_REQUIRED.update(
     for version in ('h2', 'h3') for client in _XHTTP_MODES for server in _XHTTP_MODES)
 TRANSPORT_REQUIRED.update('TestRegisteredSSHPasswordHostKeyAndActualChannelPayload/' + case for case in (
     'none', 'password', 'host-key', 'refused'))
+TRANSPORT_REQUIRED.update('TestRegisteredSSHIPv6Loopback/' + case for case in (
+    'valid', 'wrong-host', 'denied-destination'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredProxyDNSAAAAIPv6/{path}/{case}'
+    for path in ('https-connect', 'socks5-udp') for case in ('valid', 'wrong-password'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHKeyThroughXHTTP/' + case for case in (
     'plain', 'encrypted', 'rotated-pin', 'wrong-key', 'wrong-host', 'wrong-uuid', 'denied-destination'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHRejectsUnsafeConfiguration/' + case for case in (

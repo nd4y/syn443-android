@@ -318,6 +318,67 @@ class SignedProbeTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'reason=invalid_receipt'):
                 self.trial(raw)
 
+    def test_signed_reserve_requires_matching_ipv6_transport_peer_and_single_send(self):
+        self.proxy.progress_lock = driver.threading.Lock()
+        answer = self.ok.replace(b'_ok', b'_v6_ok')
+        for fault in ('valid', 'wrong_family', 'wrong_port', 'stale', 'inactive', 'foreign', 'old_path',
+                      'old_receipt', 'broken', 'duplicate', 'primary'):
+            with self.subTest(fault=fault):
+                self.proxy.reserve_replies = None if fault == 'inactive' else 4
+                writes = []
+                def provider(*args, **kwargs):
+                    self.assertIsNone(self.proxy.start_challenge)
+                    witness = self.proxy.start_witness
+                    self.assertIsInstance(witness, driver._ReserveIPv6Reply)
+                    response = self.expected.replace(b'X-Syn443-Start:', b'X-Syn443-Start-V6:')
+                    self.assertEqual(response, witness.expected)
+                    authority = b'[2001:db8::443]:80'
+                    if fault == 'wrong_family':
+                        authority = b'203.0.113.10:80'
+                    if fault == 'wrong_port':
+                        authority = b'[2001:db8::443]:443'
+                    request = b'GET /syn443-start-v6/' + self.raw + b' HTTP/1.1\r\n'
+                    if fault == 'foreign':
+                        request = request.replace(self.raw, b'cd' * 16)
+                    if fault == 'old_path':
+                        request = request.replace(b'start-v6', b'start')
+                    if fault == 'stale':
+                        self.proxy.start_witness = driver._ReserveIPv6Reply(b'cd' * 16)
+                    wire = (b'CONNECT ' + authority + b' HTTP/1.1\r\n\r\n' + request +
+                            b'Host: fixture.invalid\r\nConnection: close\r\n\r\n')
+                    def send(data):
+                        if data == response:
+                            if fault == 'broken':
+                                raise BrokenPipeError()
+                            writes.append(data)
+                    handler = driver.EnrolledRouteProxy if fault == 'primary' else driver._FailoverReserveProxy
+                    for _ in range(2 if fault == 'duplicate' else 1):
+                        sock = SimpleNamespace(settimeout=lambda _: None, makefile=lambda _: io.BytesIO(wire), sendall=send)
+                        try:
+                            handler(sock, None, self.proxy)
+                        except BrokenPipeError:
+                            self.assertEqual('broken', fault)
+                    return self.ok if fault == 'old_receipt' else answer
+                self.call.reset_mock()
+                self.call.side_effect = provider
+                def run():
+                    driver.signed_probe_response(self.proxy, package=self.peer, stage='reserve_ipv6')
+                if fault == 'valid':
+                    run()
+                elif fault in ('old_receipt', 'duplicate'):
+                    with self.assertRaisesRegex(AssertionError, 'reason=' + (
+                            'invalid_receipt' if fault == 'old_receipt' else 'missing_proxy_send')):
+                        run()
+                else:
+                    with patch.object(driver.threading.Event, 'wait', return_value=False), \
+                            self.assertRaisesRegex(AssertionError, 'reason=missing_proxy_send'):
+                        run()
+                self.assertEqual(1 if fault in ('valid', 'old_receipt', 'duplicate') else 0, len(writes))
+                self.call.assert_called_once_with('shell', 'content', 'call', '--uri',
+                    'content://' + self.peer + '.traffic', '--method', 'signed-probe-v6', '--arg', self.token, timeout=15)
+                self.assertIsNone(self.proxy.start_challenge)
+                self.assertIsNone(self.proxy.start_witness)
+
     def test_reserve_requires_a_matching_send_even_with_an_existing_ssh_quorum(self):
         self.proxy.progress_lock = driver.threading.Lock()
         self.proxy.reserve_replies = 4
@@ -696,7 +757,18 @@ class SignedFailoverEvidenceTest(unittest.TestCase):
             if destination is not None and fault == 'default':
                 raise RuntimeError('wrong default')
 
+        def ipv6(subject, reserve, generation, engine, activation, thumb, device):
+            self.assertIs(subject, fixture)
+            self.assertEqual((self.reserve, 8, 'engine', 1, 'key', 'device'),
+                             (reserve, generation, engine, activation, thumb, device))
+            self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+            self.assertEqual([{'ip_cidr': ['192.0.2.9/32', '203.0.113.10/32', '2001:db8::443/128'],
+                               'action': 'route', 'outbound': 'internal'}], fixture.config['route']['rules'])
+            if fault == 'ipv6':
+                raise RuntimeError('missing IPv6 receipt')
+
         def updates(*args):
+            ipv6_probe.assert_called_once()
             self.assertEqual([100, 240], waits)
             self.assertEqual([(False, True, 204), (False, True, 503), (True, True, 204), (False, False, 503)], exchanges)
             self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
@@ -712,11 +784,63 @@ class SignedFailoverEvidenceTest(unittest.TestCase):
             stack.enter_context(patch.object(driver, 'await_condition', side_effect=wait))
             stack.enter_context(patch.object(driver, 'exchange_through_proxy', side_effect=exchange))
             stack.enter_context(patch.object(driver.time, 'monotonic_ns', side_effect=[1_000_000_000, 13_345_999_999]))
+            ipv6_probe = stack.enter_context(patch.object(driver, '_signed_reserve_ipv6', side_effect=ipv6))
             next_case = stack.enter_context(patch.object(driver, 'rejected_program_updates', side_effect=updates))
             stack.enter_context(patch('builtins.print'))
             driver.signed_program_failover(fixture, primary, 8, self.case)
             self.assertIs(driver._FailoverReserveProxy, server.call_args.args[1])
             next_case.assert_called_once()
+
+    def test_signed_ipv6_must_keep_measured_route_and_committed_activation_on_both_sides(self):
+        with self.assertRaisesRegex(RuntimeError, 'missing IPv6 receipt'):
+            self.trial('ipv6')
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+        key = ('key', 2)
+        for fault in ('valid', 'wrong_hash', 'rollback', 'switched', 'engine', 'unmanaged', 'other_source', 'rebound', 'activation'):
+            with self.subTest(fault=fault), ExitStack() as stack:
+                report = dict(outcome='committed', activePolicyRevision=2, policyRevision=2,
+                              activationGeneration=1, envelopeHash=driver.envelope_digest(b'envelope'))
+                fixture = SimpleNamespace(sessions={'key': {'deviceId': 'device'}}, registrations=1,
+                    envelopes={key: 'envelope'}, activation_reports={key: report}, activation_attempts={key: 1})
+                policy = dict(managed=True, source='account', activationGeneration=1, phase='committed', activeRevision=2)
+                state = dict(phase='Online', engineActive=True, policy=policy)
+                if fault == 'wrong_hash':
+                    report['envelopeHash'] = driver.envelope_digest(b'other')
+
+                def exchange(proxy, *, package, stage):
+                    self.assertIs(self.reserve, proxy)
+                    self.assertEqual((PACKAGE + '.test', 'reserve_ipv6'), (package, stage))
+                    if fault == 'rollback':
+                        report['outcome'] = 'rolled_back'
+                    if fault == 'unmanaged':
+                        policy['managed'] = False
+                    if fault == 'other_source':
+                        policy['source'] = 'bootstrap'
+                    if fault == 'rebound':
+                        fixture.sessions['key']['deviceId'] = 'other'
+                    if fault == 'activation':
+                        policy['activationGeneration'] = 2
+
+                stack.enter_context(patch.object(driver, '_probe_peer_package', return_value=PACKAGE + '.test'))
+                stack.enter_context(patch.object(driver, 'await_condition', side_effect=lambda f, _: self.assertTrue(f())))
+                stack.enter_context(patch.object(driver, 'call', side_effect=lambda op:
+                    {'status': state, 'auth-status': {'generation': 8}}[op]))
+                stack.enter_context(patch.object(driver, 'pid',
+                    side_effect=['engine', 'new' if fault == 'engine' else 'engine']))
+                measured = stack.enter_context(patch.object(driver, '_failover_measured',
+                    side_effect=[True, fault != 'switched']))
+                probe = stack.enter_context(patch.object(driver, 'signed_probe_response', side_effect=exchange))
+                stack.enter_context(patch('builtins.print'))
+                def run():
+                    driver._signed_reserve_ipv6(fixture, self.reserve, 8, 'engine', 1, 'key', 'device')
+                if fault == 'valid':
+                    run()
+                    self.assertEqual(2, measured.call_count)
+                    measured.assert_called_with('reserve')
+                else:
+                    with self.assertRaises(AssertionError):
+                        run()
+                self.assertEqual(0 if fault == 'wrong_hash' else 1, probe.call_count)
 
     def test_rejected_programs_each_require_a_fresh_peer_exchange_and_the_selected_reserve(self):
         from policy_fixture import b64

@@ -39,7 +39,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(215, verify(rows, names, package))
+        self.assertEqual(224, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -56,6 +56,24 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                     root + '/stream-one/valid', root + '/stream-one/wrong-uuid'}
         self.assertEqual(required, {name for name in names if name.startswith(root)})
         for name in required:
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
+
+    def test_real_ipv6_destinations_require_separate_delivery_and_denial_proofs(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        ssh = 'TestRegisteredSSHIPv6Loopback'
+        resolver = 'TestRegisteredProxyDNSAAAAIPv6'
+        required = {ssh, resolver}
+        required.update(f'{ssh}/{case}' for case in ('valid', 'wrong-host', 'denied-destination'))
+        required.update(f'{resolver}/{path}/{case}' for path in ('https-connect', 'socks5-udp')
+                        for case in ('valid', 'wrong-password'))
+        self.assertEqual(required, {name for name in names if name.startswith((ssh, resolver))})
+        for name in sorted(required):
             others = self.rows(names - {name}, package=package)
             success = self.rows({name}, package=package)
             for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),

@@ -62,6 +62,71 @@ func TestRegisteredVLESSIPv6Loopback(t *testing.T) {
 	}
 }
 
+// An AAAA answer from an IPv4 resolver does not exercise IPv6 forwarding.
+// The SSH listener is IPv4-only and the monitored destination is IPv6-only.
+func TestRegisteredSSHIPv6Loopback(t *testing.T) {
+	for _, scenario := range []string{"valid", "wrong-host", "denied-destination"} {
+		t.Run(scenario, func(t *testing.T) {
+			var entry, target *wireFixture
+			var passwords atomic.Int32
+			trace := &sshForwardObservation{denyMatched: scenario == "denied-destination"}
+			// Register first to include any late channel or fallback dial in the
+			// final counts after both listeners and their workers have retired.
+			t.Cleanup(func() {
+				if entry == nil || target == nil {
+					return // Fixture creation already failed.
+				}
+				if entry.calls.Load() != 1 || trace.signed.Load() == 0 {
+					t.Error("expected a single SSH connection and a signed key exchange")
+				}
+				var authenticated, rejected, delivered int32
+				if scenario != "wrong-host" {
+					authenticated = 1
+				}
+				if scenario == "denied-destination" {
+					rejected = 1
+				}
+				if scenario == "valid" {
+					delivered = 1
+				}
+				if passwords.Load() != authenticated || trace.channels.Load() != authenticated || trace.matched.Load() != authenticated {
+					t.Error("unexpected SSH password or IPv6 direct-tcpip request count")
+				}
+				if trace.rejected.Load() != rejected || trace.dials.Load() != delivered || target.calls.Load() != delivered {
+					t.Error("unexpected IPv6 forwarding rejection, dial or target delivery")
+				}
+			})
+			target = listenTCPWire(t, "tcp6", "[::1]:0", func(conn net.Conn) { _, _ = io.Copy(conn, conn) })
+			destination := target.listener.Addr().String()
+			var pin string
+			entry, pin = observedSSHForwardWire(t, destination, &ssh.ServerConfig{
+				PasswordCallback: func(metadata ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+					passwords.Add(1)
+					if metadata.User() != "fixture" || string(password) != "fixture-pass" {
+						return nil, errors.New("denied")
+					}
+					return nil, nil
+				},
+			}, trace)
+			if scenario == "wrong-host" {
+				other, _ := sshKeyWire(t, "")
+				pin = string(ssh.MarshalAuthorizedKey(other))
+			}
+			node := entry.node("ssh", "exit")
+			node["user"], node["password"], node["host_key"] = "fixture", "fixture-pass", []string{pin}
+			client := wireBox(t, node)
+			proxy, ok := client.Outbound().Outbound("exit")
+			if !ok {
+				t.Fatal("registered SSH exit missing")
+			}
+			err := payloadWire(t, proxy, destination)
+			if (err == nil) != (scenario == "valid") {
+				t.Fatal("unexpected SSH IPv6 echo result")
+			}
+		})
+	}
+}
+
 func TestRegisteredDNSAAAA(t *testing.T) {
 	for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
 		scenarios := []string{"valid"}

@@ -81,7 +81,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean baseline = "handoverInitialPair".equals(method);
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
-        boolean signed = "signed-probe".equals(method);
+        boolean signedV6 = "signed-probe-v6".equals(method);
+        boolean signed = signedV6 || "signed-probe".equals(method);
         boolean display = "enrollmentDisplay".equals(method);
         boolean cut = "switchCut".equals(method);
         boolean switching = cut || "switchRecovered".equals(method);
@@ -146,12 +147,12 @@ public final class TunnelTrafficProvider extends ContentProvider {
                     return result;
                 }
                 stage = "connect";
-                String answer = signedProbe(arg, deadline);
+                String answer = signedProbe(arg, deadline, signedV6);
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 // A late post-check invalidates success, but must not replace an
                 // earlier socket failure with an unrelated timeout.
-                if (answer.equals(arg + "_ok") && SystemClock.elapsedRealtime() >= deadline) {
+                if (answer.equals(signedReceipt(arg, signedV6)) && SystemClock.elapsedRealtime() >= deadline) {
                     answer = "invalid_timeout_after";
                 }
                 result.putString("result", answer);
@@ -442,10 +443,17 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return (int) remaining;
     }
 
-    private static String signedProbe(String token, long deadline) {
-        byte[] request = ("GET /syn443-start/" + token + " HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n")
+    private static String signedReceipt(String token, boolean ipv6) {
+        return token + (ipv6 ? "_v6_ok" : "_ok");
+    }
+
+    private static String signedProbe(String token, long deadline, boolean ipv6) {
+        String destination = ipv6 ? "2001:db8::443" : "203.0.113.10";
+        String start = ipv6 ? "GET /syn443-start-v6/" : "GET /syn443-start/";
+        String header = ipv6 ? "X-Syn443-Start-V6: " : "X-Syn443-Start: ";
+        byte[] request = (start + token + " HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n")
                 .getBytes(StandardCharsets.US_ASCII);
-        byte[] expected = ("HTTP/1.1 204 No Content\r\nX-Syn443-Start: " + token + "\r\nConnection: close\r\n\r\n")
+        byte[] expected = ("HTTP/1.1 204 No Content\r\n" + header + token + "\r\nConnection: close\r\n\r\n")
                 .getBytes(StandardCharsets.US_ASCII);
         String stage = "connect";
         // One ordinary socket from the test UID. No network binding or retries.
@@ -456,8 +464,11 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 timer.schedule(() -> {
                     try { socket.close(); } catch (IOException ignored) { }
                 }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
-                socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.10"), 80),
+                socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress(destination), 80),
                         signedRemaining(deadline));
+                if (ipv6 && !InetAddresses.parseNumericAddress("fd00:443::1").equals(socket.getLocalAddress())) {
+                    throw new IOException();
+                }
                 signedRemaining(deadline);
                 stage = "write";
                 socket.getOutputStream().write(request);
@@ -479,7 +490,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 int trailing = input.read();
                 signedRemaining(deadline);
                 if (trailing != -1) return "invalid_reply";
-                return token + "_ok";
+                return signedReceipt(token, ipv6);
             } finally {
                 timer.shutdownNow();
             }

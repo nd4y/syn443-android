@@ -55,9 +55,26 @@ func dnsQuestionWire(t *testing.T, transport string, qtype uint16) (map[string]a
 
 func dnsQuestionWireWithTLSObserver(t *testing.T, transport string, qtype uint16, hello func()) (map[string]any, *atomic.Int32) {
 	t.Helper()
+	return dnsLoopbackQuestionWire(t, transport, qtype, hello, false)
+}
+
+func dnsQuestionIPv6Wire(t *testing.T, transport string, question uint16) (map[string]any, *atomic.Int32) {
+	t.Helper()
+	return dnsLoopbackQuestionWire(t, transport, question, nil, true)
+}
+
+func dnsLoopbackQuestionWire(t *testing.T, transport string, qtype uint16, hello func(), ipv6 bool) (map[string]any, *atomic.Int32) {
+	t.Helper()
+	host, udpNetwork, tcpNetwork := "127.0.0.1", "udp4", "tcp"
+	if ipv6 {
+		if transport != "tcp" && transport != "udp" {
+			t.Fatal("unsupported IPv6 DNS fixture transport")
+		}
+		host, udpNetwork, tcpNetwork = "::1", "udp6", "tcp6"
+	}
 	certificate, _, keyPair := wireTLS(t)
 	calls := &atomic.Int32{}
-	options := map[string]any{"type": transport, "tag": "resolver", "server": "127.0.0.1"}
+	options := map[string]any{"type": transport, "tag": "resolver", "server": host}
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{keyPair}, MinVersion: tls.VersionTLS13}
 	if hello != nil {
 		tlsConfig.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -84,14 +101,14 @@ func dnsQuestionWireWithTLSObserver(t *testing.T, transport string, qtype uint16
 			_, _ = writer.Write(reply)
 		})}
 		if transport == "udp" {
-			socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			socket, err := net.ListenPacket(udpNetwork, net.JoinHostPort(host, "0"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			server.Net, server.PacketConn = "udp", socket
 			address = socket.LocalAddr()
 		} else {
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			listener, err := net.Listen(tcpNetwork, net.JoinHostPort(host, "0"))
 			if err != nil {
 				t.Fatal(err)
 			}

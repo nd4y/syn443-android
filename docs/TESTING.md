@@ -1384,7 +1384,7 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 215 Go run/pass pairs in each of the
+The native transport matrix requires 224 Go run/pass pairs in each of the
 ordinary and race streams. Twenty-six cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
@@ -1433,6 +1433,22 @@ and the 25-second deadline still apply. The test imports an unmanaged
 profile. It does not prove signed delivery or send an allowed packet from
 the app UID to the reserved port.
 
+A separate account-enrolled AVD scenario exercises an IPv6 TCP socket
+after autonomous failover. Only signed revision 2 adds the reserve and
+the IPv6 destination to the same explicit selector rule. After measuring
+the original IPv4 recovery interval, a second UID must open one socket
+with the TUN IPv6 source address. The selected reserve must receive the
+exact IPv6 CONNECT and fresh request and write the response. The peer
+checks the entire response, EOF and the same VPN within eight seconds.
+The measured reserve, process, account, device binding, committed revision
+and activation report for the signed envelope must agree before and after the exchange.
+A stale or repeated request, a different port, an IPv4 receipt and a
+failure to send cannot certify it. This covers signed IPv6 TCP in an
+emulator, independently of the UDP test and carrier availability.
+The immutable test assignment lasts 20 minutes in this scenario, covering
+the combined deadlines for activation, recovery and subsequent rejection
+trials. The measured interval and individual deadlines are unchanged.
+
 The local IPv4-only import has a different contract. The second UID must
 observe the default IPv6 unreachable route where Android exposes route types
 (API 33+). On every tested API, unbound IPv6 UDP connect calls before and
@@ -1441,6 +1457,16 @@ unreachable. These lookups send no application bytes. An old nonce receipt
 without both checks is refused. On API 29 the absence of an IPv6-capable
 underlay could also explain the connect error. This test does not measure
 a physical underlay.
+
+Nine outcomes use actual IPv6 loopback endpoints behind IPv4 proxies.
+SSH must forward TCP to the exact IPv6 destination. A rejected host key
+must stop before password authentication and a denied forwarding request
+must stop before connecting to the target. An IPv6-only DNS server answers
+one AAAA query through a TLS-protected HTTP CONNECT tunnel over TCP and,
+in a separate run, via a SOCKS5 UDP association carrying a full IPv6
+destination header. Each path is also exercised with rejected credentials.
+The resolver must then receive no queries, even at shutdown. These tests
+run in isolation and do not require external addresses or accounts.
 
 The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
