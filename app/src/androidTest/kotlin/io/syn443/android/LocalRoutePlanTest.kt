@@ -303,6 +303,28 @@ class LocalRoutePlanTest {
         assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(mixed.toString()) }
     }
 
+    @Test fun equivalentOriginsCannotAccidentallyEnrollASecondPeer() {
+        val existing = plan()
+        val previous = LocalMeshMaterial.prepare(existing, null).document
+        fun profile(url: String, host: String? = null): LocalRoutePlan {
+            val value = document()
+            value.mesh().put("management_url", url)
+            if (host != null) value.mesh().put("hostname", host)
+            return LocalRoutePlan.parse(value.toString())
+        }
+        val url = "https://management.example.invalid"
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(existing, previous))
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(existing, null))
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(profile("$url:8443"), previous))
+        assertFalse(LocalMeshMaterial.conflictsWithSavedPeer(profile("$url:443", "another-device"), previous))
+        for (alias in listOf("$url:443", "https://Management.example.invalid", "$url.")) {
+            val candidate = profile(alias)
+            assertTrue(LocalMeshMaterial.conflictsWithSavedPeer(candidate, previous))
+            assertTrue(LocalMeshMaterial.conflictsWithSavedPeer(existing,
+                LocalMeshMaterial.prepare(candidate, null).document))
+        }
+    }
+
     @Test fun bindsOnlyConfiguredPackages() {
         val p = plan()
         val seen = mutableSetOf<String>()

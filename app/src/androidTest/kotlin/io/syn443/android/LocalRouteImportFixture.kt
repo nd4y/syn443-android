@@ -68,6 +68,12 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             rejectUnreviewed(replacement)
             state(base, selected)
             failure = "replacement_failed"
+            val alias = JSONObject(replacement.raw)
+            alias.getJSONArray("outbounds").getJSONObject(4).put("management_url", "https://management.example.invalid:443")
+            LocalRouteTransfer().use { transfer ->
+                rejected(transfer.review(alias.toString().toByteArray(), ::call), "mesh_identity_conflict")
+            }
+            state(base, selected)
             val updated = stored(replacement)
             check(updated.digest != base.digest)
             install(replacement, updated, base, selected)

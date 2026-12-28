@@ -97,6 +97,7 @@ internal class LocalRouteController(private val context: Context) {
             } catch (_: Exception) {
                 throw Failure("invalid_document")
             }
+            if (LocalMeshMaterial.conflictsWithSavedPeer(candidate, stored)) throw Failure("mesh_identity_conflict")
             candidate.resolve(LocalRoutePlan.packages(context), importing = true)
             if (candidate.subscriptions.any { !it.isPanel }) throw Failure("invalid_document")
             val now = SystemClock.elapsedRealtime()

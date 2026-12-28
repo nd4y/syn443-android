@@ -1647,6 +1647,7 @@ NETBIRD_PATH_REQUIRED = {
     'emulator': [
         ('io.syn443.android.NetBirdProfileStateTest', 'peerRowsAndSummaryRejectConflictingOrRetiredPathEvidence'),
         ('io.syn443.android.NetBirdProfileStateTest', 'peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'registrationReceiptDoesNotOverrideAFailedOrStaleConnection'),
     ],
 }
 if mode in NETBIRD_PATH_REQUIRED:
@@ -3206,6 +3207,7 @@ if mode == 'emulator':
             'oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices',
             'bindsOnlyConfiguredPackages',
             'localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery',
+            'equivalentOriginsCannotAccidentallyEnrollASecondPeer',
             'localMeshNeverTrustsAnUnboundOrReplayedReceipt',
             'lostSelectorRepliesRestoreOnlyTheOwningSession',
             'onlySelectorsAcceptChanges',

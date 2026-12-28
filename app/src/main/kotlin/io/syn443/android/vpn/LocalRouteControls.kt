@@ -56,6 +56,7 @@ private fun digestOf(value: ByteArray) = MessageDigest.getInstance("SHA-256").di
 
 internal fun localRouteError(code: String): String = when (code) {
     "invalid_document" -> "В файле есть неподдерживаемые настройки. Проверьте исходные правила."
+    "mesh_identity_conflict" -> "Для сохранения пира NetBird укажите прежнее имя, метку выхода и точный URL сервера. Для нового пира выберите другое имя."
     "package_mismatch" -> "Список приложений на телефоне не совпадает с файлом. Проверьте приложения и повторите импорт."
     "managed" -> "Маршруты назначает администратор. Локальные изменения недоступны."
     "busy" -> "VPN или настройки ещё меняются. Дождитесь завершения операции."
@@ -193,6 +194,15 @@ private fun ContentResolver.localRoutes(uri: Uri, action: String, extras: Bundle
     } finally {
         extras?.remove("data")
     }
+}
+
+@Composable
+internal fun LocalMeshRegistration(enrolled: Boolean) {
+    // The local receipt survives offline operation and cannot prove that the
+    // remote service still accepts the peer or that any peer is reachable.
+    Text(if (enrolled) "Одноразовый ключ NetBird удалён после регистрации. Текущее соединение проверяйте в диагностике."
+        else "Пир NetBird ожидает подтверждения регистрации.",
+        Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -374,9 +384,7 @@ internal fun LocalRouteControls(
                 Text(if (snapshot.opt("active") == true) "Маршруты используются" else "Настройки сохранены")
                 RouteCounts(snapshot)
                 if (snapshot.has("meshEnrolled")) {
-                    Text(if (snapshot.opt("meshEnrolled") == true) "Пир NetBird зарегистрирован. Одноразовый ключ удалён."
-                        else "Пир NetBird ожидает подтверждения регистрации.",
-                        Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
+                    LocalMeshRegistration(snapshot.opt("meshEnrolled") == true)
                 }
                 LocalNetworkPermission(current && !busy)
                 LocalHomeMode(snapshot, writable) { mode ->
