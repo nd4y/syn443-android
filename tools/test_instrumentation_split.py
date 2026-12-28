@@ -87,7 +87,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
         main_cases, local_routes, isolated, lifecycle = phase_inventory(observed)
-        self.assertEqual(14, len(LOCAL_CLASSES))
+        self.assertEqual(15, len(LOCAL_CLASSES))
         self.assertEqual(LOCAL_CLASSES, LOCAL_ROUTE_CLASSES)
         self.assertEqual({(owner, method) for owner, names in LOCAL_REGISTRY.items() for method in names},
                          local_routes)

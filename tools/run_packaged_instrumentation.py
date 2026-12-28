@@ -24,7 +24,7 @@ ADMIN_LOGIN_SECONDS = 600
 # exclusions from the final identity inventory. The evidence gate independently
 # checks the exact methods required for every class in this group.
 LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
-    'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteControlsTest',
+    'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteActivityTest', 'LocalRouteControlsTest',
     'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
     'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',
     'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',

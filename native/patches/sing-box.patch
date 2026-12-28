@@ -1394,20 +1394,48 @@ index 02b3a5e..59fa8dc 100644
  	Tolerance                 uint16             `json:"tolerance,omitempty"`
  	IdleTimeout               badoption.Duration `json:"idle_timeout,omitempty"`
 diff --git a/protocol/group/selector.go b/protocol/group/selector.go
-index 1cb8b01..ba22ae5 100644
+index 1cb8b01..58dad43 100644
 --- a/protocol/group/selector.go
 +++ b/protocol/group/selector.go
-@@ -145,7 +145,9 @@ func (s *Selector) SelectOutbound(tag string) bool {
+@@ -145,7 +145,10 @@
  }
- 
+
  func (s *Selector) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 -	conn, err := s.selected.Load().DialContext(ctx, network, destination)
 +	selected := s.selected.Load()
++	adapter.ObserveRouteChoice(ctx, s, selected)
 +	observeTCPChoice(ctx, network, s, selected)
 +	conn, err := selected.DialContext(ctx, network, destination)
  	if err != nil {
  		return nil, err
  	}
+@@ -153,7 +156,9 @@
+ }
+
+ func (s *Selector) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+-	conn, err := s.selected.Load().ListenPacket(ctx, destination)
++	selected := s.selected.Load()
++	adapter.ObserveRouteChoice(ctx, s, selected)
++	conn, err := selected.ListenPacket(ctx, destination)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -163,6 +168,7 @@
+ func (s *Selector) NewConnectionEx(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+ 	ctx = interrupt.ContextWithIsExternalConnection(ctx)
+ 	selected := s.selected.Load()
++	adapter.ObserveRouteChoice(ctx, s, selected)
+ 	if outboundHandler, isHandler := selected.(adapter.ConnectionHandlerEx); isHandler {
+ 		outboundHandler.NewConnectionEx(ctx, conn, metadata, onClose)
+ 	} else {
+@@ -173,6 +179,7 @@
+ func (s *Selector) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+ 	ctx = interrupt.ContextWithIsExternalConnection(ctx)
+ 	selected := s.selected.Load()
++	adapter.ObserveRouteChoice(ctx, s, selected)
+ 	if outboundHandler, isHandler := selected.(adapter.PacketConnectionHandlerEx); isHandler {
+ 		outboundHandler.NewPacketConnectionEx(ctx, conn, metadata, onClose)
+ 	} else {
 diff --git a/protocol/group/tcp_choice.go b/protocol/group/tcp_choice.go
 new file mode 100644
 index 0000000..8f2d0e6
@@ -1439,7 +1467,7 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..f13c6da 100644
+index 730040f..c738a2c 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,8 @@ type URLTest struct {
@@ -1501,7 +1529,7 @@ index 730040f..f13c6da 100644
  	}
  	return ""
  }
-@@ -115,47 +130,87 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +130,89 @@ func (s *URLTest) CheckOutbounds() {
  	s.group.CheckOutbounds(true)
  }
  
@@ -1549,6 +1577,7 @@ index 730040f..f13c6da 100644
 +	if err != nil {
 +		return nil, err
  	}
++	adapter.ObserveRouteChoice(ctx, s, outbound)
 +	observeTCPChoice(ctx, network, s, outbound)
 +	var earlyStart time.Time
 +	if earlyTUN(ctx, network, destination) {
@@ -1592,6 +1621,7 @@ index 730040f..f13c6da 100644
 +	if err != nil {
 +		return nil, err
  	}
++	adapter.ObserveRouteChoice(ctx, s, outbound)
  	conn, err := outbound.ListenPacket(ctx, destination)
  	if err == nil {
 -		return s.group.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
@@ -1611,7 +1641,7 @@ index 730040f..f13c6da 100644
  	return nil, err
  }
  
-@@ -171,12 +226,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -171,12 +228,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
  
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
@@ -1627,7 +1657,7 @@ index 730040f..f13c6da 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +244,25 @@ type URLTestGroup struct {
+@@ -192,14 +246,25 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1653,7 +1683,7 @@ index 730040f..f13c6da 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +292,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +294,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1663,7 +1693,7 @@ index 730040f..f13c6da 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +303,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +305,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1686,7 +1716,7 @@ index 730040f..f13c6da 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +345,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +347,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1694,7 +1724,7 @@ index 730040f..f13c6da 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +360,37 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +362,37 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1734,7 +1764,7 @@ index 730040f..f13c6da 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +400,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +402,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1743,7 +1773,7 @@ index 730040f..f13c6da 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +456,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +458,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1783,7 +1813,7 @@ index 730040f..f13c6da 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +493,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +495,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -8059,3 +8089,157 @@ index 344c798..25b6f31 100644
 +			return nil, err
 +		}
  		packetConn, _, err := N.ListenSerial(ctx, h.client, destination, destinationAddresses)
+diff --git a/route/route.go b/route/route.go
+index af64c1e..997e481 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -150,6 +150,11 @@
+ 		conn = bufio.NewCachedConn(conn, buffer)
+ 	}
+ 	for _, tracker := range r.trackers {
++		if observer, ok := tracker.(adapter.RoutedFlowTracker); ok {
++			flow := observer.ObserveRoutedFlow(metadata.InboundType, selectedRule, selectedOutbound, false)
++			ctx = adapter.WithRoutedFlow(ctx, flow)
++			continue
++		}
+ 		conn = tracker.RoutedConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
+ 	}
+ 	if r.nekoTracker != nil {
+@@ -279,6 +284,11 @@
+ 		N.PutPacketBuffer(buffer)
+ 	}
+ 	for _, tracker := range r.trackers {
++		if observer, ok := tracker.(adapter.RoutedFlowTracker); ok {
++			flow := observer.ObserveRoutedFlow(metadata.InboundType, selectedRule, selectedOutbound, true)
++			ctx = adapter.WithRoutedFlow(ctx, flow)
++			continue
++		}
+ 		conn = tracker.RoutedPacketConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
+ 	}
+ 	if r.nekoTracker != nil {
+diff --git a/route/conn.go b/route/conn.go
+index 4527afd..dbe3cc9 100644
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -92,6 +92,7 @@
+ }
+
+ func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	ctx, reply := adapter.TakeRoutedReply(ctx)
+ 	ctx = adapter.WithContext(ctx, &metadata)
+ 	var (
+ 		remoteConn net.Conn
+@@ -137,11 +138,12 @@
+ 	if m.kickWriteHandshake(ctx, remoteConn, conn, serverFirst, true, &done, onClose) {
+ 		return
+ 	}
+-	go m.connectionCopy(ctx, conn, remoteConn, false, &done, onClose)
+-	go m.connectionCopy(ctx, remoteConn, conn, true, &done, onClose)
++	go m.connectionCopy(ctx, conn, remoteConn, false, &done, onClose, nil)
++	go m.connectionCopy(ctx, remoteConn, conn, true, &done, onClose, reply)
+ }
+
+ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dialer, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	ctx, reply := adapter.TakeRoutedReply(ctx)
+ 	ctx = adapter.WithContext(ctx, &metadata)
+ 	var (
+ 		remotePacketConn   net.PacketConn
+@@ -257,8 +259,8 @@
+ 	}
+ 	destination := bufio.NewPacketConn(remotePacketConn)
+ 	var done atomic.Bool
+-	go m.packetConnectionCopy(ctx, conn, destination, false, &done, onClose)
+-	go m.packetConnectionCopy(ctx, destination, conn, true, &done, onClose)
++	go m.packetConnectionCopy(ctx, conn, destination, false, &done, onClose, nil)
++	go m.packetConnectionCopy(ctx, destination, conn, true, &done, onClose, reply)
+ }
+
+ func newActiveTimeoutPacketConn(ctx context.Context, conn N.PacketConn, timeout time.Duration) (context.Context, N.PacketConn) {
+@@ -296,8 +298,14 @@
+ 		strings.Contains(errMsg, "INTERNAL_ERROR; received from peer")
+ }
+
+-func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) {
+-	_, err := bufio.CopyWithIncreateBuffer(destination, source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize)
++func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc, reply N.CountFunc) {
++	// Only the copy helper sees the write counter. Keep both original
++	// connections for handshake, half-close, deadlines and cleanup.
++	writer := destination
++	if reply != nil {
++		writer = bufio.NewCounterConn(destination, nil, []N.CountFunc{reply})
++	}
++	_, err := bufio.CopyWithIncreateBuffer(writer, source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize)
+ 	if err != nil {
+ 		common.Close(source, destination)
+ 	} else if duplexDst, isDuplex := destination.(N.WriteCloser); isDuplex {
+@@ -391,8 +399,12 @@
+ 	return true
+ }
+
+-func (m *ConnectionManager) packetConnectionCopy(ctx context.Context, source N.PacketReader, destination N.PacketWriter, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) {
+-	_, err := bufio.CopyPacket(destination, source)
++func (m *ConnectionManager) packetConnectionCopy(ctx context.Context, source N.PacketReader, destination N.PacketWriter, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc, reply N.CountFunc) {
++	writer := destination
++	if target, ok := destination.(N.PacketConn); ok && reply != nil {
++		writer = bufio.NewCounterPacketConn(target, nil, []N.CountFunc{reply})
++	}
++	_, err := bufio.CopyPacket(writer, source)
+ 	if !direction {
+ 		if err == nil {
+ 			m.logger.DebugContext(ctx, "packet upload finished")
+diff --git a/adapter/routed_flow.go b/adapter/routed_flow.go
+new file mode 100644
+index 0000000..b788282
+--- /dev/null
++++ b/adapter/routed_flow.go
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package adapter
++
++import (
++	"context"
++
++	N "github.com/sagernet/sing/common/network"
++)
++
++// An optional passive tracker observes a routing decision in place of the
++// legacy connection callbacks. It never receives sockets or packet contents.
++type RoutedFlowTracker interface {
++	ObserveRoutedFlow(inboundType string, rule Rule, outbound Outbound, udp bool) RoutedFlow
++}
++
++type RoutedFlow interface {
++	Selected(group, member Outbound)
++	Reply(bytes int64)
++}
++
++type flowObservationKey struct{}
++
++type flowObservation struct {
++	flow    RoutedFlow
++	dialing bool
++}
++
++func WithRoutedFlow(ctx context.Context, flow RoutedFlow) context.Context {
++	if flow == nil && ctx.Value(flowObservationKey{}) == nil {
++		return ctx
++	}
++	return context.WithValue(ctx, flowObservationKey{}, flowObservation{flow: flow})
++}
++
++func ObserveRouteChoice(ctx context.Context, group, member Outbound) {
++	if value, ok := ctx.Value(flowObservationKey{}).(flowObservation); ok && value.flow != nil {
++		value.flow.Selected(group, member)
++	}
++}
++
++// A nested dial can report a group choice, but must never count its own
++// handshake or a child connection's bytes as an application reply.
++func TakeRoutedReply(ctx context.Context) (context.Context, N.CountFunc) {
++	value, ok := ctx.Value(flowObservationKey{}).(flowObservation)
++	if !ok || value.flow == nil || value.dialing {
++		return ctx, nil
++	}
++	value.dialing = true
++	return context.WithValue(ctx, flowObservationKey{}, value), value.flow.Reply
++}

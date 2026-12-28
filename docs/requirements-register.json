@@ -790,8 +790,20 @@
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
         "native/bridge/ssh_outbound.go",
         "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
-        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
-      ]
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt",
+        "native/bridge/local_reply.go",
+        "native/bridge/local_reply_wire_test.go",
+        "native/bridge/local_reply_test.go",
+        "native/bridge/local_activity.go",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "tools/run_local_route_traffic.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalActivityButton.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteActivityTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt"
+      ],
+      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation.",
+      "remainingScope": "Physical verification and comparable evidence for all managed transport combinations remain open."
     },
     {
       "id": "PROTO-03",
@@ -3696,9 +3708,15 @@
         "native/bridge/switch_recovery_wire_test.go",
         "docs/implementation-status.md#browser-sign-in-and-network-recovery",
         "app/src/androidTest/kotlin/io/syn443/android/SecondUidSwitchFixture.kt",
-        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java"
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "native/bridge/local_reply.go",
+        "native/bridge/local_reply_wire_test.go",
+        "native/bridge/local_reply_test.go",
+        "native/bridge/local_activity.go",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "tools/run_local_route_traffic.py"
       ],
-      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit. Concurrent streams and datagrams use sequence IDs, independent target counters, explicit refusal of a closed exit and recovery via a selected reserve. Real handover under sustained load remains open. An additional test uses two loopback SOCKS5 exits and sends numbered frame pairs from a second UID through the same TUN across A-B-A. It requires explicit accounting at both exits and at the client. The return leg also gates IPv6 UDP at the selected exit and refuses an app-only port for the test UID.",
+      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit. Concurrent streams and datagrams use sequence IDs, independent target counters, explicit refusal of a closed exit and recovery via a selected reserve. Real handover under sustained load remains open. An additional test uses two loopback SOCKS5 exits and sends numbered frame pairs from a second UID through the same TUN across A-B-A. It requires explicit accounting at both exits and at the client. The return leg also gates IPv6 UDP at the selected exit and refuses an app-only port for the test UID. Two loopback regressions withhold replies across selection changes and require each reply to identify the original path.",
       "remainingScope": "Run the same accounting under sustained concurrent TUN load on actual networks. Include interruptions during physical handover and failed recovery."
     },
     {

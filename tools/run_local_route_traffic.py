@@ -18,6 +18,7 @@ RECEIVED = "cache/local-route-traffic-received"
 FAILURES = frozenset({
     b"unsupported", b"package_failed", b"document_failed", b"import_failed",
     b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed", b"local_permission_failed",
+    b"traffic_reply_failed",
 })
 STATUS = b"INSTRUMENTATION_STATUS: localRoutePhase="
 RESULT = b"INSTRUMENTATION_RESULT: localRoutePhase="
@@ -226,6 +227,7 @@ def instrument(port, step, fallback=None):
     # Keep one instrumented UID alive to read private counters before and
     # after the exchange. Starting another instrumentation can stop the VPN.
     expected = [STATUS + b"traffic_ready", STATUS + b"traffic_armed",
+                STATUS + (b"traffic_udp_reply" if fallback is not None else b"traffic_tcp_reply"),
                 RESULT + b"traffic_ok", b"INSTRUMENTATION_CODE: -1"]
     position = 0
 
@@ -349,9 +351,11 @@ def run(datagram=False):
                 with stage("VPN shutdown"):
                     await_condition(vpn_stopped, timeout=30)
     if datagram:
+        print("Local TUN test UID UDP reply through the selected group member passed", flush=True)
         print("Local TUN test UID blocked IPv6 route before and after IPv4 UDP delivery", flush=True)
         print("Local TUN test UID UDP, ordered DNS A/UDP and AAAA/TCP and shutdown passed", flush=True)
     else:
+        print("Local TUN test UID TCP reply through the observed direct exit passed", flush=True)
         print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
 
 

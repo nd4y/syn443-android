@@ -3155,7 +3155,15 @@ if mode == 'emulator':
             'validatesUrlTestTargetsAndIntervals',
             'validatesXhttpStringRangesAndBounds',
         },
+        'LocalRouteActivityTest': {
+            'replyPathsFollowNestedGroupsAndOriginalRulePositions',
+            'replyPathsRejectMalformedOrUncountedMetadata',
+            'replyPathsRequireEveryDeclaredHopInOrder',
+            'replyPathsBoundDepthAndSharedGroupMembership',
+            'replyPathsFitAllRulesAndDefaultAtMaximumCounts',
+        },
         'LocalRouteControlsTest': {
+            'localActivityReplyPathsFollowLatestSnapshotAndClearOnRefresh',
             'peerServicePreviewRequiresAnExplicitBooleanAndNeverShowsItsEndpoint',
             'previewStartsAtTopAndStatusRetryRequiresFreshConfirmation',
             'localActivityIsRefreshableAndSeparatesSelectionFromDelivery',

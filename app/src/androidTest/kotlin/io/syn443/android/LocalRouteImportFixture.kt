@@ -136,7 +136,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
-            check(confirmed.opt("active") == false && !confirmed.has("activity"))
+            check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
         }
 
         data class Counts(val tcp: Int = 0, val udp: Int = 0)
@@ -146,7 +146,13 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
             check(state.opt("ok") == true && state.opt("digest") == plan.digest)
             if (state.opt("active") != true) return null
-            check(state.getJSONArray("groups").length() == 0)
+            val groups = state.getJSONArray("groups")
+            if (datagram) {
+                check(groups.length() == 1)
+                val choice = groups.getJSONObject(0)
+                check(choice.opt("index") == 0 && choice.opt("manual") == true)
+                check(choice.opt("selected") == 1 && choice.opt("udp") == 1)
+            } else check(groups.length() == 0)
             val flows = state.getJSONArray("activity")
             var counts = Counts()
             for (i in 0 until flows.length()) {
@@ -155,8 +161,22 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 // Hijacked DNS must never appear as an outbound TUN flow.
                 if (datagram) check(rule == appRule)
                 if (rule == appRule) {
-                    check(row.opt("match") == "app" && row.opt("outbound") == 0 && row.opt("kind") == "direct")
+                    check(row.opt("match") == "app" && row.opt("outbound") == 0)
+                    check(row.opt("kind") == if (datagram) "selector" else "direct")
                     counts = Counts(row.getInt("tcp"), row.getInt("udp"))
+                    val field = if (datagram) "udpReply" else "tcpReply"
+                    if (starting) {
+                        check(!row.has(field))
+                    } else {
+                        failure = "traffic_reply_failed"
+                        val path = row.getJSONArray(field)
+                        check(path.length() == 1 && path.opt(0) == if (datagram) 2 else 0)
+                        val labels = state.getJSONObject("activityLabels")
+                        check(labels.opt(path.getInt(0).toString()) == if (datagram) "selected" else "application")
+                        check(!row.has("activityLabels") && !row.has("tag"))
+                        if (datagram) check(!row.has("tcpReply") && labels.length() == 1)
+                        failure = "traffic_match_failed"
+                    }
                 }
             }
             return counts
@@ -170,6 +190,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             baseline = decisions(starting = true)
         }
         val before = checkNotNull(baseline)
+        check(if (datagram) before.udp == 0 else before.tcp == 0)
         failure = "traffic_delivery_failed"
         progress("traffic_armed")
         // The datagram receipt follows the UDP probe and both DNS exchanges.
@@ -180,6 +201,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val after = checkNotNull(decisions())
         if (datagram) check(after == before.copy(udp = before.udp + 1))
         else check(after.tcp == before.tcp + 1)
+        progress(if (datagram) "traffic_udp_reply" else "traffic_tcp_reply")
         "traffic_ok"
     } catch (_: Throwable) {
         failure
@@ -202,7 +224,14 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         }
         val root = LocalRoutePlanTest().document()
         root.remove("endpoints")
-        root.put("outbounds", array(direct("application"), direct("unmatched")))
+        if (fallbackPort == null) {
+            root.put("outbounds", array(direct("application"), direct("unmatched")))
+        } else {
+            // Different rule target, member offset and physical exit ordinal.
+            val pick = JSONObject().put("tag", "application").put("type", "selector")
+                .put("outbounds", array("unmatched", "selected")).put("default", "selected")
+            root.put("outbounds", array(pick, direct("unmatched"), direct("selected")))
+        }
         val rules = JSONArray()
         if (fallbackPort != null) rules.put(JSONObject().put("action", "hijack-dns").put("port", array(53)))
         rules.put(reject(others))

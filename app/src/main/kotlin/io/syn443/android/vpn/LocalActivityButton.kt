@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -28,23 +29,27 @@ import org.json.JSONObject
 
 /** Only a visible, unlocked local controller view can supply these cumulative decisions. */
 @Composable
-internal fun LocalActivityButton(flows: JSONArray, refresh: () -> Unit) {
+internal fun LocalActivityButton(flows: JSONArray, labels: JSONObject? = null, refresh: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     FilledTonalButton(onClick = { open = true }, shapes = ButtonDefaults.shapes(),
         modifier = Modifier.fillMaxWidth().testTag("local-activity-open")) {
         Text("Какие правила сработали")
     }
     if (!open) return
-    val summary = remember(flows) {
+    // Disclosure only lasts for this visible dialog and is never saved across recreation.
+    var showNames by remember { mutableStateOf(false) }
+    val (summary, hasReplies) = remember(flows) {
         // Individual counters saturate at Int.MAX_VALUE. The total must not wrap.
         var tcp = 0L
         var udp = 0L
+        var observed = false
         for (i in 0 until flows.length()) {
             val row = flows.getJSONObject(i)
             tcp += row.getInt("tcp")
             udp += row.getInt("udp")
+            observed = observed || row.replyPath("tcpReply") != null || row.replyPath("udpReply") != null
         }
-        "Записей - ${flows.length()} · TCP $tcp · UDP $udp"
+        "Записей - ${flows.length()} · TCP $tcp · UDP $udp" to observed
     }
     AlertDialog(
         onDismissRequest = { open = false },
@@ -67,8 +72,20 @@ internal fun LocalActivityButton(flows: JSONArray, refresh: () -> Unit) {
                 if (flows.length() == 0) item {
                     Text("Пока нет решений для трафика VPN.", Modifier.testTag("local-activity-empty"))
                 }
+                if (hasReplies) item {
+                    Text("Путь от входа до выхода фиксируется по первому непустому ответу сеанса. " +
+                        "Показано последнее наблюдение. Путь мог измениться. " +
+                        "По нему нельзя подтвердить внешний IP или доступность сайта по HTTPS.",
+                        Modifier.testTag("local-activity-reply-note"), style = MaterialTheme.typography.bodySmall)
+                }
+                if (hasReplies && labels != null && labels.length() > 0) item {
+                    TextButton(onClick = { showNames = !showNames }, shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.testTag("local-activity-labels")) {
+                        Text(if (showNames) "Скрыть названия узлов" else "Показать названия узлов")
+                    }
+                }
                 items(flows.length(), key = { flows.getJSONObject(it).getInt("rule") }) { i ->
-                    LocalActivityRow(flows.getJSONObject(i))
+                    LocalActivityRow(flows.getJSONObject(i), if (showNames) labels else null)
                 }
                 item {
                     Text("При смене сети или перезапуске движка счётчики обнуляются. " +
@@ -88,8 +105,29 @@ internal fun LocalActivityButton(flows: JSONArray, refresh: () -> Unit) {
     )
 }
 
+private fun JSONObject.replyPath(field: String): JSONArray? = when (getString("kind")) {
+    "direct", "vless", "selector", "urltest" -> optJSONArray(field)?.takeIf { it.length() in 1..5 }
+    else -> null
+}
+
 @Composable
-private fun LocalActivityRow(flow: JSONObject) {
+private fun LocalReplyPath(path: JSONArray?, protocol: String, rule: Int, labels: JSONObject?) {
+    if (path == null) return
+    val numbers = List(path.length()) { path.getInt(it) + 1 }
+    val route = numbers.joinToString(" → ") { "№$it" }
+    val spoken = numbers.joinToString(", затем ") { "узел $it" }
+    Text("Путь $protocol · $route",
+        Modifier.fillMaxWidth().testTag("local-activity-reply-${protocol.lowercase()}-$rule")
+            .semantics { contentDescription = "Последний путь $protocol по ответу, $spoken" },
+        style = MaterialTheme.typography.bodyMedium)
+    if (labels != null) for (number in numbers) {
+        val name = labels.opt((number - 1).toString()) as? String ?: continue
+        Text("№$number · $name", Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?) {
     val rule = flow.getInt("rule")
     val kind = when (flow.getString("kind")) {
         "direct" -> "напрямую"
@@ -114,5 +152,7 @@ private fun LocalActivityRow(flow: JSONObject) {
         Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text("Выход №${flow.getInt("outbound") + 1} · $kind", style = MaterialTheme.typography.bodyMedium)
         Text("TCP ${flow.getInt("tcp")} · UDP ${flow.getInt("udp")}", style = MaterialTheme.typography.labelLarge)
+        LocalReplyPath(flow.replyPath("tcpReply"), "TCP", rule, labels)
+        LocalReplyPath(flow.replyPath("udpReply"), "UDP", rule, labels)
     }
 }

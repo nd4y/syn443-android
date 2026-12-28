@@ -529,7 +529,7 @@ consent, direct and detoured rendering, fresh status and expiry on screen.
 The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs four bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
-The 14 local route classes have 6 minutes. Login and administration share
+The 15 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case
@@ -1384,8 +1384,8 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 209 Go run/pass pairs in each of the
-ordinary and race streams. Twenty cover local routing. They include two real
+The native transport matrix requires 215 Go run/pass pairs in each of the
+ordinary and race streams. Twenty-six cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
 counts, then repeats the checks with a warm cache, a changed source URL
@@ -1400,6 +1400,24 @@ Both must reach the real guard after decryption without reaching the local
 listeners. The original sockets must still exchange new payloads afterwards.
 Neither a failed peer dial nor a handshake alone satisfies these assertions.
 
+Six of the local results bind observed replies to the flow that selected
+the path. Loopback VLESS servers delay their first echo across a live group
+switch. The TCP case includes a second VLESS hop and URLTest. The UDP case
+uses the actual packet router. Both require no reply record at decision
+time and compare the old and new replies with independent connection counts.
+The in-memory TUN metadata in these tests supplies a synthetic UID. The
+other four results cover missing, competing and duplicate choices, isolation
+between network epochs and protocols, multiplexing and concurrent readback.
+
+On the Android emulator the separate test APK sends traffic through a real
+TUN. TCP uses a direct exit. UDP uses a manual selector at position zero,
+member offset one and exit position two. The runner must see a fresh
+transport-specific reply path with those exact exit positions before
+reporting success. Group decisions alone cannot prove the path. UI tests
+also check that a refreshed snapshot removes unsupported observations.
+Labels for observed nodes are joined only inside the unlocked local UI.
+They start hidden and must be hidden again when the dialog is reopened.
+
 Five of the local results cover the imported XHTTP options described in
 [the wire matrix](xhttp-wire-matrix.md#imported-xhttp-options). They require
 an observed h2 uplink in each successful and denied attempt. A parser-only
@@ -1411,14 +1429,18 @@ checks IPv6 UDP from the test UID. The selected relay must observe the exact
 address, port and two distinct payloads with the IPv6 address type. Between
 those exchanges a datagram to the port reserved for the app UID must receive
 no answer and reach neither relay. The original TCP and IPv4 UDP accounting
-and the 25-second deadline still apply.
+and the 25-second deadline still apply. The test imports an unmanaged
+profile. It does not prove signed delivery or send an allowed packet from
+the app UID to the reserved port.
 
 The local IPv4-only import has a different contract. The second UID must
 observe the default IPv6 unreachable route where Android exposes route types
 (API 33+). On every tested API, unbound IPv6 UDP connect calls before and
 after successful IPv4 UDP and DNS traffic must report host or network
 unreachable. These lookups send no application bytes. An old nonce receipt
-without both checks is refused. This does not measure a physical underlay.
+without both checks is refused. On API 29 the absence of an IPv6-capable
+underlay could also explain the connect error. This test does not measure
+a physical underlay.
 
 The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.

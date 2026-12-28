@@ -356,7 +356,9 @@ internal fun LocalRouteControls(
                 }
                 if (current && desiredOn && engineActive && !busy && snapshot.opt("active") == true) {
                     snapshot.optJSONArray("activity")?.let { flows ->
-                        key(digest, generation, networkEpoch) { LocalActivityButton(flows) { refresh++ } }
+                        key(digest, generation, networkEpoch) {
+                            LocalActivityButton(flows, snapshot.optJSONObject("activityLabels")) { refresh++ }
+                        }
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->

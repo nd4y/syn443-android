@@ -20,6 +20,12 @@ TRANSPORT_REQUIRED = {
     'TestLocalRoutesMixedDNSRejectsInvalidBindings',
     'TestLocalRoutesMixedDNSRouting',
     'TestLocalXHTTPImportedOptions',
+    'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
+    'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
+    'TestLocalReplyExcludesNestedDialAndSharedCarrier',
+    'TestLocalReplyBoundsAndConcurrentObservation',
+    'TestLocalReplyTCPKeepsSelectedChainAcrossSwitch',
+    'TestLocalReplyUDPKeepsSelectedVLESSAcrossSwitch',
 
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',

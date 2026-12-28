@@ -19,6 +19,7 @@ import (
 type localActivity struct {
 	rules   map[adapter.Rule]int
 	exits   map[adapter.Outbound]int32
+	replies *localReplyGraph
 	lease   *leaseGuard
 	done    <-chan struct{}
 	retired bool // routes.mu, shared with Start and local owner retirement
@@ -30,8 +31,9 @@ type localActivityWindow struct {
 }
 
 type localActivityCount struct {
-	exit     atomic.Int32 // outbound index + 1, zero until the first match
-	tcp, udp atomic.Int32
+	exit               atomic.Int32 // outbound index + 1, zero until the first match
+	tcp, udp           atomic.Int32
+	tcpReply, udpReply atomic.Uint64
 }
 
 func newLocalActivity(rules []adapter.Rule, count int, cfg *routeProbeConfig, routes *routeRunner, lease *leaseGuard) *localActivity {
@@ -105,22 +107,22 @@ func (a *localActivity) current() *localActivityWindow {
 
 // This callback runs before the SDK delegates to a group or dials a socket.
 // It records a routing decision only, without locking the route control path.
-func (a *localActivity) record(rule adapter.Rule, outbound adapter.Outbound, udp bool) {
+func (a *localActivity) record(rule adapter.Rule, outbound adapter.Outbound, udp bool) *localActivityCount {
 	window := a.current()
 	if window == nil {
-		return
+		return nil
 	}
 	slot, known := a.rules[rule]
 	exit := a.exits[outbound]
 	if !known || exit == 0 {
-		return
+		return nil
 	}
 	row := &window.rows[slot]
 	if row.exit.Load() == 0 {
 		row.exit.CompareAndSwap(0, exit)
 	}
 	if row.exit.Load() != exit {
-		return // A local rule has one fixed top-level exit.
+		return nil // A local rule has one fixed top-level exit.
 	}
 	counter := &row.tcp
 	if udp {
@@ -129,7 +131,7 @@ func (a *localActivity) record(rule adapter.Rule, outbound adapter.Outbound, udp
 	for {
 		n := counter.Load()
 		if n == math.MaxInt32 || counter.CompareAndSwap(n, n+1) {
-			return
+			return row
 		}
 	}
 }
@@ -153,10 +155,13 @@ type localActivityFlow struct {
 	Outbound int32 `json:"outbound"`
 	TCP      int32 `json:"tcp"`
 	UDP      int32 `json:"udp"`
+	TCPReply []int `json:"tcpReply,omitempty"`
+	UDPReply []int `json:"udpReply,omitempty"`
 }
 
 // LocalActivity reports TUN decisions in Android's rendered rule order. A
-// group index identifies the group, not a member or a successful connection.
+// group index identifies a decision. Optional paths identify the first
+// nonempty replies observed most recently for that rule and transport.
 func (e *Runtime) LocalActivity() string {
 	if e == nil {
 		return ""
@@ -172,9 +177,15 @@ func (e *Runtime) LocalActivity() string {
 	}{len(window.rows) - 1, []localActivityFlow{}}
 	for i := range window.rows {
 		row := &window.rows[i]
+		// Read paths first. A concurrent first reply must never be paired
+		// with a zero decision count in this snapshot.
+		tcpReply, udpReply := row.tcpReply.Load(), row.udpReply.Load()
 		tcp, udp := row.tcp.Load(), row.udp.Load()
 		if tcp != 0 || udp != 0 {
-			report.Flows = append(report.Flows, localActivityFlow{i - 1, row.exit.Load() - 1, tcp, udp})
+			report.Flows = append(report.Flows, localActivityFlow{
+				Rule: i - 1, Outbound: row.exit.Load() - 1, TCP: tcp, UDP: udp,
+				TCPReply: localReplyIndices(tcpReply), UDPReply: localReplyIndices(udpReply),
+			})
 		}
 	}
 	data, err := json.Marshal(report)

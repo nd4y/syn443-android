@@ -413,6 +413,27 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     }
 
     /** Group names stay in the local UI. No policy, address, SSID or key bytes go to reports. */
+    /** Local presentation only. Join validated reply ordinals to this plan, never to native strings. */
+    fun activityLabels(flows: JSONArray): JSONObject {
+        val tags = branches.keys.toList()
+        val labels = JSONObject()
+        for (i in 0 until flows.length()) {
+            val flow = flows.getJSONObject(i)
+            for (field in listOf("tcpReply", "udpReply")) {
+                val path = flow.optJSONArray(field) ?: continue
+                for (j in 0 until path.length()) {
+                    val index = path.getInt(j)
+                    val tag = tags[index]
+                    if (tag.none { it == '\u061c' || it in '\u200e'..'\u200f' ||
+                            it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069' }) {
+                        labels.put(index.toString(), tag)
+                    }
+                }
+            }
+        }
+        return labels
+    }
+
     fun describe(snapshot: JSONArray? = null): JSONObject {
         val groups = JSONArray()
         for (i in 0 until outputs.length()) {

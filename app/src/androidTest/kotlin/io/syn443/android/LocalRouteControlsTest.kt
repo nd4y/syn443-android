@@ -615,6 +615,76 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag("local-activity-open").assertDoesNotExist()
     }
 
+    @Test fun localActivityReplyPathsFollowLatestSnapshotAndClearOnRefresh() {
+        fun row(tcp: JSONArray? = null, udp: JSONArray? = null) = JSONArray().put(
+            JSONObject().put("rule", 2).put("match", "app").put("kind", "urltest")
+                .put("outbound", 5).put("tcp", 7).put("udp", 4).apply {
+                    if (tcp != null) put("tcpReply", tcp)
+                    if (udp != null) put("udpReply", udp)
+                })
+        val snapshots = listOf(
+            JSONArray(),
+            row(JSONArray().put(0).put(2).put(8).put(17).put(62), JSONArray().put(3)),
+            row(udp = JSONArray().put(7).put(12)),
+            row(),
+        )
+        val step = mutableStateOf(0)
+        val names = JSONObject().put("0", "Вход").put("3", "Прямой").put("7", "Другой").put("62", "Выход")
+        ui.setContent { Syn443Theme { LocalActivityButton(snapshots[step.value], names) { step.value++ } } }
+        ui.onNodeWithTag("local-activity-open").performClick()
+        val list = ui.onNodeWithTag("local-activity-list")
+        val refresh = ui.onNodeWithTag("local-activity-refresh")
+        val note = "local-activity-reply-note"
+        val tcp = "local-activity-reply-tcp-2"
+        val udp = "local-activity-reply-udp-2"
+        fun show(tag: String): SemanticsNodeInteraction {
+            list.performScrollToNode(hasTestTag(tag))
+            return ui.onNodeWithTag(tag)
+        }
+        show("local-activity-empty").assertExists()
+        ui.onNodeWithTag(note).assertDoesNotExist()
+        refresh.performClick()
+        show(note).assertTextContains("первому непустому ответу сеанса", substring = true)
+            .assertTextContains("Путь мог измениться", substring = true)
+            .assertTextContains("внешний IP", substring = true)
+            .assertTextContains("HTTPS", substring = true)
+        show(tcp).assertTextEquals("Путь TCP · №1 → №3 → №9 → №18 → №63")
+            .assertContentDescriptionEquals("Последний путь TCP по ответу, узел 1, затем узел 3, затем узел 9, затем узел 18, затем узел 63")
+        show(udp).assertTextEquals("Путь UDP · №4")
+        ui.onNodeWithText("Выход №6 · автовыбор").assertExists()
+        ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
+        val toggle = "local-activity-labels"
+        ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        show(toggle).performClick()
+        show(tcp)
+        ui.onNodeWithText("№1 · Вход").assertExists()
+        ui.onNodeWithText("№63 · Выход").assertExists()
+        ui.onNodeWithText("№4 · Прямой").assertExists()
+        ui.onNodeWithText("№8 · Другой").assertDoesNotExist()
+        ui.onNodeWithTag("local-activity-close").performClick()
+        ui.onNodeWithTag("local-activity-open").performClick()
+        show(tcp)
+        ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        show(toggle).performClick()
+        // Same rule, choice and decision counts. Only the reply evidence changed.
+        refresh.performClick()
+        show(udp).assertTextEquals("Путь UDP · №8 → №13")
+        ui.onNodeWithText("№8 · Другой").assertExists()
+        ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        show(toggle).performClick()
+        show(udp)
+        ui.onNodeWithText("№8 · Другой").assertDoesNotExist()
+        ui.onNodeWithTag(tcp).assertDoesNotExist()
+        refresh.performClick()
+        show("local-activity-row-2").assertExists()
+        ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
+        ui.onNodeWithTag(tcp).assertDoesNotExist()
+        ui.onNodeWithTag(udp).assertDoesNotExist()
+        list.performScrollToIndex(0)
+        ui.onNodeWithTag(note).assertDoesNotExist()
+        ui.onNodeWithText("Записей - 1 · TCP 7 · UDP 4").assertExists()
+    }
+
     @Test fun distinguishesManualGroupsAndAutomaticSelections() {
         fun group(index: Int, manual: Boolean) = JSONObject().put("index", index).put("manual", manual)
             .put("name", "Проверка $index").put("selected", if (manual) 0 else -1).put("udp", 1)

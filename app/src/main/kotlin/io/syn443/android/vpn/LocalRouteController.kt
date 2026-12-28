@@ -63,7 +63,11 @@ internal class LocalRouteController(private val context: Context) {
             val snapshot = if (running) readback?.groups ?: JSONArray() else null
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
             val description = plan?.describe(snapshot) ?: JSONObject()
-            readback?.flows?.let { description.put("activity", it) }
+            readback?.flows?.let { flows ->
+                description.put("activity", flows)
+                val labels = requireNotNull(plan).activityLabels(flows)
+                if (labels.length() > 0) description.put("activityLabels", labels)
+            }
             if (plan != null && !pending && plan.overlayTags.isNotEmpty()) {
                 description.put("meshEnrolled", store.localMeshEnrolled())
             }

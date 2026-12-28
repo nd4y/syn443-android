@@ -3,6 +3,8 @@ package io.syn443.android.vpn
 import io.syn443.android.vpn.LocalRouteDocument.array
 import io.syn443.android.vpn.LocalRouteDocument.fields
 import io.syn443.android.vpn.LocalRouteDocument.number
+import io.syn443.android.vpn.LocalRouteDocument.text
+import io.syn443.android.vpn.LocalRouteDocument.texts
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,6 +17,66 @@ internal class LocalRouteReadback(val groups: JSONArray, val flows: JSONArray?) 
 
 internal object LocalRouteActivity {
     private const val MAX_RULES = 512
+
+    // Resolve each node once per snapshot, even for many groups sharing the same branches.
+    // A group can select a concrete member, never a member's transport prefix.
+    private class ReplyPaths(tags: List<String>, exits: Map<String, JSONObject>) {
+        private class Reach(val leaves: Long, val levels: Int, val detour: Int = -1)
+
+        private val nodes = tags.map { exits.getValue(it) }
+        private val indices = tags.withIndex().associate { it.value to it.index }
+        private val cache = arrayOfNulls<Reach>(nodes.size)
+
+        private fun reach(index: Int, depth: Int): Reach {
+            require(depth <= 16)
+            cache[index]?.let {
+                require(depth + it.levels <= 16)
+                return it
+            }
+            val node = nodes[index]
+            val result = when (node.opt("type")) {
+                "selector", "urltest" -> {
+                    var leaves = 0L
+                    var levels = 0
+                    for (member in node.texts("outbounds", 64)) {
+                        val branch = reach(indices.getValue(member), depth + 1)
+                        leaves = leaves or branch.leaves
+                        levels = maxOf(levels, 1 + branch.levels)
+                    }
+                    Reach(leaves, levels)
+                }
+                "direct" -> Reach(1L shl index, 0)
+                "vless" -> {
+                    val via = if (node.has("detour")) indices.getValue(node.text("detour")) else -1
+                    val levels = if (via < 0) 0 else 1 + reach(via, depth + 1).levels
+                    Reach(1L shl index, levels, via)
+                }
+                else -> Reach(0L, 0) // Overlay and WireGuard replies have no supported attribution.
+            }
+            cache[index] = result
+            return result
+        }
+
+        fun read(row: JSONObject, field: String, outbound: Int, count: Int): JSONArray {
+            require(count > 0)
+            val path = row.array(field, 5)
+            var seen = 0L
+            var proxies = 0
+            var expected = outbound
+            // The wire order is entry to exit. Walk back from the rule's actual exit.
+            for (i in path.length() - 1 downTo 0) {
+                val hop = path.opt(i)
+                require(hop is Int && hop in nodes.indices && expected >= 0)
+                val bit = 1L shl hop
+                require((seen and bit) == 0L && (reach(expected, 0).leaves and bit) != 0L)
+                seen = seen or bit
+                if (nodes[hop].opt("type") == "direct") require(i == 0) else require(++proxies <= 4)
+                expected = reach(hop, 0).detour
+            }
+            require(expected == -1)
+            return path
+        }
+    }
 
     /**
      * Native positions refer to the rendered rules after unavailable UID and unverified
@@ -33,12 +95,13 @@ internal object LocalRouteActivity {
                 require(positions[i] in 0 until rules.length() && (i == 0 || positions[i] > positions[i - 1]))
             }
             val tags = exits.keys.toList()
+            val replies by lazy(LazyThreadSafetyMode.NONE) { ReplyPaths(tags, exits) }
             val flows = root.array("flows", positions.size + 1, 0)
             val encountered = BooleanArray(positions.size + 1)
             val result = JSONArray()
             for (i in 0 until flows.length()) {
                 val row = flows.getJSONObject(i)
-                row.fields("rule", "outbound", "tcp", "udp")
+                row.fields("rule", "outbound", "tcp", "udp", "tcpReply", "udpReply")
                 val slot = row.number("rule", -1 until positions.size)
                 require(!encountered[slot + 1])
                 encountered[slot + 1] = true
@@ -62,8 +125,11 @@ internal object LocalRouteActivity {
                 }
                 val kind = exits.getValue(tag).getString("type")
                 require(kind in setOf("direct", "vless", "urltest", "selector", "netbird", "wireguard"))
-                result.put(JSONObject().put("rule", origin).put("match", match).put("outbound", out)
-                    .put("kind", kind).put("tcp", tcp).put("udp", udp))
+                val view = JSONObject().put("rule", origin).put("match", match).put("outbound", out)
+                    .put("kind", kind).put("tcp", tcp).put("udp", udp)
+                if (row.has("tcpReply")) view.put("tcpReply", replies.read(row, "tcpReply", out, tcp))
+                if (row.has("udpReply")) view.put("udpReply", replies.read(row, "udpReply", out, udp))
+                result.put(view)
             }
             result
         } catch (_: Exception) {

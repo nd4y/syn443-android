@@ -20,6 +20,12 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                      'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
                      'TestLocalActivityTracksTUNRuleIdentityAndDefault',
                      'TestLocalGroupsObserveURLTestButCannotOverrideIt',
+                     'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
+                     'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
+                     'TestLocalReplyExcludesNestedDialAndSharedCarrier',
+                     'TestLocalReplyBoundsAndConcurrentObservation',
+                     'TestLocalReplyTCPKeepsSelectedChainAcrossSwitch',
+                     'TestLocalReplyUDPKeepsSelectedVLESSAcrossSwitch',
                      'TestLocalRoutesMixedDNSRouting'):
             with self.subTest(case=case):
                 self.assertIn(case, names)
@@ -33,7 +39,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(209, verify(rows, names, package))
+        self.assertEqual(215, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):

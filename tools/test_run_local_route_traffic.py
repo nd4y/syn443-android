@@ -16,7 +16,10 @@ RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_ok}]\n"
 DATAGRAM_RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_v6_blocked_ok}]\n"
 READY = fixture.STATUS + b"traffic_ready\r\nINSTRUMENTATION_STATUS_CODE: 2\r\n"
 ARMED = fixture.STATUS + b"traffic_armed\nINSTRUMENTATION_STATUS_CODE: 2\n"
-OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
+RESULT_OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
+TCP_REPLY = fixture.STATUS + b"traffic_tcp_reply\nINSTRUMENTATION_STATUS_CODE: 2\n"
+UDP_REPLY = fixture.STATUS + b"traffic_udp_reply\nINSTRUMENTATION_STATUS_CODE: 2\n"
+OK = TCP_REPLY + RESULT_OK
 
 
 class LocalRouteTrafficTest(unittest.TestCase):
@@ -118,6 +121,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
 
     def datagram_case(self):
         self.datagram = True
+        self.frames = READY + ARMED + UDP_REPLY + RESULT_OK
         self.echo = DATAGRAM_RECEIPT
         self.fallback = MagicMock()
         self.fallback.getsockname.return_value = ("127.0.0.1", PORT + 1)
@@ -337,6 +341,17 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.control.assert_not_called()
         self.shutdown.assert_not_called()
 
+    def test_required_reply_is_specific_to_the_current_exchange(self):
+        for fallback, expected, other in ((None, TCP_REPLY, UDP_REPLY), (PORT + 1, UDP_REPLY, TCP_REPLY)):
+            self.datagram = fallback is not None
+            for missing in (b"", other, expected + expected, expected + other):
+                with self.subTest(fallback=fallback, missing=missing):
+                    self.frames = READY + ARMED + missing + RESULT_OK
+                    observed = []
+                    with self.assertRaisesRegex(fixture.FixtureError, "unexpected instrumentation receipt"):
+                        fixture.instrument(PORT, observed.append, fallback)
+                    self.assertEqual([0, 1], observed)
+
     def test_bad_progress_cannot_be_overridden_by_success_or_trigger_delivery(self):
         for code in (b"-1", b"-2", b"-3", b"-4", b"", b"private", b"2 extra"):
             self.frames = READY + b"INSTRUMENTATION_STATUS_CODE: " + code + b"\n" + ARMED + OK
@@ -344,7 +359,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
             with self.assertRaisesRegex(fixture.FixtureError, "^invalid instrumentation status code$"):
                 fixture.instrument(PORT, observed.append)
             self.assertEqual([0], observed)
-        # Only the two named stages are mandatory. Auxiliary success/progress
+        # All three named stages are mandatory. Auxiliary success/progress
         # markers must never replace them or cause another connect or exchange.
         for markers in (b"", b"INSTRUMENTATION_STATUS_CODE: 0\n",
                         b"INSTRUMENTATION_STATUS_CODE: 1\nINSTRUMENTATION_STATUS_CODE: 2\n" * 2):
