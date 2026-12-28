@@ -528,6 +528,30 @@ def _report_vpn_snapshot(snapshot):
         print(f'VPN fixture Wi-Fi: {fixture}')
 
 
+_OWNER_STAGES = {
+    ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives'):
+        {'START', 'FIRST_GRANT', 'REVOKED', 'HELD_READ', 'RECREATE', 'REPLACEMENT', 'LATE_READ', 'NEW_GRANT', 'DISPOSE'},
+    ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner'):
+        {'START', 'FIRST_RECIPIENT', 'FIRST_PICK', 'PICK_CANCELLED', 'REPLACE_RECIPIENT',
+         'SECOND_PICK', 'LATE_PICK', 'CURRENT_PICK', 'CLOSE_RECIPIENT', 'DISPOSE'},
+}
+_OWNER_KINDS = frozenset(('compose_timeout', 'compose_busy', 'app_busy', 'coroutine_busy', 'read_timeout',
+                          'missing', 'argument', 'state', 'index', 'multiple', 'assertion', 'other'))
+_OWNER_SITES = frozenset(('slots', 'runtime', 'semantics', 'espresso', 'lifecycle', 'coroutine', 'app', 'other'))
+
+
+def owner_checkpoint(identity, stack):
+    if len(stack) > 160:
+        return None
+    match = re.fullmatch(r'java[.]lang[.]AssertionError: SYN443_OWNER_STAGE ([A-Z_]{1,24}) ([a-z_]{1,24}) ([a-z_]{1,24})', stack)
+    if match is None:
+        return None
+    stage, kind, site = match.groups()
+    if stage in _OWNER_STAGES.get(identity, ()) and kind in _OWNER_KINDS and site in _OWNER_SITES:
+        return stage, kind, site
+    return None
+
+
 def parse_run(output, *, timed_out=False, timing=None, expected=None):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
@@ -546,6 +570,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     video_ui_checkpoints = {}
+    owner_checkpoints = {}
     reading_stack = False
     total = None
     finished = False
@@ -567,6 +592,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 category = _FAILURE_CATEGORIES.get(exception)
                 if category:
                     failure_categories[active] = category
+                if expected is not None and active in expected and active in _OWNER_STAGES:
+                    owner_checkpoints[active] = owner_checkpoint(active, value) if active not in owner_checkpoints else None
                 if active == VIDEO_UI_IDENTITY:
                     stage = value.removeprefix('java.lang.AssertionError: SYN443_VIDEO_STAGE ')
                     video_ui_checkpoints[active] = (stage if active not in video_ui_checkpoints
@@ -671,6 +698,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 print(f'Compose failure: {kind}; frames=' + ','.join(frames))
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if code == -2 and (item := owner_checkpoints.get((classname, method))) is not None:
+                print('UI owner evidence: ' + ' '.join(item))
             if video_ui_checkpoints.get((classname, method)) is not None:
                 print(f'Video cancellation stage: {video_ui_checkpoints[classname, method]}')
             if resource_ui_checkpoints.get((classname, method)) is not None:

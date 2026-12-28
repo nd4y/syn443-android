@@ -912,6 +912,39 @@ class PackagedInstrumentationTest(unittest.TestCase):
             for private in ("private message", "lambda", "line: 72", "line: 90"):
                 self.assertNotIn(private, displayed.getvalue())
 
+    def test_owner_stage_requires_a_single_verified_matching_failed_case_with_fixed_labels(self):
+        account = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
+        picker = ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner')
+        tag = 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: SYN443_OWNER_STAGE '
+        held = 'HELD_READ assertion app'
+        cancelled = 'CURRENT_PICK compose_timeout semantics'
+        for identity, caption, status, inventory, accepted in (
+            (account, held, -2, True, True), (picker, cancelled, -2, True, True),
+            (picker, 'DISPOSE index slots', -2, True, True),
+            (picker, held, -2, True, False), (account, cancelled, -2, True, False),
+            (('io.syn443.android.ExampleTest', picker[1]), cancelled, -2, True, False),
+            ((picker[0], 'anotherCase'), cancelled, -2, True, False),
+            (account, held, -2, False, False), (account, held, 0, True, False),
+            (account, held, -1, True, False), (account, held, -3, True, False),
+            (account, 'HELD_READ private app', -2, True, False),
+            (account, 'HELD_READ assertion private', -2, True, False),
+            (account, held + ' private', -2, True, False),
+            (account, held + '\n' + tag + held, -2, True, False),
+            (account, held + '\nINSTRUMENTATION_STATUS: stack=private', -2, True, False),
+            (account, 'Q' * 180 + ' assertion other', -2, True, False),
+        ):
+            with self.subTest(identity=identity, caption=caption, status=status), redirect_stdout(io.StringIO()) as log:
+                stack = tag + caption + '\nCaused by: private failure details\n'
+                row = SECOND + stack + event('secondCase', 2, status)
+                row = row.replace('io.syn443.android.ExampleTest', identity[0]).replace('secondCase', identity[1])
+                expected = {('io.syn443.android.ExampleTest', 'firstCase'), identity} if inventory else None
+                result = parse_run(START + PASS + row + END, expected=expected)
+                labels = [line for line in log.getvalue().splitlines() if line.startswith('UI owner evidence:')]
+                self.assertEqual(labels, ['UI owner evidence: ' + caption] if accepted else [])
+                self.assertNotIn('private', log.getvalue())
+                if status:
+                    self.assertEqual(result[1][0].get('message'), 'AndroidJUnitRunner status ' + str(status))
+
     def test_completed_phase_pairs_compose_frames_only_with_the_verified_failed_case(self):
         stack = ('INSTRUMENTATION_STATUS: stack=java.lang.ArrayIndexOutOfBoundsException: hidden\n'
                  '\tat androidx.compose.runtime.SlotWriter.removeGroup(Private.kt:71)\n'

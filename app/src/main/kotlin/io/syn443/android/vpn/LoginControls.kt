@@ -63,7 +63,7 @@ internal fun LoginControls(
     connection: @Composable () -> Unit = {},
     startLogin: (suspend (Long) -> Boolean)? = null,
     restartLogin: (suspend (Long,Long) -> Boolean)? = null,
-    readAccount: (ContentResolver) -> Bundle? = { resolver ->
+    readAccount: suspend (ContentResolver) -> Bundle? = { resolver ->
         resolver.withControllerReader { it.accountStatus() }
     },
 ) {
@@ -99,7 +99,13 @@ internal fun LoginControls(
                 val readResumed = panelForeground
                 val reader = accountReader
                 val payload = withContext(Dispatchers.IO) {
-                    runCatching { reader(context.contentResolver)?.getString("json") }.getOrNull()
+                    try {
+                        reader(context.contentResolver)?.getString("json")
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
                 // A binder read may finish after a pause. Never publish or poll
                 // with a result belonging to the previous foreground visit.

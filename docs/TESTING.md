@@ -1319,6 +1319,20 @@ B checks the deliveries and the original peer independently. The public
 job emits only fixed milestones and a final outcome after both peers exit.
 This does not test the Android permission dialog or a provider account.
 
+## Account and document picker ownership
+
+The account recreation test holds a late read through cancellation and waits for
+the old job to finish before checking that only the replacement can grant access.
+The picker test binds each dialog to the digest of its own generated public key.
+It delivers a late cancellation from the retired dialog while its replacement is
+waiting, then checks that closing the new dialog retires its key.
+
+For these two cases the outer JUnit rule covers setup through disposal. A paired
+failure from the expected test inventory can report one known stage, error class
+category and stack location category. The host rejects ambiguous headers and
+unknown combinations. Screen text, key digests, document URIs and exception
+messages stay out of the evidence and XML.
+
 ## Registered device-session refresh diagnostics
 
 Registered device-session refreshes add closed local evidence to the explicit
