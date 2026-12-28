@@ -120,8 +120,13 @@ class EnrollmentDriver:AndroidJUnitRunner() {
 
     override fun onStart() {
         localRoutePhase?.let { phase ->
-            val result = LocalRouteImportFixture(targetContext, context.packageName).run(phase)
-            val ok = result == "import_ok" || result == "restore_ok"
+            val driver = LocalRouteImportFixture(targetContext, context.packageName)
+            val result = if (phase == "traffic") {
+                driver.traffic(fixtureArguments?.getString("fixturePort")?.toIntOrNull() ?: 0) { step ->
+                    sendStatus(2, Bundle().apply { putString("localRoutePhase", step) })
+                }
+            } else driver.run(phase)
+            val ok = result == "import_ok" || result == "restore_ok" || result == "traffic_ok"
             finish(if (ok) android.app.Activity.RESULT_OK else 0,
                 Bundle().apply { putString("localRoutePhase", result) })
             return

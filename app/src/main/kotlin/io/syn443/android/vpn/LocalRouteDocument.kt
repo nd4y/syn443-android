@@ -16,7 +16,11 @@ internal object LocalRouteDocument {
     private val label = Regex("[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
     private val integer = Regex("0|[1-9][0-9]{0,9}")
 
-    fun decode(raw: String): JSONObject {
+    fun decode(raw: String): JSONObject = decode(raw, allowMinusOne = false)
+    // Only the engine's read-only counters use -1 for the default route.
+    fun counters(raw: String): JSONObject = decode(raw, allowMinusOne = true)
+
+    private fun decode(raw: String, allowMinusOne: Boolean): JSONObject {
         require(raw.isNotEmpty() && raw.length <= LIMIT && raw.toByteArray().size <= LIMIT)
         // Android JSONObject accepts duplicate names, comments and quoted numbers.
         // Consume a strict wire document first, before any coercing accessors.
@@ -48,7 +52,7 @@ internal object LocalRouteDocument {
                     }
                     JsonToken.NUMBER -> {
                         val token = r.nextString()
-                        require(integer.matches(token) && token.toIntOrNull() != null)
+                        require((allowMinusOne && token == "-1") || (integer.matches(token) && token.toIntOrNull() != null))
                     }
                     JsonToken.BOOLEAN -> r.nextBoolean()
                     else -> error(INVALID)

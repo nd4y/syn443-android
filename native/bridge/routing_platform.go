@@ -137,6 +137,9 @@ func (p *platform) ReadWIFIState() adapter.WIFIState {
 // Revoke existing direct flows explicitly if an SSID exception disappears.
 // Publish the new matcher first so reconnects cannot reuse the old exception.
 func (e *Runtime) revokePreviousWifi(old, next physicalRouteNetwork) {
+	if old != next {
+		e.activity.reset()
+	}
 	if e.wifiConnections == nil || old.wifiToken == "" || old.wifiToken == next.wifiToken {
 		return
 	}

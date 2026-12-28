@@ -1,0 +1,222 @@
+"""Join a real TUN route decision to a single TCP exchange on a disposable Actions AVD."""
+from contextlib import contextmanager
+import os
+import re
+import secrets
+import selectors
+import socket
+import subprocess
+import sys
+import time
+
+from run_local_route_import import DRIVER, PACKAGE, FixtureError, adb, check_target
+from run_vpn_process_faults import await_condition, call, vpn_stopped
+
+PEER = PACKAGE + ".test"
+# Android Emulator's built-in alias for the host loopback, never a configurable destination.
+ALIAS = socket.inet_ntoa(bytes((10, 0, 2, 2)))
+RECEIVED = "cache/local-route-traffic-received"
+FAILURES = frozenset({
+    b"unsupported", b"package_failed", b"document_failed", b"import_failed",
+    b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed",
+})
+STATUS = b"INSTRUMENTATION_STATUS: localRoutePhase="
+RESULT = b"INSTRUMENTATION_RESULT: localRoutePhase="
+
+
+def prepare():
+    check_target()
+    sdk = adb("shell", "getprop", "ro.build.version.sdk")
+    if not re.fullmatch(rb"[1-9][0-9]", sdk):
+        raise FixtureError("unknown emulator SDK")
+    packages = (PACKAGE, PEER)
+    uids = [adb("shell", "run-as", package, "id", "-u") for package in packages]
+    if uids[0] == uids[1] or not all(re.fullmatch(rb"1[0-9]{4}", value) for value in uids):
+        raise FixtureError("distinct application UIDs required")
+    # Permission changes can kill an instrumented process. The shell harness
+    # uninstalls both disposable APKs immediately after this scenario.
+    if int(sdk) >= 37:
+        for package in packages:
+            check_target()
+            if adb("shell", "pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK"):
+                raise FixtureError("local network permission failed")
+
+
+@contextmanager
+def process(*args):
+    with subprocess.Popen(["adb", "-e", "shell", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise FixtureError("fixture deadline exceeded")
+    return seconds
+
+
+def output(child, deadline, budget):
+    # Bound the entire read, not just the wait for each individual line.
+    with selectors.DefaultSelector() as selector:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while True:
+            if not selector.select(remaining(deadline)):
+                raise FixtureError("emulator output timed out")
+            chunk = os.read(child.stdout.fileno(), min(4096, budget + 1))
+            if not chunk:
+                break
+            if len(chunk) > budget:
+                raise FixtureError("unexpected emulator output length")
+            budget -= len(chunk)
+            yield chunk
+    if child.wait(timeout=remaining(deadline)) != 0:
+        raise FixtureError("emulator process failed")
+
+
+def exchange(server):
+    nonce = secrets.token_hex(16).encode("ascii")
+    request = b"SYN443 request " + nonce + b"\n"
+    reply = b"SYN443 response " + nonce + b"\n"
+    deadline = time.monotonic() + 12
+    port = str(server.getsockname()[1])
+    # Keep stdin open until the client has received the complete answer.
+    # An immediate pipe EOF can close toybox nc before a response arrives.
+    with process("-T", "run-as", PEER, "toybox", "nc", "-w", "8", ALIAS, port) as client:
+        client.stdin.write(request)
+        client.stdin.flush()
+        server.settimeout(remaining(deadline))
+        connection, peer = server.accept()
+        with connection:
+            if peer[0] != "127.0.0.1":
+                raise FixtureError("unexpected TCP peer")
+            pending = request
+            while pending:
+                connection.settimeout(remaining(deadline))
+                part = connection.recv(len(pending) + 1)
+                if not part or not pending.startswith(part):
+                    raise FixtureError("TCP challenge mismatch")
+                pending = pending[len(part):]
+            connection.settimeout(remaining(deadline))
+            connection.sendall(reply)
+        received = bytearray()
+        for part in output(client, deadline, len(reply)):
+            received.extend(part)
+            if len(received) == len(reply):
+                client.stdin.close()
+        if received != reply:
+            raise FixtureError("TCP response mismatch")
+
+
+def instrument(port, step):
+    # Keep one instrumented UID alive to read private counters before and
+    # after the exchange. Starting another instrumentation can stop the VPN.
+    expected = [STATUS + b"traffic_ready", STATUS + b"traffic_armed",
+                RESULT + b"traffic_ok", b"INSTRUMENTATION_CODE: -1"]
+    position = 0
+
+    def accept(line):
+        nonlocal position
+        line = line.rstrip(b"\r")
+        if (b"INSTRUMENTATION_FAILED" in line or b"INSTRUMENTATION_ABORTED" in line or
+                line.startswith((b"INSTRUMENTATION_RESULT: shortMsg=", b"INSTRUMENTATION_STATUS: Error="))):
+            raise FixtureError("instrumentation aborted")
+        if position == len(expected) and line.startswith(b"INSTRUMENTATION_"):
+            raise FixtureError("extra instrumentation receipt")
+        if not line.startswith((STATUS, RESULT, b"INSTRUMENTATION_CODE:")):
+            return
+        if line != expected[position]:
+            if line.startswith(RESULT) and line[len(RESULT):] in FAILURES:
+                raise FixtureError("instrumentation rejected " + line[len(RESULT):].decode("ascii"))
+            raise FixtureError("unexpected instrumentation receipt")
+        if position < 2:
+            step(position)
+        position += 1
+
+    check_target()
+    with process("am", "instrument", "-w", "-e", "localRoutePhase", "traffic",
+                 "-e", "fixturePort", str(port), DRIVER) as runner:
+        pending = b""
+        for chunk in output(runner, time.monotonic() + 145, 65_536):
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                accept(line)
+        if pending:
+            accept(pending)
+        if position != len(expected):
+            raise FixtureError("incomplete instrumentation receipt")
+
+
+def live(start):
+    state = call("status", timeout=5)
+    if (state.get("desiredOn") is not True or state.get("engineStateKnown") is not True or
+            state.get("engineActive") is not True or state.get("generation") != start["generation"] or
+            state.get("configRevision") != start["configRevision"]):
+        raise FixtureError("route owner changed during trial")
+    epoch = state.get("networkEpoch")
+    if type(epoch) is not int or epoch < 0:
+        raise FixtureError("missing network epoch")
+    return epoch
+
+
+def run():
+    prepare()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        connecting = False
+        start = None
+
+        def step(position):
+            nonlocal connecting, start
+            check_target()
+            if position == 0:
+                before = call("test-health", "synthetic-http", timeout=8)
+                if before.get("testHealth") is not True or before.get("desiredOn") is not False:
+                    raise FixtureError("synthetic VPN fixture unavailable")
+                connecting = True
+                start = call("connect", timeout=12)
+                if (start.get("desiredOn") is not True or type(start.get("generation")) is not int or
+                        not re.fullmatch("[a-f0-9]{64}", start.get("configRevision", "")) or
+                        start["configRevision"] != before.get("configRevision")):
+                    raise FixtureError("VPN start not confirmed")
+            else:
+                epoch = live(start)
+                exchange(server)
+                if live(start) != epoch:
+                    raise FixtureError("transport changed during trial")
+                # Only after the full exchange may the app compare the two
+                # TUN snapshots and finish. A TCP echo alone cannot pass.
+                if adb("shell", "run-as", PACKAGE, "touch", RECEIVED, timeout=5):
+                    raise FixtureError("delivery acknowledgement failed")
+
+        try:
+            instrument(server.getsockname()[1], step)
+        finally:
+            if connecting:
+                # A lost Connect acknowledgement is still a possible start.
+                check_target()
+                call("disconnect", timeout=10)
+                await_condition(vpn_stopped, timeout=30)
+    print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
+
+
+def main():
+    try:
+        run()
+        return 0
+    except FixtureError as error:
+        # All FixtureError messages are constants or exact allowlisted stages.
+        print("Local route traffic failed:", str(error), file=sys.stderr)
+    except Exception:
+        # Never pass through provider replies, process output or OS exceptions.
+        print("Local route traffic failed: runner unavailable", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

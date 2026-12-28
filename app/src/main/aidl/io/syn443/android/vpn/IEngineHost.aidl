@@ -25,4 +25,5 @@ interface IEngineHost {
     IRestrictedManagementCheck beginDirectReturn(String token, IBinder owner, String tag, String namespace, String origin, String address, long nativeEpoch, String scope, long deadline, long latestStartMs, in ParcelFileDescriptor connected);
     String localGroups(String session);
     boolean selectLocalGroup(String session, int index, int member);
+    String localActivity(String session);
 }

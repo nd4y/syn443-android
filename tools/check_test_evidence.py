@@ -3128,6 +3128,7 @@ if mode == 'emulator':
             'validatesXhttpStringRangesAndBounds',
         },
         'LocalRouteControlsTest': {
+            'localActivityIsRefreshableAndSeparatesSelectionFromDelivery',
             'bindsPreviewAndErasesEachCopy',
             'distinguishesManualGroupsAndAutomaticSelections',
             'limitsWifiAccessToExplicitSteps',
@@ -3191,6 +3192,8 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'liveActivityMapsRenderedRulesToTheOriginalDocument',
+            'liveActivityRejectsMismatchedOrUnboundedNativeReads',
             'interruptedAtomicWritesRecoverOnlyCommittedRouteState',
             'damagedLegacySelectionAllowsOnlyAReviewedReplacement',
             'atomicSelectionIsBoundToOneDocumentAndSurvivesEnrollment',

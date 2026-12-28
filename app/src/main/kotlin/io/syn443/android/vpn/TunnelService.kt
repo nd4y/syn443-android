@@ -732,8 +732,12 @@ class TunnelService : VpnService() {
         }.getOrDefault(denied)
     }
 
-    internal fun localGroupStatus(): String =
-        withLocalRouteHost("[]") { owner, session, _ -> owner.localGroups(session) ?: "[]" }
+    internal fun localRouteStatus(plan: LocalRoutePlan): LocalRouteReadback? =
+        withLocalRouteHost<LocalRouteReadback?>(null) { owner, session, _ ->
+            val groups = org.json.JSONArray(owner.localGroups(session) ?: "[]")
+            val flows = localRoutes.activity(plan, owner.localActivity(session).orEmpty())
+            LocalRouteReadback(groups, flows)
+        }
 
     internal fun commitLocalGroup(generation: Long, digest: String, index: Int, before: Int, member: Int): LocalRoutePlan? =
         withLocalRouteHost<LocalRoutePlan?>(null) { owner, session, current ->

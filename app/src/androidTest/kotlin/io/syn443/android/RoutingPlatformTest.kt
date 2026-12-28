@@ -104,6 +104,7 @@ class RoutingPlatformTest {
     @Test fun inactiveBinderDoesNotGrantLocalGroupControl() {
         val host = IEngineHost.Stub.asInterface(EngineHostService().onBind(android.content.Intent()))
         assertEquals("[]", host.localGroups("inactive"))
+        assertEquals("", host.localActivity("inactive"))
         assertFalse(host.selectLocalGroup("inactive", 0, 0))
     }
 }

@@ -53,6 +53,7 @@ type Runtime struct {
 	adaptive        *privateAdaptiveOwner
 	finalTCP        *finalTCPBinding
 	routeGroups     *localGroupControl
+	activity        *localActivity
 	wifiConnections adapter.ConnectionManager // only local profiles with SSID rules
 }
 
@@ -139,6 +140,10 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 		cleanup()
 		return nil, errors.New("invalid engine configuration")
 	}
+	applicationRules := 0
+	if options.Route != nil {
+		applicationRules = len(options.Route.Rules)
+	}
 	if len(options.Endpoints) != len(routeConfig.Endpoints) || !protectWireGuardInbound(&options) {
 		cleanup()
 		return nil, errors.New("unexpected engine endpoints")
@@ -211,6 +216,10 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 			}
 		}
 		r.routeGroups = localGroupCatalogue(routeConfig.Outbounds)
+		r.activity = newLocalActivity(instance.Router().Rules(), applicationRules, &routeConfig, routes, guard)
+		if r.activity != nil {
+			instance.Router().AppendTracker(r.activity)
+		}
 	}
 	if leaseDeadline > 1 && routeSelection == "" && adaptiveInput == nil {
 		if tag := finalTCPTag(engineConfig); tag != "" {
@@ -272,6 +281,9 @@ func (e *Runtime) Start() error {
 	e.routes.mu.Lock()
 	if e.routeGroups != nil && !e.routeGroups.retired {
 		e.routeGroups.ready = true
+	}
+	if e.activity != nil && !e.activity.retired {
+		e.activity.window.Store(e.activity.freshWindow())
 	}
 	if e.finalTCP != nil && !e.finalTCP.retired.Load() {
 		e.finalTCP.target, _ = e.box.Outbound().Default().(*group.URLTest)

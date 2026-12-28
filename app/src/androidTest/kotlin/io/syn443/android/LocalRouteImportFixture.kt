@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalRouteTransfer
@@ -78,6 +79,105 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     } catch (_: Throwable) {
         // Never let instrumentation report a parser error, a label, or a provider payload.
         failure
+    }
+
+    /** One runner remains alive while a separate APK UID uses Android's real TUN. */
+    @Suppress("DEPRECATION")
+    fun traffic(port: Int, progress: (String) -> Unit): String = try {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish") && port in 1024..65535)
+        failure = "package_failed"
+        check(testPackage == target.packageName + ".test")
+        val uid = target.packageManager.getApplicationInfo(testPackage, 0).uid
+        check(uid > 0 && uid != Process.myUid())
+        val received = java.io.File(target.cacheDir, "local-route-traffic-received")
+        if (received.exists()) check(received.isFile && received.delete())
+
+        failure = "document_failed"
+        val plan = trafficPlan(uid, port)
+        failure = "import_failed"
+        LocalRouteTransfer().use { transfer ->
+            val reviewed = preview(transfer, plan)
+            check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
+            val confirmed = transfer.install(plan.digest, ::call)
+            check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
+            check(confirmed.opt("active") == false && !confirmed.has("activity"))
+        }
+
+        fun decisions(starting: Boolean = false): Int? {
+            val state = call("state", Bundle())
+            if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
+            check(state.opt("ok") == true && state.opt("digest") == plan.digest)
+            if (state.opt("active") != true) return null
+            check(state.getJSONArray("groups").length() == 0)
+            val flows = state.getJSONArray("activity")
+            var tcp = 0
+            for (i in 0 until flows.length()) {
+                val row = flows.getJSONObject(i)
+                if (row.getInt("rule") == 1) {
+                    check(row.opt("match") == "app" && row.opt("outbound") == 0 && row.opt("kind") == "direct")
+                    tcp = row.getInt("tcp")
+                }
+            }
+            return tcp
+        }
+        failure = "traffic_start_failed"
+        progress("traffic_ready")
+        val start = SystemClock.elapsedRealtime() + 55_000L
+        var baseline = decisions(starting = true)
+        while (baseline == null && SystemClock.elapsedRealtime() < start) {
+            SystemClock.sleep(250L)
+            baseline = decisions(starting = true)
+        }
+        val before = checkNotNull(baseline)
+        failure = "traffic_delivery_failed"
+        progress("traffic_armed")
+        val end = SystemClock.elapsedRealtime() + 45_000L
+        while (!received.exists() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100L)
+        check(received.isFile && received.length() == 0L && received.delete())
+        failure = "traffic_match_failed"
+        check(decisions() == before + 1)
+        "traffic_ok"
+    } catch (_: Throwable) {
+        failure
+    }
+
+    private fun trafficPlan(uid: Int, port: Int): LocalRoutePlan {
+        fun array(vararg values: Any) = JSONArray(values.toList())
+        fun direct(tag: String) = JSONObject().put("tag", tag).put("type", "direct")
+        // The only permitted IP is the emulator's built-in alias for runner loopback.
+        val octets = listOf(10, 0, 2, 2)
+        val alias = octets.joinToString(".")
+        val host = octets.fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
+        val others = JSONArray().put("::/0")
+        for (prefix in 1..32) {
+            val bit = 1L shl (32 - prefix)
+            val other = (host xor bit) and -bit
+            val address = (3 downTo 0).joinToString(".") { ((other shr (it * 8)) and 255L).toString() }
+            others.put(address + "/" + prefix)
+        }
+        val root = LocalRoutePlanTest().document()
+        root.remove("endpoints")
+        root.put("outbounds", array(direct("application"), direct("unmatched")))
+        root.getJSONObject("local_routes").apply {
+            remove("proof")
+            put("source_sha256", LocalRoutePlan.sha256("traffic-" + port))
+            put("applications", array(JSONObject().put("index", 1).put("packages", array(testPackage))))
+        }
+        root.getJSONObject("route").apply {
+            remove("rule_set")
+            put("final", "unmatched")
+            put("rules", array(
+                JSONObject().put("action", "reject").put("ip_cidr", others)
+                    .put("source_ip_cidr", array("0.0.0.0/0", "::/0")),
+                JSONObject().put("user_id", array(uid)).put("outbound", "application"),
+                JSONObject().put("ip_cidr", array(alias + "/32")).put("outbound", "unmatched"),
+            ))
+        }
+        root.getJSONObject("dns").apply {
+            put("servers", array(JSONObject().put("tag", "physical").put("address", "local").put("detour", "unmatched")))
+            put("rules", array(JSONObject().put("domain", array("fixture.invalid")).put("server", "physical")))
+        }
+        return LocalRoutePlan.parse(root.toString())
     }
 
     private fun document(uid: Int, replacement: Boolean = false): LocalRoutePlan {

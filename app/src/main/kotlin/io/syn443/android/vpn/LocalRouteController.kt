@@ -58,9 +58,12 @@ internal class LocalRouteController(private val context: Context) {
         val previous = stored?.let { LocalRoutePlan.sha256(it) } ?: "none"
         val installedLocally = LocalRoutePlan.isLocal(stored)
         fun response(plan: LocalRoutePlan?, pending: Boolean = false): JSONObject {
-            val snapshot = if (pending || writable || plan == null) null else JSONArray(owner?.localGroupStatus() ?: "[]")
+            val running = !pending && !writable && plan != null
+            val readback = if (running) owner?.localRouteStatus(requireNotNull(plan)) else null
+            val snapshot = if (running) readback?.groups ?: JSONArray() else null
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
             val description = plan?.describe(snapshot) ?: JSONObject()
+            readback?.flows?.let { description.put("activity", it) }
             if (plan != null && !pending && plan.overlayTags.isNotEmpty()) {
                 description.put("meshEnrolled", store.localMeshEnrolled())
             }
@@ -68,7 +71,7 @@ internal class LocalRouteController(private val context: Context) {
                 description.put("subscriptions", store.subscriptionStatus(plan))
             }
             return description.put("available", true).put("ok", true)
-                .put("writable", writable).put("active", snapshot != null && snapshot.length() > 0)
+                .put("writable", writable).put("active", readback?.active == true)
                 .put("installed", if (pending) installedLocally else plan != null)
         }
         // Never start or edit routes whose selections cannot be verified. Import is
