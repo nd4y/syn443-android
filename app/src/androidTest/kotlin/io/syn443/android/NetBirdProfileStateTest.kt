@@ -390,6 +390,109 @@ class NetBirdProfileStateTest {
         withdrawn(legacy, 25_001)
     }
 
+    @Test fun tcpPathNeedsFreshMatchingVlessAndRejectsDirect() {
+        val now = NetBirdReportFixture.NOW
+        fun sample() = selectedUpstream().also {
+            it.getJSONObject("peer_state").put("tcp_path", NetBirdReportFixture.tcpPath())
+        }
+        fun path(value: JSONObject, age: Long = 0) = NetBirdPresentation.read(value, now + age).tcpPathLabel
+        val boundary = sample().put("snapshotAgeMs", 25_000)
+        val label = checkNotNull(path(boundary, 25_000))
+        assertTrue(label.contains("edge-open"))
+        assertFalse(detailed(boundary).toString().contains("edge-"))
+        assertNull(path(boundary, 25_001))
+        assertNull(path(sample(), -1))
+        assertNull(path(sample().put("snapshotAgeMs", 25_001)))
+        assertNull(NetBirdPresentation.read(sample(), now, peerExpired = true).tcpPathLabel)
+        assertNull(NetBirdPresentation.read(sample(), now, snapshotExpired = true).tcpPathLabel)
+        assertNull(path(sample().put("phase", "Paused")))
+        assertNull(path(sample().put("active", false)))
+        assertNull(path(sample().put("mode", "direct")))
+        assertNull(path(sample().put("connectionState", "UNKNOWN")))
+        assertNull(path(sample().put("configuredInRunningProfile", false)))
+        for (field in listOf("mode", "configuredInRunningProfile", "connectionState")) {
+            assertNull(path(sample().also { it.remove(field) }))
+        }
+        for (field in listOf("active", "mode", "connection_unknown", "metadata_unknown",
+            "management_connected", "signal_connected")) {
+            val value = sample()
+            val peer = value.getJSONObject("peer_state")
+            peer.remove(field)
+            assertNull(path(value))
+            for (bad in listOf("false", 0, JSONObject.NULL)) {
+                peer.put(field, bad)
+                assertNull(path(value))
+            }
+        }
+        for (field in listOf("metadata_unknown", "connection_unknown")) {
+            assertNull(path(sample().also { it.getJSONObject("peer_state").put(field, true) }))
+        }
+        // A broken control channel can coexist with sockets retained by another channel.
+        for ((control, management, signal) in listOf(
+            Triple("NO_MANAGEMENT", false, true), Triple("NO_SIGNAL", true, false), Triple("NO_CONTROL", false, false),
+        )) {
+            val value = sample()
+            value.getJSONObject("peer_state").put("management_connected", management).put("signal_connected", signal)
+            assertNull(path(value)) // still claims both channels are online
+            val report = NetBirdPresentation.read(value.put("connectionState", control), now)
+            assertEquals(label, report.tcpPathLabel)
+            assertEquals(management, report.management)
+            assertEquals(signal, report.signal)
+        }
+        for (impossible in listOf(NetBirdReportFixture.tcpPath(), NetBirdReportFixture.tcpPath("idle", 0, ""),
+            JSONObject.NULL, false, "")) {
+            val direct = fresh()
+            direct.getJSONObject("peer_state").put("tcp_path", impossible)
+            assertEquals(NetBirdConnectionState.UNKNOWN, NetBirdConnectionState.from(direct, 0, now, now - 1, 1))
+            assertEquals(NetBirdConnectionState.UNKNOWN, OverlayProviderHealth.netBirdState(direct))
+            assertNull(NetBirdPresentation.read(direct, now).mode)
+            assertNull(path(direct))
+            val legacy = NetBirdReportFixture.overlay(total = 1)
+            legacy.getJSONObject("peer_state").put("tcp_path", impossible)
+            assertNull(NetBirdPresentation.read(legacy, now).mode)
+        }
+    }
+
+    @Test fun tcpPathAndSelectedProxyChangeIndependentlyOnScreen() {
+        fun live(selected: String, path: JSONObject?) = selectedUpstream(selected).also {
+            val peer = it.getJSONObject("peer_state").put("sampled_at", Instant.now().toString())
+            if (path != null) peer.put("tcp_path", path)
+        }
+        val open = NetBirdReportFixture.tcpPath()
+        val sample = mutableStateOf(live("edge-open", open))
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(sample.value) { _, _ -> error("unexpected command") }
+            }
+        }
+        val transport = compose.onNodeWithTag("netbird-transport")
+        val scope = compose.onNodeWithTag("netbird-transport-scope")
+        val tcp = compose.onNodeWithTag("netbird-tcp-path")
+        val note = compose.onNodeWithTag("netbird-tcp-note")
+        transport.assertTextContains("Через VLESS: edge-open")
+        scope.assertTextContains("Выбор группы для новых подключений")
+        tcp.assertTextContains("Прокси - edge-open", substring = true)
+        note.assertTextContains("не подтверждает вход в NetBird", substring = true)
+        compose.runOnIdle { sample.value = live("edge-next", open) }
+        transport.assertTextContains("Через VLESS: edge-next")
+        tcp.assertTextContains("Открытые TCP-соединения NetBird на момент снимка - 1. Прокси - edge-open")
+        compose.runOnIdle { sample.value = live("edge-next", NetBirdReportFixture.tcpPath("multiple", 2, "")) }
+        transport.assertTextContains("Через VLESS: edge-next")
+        tcp.assertTextContains("Открытые TCP-соединения NetBird на момент снимка - 2. Используются разные прокси")
+        compose.runOnIdle { sample.value = live("edge-next", null) }
+        transport.assertTextContains("Через VLESS: edge-next")
+        tcp.assertDoesNotExist()
+        scope.assertDoesNotExist()
+        note.assertDoesNotExist()
+        compose.runOnIdle { sample.value = live("edge-next", open) }
+        tcp.assertTextContains("Прокси - edge-open", substring = true)
+        compose.runOnIdle { sample.value = live("edge-next", open).put("snapshotAgeMs", 25_001) }
+        transport.assertTextContains("Через VLESS: ожидание")
+        tcp.assertDoesNotExist()
+        scope.assertDoesNotExist()
+        note.assertDoesNotExist()
+    }
+
     @Test fun upstreamAndRelayWithdrawAndRecoverOnScreen() {
         fun live(proxy: String, connected: Int) = selectedUpstream(proxy, connected).also {
             it.getJSONObject("peer_state").put("sampled_at", Instant.now().toString())

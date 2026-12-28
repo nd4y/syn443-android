@@ -1654,6 +1654,8 @@ NETBIRD_PATH_REQUIRED = {
         ('io.syn443.android.NetBirdProfileStateTest', 'peerRowsAndSummaryRejectConflictingOrRetiredPathEvidence'),
         ('io.syn443.android.NetBirdProfileStateTest', 'peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay'),
         ('io.syn443.android.NetBirdProfileStateTest', 'registrationReceiptDoesNotOverrideAFailedOrStaleConnection'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'tcpPathNeedsFreshMatchingVlessAndRejectsDirect'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'tcpPathAndSelectedProxyChangeIndependentlyOnScreen'),
     ],
 }
 if mode in NETBIRD_PATH_REQUIRED:
@@ -2756,6 +2758,9 @@ OVERLAY_REPORT_REQUIRED = {
         'assignedResourceChecksRequireOrderedOutcomesMatchingTheFreshRoute',
         'assignedResourceChecksRejectMalformedRowsAndUnknownMethods',
         'selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence',
+        'selectedProxyAndObservedTcpPathRemainIndependent',
+        'tcpPathRejectsMalformedOrInconsistentSocketEvidence',
+        'tcpPathAndSelectionRespectUtf8ByteBoundaries',
         'unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless',
         'knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels',
         'pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows',
@@ -2785,7 +2790,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 27 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 30 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)

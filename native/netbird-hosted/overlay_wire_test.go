@@ -380,7 +380,12 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 			Management    bool   `json:"management_connected"`
 			Signal        bool   `json:"signal_connected"`
 			SelectedProxy string `json:"selected_proxy"`
-			Peers         []struct {
+			TCPPath       *struct {
+				State string `json:"state"`
+				Count int    `json:"count"`
+				Proxy string `json:"proxy"`
+			} `json:"tcp_path"`
+			Peers []struct {
 				IP      string `json:"ip"`
 				State   string `json:"state"`
 				Relayed bool   `json:"relayed"`
@@ -392,6 +397,15 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 	}
 	peerState := status.PeerState
 	if status.Phase != "Started" || peerState.Mode != mode || peerState.SelectedProxy != proxy || !peerState.Management || !peerState.Signal {
+		return false
+	}
+	// A group selection alone cannot certify an open TCP underlay.
+	if mode == "vless" {
+		path := peerState.TCPPath
+		if path == nil || path.State != "single" || path.Count < 1 || path.Proxy != proxy {
+			return false
+		}
+	} else if peerState.TCPPath != nil {
 		return false
 	}
 	for _, peer := range peerState.Peers {

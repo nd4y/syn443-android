@@ -225,7 +225,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_netbird_peer_path_requires_consistent_summary_and_screen_outcomes(self):
         self.assert_named_outcome_gate('NETBIRD_PATH_REQUIRED', [
             ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing NetBird peer path outcomes')
 
     def test_chat_read_requires_exact_visible_history_outcomes(self):
@@ -1562,9 +1562,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(27, len(expected))
+        self.assertEqual(30, len(expected))
         self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 8, 'io.syn443.android.NetBirdPagingUiTest': 6,
+                          'io.syn443.android.NetBirdReportTest': 11, 'io.syn443.android.NetBirdPagingUiTest': 6,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

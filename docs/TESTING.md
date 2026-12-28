@@ -495,15 +495,15 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) add eight exact Android
-outcomes: five model, two paging UI and one actual packaged gomobile/local
-command case. Its report-only stage required484 unique outcomes; this
-composition requires524 per API29/35/37. All prior mandatory
-roots and coverage thresholds remain. Native streams must each contain eight
-source-bound module and two bridge report roots plus both package completions,
-in addition to the retained path/XHTTP/check-plan gates. The diagnostic-cache
-fixtures gain valid owned peer/count data without changing their assertions.
-These are source requirements, pending exact Actions and separate phone checks.
+[Bounded NetBird report views](netbird-report-views.md) require 30 named
+Android outcomes plus the separate path checks. Three model cases and two
+profile cases verify that the selection for future dials can differ from the
+leaf serving open TCP connections. They exercise stale and contradictory
+evidence, display changes and byte limits. Both native streams must include
+17 source-bound module roots and five bridge roots plus both package
+completions. The hosted VLESS peer also requires at least one tracked TCP
+connection through its expected exit. The direct peer must report no VLESS
+socket observation. Physical carrier checks remain separate.
 The packaged view test uses the actual public Runtime constructor without
 starting it. The emulator non-lifecycle instrumentation host has a20minute
 deadline (25minutes on API37), followed by a separate bounded lifecycle phase, and

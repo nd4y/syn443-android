@@ -14,6 +14,9 @@ import org.junit.Test
 internal object NetBirdReportFixture {
     const val NOW = 1_800_000_000_000L
 
+    fun tcpPath(state: String = "single", count: Int = 1, proxy: String = "edge-open") =
+        JSONObject().put("state", state).put("count", count).put("proxy", proxy)
+
     fun resourceHealth(state: String, vararg checks: Pair<String, String>): JSONObject {
         val entries = JSONArray()
         for ((method, result) in checks) entries.put(JSONObject().put("method", method).put("state", result))
@@ -187,6 +190,118 @@ class NetBirdReportTest {
         val fresh = sample()
         fresh.getJSONObject("peer_state").put("selected_proxy", "edge-b")
         assertEquals("edge-b", read(fresh).proxy)
+    }
+
+    private fun vlessWithPath(path: Any = NetBirdReportFixture.tcpPath()) =
+        NetBirdReportFixture.overlay(total = 1).put("mode", "vless").also {
+            it.getJSONObject("peer_state").put("mode", "vless").put("proxy_group", "auto")
+                .put("selected_proxy", "edge-next").put("tcp_path", path)
+                .getJSONArray("peers").getJSONObject(0).put("relayed", true)
+        }
+
+    @Test fun selectedProxyAndObservedTcpPathRemainIndependent() {
+        val overlay = vlessWithPath()
+        val peer = overlay.getJSONObject("peer_state")
+        val open = checkNotNull(read(overlay).tcpPathLabel)
+        assertTrue(open.contains("edge-open"))
+        assertFalse(open.contains("edge-next"))
+        assertEquals("Через VLESS: edge-next", read(overlay).transport)
+        assertFalse(read(overlay).toString().contains("edge-open"))
+        peer.put("selected_proxy", "edge-new")
+        assertEquals("edge-new", read(overlay).proxy)
+        assertEquals(open, read(overlay).tcpPathLabel)
+        peer.remove("selected_proxy")
+        assertNull(read(overlay).proxy)
+        assertEquals(open, read(overlay).tcpPathLabel)
+        peer.put("selected_proxy", "edge-new")
+        fun label(state: String, count: Int): String {
+            peer.put("tcp_path", NetBirdReportFixture.tcpPath(state, count, ""))
+            return checkNotNull(read(overlay).tcpPathLabel).also {
+                assertFalse(it.contains("edge-"))
+                assertEquals("edge-new", read(overlay).proxy)
+            }
+        }
+        assertTrue(label("idle", 0).contains(" - 0. Ожидание подключения"))
+        assertTrue(label("multiple", 2).contains("Используются разные прокси"))
+        assertTrue(label("multiple", 65_535).contains("65535"))
+        val unknown = label("unknown", 0)
+        assertTrue(unknown.contains("количество неизвестно. Данные о прокси недоступны"))
+        assertFalse(unknown.any(Char::isDigit))
+        assertTrue(label("unknown", 3).contains(" - 3. Данные о прокси недоступны"))
+        peer.put("tcp_path", NetBirdReportFixture.tcpPath().put("count", 65_535L))
+        assertTrue(checkNotNull(read(overlay).tcpPathLabel).contains("65535"))
+        peer.remove("tcp_path")
+        assertNull(read(overlay).tcpPathLabel)
+        assertEquals("edge-new", read(overlay).proxy)
+        overlay.put("tcp_path", NetBirdReportFixture.tcpPath())
+        overlay.getJSONObject("diagnostics").put("tcp_path", NetBirdReportFixture.tcpPath())
+        assertNull(read(overlay).tcpPathLabel)
+        assertNull(read(vlessWithPath().also { it.remove("mode") }).tcpPathLabel)
+        for (field in listOf("management_connected", "signal_connected")) {
+            val legacy = vlessWithPath()
+            val state = legacy.getJSONObject("peer_state")
+            state.remove("metadata_unknown")
+            state.put(field, false)
+            assertEquals(open, read(legacy).tcpPathLabel)
+            state.put(field, "false")
+            assertNull(read(legacy).tcpPathLabel)
+            state.remove(field)
+            assertNull(read(legacy).tcpPathLabel)
+        }
+    }
+
+    @Test fun tcpPathRejectsMalformedOrInconsistentSocketEvidence() {
+        fun reject(value: Any) {
+            val report = read(vlessWithPath(value))
+            assertNull(report.tcpPathLabel)
+            assertEquals("edge-next", report.proxy)
+        }
+        for (bad in listOf(JSONObject.NULL, false, "single", JSONArray(), JSONObject(),
+            NetBirdReportFixture.tcpPath().put("extra", "ignored"),
+            NetBirdReportFixture.tcpPath("idle", 1, ""), NetBirdReportFixture.tcpPath("single", 0),
+            NetBirdReportFixture.tcpPath("multiple", 1, ""), NetBirdReportFixture.tcpPath("unknown", -1, ""),
+            NetBirdReportFixture.tcpPath("idle", 0), NetBirdReportFixture.tcpPath("multiple", 2),
+            NetBirdReportFixture.tcpPath("unknown", 1), NetBirdReportFixture.tcpPath("SINGLE"),
+        )) reject(bad)
+        for (key in listOf("state", "count", "proxy")) {
+            reject(NetBirdReportFixture.tcpPath().also { it.remove(key) })
+            for (bad in listOf(JSONObject.NULL, false, JSONObject(), JSONArray(), 1.0)) {
+                reject(NetBirdReportFixture.tcpPath().put(key, bad))
+            }
+        }
+        for (bad in listOf("1", 1.5, -1, 65_536, 4_294_967_297L, Long.MAX_VALUE)) {
+            reject(NetBirdReportFixture.tcpPath().put("count", bad))
+        }
+        for (bad in listOf("", " ", 1, true)) reject(NetBirdReportFixture.tcpPath().put("proxy", bad))
+    }
+
+    @Test fun tcpPathAndSelectionRespectUtf8ByteBoundaries() {
+        fun report(selected: String, open: String, limit: Any? = null): NetBirdPresentation.Report {
+            val overlay = vlessWithPath(NetBirdReportFixture.tcpPath(proxy = open))
+            val peer = overlay.getJSONObject("peer_state").put("selected_proxy", selected)
+            if (limit != null) peer.put("label_limit", limit)
+            return read(overlay)
+        }
+        val ordinary = "я".repeat(48)
+        val extended = "\uD83C\uDF10".repeat(64)
+        for ((limit, label) in listOf<Pair<Any?, String>>(null to ordinary, 256 to extended, 256L to extended)) {
+            val exact = report(label, label, limit)
+            assertEquals(label, exact.proxy)
+            assertTrue(checkNotNull(exact.tcpPathLabel).contains(label))
+            for (bad in listOf(label + "x", "a\u0000b", "a\u0085b", "\uD800x", "x\uDC00")) {
+                val badOpen = report(label, bad, limit)
+                assertNull(badOpen.tcpPathLabel)
+                assertEquals(label, badOpen.proxy)
+                val badSelection = report(bad, label, limit)
+                assertNull(badSelection.proxy)
+                assertEquals(exact.tcpPathLabel, badSelection.tcpPathLabel)
+            }
+        }
+        for (limit in listOf(null, "256", 256.0, true, JSONObject.NULL, 97, 255, 257, 4_294_967_552L)) {
+            val invalid = report(ordinary + "x", ordinary + "x", limit)
+            assertNull(invalid.proxy)
+            assertNull(invalid.tcpPathLabel)
+        }
     }
 
     @Test fun unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless() {

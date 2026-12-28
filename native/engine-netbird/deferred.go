@@ -516,13 +516,14 @@ func DeferredStatus() string {
 		views = current.reportViews()
 	}
 	header := peer.boundedHeader()
+	epoch := peer.reportEpoch
 	peerRaw, _ := peer.report.Load().(string)
 	diagnosticRaw, _ := peer.diagnostics.Load().(string)
 	peer.mu.RUnlock()
 	connection := unknownConnection(header, views.Peers)
 	if peerRaw != "" {
 		var owned connectionReport
-		if decodeReport(peerRaw, &owned) && validConnectionReport(owned) {
+		if decodeReport(peerRaw, &owned) && owned.validFor(current) {
 			connection = owned
 		}
 	}
@@ -545,6 +546,13 @@ func DeferredStatus() string {
 		if codes := current.startup.snapshot(); len(codes) > 0 {
 			result.StartupCodes = boundedStartupCodes(codes)
 		}
+	}
+	// A stopped owner may remain visible while SDK cleanup is pending.
+	// Recheck after decoding, without invoking an SDK or keeping old paths
+	// in the fallback header. Preserve the stop reason and diagnostics.
+	if result.PeerState.TCPPath != nil && !peer.livePathOwner(current, epoch) {
+		header = connectionHeader{Mode: reportMode(peer.options.ConnectionMode), ConnectionUnknown: true}
+		result.PeerState = unknownConnection(header, views.Peers)
 	}
 	data, err := json.Marshal(result)
 	if err != nil || len(data) > ReportMaximumBytes {
