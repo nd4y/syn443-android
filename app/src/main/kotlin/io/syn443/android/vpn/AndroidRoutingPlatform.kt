@@ -111,6 +111,49 @@ internal class AndroidRoutingPlatform(
     override fun close() = wifi.close()
 }
 
+/** A change in location access invalidates the callback even if Android keeps the same network. */
+internal class RouteWifiWatches(private val backgroundGranted: () -> Boolean) : AutoCloseable {
+    private class Registration(
+        val handle: Long, val background: Boolean, val sample: RouteWifiSample, val watch: AutoCloseable,
+    )
+    private var active: Registration? = null
+
+    @Synchronized private fun select(handle: Long, register: (RouteWifiSample) -> AutoCloseable): Registration {
+        val background = backgroundGranted()
+        val old = active
+        if (old != null && old.handle == handle && old.background == background) return old
+        close()
+        val sample = RouteWifiSample(handle)
+        try {
+            return Registration(handle, background, sample, register(sample)).also { active = it }
+        } catch (failure: Exception) {
+            sample.retire()
+            throw failure
+        }
+    }
+
+    fun current(handle: Long, waitMs: Long, register: (RouteWifiSample) -> AutoCloseable): String? {
+        val selected = select(handle, register)
+        // A close or a new selection must still be able to wake the waiting worker.
+        val name = selected.sample.current(waitMs)
+        return synchronized(this) {
+            if (selected !== active) return null
+            if (selected.background != backgroundGranted()) {
+                close()
+                return null
+            }
+            name.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    @Synchronized override fun close() {
+        val old = active ?: return
+        active = null
+        old.sample.retire()
+        runCatching { old.watch.close() }
+    }
+}
+
 /** Reusable in either process. The controller never waits for a location
  * callback on the main thread. Null means the network has no verified name. */
 internal class LocalRouteWifiObserver(
@@ -120,7 +163,10 @@ internal class LocalRouteWifiObserver(
     // TunnelService may construct this observer before attachBaseContext.
     private val appContext by lazy { context.applicationContext }
     private val connectivity by lazy { checkNotNull(appContext.getSystemService(ConnectivityManager::class.java)) }
-    private var watch: Watch? = null
+    // Foreground-only access can still produce a valid SSID. Check the grant lazily in both processes.
+    private val watches = RouteWifiWatches {
+        appContext.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
 
     fun current(network: Network, waitMs: Long = 0): String? {
         return try {
@@ -133,25 +179,17 @@ internal class LocalRouteWifiObserver(
                 close()
                 return null
             }
-            val selected = synchronized(this) {
-                if (watch?.network != network) close()
-                watch ?: Watch(network).also {
-                    it.register()
-                    watch = it
-                }
-            }
             val limit = if (Looper.myLooper() == Looper.getMainLooper()) 0L else waitMs.coerceIn(0L, 1_500L)
-            val name = selected.sample.current(limit)
-            synchronized(this) { name.takeIf { selected === watch && it.isNotEmpty() } }
+            watches.current(network.networkHandle, limit) { sample ->
+                Watch(network, sample).also { it.register() }
+            }
         } catch (_: Exception) {
             close()
             null
         }
     }
 
-    private inner class Watch(val network: Network) {
-        val sample = RouteWifiSample(network.networkHandle)
-
+    private inner class Watch(val network: Network, val sample: RouteWifiSample) : AutoCloseable {
         private fun receive(observed: Network, raw: String?) {
             if (sample.update(observed.networkHandle, raw)) changed()
         }
@@ -172,7 +210,7 @@ internal class LocalRouteWifiObserver(
             }.getOrNull()
         }
 
-        val callback = if (Build.VERSION.SDK_INT >= 31) {
+        private val callback = if (Build.VERSION.SDK_INT >= 31) {
             object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     if (network == this@Watch.network) receive(network, (caps.transportInfo as? WifiInfo)?.ssid)
@@ -201,12 +239,9 @@ internal class LocalRouteWifiObserver(
             // sample even while the native worker is constructing the engine.
             connectivity.registerNetworkCallback(request, callback)
         }
+
+        override fun close() = connectivity.unregisterNetworkCallback(callback)
     }
 
-    @Synchronized override fun close() {
-        val old = watch ?: return
-        watch = null
-        old.sample.retire()
-        runCatching { connectivity.unregisterNetworkCallback(old.callback) }
-    }
+    override fun close() = watches.close()
 }

@@ -301,6 +301,9 @@ class StateStore private constructor(private val application: Application) {
         localAddresses.record(target.plan, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs, bounds)
     }
 
+    @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =
+        localMaterial()?.conflicts(candidate) == true
+
     @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long): LocalRoutePlan {
         require(localRoutesWritable() && checkpoint().generation == generation)
         val old = localMaterial()

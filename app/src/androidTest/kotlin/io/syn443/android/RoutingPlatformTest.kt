@@ -8,6 +8,7 @@ import io.syn443.android.vpn.EngineHostService
 import io.syn443.android.vpn.IEngineHost
 import io.syn443.android.vpn.RouteOwnerLookup
 import io.syn443.android.vpn.RouteWifiSample
+import io.syn443.android.vpn.RouteWifiWatches
 import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,68 @@ class RoutingPlatformTest {
         sample.retire()
         assertFalse(sample.update(7, "late"))
         assertEquals("", sample.current(0))
+    }
+
+    @Test fun backgroundLocationChangesReplaceWifiWatchOnSameNetwork() {
+        var background = false
+        val watches = RouteWifiWatches { background }
+        val samples = mutableListOf<RouteWifiSample>()
+        val acceptedWhileClosing = mutableListOf<Boolean>()
+        fun read() = watches.current(7, 0) { sample ->
+            samples.add(sample)
+            object : AutoCloseable {
+                override fun close() {
+                    acceptedWhileClosing.add(sample.update(7, "during unregister"))
+                }
+            }
+        }
+
+        assertNull(read())
+        val foreground = samples.single()
+        assertTrue(foreground.update(7, "Foreground"))
+        assertEquals("Foreground", read())
+        assertEquals(1, samples.size)
+
+        background = true
+        assertNull(read())
+        assertEquals(2, samples.size)
+        assertFalse(foreground.update(7, "late grant"))
+        val granted = samples.last()
+        assertTrue(granted.update(7, "Granted"))
+        assertEquals("Granted", read())
+
+        background = false
+        assertNull(read())
+        assertEquals(3, samples.size)
+        assertFalse(granted.update(7, "late revoke"))
+        assertNull(read())
+        assertTrue(samples.last().update(7, "Foreground again"))
+        assertEquals("Foreground again", read())
+        watches.close()
+        assertEquals(listOf(false, false, false), acceptedWhileClosing)
+    }
+
+    @Test fun backgroundLocationChangeDuringRegistrationRejectsFirstSample() {
+        var background = true
+        val watches = RouteWifiWatches { background }
+        val samples = mutableListOf<RouteWifiSample>()
+        var closed = 0
+        fun read() = watches.current(7, 0) { sample ->
+            samples.add(sample)
+            sample.update(7, if (background) "Before" else "After")
+            background = false
+            object : AutoCloseable {
+                override fun close() { closed++ }
+            }
+        }
+
+        assertNull(read())
+        assertEquals(1, closed)
+        assertFalse(samples.single().update(7, "late"))
+        assertEquals("After", read())
+        assertEquals(2, samples.size)
+        watches.close()
+        assertEquals(2, closed)
     }
 
     @Test fun packagedBridgeRequestsNetworkIdentityOnStartupAndHandover() {

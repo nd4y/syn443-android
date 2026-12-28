@@ -411,14 +411,135 @@ class LocalRoutePlanTest {
         assertEquals(restored.encoded(), reimport.encoded())
     }
 
-    @Test fun oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices() {
-        val plain = document().also {
-            it.getJSONArray("outbounds").remove(4)
-            repeat(2) { _ -> it.getJSONObject("route").getJSONArray("rules").remove(2) }
-            it.getJSONObject("local_routes").getJSONArray("applications").getJSONObject(0).put("index", 4)
-            it.getJSONObject("dns").getJSONArray("servers").remove(2)
-            it.getJSONObject("dns").getJSONArray("rules").remove(2)
+    private fun withoutMesh() = document().also {
+        it.getJSONArray("outbounds").remove(4)
+        repeat(2) { _ -> it.getJSONObject("route").getJSONArray("rules").remove(2) }
+        it.getJSONObject("local_routes").getJSONArray("applications").getJSONObject(0).put("index", 4)
+        it.getJSONObject("dns").getJSONArray("servers").remove(2)
+        it.getJSONObject("dns").getJSONArray("rules").remove(2)
+    }
+
+    private fun otherPeer() = LocalRoutePlan.parse(document().also {
+        it.mesh().put("hostname", "second-device").put("setup_key", UUID(3, 4).toString())
+    }.toString())
+
+    private fun LocalMeshMaterial.selectAndReopen(group: Int): LocalMeshMaterial {
+        val base = LocalRoutePlan.parse(document)
+        val chosen = withSelections(base, base.select(group, 1).positions())
+        val restored = LocalMeshMaterial.fromStorage(chosen.encoded())
+        assertEquals(1, restored.effective(base) { error("legacy") }.positions().getInt(group.toString()))
+        return restored
+    }
+
+    private fun checkPeerReturn(intermediate: LocalRoutePlan) {
+        val original = document()
+        val namespace = LocalRoutePlan.namespace(original.mesh())
+        val firstProof = proof(namespace, false, 11)
+        val first = LocalMeshMaterial.prepare(LocalRoutePlan.parse(original.toString()), null)
+            .confirmed(firstProof.toString())
+        val next = LocalMeshMaterial.prepare(intermediate, first)
+        assertFalse(next.enrolled)
+        val prior = if (intermediate.overlayTags.isEmpty()) {
+            next.selectAndReopen(5).also { assertFalse(it.hasMesh) }
+        } else {
+            val second = proof(LocalRoutePlan.namespace(JSONObject(next.document).mesh()), false, 22)
+            next.confirmed(second.toString()).selectAndReopen(6).also {
+                val rendered = LocalRoutePlan.parse(it.document).view()
+                it.attach(rendered)
+                assertEquals(second.getString("identityEvidence"), rendered.mesh().getString("local_identity_evidence"))
+            }
         }
+        assertFalse(prior.encoded().contains(original.mesh().getString("setup_key")))
+        assertFalse(prior.document.contains(firstProof.getString("identityEvidence")))
+        assertThrows(IllegalArgumentException::class.java) { prior.confirmed(firstProof.toString()) }
+        val aliases = listOf<(JSONObject) -> Unit>(
+            { it.mesh().put("management_url", "https://management.example.invalid:443") },
+            { it.mesh().put("management_url", "https://Management.example.invalid") },
+            { it.mesh().put("hostname", "TEST-DEVICE") },
+            {
+                it.mesh().put("tag", "renamed")
+                it.getJSONObject("dns").getJSONArray("servers").getJSONObject(2).put("outbound", "renamed")
+            },
+        )
+        for (alias in aliases) {
+            val candidate = LocalRoutePlan.parse(document().also(alias).toString())
+            assertTrue(prior.conflicts(candidate))
+            assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.prepare(candidate, prior) }
+        }
+
+        val newGrant = UUID(5, 6).toString()
+        original.mesh().put("setup_key", newGrant)
+        val returning = LocalRoutePlan.parse(original.toString()).also { it.requireExternalRegistration() }
+        assertFalse(prior.conflicts(returning))
+        val restored = LocalMeshMaterial.prepare(returning, prior).selectAndReopen(6)
+        assertTrue(restored.enrolled)
+        assertFalse(restored.encoded().contains(newGrant))
+        val rendered = restored.effective(LocalRoutePlan.parse(restored.document)) { error("legacy") }.view(cellular = true)
+        restored.attach(rendered)
+        assertEquals(namespace, rendered.mesh().getString("local_namespace"))
+        assertEquals(firstProof.getString("identityEvidence"), rendered.mesh().getString("local_identity_evidence"))
+        assertFalse(rendered.mesh().has("setup_key"))
+        assertTrue(restored.confirmed(proof(namespace, true, 11).toString()).enrolled)
+    }
+
+    @Test fun localMeshReceiptSurvivesAProfileWithoutNetBird() {
+        checkPeerReturn(LocalRoutePlan.parse(withoutMesh().toString()))
+    }
+
+    @Test fun localMeshReceiptSurvivesAnotherEnrolledPeer() {
+        checkPeerReturn(otherPeer())
+    }
+
+    @Test fun removedPendingMeshNeverRestoresItsSetupKey() {
+        val original = document()
+        val oldGrant = original.mesh().getString("setup_key")
+        val pending = LocalMeshMaterial.prepare(LocalRoutePlan.parse(original.toString()), null)
+        val replacement = UUID(7, 8).toString()
+        original.mesh().put("setup_key", replacement)
+        val returning = LocalRoutePlan.parse(original.toString())
+        for (other in listOf(otherPeer(), LocalRoutePlan.parse(withoutMesh().toString()))) {
+            val next = LocalMeshMaterial.prepare(other, pending)
+            assertFalse(next.encoded().contains(oldGrant))
+            val prior = LocalMeshMaterial.fromStorage(next.encoded())
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalMeshMaterial.prepare(LocalRoutePlan.parse(pending.document), prior)
+            }
+            val restored = LocalMeshMaterial.prepare(returning, prior)
+            assertFalse(restored.enrolled)
+            assertFalse(restored.encoded().contains(oldGrant))
+            val rendered = LocalRoutePlan.parse(restored.document).view()
+            restored.attach(rendered)
+            assertEquals(replacement, rendered.mesh().getString("setup_key"))
+            assertFalse(rendered.mesh().has("local_identity_evidence"))
+        }
+    }
+
+    @Test fun peerHistoryRejectsReplayedScopeOrPendingCredential() {
+        val first = LocalMeshMaterial.prepare(plan(), null)
+        val second = LocalMeshMaterial.prepare(otherPeer(), first)
+        val record = second.encoded()
+        val start = record.indexOf('\n') + 1
+        val end = record.indexOf('\n', start)
+        val header = record.substring(0, start)
+        val entry = record.substring(start, end)
+        val parts = entry.split(':')
+        assertEquals(3, parts.size)
+        assertEquals("-", parts.last())
+        val changedKey = (if (parts.first().startsWith("0")) "1" else "0") + parts.first().drop(1)
+        val active = LocalRoutePlan.namespace(JSONObject(second.document).mesh()).substringAfter('/')
+        val pending = document().mesh().getString("setup_key")
+        val invalid = listOf("", "$entry,$entry", "$entry,$changedKey:" + parts[1] + ":-",
+            parts[0] + ":" + active + ":-", entry.dropLast(1) + pending, "$entry:", entry.drop(1))
+        for (bad in invalid) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalMeshMaterial.fromStorage(header + bad + record.substring(end))
+            }
+        }
+        assertEquals(record, LocalMeshMaterial.fromStorage(record).encoded())
+    }
+
+    @Test fun oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices() {
+        val plain = withoutMesh()
         val base = LocalRoutePlan.parse(plain.toString())
         val fresh = LocalMeshMaterial.prepare(base, null)
         assertFalse(fresh.hasMesh)
