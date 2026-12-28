@@ -258,7 +258,7 @@ class StateStore private constructor(private val application: Application) {
     @Synchronized internal fun localEnginePlan(raw: String): LocalRoutePlan {
         val plan = localRoutePlan(raw)
         if (plan.subscriptions.isEmpty()) return plan
-        LocalSubscriptionWork.schedule(application, subscriptions = plan.subscriptions)
+        LocalSubscriptionWork.reconcile(application)
         // The authorized document is still usable if the optional local cache
         // is missing or damaged. Never pass an unverified patch to the engine.
         return try { localAddresses.project(plan) } catch (_: Exception) { plan }
@@ -275,9 +275,14 @@ class StateStore private constructor(private val application: Application) {
         return LocalSubscriptionTarget(plan, checkpoint().generation)
     }
 
-    @Synchronized internal fun subscriptionDue(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): Long? {
+    @Synchronized internal fun subscriptionSchedule(target: LocalSubscriptionTarget, now: Long): List<LocalSubscriptionTiming> {
         require(ownsSubscription(target))
-        return localAddresses.due(source, now)
+        return localAddresses.schedule(target.plan, now)
+    }
+
+    @Synchronized internal fun subscriptionPoll(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): LocalSubscriptionPoll? {
+        require(ownsSubscription(target))
+        return localAddresses.poll(source, now)
     }
 
     @Synchronized internal fun ownsSubscription(target: LocalSubscriptionTarget): Boolean {
