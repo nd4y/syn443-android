@@ -19,6 +19,11 @@ TRANSPORT_REQUIRED = {
     'TestLocalGroupsObserveURLTestButCannotOverrideIt',
     'TestLocalRoutesMixedDNSRejectsInvalidBindings',
     'TestLocalRoutesMixedDNSRouting',
+    'TestLocalRoutesMixedDNSRouting/home',
+    'TestLocalRoutesMixedDNSRouting/other',
+    'TestLocalRoutesMixedDNSRouting/mobile',
+    'TestLocalRoutesMixedDNSRouting/home/before_refresh',
+    'TestLocalRoutesMixedDNSRouting/home/after_refresh',
     'TestLocalXHTTPImportedOptions',
     'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
     'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
@@ -42,6 +47,7 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredVLESSIPv6Loopback',
     'TestRegisteredSSHIPv6Loopback',
     'TestRegisteredProxyDNSAAAAIPv6',
+    'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
     'TestRegisteredDNSAAAAThroughXHTTP',
@@ -62,6 +68,9 @@ TRANSPORT_REQUIRED.update('TestRegisteredSSHPasswordHostKeyAndActualChannelPaylo
     'none', 'password', 'host-key', 'refused'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHIPv6Loopback/' + case for case in (
     'valid', 'wrong-host', 'denied-destination'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP/{transport}/{scenario}'
+    for transport in ('udp', 'tcp') for scenario in ('valid', 'wrong-host', 'wrong-uuid'))
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredProxyDNSAAAAIPv6/{path}/{case}'
     for path in ('https-connect', 'socks5-udp') for case in ('valid', 'wrong-password'))

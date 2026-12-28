@@ -22,8 +22,8 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Disposable debug install only. Both attempts are already recorded and are
- * due far after the test deadline. Never run or expedite a download here. */
+/** Disposable debug install only. Two sources are due far after the test
+ * deadline. The third is revoked even when its delivery mode changes. */
 internal class LocalScheduleFixture(private val context: Context) {
     private val periods = listOf(60, 1440)
     private val elapsedMinutes = listOf(20, 120)
@@ -52,11 +52,12 @@ internal class LocalScheduleFixture(private val context: Context) {
     fun document(base: LocalRoutePlan): LocalRoutePlan {
         val root = JSONObject(base.raw)
         val rows = JSONArray()
-        periods.forEachIndexed { index, minutes ->
+        (periods + 120).forEachIndexed { index, minutes ->
             val proof = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + index).toByte() })
             val panel = JSONObject().put("url", "https://panel.example.invalid/v1/local/addresses").put("token", proof)
             val direct = JSONObject().put("url", "https://origin.example.invalid/source/$index")
-            val slot = JSONObject().put("index", index + 2).put("key", LocalRoutePlan.sha256("schedule-$index"))
+            val position = if (index == 2) 0 else index + 2
+            val slot = JSONObject().put("index", position).put("key", LocalRoutePlan.sha256("schedule-$index"))
             rows.put(JSONObject().put("minutes", minutes).put("panel", panel).put("direct", direct)
                 .put("slots", JSONArray().put(slot)))
         }
@@ -100,6 +101,8 @@ internal class LocalScheduleFixture(private val context: Context) {
         val target = checkNotNull(store.subscriptionTarget())
         check(target.plan.digest == saved.digest)
         store.storeSubscription(target, 1, "failed", now - elapsedMinutes[1] * 60_000L)
+        store.storeSubscription(target, 2, "denied", now)
+        check(store.subscriptionSchedule(target, now).map { it.slot } == listOf(0, 1))
         check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
         check(active().isEmpty())
     }

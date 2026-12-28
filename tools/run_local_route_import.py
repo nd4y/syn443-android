@@ -12,7 +12,7 @@ FAILURES = frozenset({
     "replay_failed", "replacement_failed", "home_failed",
 })
 SCHEDULE_FAILURES = frozenset({
-    "unsupported", "schedule_state_failed", "schedule_missing", "schedule_replace_failed", "schedule_retire_failed",
+    "unsupported", "schedule_state_failed", "schedule_missing", "schedule_modes_failed", "schedule_replace_failed", "schedule_retire_failed",
 })
 
 
@@ -56,7 +56,8 @@ def phase(name):
     if empty_stream in fields[:-1]:
         fields.remove(empty_stream)
     prefix = b"INSTRUMENTATION_RESULT: localRoutePhase="
-    if fields == [prefix + name.encode("ascii") + b"_ok", b"INSTRUMENTATION_CODE: -1"]:
+    success = b"schedule_modes_ok" if name == "schedule" else name.encode("ascii") + b"_ok"
+    if fields == [prefix + success, b"INSTRUMENTATION_CODE: -1"]:
         return
     for stage in failures:
         if fields == [prefix + stage.encode("ascii"), b"INSTRUMENTATION_CODE: 0"]:
@@ -87,6 +88,7 @@ def run(arguments=()):
         raise FixtureError("previous controller survived force-stop")
     if schedule:
         phase("schedule")
+        print("Local subscription mode round trip preserved denial and both scheduled sources", flush=True)
         print("Local subscription seed, cold schedule recovery, replacement and retirement passed", flush=True)
         return
     phase("restore")

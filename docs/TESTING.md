@@ -1404,8 +1404,8 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 224 Go run/pass pairs in each of the
-ordinary and race streams. Twenty-six cover local routing. They include two real
+The native transport matrix requires 236 Go run/pass pairs in each of the
+ordinary and race streams. Thirty-one cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
 counts, then repeats the checks with a warm cache, a changed source URL
@@ -1430,8 +1430,12 @@ other four results cover missing, competing and duplicate choices, isolation
 between network epochs and protocols, multiplexing and concurrent readback.
 
 On the Android emulator the separate test APK sends traffic through a real
-TUN. TCP uses a direct exit. UDP uses a manual selector at position zero,
-member offset one and exit position two. The runner must see a fresh
+TUN. TCP uses a direct exit. UDP starts on the first member of a manual
+selector at position zero. The same controller operation as the UI selects
+member offset one (exit position two) without stopping the VPN. Both live
+group selections must change. The old digest must fail to undo the change.
+The runner waits for proof of that switch before allowing the other UID
+to send a datagram. The runner must see a fresh
 transport-specific reply path with those exact exit positions before
 reporting success. Group decisions alone cannot prove the path. UI tests
 also check that a refreshed snapshot removes unsupported observations.
@@ -1478,7 +1482,16 @@ without both checks is refused. On API 29 the absence of an IPv6-capable
 underlay could also explain the connect error. This test does not measure
 a physical underlay.
 
-Nine outcomes use actual IPv6 loopback endpoints behind IPv4 proxies.
+The mixed DNS test counts requests at each simulated transport. It keeps
+a single runtime for the transition from a known SSID to an unfamiliar one.
+A public control must change resolvers. The final resolver and the
+outbound-specific resolver must also answer their own controls. With the
+NetBird SDK offline, the internal suffix and its apex must reach none of
+them. The test asks A and AAAA questions both with and without outbound
+context. A new network identity must preserve this isolation. This is a
+pre-start test. Live SDK delivery requires separate evidence.
+
+Sixteen outcomes use actual IPv6 loopback endpoints behind IPv4 proxies.
 SSH must forward TCP to the exact IPv6 destination. A rejected host key
 must stop before password authentication and a denied forwarding request
 must stop before connecting to the target. An IPv6-only DNS server answers
@@ -1487,6 +1500,14 @@ in a separate run, via a SOCKS5 UDP association carrying a full IPv6
 destination header. Each path is also exercised with rejected credentials.
 The resolver must then receive no queries, even at shutdown. These tests
 run in isolation and do not require external addresses or accounts.
+
+Seven of those outcomes require SSH as the IPv4 entry for an h2 XHTTP
+exit. The registered VLESS transport carries a UDP or TCP DNS request
+to an IPv6-only resolver. The fixture checks the exact SSH forwarding
+target, a nonempty HTTP/2 uplink and a single AAAA answer. Rejection
+of the SSH host key must precede password authentication. With an
+invalid VLESS identity the uplink must be visible but the resolver
+must receive no request. The final counts include shutdown.
 
 The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.

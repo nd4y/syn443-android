@@ -740,8 +740,9 @@ private val subscriptionTime = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", L
 internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean, save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
-    Text("Обновлённые адреса вступят в силу при следующем подключении VPN.",
-        style = MaterialTheme.typography.bodyMedium)
+    Text("Фоновая загрузка выбранным способом продолжается, даже когда VPN SYN443 отключён. " +
+        "Обновлённые адреса вступят в силу при следующем подключении VPN.",
+        Modifier.testTag("local-subscriptions-schedule"), style = MaterialTheme.typography.bodyMedium)
     if (!writable) Text("Способ обновления можно изменить, когда VPN выключен и настройки доступны.",
         Modifier.testTag("local-subscriptions-locked"), style = MaterialTheme.typography.bodyMedium)
     for (position in 0 until sources.length()) {
@@ -807,12 +808,14 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                                 Text(if (option == "panel") "Через панель" else "Напрямую с устройства",
                                     style = MaterialTheme.typography.labelLarge)
                                 Text(if (option == "panel") "Телефон получает сохранённую копию с панели."
-                                    else "Телефон сам отправляет запрос провайдеру подписки.",
+                                    else "Телефон отправляет запрос провайдеру подписки напрямую.",
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
+                if (mode == "direct") Text("Чтобы прекратить прямые запросы, выберите «Через панель».",
+                    Modifier.testTag("$tag-return"), style = MaterialTheme.typography.bodySmall)
             }
         }
     }

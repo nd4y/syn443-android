@@ -39,7 +39,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(224, verify(rows, names, package))
+        self.assertEqual(236, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -73,6 +73,24 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         required.update(f'{resolver}/{path}/{case}' for path in ('https-connect', 'socks5-udp')
                         for case in ('valid', 'wrong-password'))
         self.assertEqual(required, {name for name in names if name.startswith((ssh, resolver))})
+        for name in sorted(required):
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
+
+    def test_dns_paths_require_each_network_and_each_entry_and_exit_outcome(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        chain = 'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP'
+        local = 'TestLocalRoutesMixedDNSRouting'
+        required = {chain, local, local + '/home/before_refresh', local + '/home/after_refresh'}
+        required.update(f'{local}/{network}' for network in ('home', 'other', 'mobile'))
+        required.update(f'{chain}/{transport}/{result}' for transport in ('udp', 'tcp')
+                        for result in ('valid', 'wrong-host', 'wrong-uuid'))
+        self.assertEqual(required, {name for name in names if name.startswith((chain, local))})
         for name in sorted(required):
             others = self.rows(names - {name}, package=package)
             success = self.rows({name}, package=package)

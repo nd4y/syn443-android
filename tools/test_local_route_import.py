@@ -10,6 +10,8 @@ import run_local_route_import as fixture
 
 
 def receipt(phase):
+    if phase == b"schedule":
+        phase = b"schedule_modes"
     return b"INSTRUMENTATION_RESULT: localRoutePhase=" + phase + b"_ok\r\nINSTRUMENTATION_CODE: -1"
 
 
@@ -71,6 +73,14 @@ class LocalRouteImportTest(unittest.TestCase):
             a[-2] if "instrument" in a else a[1] if a[1] == "pidof" else a[2]
             for a in self.calls if a[0] == "shell" and a[1] != "getprop"])
         self.assertNotIn("INSTRUMENTATION", self.console.getvalue())
+        self.assertEqual(1, self.console.getvalue().count("mode round trip preserved denial"))
+
+    def test_previous_cold_receipt_does_not_confirm_mode_changes(self):
+        old = receipt(b"schedule").replace(b"schedule_modes_ok", b"schedule_ok")
+        self.runner.side_effect = [subprocess.CompletedProcess([], 0, v, b"")
+                                   for v in (b"syn443-ci\nOK", b"ranchu", old)]
+        with self.assertRaisesRegex(fixture.FixtureError, "did not return its unique success receipt"):
+            fixture.phase("schedule")
 
     def test_unknown_modes_and_non_disposable_schedule_never_write(self):
         for mode in (["schedule"], ["--seed"], ["--schedule", "--schedule"], ["--schedule", "private"]):
@@ -107,7 +117,8 @@ class LocalRouteImportTest(unittest.TestCase):
 
     def test_schedule_failure_stage_is_scoped_and_never_echoes_arbitrary_output(self):
         for phase, stage in (("seed", "seed_failed"), ("schedule", "schedule_state_failed"),
-                             ("schedule", "schedule_missing"), ("schedule", "schedule_replace_failed"),
+                             ("schedule", "schedule_missing"), ("schedule", "schedule_modes_failed"),
+                             ("schedule", "schedule_replace_failed"),
                              ("schedule", "schedule_retire_failed"), ("schedule", "seed_failed"),
                              ("seed", "schedule_missing"), ("schedule", "private")):
             raw = b"INSTRUMENTATION_RESULT: localRoutePhase=" + stage.encode() + b"\nINSTRUMENTATION_CODE: 0"

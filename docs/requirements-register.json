@@ -476,8 +476,14 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
-        "tools/test_prepare_local_subscriptions.py"
-      ]
+        "tools/test_prepare_local_subscriptions.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalScheduleFixture.kt",
+        "tools/run_local_route_import.py",
+        "tools/test_local_route_import.py"
+      ],
+      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller."
     },
     {
       "id": "SUB-05",
@@ -784,9 +790,10 @@
         "tools/run_enrolled_vpn.py",
         "tools/run_route_lifecycle.py",
         "tools/test_enrolled_driver.py",
-        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java"
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
       ],
-      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve."
+      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal."
     },
     {
       "id": "PROTO-02",
@@ -810,9 +817,13 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalActivityButton.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteActivity.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRouteActivityTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt",
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go",
+        "tools/check_native_diagnostic_evidence.py",
+        "tools/test_native_diagnostic_evidence.py",
+        "tools/test_run_local_route_traffic.py"
       ],
-      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation.",
+      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member.",
       "remainingScope": "Physical verification and comparable evidence for all managed transport combinations remain open."
     },
     {
@@ -841,10 +852,11 @@
         "tools/test_native_diagnostic_evidence.py",
         "tools/run_enrolled_vpn.py",
         "tools/run_route_lifecycle.py",
-        "tools/test_enrolled_driver.py"
+        "tools/test_enrolled_driver.py",
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
-      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve."
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal."
     },
     {
       "id": "PROTO-04",
@@ -1005,9 +1017,12 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRoutePlan.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#importedMeshSelectorWarnsAcrossManualSelections",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#nestedMeshSelectorPreservesFirstMatchForLaterMesh",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#nonMeshSelectorOnlyShieldsItsDeclaredPrefix"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#nonMeshSelectorOnlyShieldsItsDeclaredPrefix",
+        "native/bridge/local_routes_dns_test.go",
+        "tools/check_native_diagnostic_evidence.py",
+        "tools/test_native_diagnostic_evidence.py"
       ],
-      "implementationScope": "Android compares explicit IPv4 destinations with on-link Wi-Fi prefixes using first match per protocol. Managed and local group paths retain all reachable NetBird exits. Supported nested AND and OR predicates are bounded. Local import checks first-match DNS scope for explicit NetBird names and suffixes, including overlapping Wi-Fi rules.",
+      "implementationScope": "Android compares explicit IPv4 destinations with on-link Wi-Fi prefixes using first match per protocol. Managed and local group paths retain all reachable NetBird exits. Supported nested AND and OR predicates are bounded. Local import checks first-match DNS scope for explicit NetBird names and suffixes, including overlapping Wi-Fi rules. Mixed DNS checks count both public and physical transport calls during an offline mesh lookup across a change of SSID.",
       "remainingScope": "Live assignments and dynamic routes, unsupported predicates, split DNS failures, physical overlap and cellular acceptance remain open."
     },
     {
@@ -2555,8 +2570,11 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteFiles.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
         "tools/run_local_route_import.py",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt"
-      ]
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt",
+        "tools/run_local_route_traffic.py",
+        "tools/test_run_local_route_traffic.py"
+      ],
+      "implementationScope": "An active local group switch must reject a stale choice and receive a separate UID datagram through the new member."
     },
     {
       "id": "MOB-01",
@@ -3573,9 +3591,10 @@
         "tools/test_native_diagnostic_evidence.py",
         "tools/run_enrolled_vpn.py",
         "tools/run_route_lifecycle.py",
-        "tools/test_enrolled_driver.py"
+        "tools/test_enrolled_driver.py",
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
       ],
-      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve.",
+      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal.",
       "remainingScope": "Physical endpoint and handover checks, and coverage of the full declared transport matrix remain open."
     },
     {

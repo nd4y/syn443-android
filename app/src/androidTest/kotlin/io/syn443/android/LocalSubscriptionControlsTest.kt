@@ -73,10 +73,26 @@ class LocalSubscriptionControlsTest {
         render(JSONArray().put(source(1, "direct")).put(source(0).apply { remove("mode") }))
         ui.onNodeWithText("Источник №2").assertExists()
         ui.onNodeWithText("Источник №1").assertExists()
-        ui.onNodeWithTag("local-subscription-1-direct").performScrollTo().assertIsSelected().performClick()
+        ui.onNodeWithTag("local-subscriptions-schedule")
+            .assertTextContains("Фоновая загрузка выбранным способом продолжается, даже когда VPN SYN443 отключён", substring = true)
+        ui.onNodeWithTag("local-subscription-1-return").performScrollTo()
+            .assertTextContains("выберите «Через панель»", substring = true)
+        ui.onNodeWithTag("local-subscription-0-return").assertDoesNotExist()
+        ui.onNodeWithTag("local-subscription-1-direct").performScrollTo().assertIsSelected()
+            .assertTextContains("запрос провайдеру подписки напрямую", substring = true).performClick()
         ui.onNodeWithTag("local-subscription-0-panel").performScrollTo().assertIsSelected().performClick()
         ui.runOnIdle { assertTrue(changes.isEmpty()) }
         ui.onNodeWithTag("local-subscription-1-panel").performScrollTo().assertIsNotSelected().performClick()
+        // The controller's next snapshot confirms the change. Row order is independent of source index.
+        ui.onNodeWithTag("local-subscription-1-direct").assertIsSelected()
+        ui.runOnIdle {
+            assertEquals(1, changes.size)
+            sources.value = JSONArray().put(source(0)).put(source(1))
+        }
+        for (index in 0..1) {
+            ui.onNodeWithTag("local-subscription-$index-panel").assertIsSelected()
+            ui.onNodeWithTag("local-subscription-$index-return").assertDoesNotExist()
+        }
         ui.onNodeWithTag("local-subscription-0-direct").performScrollTo().assertIsNotSelected().performClick()
         ui.runOnIdle {
             assertEquals(2, changes.size)
@@ -88,7 +104,13 @@ class LocalSubscriptionControlsTest {
             assertEquals("panel", changes[0].getString("mode"))
             assertEquals(0, changes[1].getInt("index"))
             assertEquals("direct", changes[1].getString("mode"))
+            sources.value = JSONArray().put(source(1)).put(source(0, "direct"))
         }
+        ui.onNodeWithTag("local-subscription-0-direct").assertIsSelected()
+        ui.onNodeWithTag("local-subscription-0-return").assertExists()
+        ui.onNodeWithTag("local-subscription-1-panel").assertIsSelected()
+        ui.onNodeWithTag("local-subscription-1-return").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(2, changes.size) }
         ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
         ui.onAllNodesWithText(digest, substring = true, useUnmergedTree = true).assertCountEquals(0)
     }
