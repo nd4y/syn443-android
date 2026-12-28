@@ -473,6 +473,14 @@ func TestLocalIdentityStopDuringSuccessfulStartPreservesKeylessRecovery(t *testi
 }
 
 func TestLocalRecoveryKeepsIndependentRetryBudgetsAfterEnrollment(t *testing.T) {
+	// The production bridge installs this dependency before a direct start.
+	// Keep the fixture offline and make unintended DNS traffic observable.
+	before := PhysicalResolver
+	PhysicalResolver = func(context.Context, string) ([]net.IPAddr, error) {
+		t.Error("offline retry fixture attempted a DNS lookup")
+		return nil, errors.New("offline")
+	}
+	defer func() { PhysicalResolver = before }()
 	for _, previous := range []string{"direct", "vless"} {
 		t.Run(previous, func(t *testing.T) {
 			opts := localTestOptions(t)
@@ -520,7 +528,7 @@ func TestLocalRecoveryKeepsIndependentRetryBudgetsAfterEnrollment(t *testing.T) 
 				defer d.Close()
 				entered := make(chan bool, 1)
 				d.current.newClient = func(actual embed.Options) (peerClient, error) {
-					entered <- actual.SetupKey == ""
+					entered <- actual.SetupKey == "" && (actual.DirectResolver != nil) == (o.ConnectionMode == "direct")
 					return localTestPeer(), nil
 				}
 				if err = d.Start(adapter.StartStateStarted); err != nil {
@@ -541,7 +549,7 @@ func TestLocalRecoveryKeepsIndependentRetryBudgetsAfterEnrollment(t *testing.T) 
 						s := d.state.Load().(moduleState)
 						if s.Reason == "retry_scheduled" {
 							if !wait || s.Retry != delay {
-								t.Fatal("backoff leaked across transports")
+								t.Fatalf("unexpected retry while wait=%t, attempt=%d", wait, s.Retry.Attempt)
 							}
 							return
 						}
