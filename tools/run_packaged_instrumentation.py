@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
@@ -19,6 +20,17 @@ ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
                        'io.syn443.android.AdminEditorUiTest',
                        'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN_SECONDS = 600
+# A separate bounded invocation on the same APK pair. No retries or source
+# exclusions from the final identity inventory. The evidence gate independently
+# checks the exact methods required for every class in this group.
+LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
+    'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteControlsTest',
+    'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
+    'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',
+    'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
+    'LocalWireGuardTest', 'RoutingPlatformTest',
+))
+LOCAL_ROUTE_SECONDS = 360
 
 
 def source_inventory(root):
@@ -50,11 +62,15 @@ def phase_inventory(expected):
     """Partition by exact class, keeping all present and future methods in that class."""
     lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
     admin_login = {identity for identity in expected if identity[0] in ADMIN_LOGIN_CLASSES}
-    ordinary = expected - lifecycle - admin_login
-    if (not ordinary or not lifecycle or lifecycle & admin_login
-            or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)):
+    local_routes = {identity for identity in expected if identity[0] in LOCAL_ROUTE_CLASSES}
+    ordinary = expected - lifecycle - admin_login - local_routes
+    separate = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES)
+    if (not ordinary or not local_routes or not admin_login or not lifecycle
+            or len(set(separate)) != len(separate)
+            or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)
+            or {owner for owner, _ in local_routes} != set(LOCAL_ROUTE_CLASSES)):
         raise ValueError('Incomplete instrumentation phase inventory')
-    return ordinary, admin_login, lifecycle
+    return ordinary, local_routes, admin_login, lifecycle
 
 
 def verify_phase(suite, expected):
@@ -66,9 +82,9 @@ def verify_phase(suite, expected):
         raise ValueError('Instrumentation phase identity inventory mismatch')
 
 
-def merge_phases(main_suite, admin_login_suite, lifecycle_suite, expected):
+def merge_phases(main_suite, local_suite, admin_login_suite, lifecycle_suite, expected):
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
-    phases = (main_suite, admin_login_suite, lifecycle_suite)
+    phases = (main_suite, local_suite, admin_login_suite, lifecycle_suite)
     for phase, identities in zip(phases, phase_inventory(expected), strict=True):
         verify_phase(phase, identities)
         if any(len(case) for case in phase):
@@ -745,6 +761,22 @@ def run_phase(root, command, seconds, expected):
         ET.ElementTree(suite).write(diagnostic, encoding='utf-8', xml_declaration=True)
         timing.write_failure(root, 'case_failure')
         raise SystemExit('Packaged instrumentation had unsuccessful tests')
+    # Aggregate host receipt timing only, after validating all identities and
+    # statuses. Do not mix the separate external lockdown probe into the matrix.
+    elapsed = timing.elapsed_ms
+    if (expected != {AC21_IDENTITY} and timing.valid and type(elapsed) is int
+            and 0 <= elapsed <= MAX_RECEIPT_MS):
+        owners = {owner for owner, _ in expected}
+        if owners == set(LOCAL_ROUTE_CLASSES):
+            phase = 'local_routes'
+        elif owners == set(ADMIN_LOGIN_CLASSES):
+            phase = 'admin_login'
+        elif owners == {LIFECYCLE_CLASS}:
+            phase = 'lifecycle'
+        else:
+            phase = 'ordinary'
+        print(f'SYN443 phase={phase} completed={len(suite)} elapsed_ms={elapsed} budget_s={seconds}',
+              file=sys.stderr, flush=True)
     return suite
 
 
@@ -791,15 +823,17 @@ def main():
     path.unlink(missing_ok=True)
     (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
     expected = source_inventory(root)
-    ordinary, admin_login, lifecycle = phase_inventory(expected)
-    excluded = ','.join((LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES))
+    ordinary, local_routes, admin_login, lifecycle = phase_inventory(expected)
+    excluded = ','.join((LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES))
     main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', excluded] + command[-1:],
                            args.timeout_seconds, ordinary)
+    local_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)] + command[-1:],
+                            LOCAL_ROUTE_SECONDS, local_routes)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
     lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
                                 LIFECYCLE_SECONDS, lifecycle)
-    suite = merge_phases(main_suite, admin_login_suite, lifecycle_suite, expected)
+    suite = merge_phases(main_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
 

@@ -519,12 +519,16 @@ completions. The hosted VLESS peer also requires at least one tracked TCP
 connection through its expected exit. The direct peer must report no VLESS
 socket observation. Physical carrier checks remain separate.
 The packaged view test uses the actual public Runtime constructor without
-starting it. The emulator non-lifecycle instrumentation host has a20minute
-deadline (25minutes on API37), followed by a separate bounded lifecycle phase, and
-prints only the eight allowlisted new test identities and fixed JNI phases on
-exit. Markers never replace JUnit outcomes. Paging test scrolls temporarily
-advance frames, preserve the8second pending window and restore clock mode on
-failure. Earlier canceled runs remain failed acceptance attempts.
+starting it. Each emulator runs four bounded instrumentation phases on the
+same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
+The 14 local route classes have 6 minutes. Login and administration share
+10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
+job deadlines are unchanged. The host reports the count and elapsed time
+of each completed phase. An interruption, failure, missing or repeated case
+stops the run. Only the exact union of all four source inventories can
+produce the final JUnit report. There is no retry of an interrupted phase.
+Paging tests temporarily advance frames, preserve the eight-second pending
+window and restore clock mode on failure.
 
 [Owned VPN Settings evidence](vpn-settings-evidence.md) adds six synthetic
 helper cases to the existing documents job. It preserves the actual Always-on
