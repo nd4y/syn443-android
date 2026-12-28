@@ -124,6 +124,22 @@ class LocalSubscriptionWorkTest {
         assertEquals(1, apply(failFirst = false, changeOwner = true).size)
     }
 
+    @Test fun reorderedSourcesUseJournalTimeEvenWhenTheirPeriodsMatch() {
+        val work = LocalSubscriptionWork
+        val immediate = LocalSubscriptionTiming(0, 60, 0, false)
+        val later = LocalSubscriptionTiming(1, 60, 59 * 60_000L, false)
+        val desired = listOf(immediate, later)
+        val stale = job(60L, now + later.delayMs)
+        val waiting = job(60L, now, slot = 1)
+        val due = work.changes(desired, listOf(stale, waiting), now)
+        assertEquals(immediate, due.installs.single().timing)
+        assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, due.installs.single().policy)
+        val aligned = job(60L, now + later.delayMs + 500L, slot = 1)
+        assertTrue(work.changes(desired, listOf(job(60L, now + 250L), aligned), now).installs.isEmpty())
+        val retry = job(60L, now + later.delayMs, attempts = 1)
+        assertTrue(work.changes(desired, listOf(retry, aligned), now).installs.isEmpty())
+    }
+
     @Test fun reconcilesOnlyChangedSlotsAndPreservesConcurrentEdits() {
         val work = LocalSubscriptionWork
         val first = LocalSubscriptionTiming(0, 60, 60_000, false)

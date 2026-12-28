@@ -197,11 +197,16 @@ private fun ContentResolver.localRoutes(uri: Uri, action: String, extras: Bundle
 
 @Composable
 internal fun LocalRouteControls(
-    uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String, legacyImport: () -> Unit,
+    uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
+    networkEpoch: Long = 0L, engineActive: Boolean = false, legacyImport: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
-    var state by remember(generation, desiredOn, revision) { mutableStateOf<JSONObject?>(null) }
+    // Retire only the readback on handover. The SAF picker and transfer must
+    // survive temporary loss of visibility while importing with VPN off.
+    var state by remember(current, generation, desiredOn, revision, networkEpoch, engineActive) {
+        mutableStateOf<JSONObject?>(null)
+    }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -226,7 +231,7 @@ internal fun LocalRouteControls(
             notice = "Время переноса истекло. Создайте новый ключ и подготовьте файл заново."
         }
     }
-    LaunchedEffect(current, generation, desiredOn, revision, refresh, busy) {
+    LaunchedEffect(current, generation, desiredOn, revision, networkEpoch, engineActive, refresh, busy) {
         if (!current || busy) return@LaunchedEffect
         var waitingChecks = 0
         do {
@@ -399,7 +404,7 @@ internal fun LocalRouteControls(
                         }
                     }
                 }
-                if (current && !busy && snapshot.opt("active") == true) {
+                if (current && desiredOn && engineActive && !busy && snapshot.opt("active") == true) {
                     snapshot.optJSONArray("activity")?.let { flows ->
                         key(digest) { LocalActivityButton(flows) { refresh++ } }
                     }

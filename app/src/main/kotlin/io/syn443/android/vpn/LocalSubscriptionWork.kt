@@ -182,8 +182,12 @@ internal object LocalSubscriptionWork {
                 slot in hints.edited -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
                 // A crash between saving the mode and scheduling it can leave a
                 // delayed job. Preserve running, network-waiting and retry jobs.
-                timing.firstAttempt && job.state == WorkInfo.State.ENQUEUED &&
-                    job.runAttemptCount == 0 && job.nextScheduleTimeMillis > now ->
+                // On re-import two sources can swap slots without changing the
+                // period. Honor the actual source's journal even after a crash.
+                // Tolerate WorkManager commit latency to avoid continuous rearming.
+                job.state == WorkInfo.State.ENQUEUED && job.runAttemptCount == 0 &&
+                    job.nextScheduleTimeMillis > now && (timing.firstAttempt ||
+                    job.nextScheduleTimeMillis - now > timing.delayMs + 30_000L) ->
                     ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
                 job.periodicityInfo?.repeatIntervalMillis != TimeUnit.MINUTES.toMillis(timing.minutes) ->
                     ExistingPeriodicWorkPolicy.UPDATE

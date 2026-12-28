@@ -3183,6 +3183,7 @@ if mode == 'emulator':
         'LocalSubscriptionWorkTest': {
             'slotTagsAndMigrationContainOnlyOrdinals',
             'reconcilesOnlyChangedSlotsAndPreservesConcurrentEdits',
+            'reorderedSourcesUseJournalTimeEvenWhenTheirPeriodsMatch',
             'reconcilesPeriodAndInterruptedModeChanges',
             'recoveryCannotSupersedeRestartOrCancellation',
             'doesNotRetireANewerSchedule',

@@ -32,7 +32,9 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.server.getsockname.return_value = ("127.0.0.1", PORT)
         self.connection = MagicMock()
         self.server.accept.return_value = (self.connection, ("127.0.0.1", 12543))
-        self.stream = self.connection.__enter__.return_value
+        # A real socket returns itself and the fixture keeps using the accepted object.
+        self.connection.__enter__.return_value = self.connection
+        self.stream = self.connection
         self.stream.recv.side_effect = [REQUEST[:5], REQUEST[5:]]
         self.enterContext(patch.object(fixture.secrets, "token_hex", return_value=NONCE))
         self.runner, self.client = MagicMock(), MagicMock()
