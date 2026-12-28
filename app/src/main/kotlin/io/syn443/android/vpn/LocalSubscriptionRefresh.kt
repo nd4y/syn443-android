@@ -24,9 +24,12 @@ internal object LocalSubscriptionRefresh {
     private val lock = Mutex()
     // Keep the worker pool bounded even if an old platform DNS call ignores cancellation.
     private val http = BoundedHttp()
+    // Zero means that the panel cannot prove a comparable observation time.
+    internal class Bounds(val quotaAt: Long, val expiryAt: Long)
+
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
-                               val evidenceTimeMs: Long? = null)
+                               val evidenceTimeMs: Long? = null, val bounds: Bounds? = null)
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
@@ -40,7 +43,7 @@ internal object LocalSubscriptionRefresh {
             { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
             { source, update ->
                 store.storeSubscription(target, source.index, update.result, update.at, update.expiry,
-                    update.patch, update.quotaVerified, update.evidenceTimeMs)
+                    update.patch, update.quotaVerified, update.evidenceTimeMs, update.bounds)
             }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
             val scope = IdentityScope()
             try {
@@ -107,13 +110,17 @@ internal object LocalSubscriptionRefresh {
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
                          at: Long, previousSeconds: Long, requestStartedAt: Long = at): Observation {
         val age = cacheAge(reply, source.isPanel)
+        fun observedAt(ms: Long?): Long =
+            if (ms == null || requestStartedAt <= ms || requestStartedAt > at) 0L else requestStartedAt - ms
+        val bounds = boundAges(reply, source.isPanel, age)?.let { (quota, expiry) ->
+            Bounds(observedAt(quota), observedAt(expiry))
+        }
         // Use the upper bound for direct evidence and a conservative lower
         // bound for cached data. A clock rollback cannot make a cache newer.
         val evidenceTime = when {
             !source.isPanel -> maxOf(requestStartedAt, at)
             reply.status != 200 && reply.status != 204 && reply.status != 503 -> null
-            age == null || requestStartedAt <= age || requestStartedAt > at -> 0L
-            else -> requestStartedAt - age
+            else -> observedAt(age)
         }
         val access = try {
             inspect(reply, source.isPanel, at / 1000, previousSeconds)
@@ -123,7 +130,7 @@ internal object LocalSubscriptionRefresh {
                 e.deadline > 0 -> "expired"
                 else -> "denied"
             }
-            return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime)
+            return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds)
         }
         if (!access.usableBody) {
             return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime)
@@ -158,8 +165,32 @@ internal object LocalSubscriptionRefresh {
         return requireNotNull(raw.toIntOrNull()).toLong()
     }
 
+    private const val AGE_FIELD = "(unknown|0|[1-9][0-9]{0,8})"
+    private val feedBounds = Regex("v1;quota=$AGE_FIELD;expires=$AGE_FIELD")
+
+    // Only the panel can report a combined denial. The two ages must agree
+    // with the conservative summary understood by older clients.
+    private fun boundAges(reply: Reply, panel: Boolean, age: Long?): Pair<Long?, Long?>? {
+        if (reply.status == 410) return null
+        val fields = reply.headers.filterKeys { it.equals("SYN443-Feed-Bounds-Ms", true) }.values
+        if (fields.isEmpty()) return null
+        require(panel && reply.status == 204 && reply.body.isEmpty())
+        val access = reply.headers.filterKeys { it.equals("SYN443-Feed-Access", true) }.values
+        val claim = requireNotNull(feedAccess.matchEntire(requireNotNull(access.singleOrNull()?.singleOrNull())))
+        require(claim.groupValues[1] == "spent" && claim.groupValues[2] != "0" && claim.groups[3] == null)
+        val match = requireNotNull(feedBounds.matchEntire(requireNotNull(fields.singleOrNull()?.singleOrNull())))
+        fun read(index: Int): Long? = match.groupValues[index].takeUnless { it == "unknown" }?.toLong()?.also {
+            require(it <= 7L * 24 * 60 * 60 * 1000)
+        }
+        val quota = read(1)
+        val expiry = read(2)
+        val summary = if (quota == null || expiry == null) null else maxOf(quota, expiry)
+        require(age == summary)
+        return quota to expiry
+    }
+
     internal fun validate(reply: Reply, panel: Boolean, nowSeconds: Long, previousSeconds: Long): Long {
-        cacheAge(reply, panel)
+        boundAges(reply, panel, cacheAge(reply, panel))
         return inspect(reply, panel, nowSeconds, previousSeconds).deadline
     }
 

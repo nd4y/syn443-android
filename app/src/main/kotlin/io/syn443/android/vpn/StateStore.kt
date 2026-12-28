@@ -295,9 +295,10 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun storeSubscription(target: LocalSubscriptionTarget, index: Int, result: String, now: Long,
                                                 expiry: Long = 0, patch: Map<String, String>? = null,
-                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null) {
+                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null,
+                                                bounds: LocalSubscriptionRefresh.Bounds? = null) {
         require(ownsSubscription(target) && originalConfig() == target.plan.raw)
-        localAddresses.record(target.plan, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs)
+        localAddresses.record(target.plan, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs, bounds)
     }
 
     @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long): LocalRoutePlan {

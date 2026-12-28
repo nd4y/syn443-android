@@ -127,11 +127,16 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
 
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
                expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
-               evidenceTimeMs: Long? = null) {
+               evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null) {
         val source = plan.subscriptions[index]
         require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
         if (result == "expired") require(expiry in 1..(now / 1000))
+        if (bounds != null) {
+            require(source.isPanel && result == "exhausted" && expiry > 0)
+            require(bounds.quotaAt in 0L..now && bounds.expiryAt in 0L..now)
+            require(evidenceTimeMs == minOf(bounds.quotaAt, bounds.expiryAt))
+        }
         val state = read()
         val clean = JSONObject()
         // Discard all previous source scopes on the next commit.
@@ -148,8 +153,20 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             (evidenceTimeMs == null || evidenceTimeMs <= directAt || evidenceTimeMs > now)) {
             // Only a comparable timestamp can identify an older or equal copy.
             // Missing age and clock rollback leave freshness unknown.
-            val comparable = evidenceTimeMs != null && evidenceTimeMs in 1L..directAt &&
-                directAt <= now && row.optLong("attempt", 0) <= now
+            val clockValid = directAt <= now && row.optLong("attempt", 0) <= now
+            val comparable = clockValid && evidenceTimeMs != null && evidenceTimeMs in 1L..directAt
+            if (bounds != null && clockValid) {
+                // Both claims arrived without a body. Independently honor only
+                // the demonstrably newer restrictions; never renew from a denial.
+                if (bounds.quotaAt > directAt) {
+                    row.put("quotaBlocked", true)
+                    row.remove("addresses")
+                }
+                if (bounds.expiryAt > directAt && shortens) {
+                    row.put("until", expiry)
+                    if (expiry <= now / 1000) row.remove("addresses")
+                }
+            }
             row.put("attempt", now).put("mode", source.mode)
                 .put("result", if (comparable) "panel_stale" else "panel_unverified")
             return write(clean)

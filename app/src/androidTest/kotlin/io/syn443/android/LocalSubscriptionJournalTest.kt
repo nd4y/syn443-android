@@ -77,7 +77,7 @@ class LocalSubscriptionJournalTest {
     private fun LocalSubscriptionJournal.save(base: LocalRoutePlan, source: LocalSubscription,
                                               update: LocalSubscriptionRefresh.Observation) =
         record(base, source.index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
-            update.evidenceTimeMs)
+            update.evidenceTimeMs, update.bounds)
 
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
@@ -334,6 +334,106 @@ class LocalSubscriptionJournalTest {
         assertEquals(panel.digest, store.project(panel, 1300).digest)
         assertEquals("exhausted", store.describe(panel, 1300).getJSONObject(0).getString("result"))
         assertEquals(1400L, store.due(feed, Long.MAX_VALUE))
+    }
+
+    @Test fun panelBoundsRequireOneConsistentCombinedDenial() {
+        val panel = plan()
+        val feed = panel.subscriptions.single()
+        val name = "SYN443-Feed-Bounds-Ms"
+        val combined = accessReply("v1;quota=spent;expires=1400", 204)
+        val valid = "v1;quota=200;expires=100"
+        fun Reply.bounded(value: String = valid) = copy(headers = headers + (name to listOf(value)))
+        fun read(reply: Reply, begin: Long = 1_200_000L) =
+            LocalSubscriptionRefresh.observe(panel, feed, reply, 1_200_300L, 5000, begin)
+        val reply = combined.withAge("200").bounded()
+        val bounds = checkNotNull(read(reply).bounds)
+        assertEquals(1_199_800L, bounds.quotaAt)
+        assertEquals(1_199_900L, bounds.expiryAt)
+        val rollback = checkNotNull(read(reply, 1_200_301).bounds)
+        assertEquals(0L, rollback.quotaAt)
+        assertEquals(0L, rollback.expiryAt)
+        assertNull(read(combined.withAge("200")).bounds)
+        val oneUnknown = checkNotNull(read(combined.bounded("v1;quota=unknown;expires=0")).bounds)
+        assertEquals(0L, oneUnknown.quotaAt)
+        assertEquals(1_200_000L, oneUnknown.expiryAt)
+        val limit = combined.bounded("v1;quota=604800000;expires=604800000").withAge("604800000")
+        assertEquals(0L, checkNotNull(read(limit).bounds).expiryAt)
+        for (invalid in listOf(
+            reply.copy(headers = reply.headers + (name to listOf(valid, valid))),
+            reply.copy(headers = reply.headers + (name.lowercase() to listOf(valid))),
+            reply.copy(headers = reply.headers + ("Subscription-Userinfo" to listOf("expire=1"))),
+            combined.bounded(), combined.bounded().withAge("100"),
+            combined.bounded("v1;quota=unknown;expires=200").withAge("200"),
+            combined.bounded("v1;quota=604800001;expires=0").withAge("604800001"),
+            accessReply("v1;quota=ok;expires=1400").bounded().withAge("200"),
+            accessReply("v1;quota=unknown;expires=1400", 503).bounded().withAge("200"),
+            accessReply("v1;quota=spent;expires=0", 204).bounded().withAge("200"),
+            accessReply("v1;quota=unknown;expires=1000", 204).bounded().withAge("200"),
+            reply.copy(body = byteArrayOf(1)),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { read(invalid) }
+        }
+        for (bad in listOf("v2;quota=200;expires=100", "v1;quota=0200;expires=100",
+            "v1;quota=200;expires=-1", "v1;expires=100;quota=200", "$valid ", "$valid,$valid")) {
+            assertThrows(IllegalArgumentException::class.java) { read(combined.bounded(bad).withAge("200")) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(combined.bounded("v1;quota=unknown;expires=0"), false, 1200, 0)
+        }
+        assertEquals("denied", read(reply.copy(status = 410)).result)
+    }
+
+    @Test fun freshPanelSpentBlocksDespiteStaleOrUnknownExpiry() {
+        val panel = plan()
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val feed = panel.subscriptions.single()
+        for ((index, age) in listOf("100001", "unknown").withIndex()) {
+            val start = 1_200_000L + index * 1_000_000L
+            val now = start / 1000
+            journal().record(direct, 0, "ok", start - 100_000, 9000, mapOf(key to address()), quotaVerified = true)
+            assertNotEquals(panel.digest, journal().project(panel, now).digest)
+            val source = accessReply("v1;quota=spent;expires=${now - 1}", 204)
+            val bounded = source.copy(headers = source.headers +
+                ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=99999;expires=$age")))
+            val reply = if (age == "unknown") bounded else bounded.withAge(age)
+            val previous = checkNotNull(journal().due(feed, Long.MAX_VALUE))
+            journal().save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, reply, start + 200, previous, start))
+
+            val reopened = journal()
+            assertEquals(9000L, reopened.due(feed, Long.MAX_VALUE))
+            for (mode in listOf(panel, direct)) {
+                assertEquals(mode.digest, reopened.project(mode, now).digest)
+                assertEquals("exhausted", reopened.describe(mode, now).getJSONObject(0).getString("result"))
+            }
+        }
+    }
+
+    @Test fun freshPanelExpiryOnlyShortensDespiteStaleSpent() {
+        val panel = plan()
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val feed = panel.subscriptions.single()
+        journal().record(direct, 0, "ok", 1_100_000, 9000, mapOf(key to address()), quotaVerified = true)
+        val confirmed = journal().project(panel, 1100).digest
+        assertNotEquals(panel.digest, confirmed)
+        for ((index, expires) in listOf(1400L, 9900L).withIndex()) {
+            val start = 1_200_000L + index * 1000L
+            // Stale by 1 ms at request start, even though receipt is 200 ms later.
+            val age = (start - 1_100_000L + 1).toString()
+            val source = accessReply("v1;quota=spent;expires=$expires", 204).withAge(age)
+            val reply = source.copy(headers = source.headers +
+                ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=$age;expires=99999")))
+            val previous = checkNotNull(journal().due(feed, Long.MAX_VALUE))
+            journal().save(panel, feed, LocalSubscriptionRefresh.observe(panel, feed, reply, start + 200, previous, start))
+
+            val reopened = journal()
+            assertEquals(1400L, reopened.due(feed, Long.MAX_VALUE))
+            val row = reopened.describe(panel, 1399).getJSONObject(0)
+            assertNotEquals("exhausted", row.optString("result"))
+            assertEquals(1_100_000L, row.getLong("updatedAt"))
+            assertEquals(confirmed, reopened.project(panel, 1399).digest)
+            assertEquals(panel.digest, reopened.project(panel, 1400).digest)
+            assertEquals("expired", reopened.describe(panel, 1400).getJSONObject(0).getString("result"))
+        }
     }
 
     @Test fun panelQuotaRenewalSurvivesModeChanges() {
