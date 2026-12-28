@@ -121,6 +121,17 @@ class LocalSubscriptionJournalTest {
         }
     }
 
+    @Test fun backupOnlySubscriptionRecordPreservesRevocation() {
+        val base = plan()
+        val source = base.subscriptions.single()
+        journal().record(base, 0, "denied", 100_000L)
+        val file = File(folder.root, "vpn-local-addresses.enc")
+        assertTrue(file.renameTo(File(file.path + ".bak")))
+        assertNull(journal().due(source, 1_000_000L))
+        assertEquals("denied", journal().describe(base).getJSONObject(0).getString("result"))
+        assertTrue(file.isFile)
+    }
+
     @Test fun addressRotationIsSealedAndOnlyAffectsNextEngine() {
         val base = plan()
         val store = journal()

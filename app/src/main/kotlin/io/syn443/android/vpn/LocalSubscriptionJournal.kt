@@ -15,11 +15,10 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     private val aad = "syn443/approved-addresses/v1".toByteArray()
 
     private fun read(): JSONObject {
-        if (!file.baseFile.exists()) return JSONObject()
-        val encrypted = file.openRead().use {
+        val encrypted = file.openRouteRecord()?.use {
             require(it.channel.size() in 30L..131072L)
             it.readBytes()
-        }
+        } ?: return JSONObject()
         val raw = Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, encrypted.copyOf(12)))
             updateAAD(aad)

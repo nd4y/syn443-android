@@ -1,5 +1,7 @@
 package io.syn443.android
 
+import android.util.AtomicFile
+import io.syn443.android.vpn.openRouteRecord
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalGroupCommit
 import io.syn443.android.vpn.LocalMeshMaterial
@@ -346,6 +348,32 @@ class LocalRoutePlanTest {
                 LocalMeshMaterial.fromStorage("\u0000SYN443-local-routes-v2\n" + invalid + "\n" + plain)
             }
         }
+    }
+
+    @Test fun interruptedAtomicWritesRecoverOnlyCommittedRouteState() {
+        val root = folder.newFolder()
+        fun record(name: String) = File(root, name)
+        val file = AtomicFile(record("record"))
+        assertEquals(null, file.openRouteRecord())
+        record("record.new").writeText("incomplete")
+        assertEquals(null, file.openRouteRecord())
+        record("record.bak").writeText("approved")
+        assertEquals("approved", file.openRouteRecord()?.bufferedReader()?.use { it.readText() })
+        assertFalse(record("record.bak").exists())
+        record("record.bak").writeText("confirmed")
+        assertEquals("confirmed", file.openRouteRecord()?.bufferedReader()?.use { it.readText() })
+
+        val base = plan()
+        val state = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val selected = base.select(6, 1)
+        legacySelections(root, base, selected)
+        val saved = record("vpn-local-selectors.enc")
+        val backup = record(saved.name + ".bak")
+        assertTrue(saved.renameTo(backup))
+        assertEquals(selected.digest, state.apply(base).digest)
+        assertTrue(saved.renameTo(backup))
+        backup.writeBytes(ByteArray(40))
+        assertThrows(Exception::class.java) { state.apply(base) }
     }
 
     @Test fun selectionsAreRevisionScopedAndEncrypted() {

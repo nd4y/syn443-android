@@ -29,7 +29,11 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     private var observeWifi = false
     private var verifyOutageQueue = false
     private var rootRotationPhase: String? = null
+    private var localRoutePhase: String? = null
     override fun onCreate(args:Bundle?) {
+        if (args?.containsKey("localRoutePhase") == true) {
+            localRoutePhase = args.getString("localRoutePhase").orEmpty()
+        }
         ac27Arguments=args?.takeIf {it.containsKey("ac27Port")}
         rootRotationPhase = args?.getString("rootRotationPhase")
         verifyOutageQueue = args?.getString("verifyOutageQueue") == "true"
@@ -115,6 +119,13 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     }
 
     override fun onStart() {
+        localRoutePhase?.let { phase ->
+            val result = LocalRouteImportFixture(targetContext, context.packageName).run(phase)
+            val ok = result == "import_ok" || result == "restore_ok"
+            finish(if (ok) android.app.Activity.RESULT_OK else 0,
+                Bundle().apply { putString("localRoutePhase", result) })
+            return
+        }
         if (verifyOutageQueue) {
             val ok = runCatching { outageQueue(false) }.isSuccess
             finish(if (ok) android.app.Activity.RESULT_OK else 0, Bundle().apply {

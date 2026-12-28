@@ -3159,6 +3159,7 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'backupOnlySubscriptionRecordPreservesRevocation',
             'panelFreshnessStatusesPreserveCopyDeadlineAndSchedule',
             'addressRotationIsSealedAndOnlyAffectsNextEngine',
             'failureKeepsKnownAddressesAndDenialNeverFallsBack',
@@ -3190,6 +3191,7 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'interruptedAtomicWritesRecoverOnlyCommittedRouteState',
             'damagedLegacySelectionAllowsOnlyAReviewedReplacement',
             'atomicSelectionIsBoundToOneDocumentAndSurvivesEnrollment',
             'oneSelectionRecordWithoutMeshDoesNotChangeTheDocumentOrImportOldChoices',

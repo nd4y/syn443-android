@@ -170,6 +170,10 @@ install_fresh_vpn_fixture() {
   prepare_vpn_permissions
 }
 install_fresh_vpn_fixture
+# Exercise the real same-UID import IPC in its own empty, disposable install.
+# Do not leave a local profile for any managed or competing-VPN scenario.
+python3 tools/run_local_route_import.py
+install_fresh_vpn_fixture
 if [ "$emulator_sdk" = 35 ]; then
   # Each fixture must remove only its owned mappings and leave no state for the next.
   editor_fixture_reverses="$(adb -e reverse --list)"

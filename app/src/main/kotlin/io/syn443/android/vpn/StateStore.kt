@@ -111,8 +111,8 @@ class StateStore private constructor(private val application: Application) {
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
     private val localAddresses = LocalSubscriptionJournal(directory, ::key)
     private val localSelectorState = LocalSelectorState(directory, ::key)
-    @Synchronized fun read(): JSONObject = if (!state.baseFile.exists()) JSONObject().put("desiredOn", false).put("generation", 0) else
-        JSONObject(state.openRead().bufferedReader().use { it.readText() })
+    @Synchronized fun read(): JSONObject = state.openRouteRecord()?.bufferedReader()?.use { JSONObject(it.readText()) }
+        ?: JSONObject().put("desiredOn", false).put("generation", 0)
     @Synchronized fun update(block: (JSONObject) -> Unit): JSONObject {
         val value = read(); block(value)
         write(value)
@@ -379,8 +379,7 @@ class StateStore private constructor(private val application: Application) {
             .put("configuredCheckCount",parsed.optJSONArray("route_checks")?.length() ?: 0)
     }
     private fun localMaterial(): LocalMeshMaterial? {
-        if (!config.baseFile.exists()) return null
-        val bytes = config.openRead().use { it.readBytes() }
+        val bytes = config.openRouteRecord()?.use { it.readBytes() } ?: return null
         require(bytes.size >= 30) { "stored configuration is truncated" }
         val size = bytes[0].toInt() and 255
         require(size == 12 && bytes.size > size + 17)

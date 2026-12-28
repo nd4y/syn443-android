@@ -25,7 +25,7 @@ class LocalRouteEnvelopeTest {
     private val sample = """{"route":"Тест 🌐"}""".toByteArray()
 
     // Independent sender using the Android provider and the public SPKI only.
-    private fun seal(recipient: String, raw: ByteArray = sample): ByteArray {
+    internal fun seal(recipient: String, raw: ByteArray = sample): ByteArray {
         require(recipient.matches(Regex("[A-Za-z0-9_-]+")))
         val der = Base64.getUrlDecoder().decode(recipient)
         val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der)) as RSAPublicKey

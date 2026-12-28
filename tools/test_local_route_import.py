@@ -1,0 +1,103 @@
+from contextlib import redirect_stdout
+import io
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import run_local_route_import as fixture
+
+
+def receipt(phase):
+    return b"INSTRUMENTATION_RESULT: localRoutePhase=" + phase + b"_ok\r\nINSTRUMENTATION_CODE: -1"
+
+
+class LocalRouteImportTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, GITHUB_ACTIONS="true", SYN443_CI_AVD="syn443-ci"))
+        self.sleep = self.enterContext(patch.object(fixture.time, "sleep"))
+        self.console = self.enterContext(redirect_stdout(io.StringIO()))
+        self.calls = []
+        self.runner = self.enterContext(patch.object(fixture.subprocess, "run", side_effect=self.reply))
+
+    def reply(self, argv, **kwargs):
+        self.assertEqual(["adb", "-e"], argv[:2])
+        self.assertTrue(kwargs["capture_output"])
+        self.assertLessEqual(kwargs["timeout"], 75)
+        args = tuple(argv[2:])
+        self.calls.append(args)
+        replies = {
+            ("emu", "avd", "name"): b"syn443-ci\nOK",
+            ("shell", "getprop", "ro.hardware"): b"ranchu",
+            ("shell", "am", "force-stop", fixture.PACKAGE): b"",
+            ("shell", "pidof", fixture.PACKAGE + ":controller"): None,
+        }
+        for mode in ("import", "restore"):
+            replies[("shell", "am", "instrument", "-w", "-e", "localRoutePhase", mode, fixture.DRIVER)] = receipt(mode.encode())
+        body = replies[args]
+        return subprocess.CompletedProcess(argv, int(body is None), body or b"", b"")
+
+    def test_isolates_both_phases_and_waits_for_the_controller(self):
+        fixture.run()
+        self.assertEqual(3, self.calls.count(("emu", "avd", "name")))
+        self.assertEqual(["import", "force-stop", "pidof", "restore"], [
+            a[-2] if "instrument" in a else a[1] if a[1] == "pidof" else a[2]
+            for a in self.calls if a[0] == "shell" and a[1] != "getprop"])
+        self.assertNotIn("INSTRUMENTATION", self.console.getvalue())
+        lines = [line for line in Path(__file__).with_name("run_emulator_tests.sh").read_text().splitlines()
+                 if line and not line.startswith("#")]
+        marker = "python3 tools/run_local_route_import.py"
+        self.assertEqual(1, lines.count(marker))
+        index = lines.index(marker)
+        self.assertEqual(["install_fresh_vpn_fixture", marker, "install_fresh_vpn_fixture"], lines[index-1:index+2])
+
+    def test_refuses_a_physical_device_or_unknown_host_before_writing(self):
+        with patch.dict(os.environ, GITHUB_ACTIONS="false"):
+            self.assertRaises(fixture.FixtureError, fixture.run)
+        self.runner.assert_not_called()
+        for bad in ([b"unrelated\nOK"], [b"syn443-ci\nOK", b"physical"]):
+            self.runner.side_effect = [subprocess.CompletedProcess([], 0, v, b"") for v in bad]
+            self.runner.reset_mock()
+            self.assertRaises(fixture.FixtureError, fixture.run)
+            self.assertEqual(len(bad), self.runner.call_count)
+        self.assertRaises(fixture.FixtureError, fixture.phase, "unknown")
+
+    def test_ambiguous_failed_and_stale_receipts_cannot_pass(self):
+        ok = receipt(b"import")
+        for raw in (b"", receipt(b"restore"), ok + b"\n" + ok, ok.replace(b"-1", b"0"),
+                    ok + b"\nINSTRUMENTATION_CODE: 0", b"INSTRUMENTATION_RESULT: shortMsg=private\n" + ok,
+                    b"INSTRUMENTATION_FAILED\n" + ok, b"INSTRUMENTATION_ABORTED\n" + ok):
+            self.runner.side_effect = [subprocess.CompletedProcess([], 0, v, b"")
+                                       for v in (b"syn443-ci\nOK", b"goldfish", raw)]
+            with self.assertRaises(fixture.FixtureError) as problem:
+                fixture.run()
+            self.assertNotIn("private", str(problem.exception))
+        self.assertEqual("", self.console.getvalue())
+
+    def test_cannot_credit_an_expired_review_or_reflect_an_unknown_failure(self):
+        with patch.object(fixture.time, "monotonic", side_effect=[100, 700]):
+            self.assertRaisesRegex(fixture.FixtureError, "lifetime", fixture.run)
+        for stage in ("home_failed", "not_for_logs"):
+            raw = b"INSTRUMENTATION_RESULT: localRoutePhase=" + stage.encode() + b"\nINSTRUMENTATION_CODE: 0"
+            self.runner.side_effect = [subprocess.CompletedProcess([], 0, v, b"")
+                                       for v in (b"syn443-ci\nOK", b"ranchu", raw)]
+            with self.assertRaises(fixture.FixtureError) as problem:
+                fixture.run()
+            self.assertEqual(stage == "home_failed", stage in str(problem.exception))
+
+    def test_only_a_clean_pidof_miss_can_start_restore(self):
+        for result in ((1, b"", b"error"), (0, b"", b""), (0, b"alive", b""), (0, b"123", b"")):
+            def replaced(argv, **kwargs):
+                if "pidof" in argv:
+                    return subprocess.CompletedProcess(argv, *result)
+                return self.reply(argv, **kwargs)
+            self.runner.side_effect = replaced
+            with self.assertRaises(fixture.FixtureError):
+                fixture.run()
+            self.assertFalse(any("restore" in call for call in self.calls))
+        self.assertEqual(9, self.sleep.call_count)
+
+
+if __name__ == "__main__":
+    unittest.main()

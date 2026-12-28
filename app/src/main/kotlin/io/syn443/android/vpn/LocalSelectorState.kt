@@ -14,11 +14,10 @@ internal class LocalSelectorState(directory: File, private val key: () -> Secret
     private val context = "syn443/selector-state/v1".toByteArray()
 
     fun apply(plan: LocalRoutePlan): LocalRoutePlan {
-        if (!file.baseFile.exists()) return plan
-        val bytes = file.openRead().use {
+        val bytes = file.openRouteRecord()?.use {
             require(it.channel.size() in 29L..4096L)
             it.readBytes()
-        }
+        } ?: return plan
         require(bytes.size in 29..4096)
         val plain = Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))

@@ -2473,6 +2473,9 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalMeshMaterial.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteFiles.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "tools/run_local_route_import.py",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt"
       ]
     },
