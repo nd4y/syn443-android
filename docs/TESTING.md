@@ -1239,8 +1239,10 @@ after the VLESS entrance closes. Then it must stop the first managed owner
 and verify that no live registration receipt remains. A direct SDK restart
 from the same directory, without a setup key, must recover the same identity
 and deliver one new nonce while the VLESS ingress is still closed. Direct
-describes the connection to the local services. Peer transport remains
-relayed in this loopback test. P2P is covered by the separate bridge.
+describes the connection to the local services. The restarted client must
+report P2P to the same receiver on both sides of the new delivery. This is
+a loopback observation. The separate bridge checks an actual link cut,
+fallback to relay and recovery of the direct path.
 The timing checker requires all cases in this order from the hosted package.
 No receipt, namespace or fingerprint is exported.
 

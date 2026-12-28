@@ -215,9 +215,12 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 					stage("reason-" + status.Reason)
 				}
 			}
-			return hostedPeerTransport(endpoints[0].Addr(), "direct", "", true)
+			// A relay service can remain connected while the peer uses P2P.
+			// Require this specific peer to use the preferred path before
+			// and after the echo. The VLESS phase above still requires relay.
+			return hostedPeerTransport(endpoints[0].Addr(), "direct", "", false)
 		}
-		hostedUntil(t, ctx, "managed peer did not reconnect to the local relay without VLESS", ready)
+		hostedUntil(t, ctx, "managed peer did not reconnect over P2P without VLESS", ready)
 		if hostedManagedEvidence(t, ctx, namespace) != evidence {
 			t.Fatal("managed peer identity changed across transport restart")
 		}
@@ -492,7 +495,7 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 			Peers []struct {
 				IP      string `json:"ip"`
 				State   string `json:"state"`
-				Relayed bool   `json:"relayed"`
+				Relayed *bool  `json:"relayed"`
 			} `json:"peers"`
 		} `json:"peer_state"`
 	}
@@ -514,7 +517,7 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 	}
 	for _, peer := range peerState.Peers {
 		ip, _, _ := strings.Cut(peer.IP, "/")
-		if ip == address.String() && peer.State == "connected" && peer.Relayed == relayed {
+		if ip == address.String() && peer.State == "connected" && peer.Relayed != nil && *peer.Relayed == relayed {
 			return true
 		}
 	}

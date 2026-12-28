@@ -23,7 +23,7 @@ REASONS = SETUP_TIMEOUT_REASONS | {
     "stopped managed owner retained a live registration",
     "closed VLESS entrance did not drain",
     "missing restored managed outbound",
-    "managed peer did not reconnect to the local relay without VLESS",
+    "managed peer did not reconnect over P2P without VLESS",
     "managed peer identity changed across transport restart",
     "managed restart did not prove one fresh delivery with VLESS closed",
     "missing or unbound managed registration",
