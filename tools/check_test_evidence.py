@@ -3136,12 +3136,26 @@ if mode == 'emulator':
         },
         'LocalRouteControlsTest': {
             'localActivityIsRefreshableAndSeparatesSelectionFromDelivery',
+            'reviewedRouteInstallsOnlyBeforeTransferDeadline',
+            'expiredPreviewReplyCannotBecomeInstallable',
+            'backwardClockPermanentlyRetiresRouteTransfer',
+            'cancelledPickerOpenCannotFeedTheNextTransfer',
+            'cancelledPickerReadClosesTheBlockedStream',
+            'busyImportCanBeCancelledAndReopenedWithANewRecipient',
             'bindsPreviewAndErasesEachCopy',
             'distinguishesManualGroupsAndAutomaticSelections',
             'limitsWifiAccessToExplicitSteps',
             'pickerBoundsAndSafeErrors',
             'showsPublicRecipientAndRequiresReviewedDigest',
             'publicRecipientExportIsLocalAndExpiresWithTransfer',
+        },
+        'LocalRouteInputTest': {
+            'unknownLengthPipeDeliversWholeDocumentAndClosesDescriptors',
+            'idlePipeCancelsBeforeWriterCloses',
+            'fileAssetReadsOnlyDeclaredSliceAndClosesDescriptor',
+        },
+        'LocalRouteReceiverTest': {
+            'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner',
         },
         'LocalRouteEnvelopeTest': {
             'admitsOnlyOneConcurrentOpen',
