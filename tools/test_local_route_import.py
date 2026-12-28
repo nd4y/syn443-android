@@ -52,8 +52,10 @@ class LocalRouteImportTest(unittest.TestCase):
         index = lines.index(marker)
         traffic = "python3 tools/run_local_route_traffic.py"
         self.assertEqual(1, lines.count(traffic))
-        self.assertEqual(["install_fresh_vpn_fixture", marker, traffic, "install_fresh_vpn_fixture"],
-                         lines[index-1:index+3])
+        feeds = "python3 tools/run_local_feed_https.py"
+        self.assertEqual(1, lines.count(feeds))
+        self.assertEqual(["install_fresh_vpn_fixture", marker, traffic, feeds, "install_fresh_vpn_fixture"],
+                         lines[index-1:index+4])
 
     def test_refuses_a_physical_device_or_unknown_host_before_writing(self):
         with patch.dict(os.environ, GITHUB_ACTIONS="false"):
