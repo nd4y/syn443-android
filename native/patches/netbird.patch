@@ -1221,7 +1221,7 @@ index 0000000..c5ac0a0
 +	return embeddedDiscover{physicalDiscover.fn}
 +}
 diff --git a/client/internal/stdnet/stdnet.go b/client/internal/stdnet/stdnet.go
-index 32f0306..82769e7 100644
+index 32f0306..56bb78a 100644
 --- a/client/internal/stdnet/stdnet.go
 +++ b/client/internal/stdnet/stdnet.go
 @@ -18,6 +18,7 @@ import (
@@ -1243,7 +1243,24 @@ index 32f0306..82769e7 100644
  		n.iFaceDiscover = pionDiscover{}
  	} else {
  		n.iFaceDiscover = newMobileIFaceDiscover(iFaceDiscover)
-@@ -109,7 +112,22 @@ func (n *Net) resolveAddr(network, address string) (netip.AddrPort, error) {
+@@ -68,9 +71,15 @@ func NewNet(ctx context.Context, disallowList []string, detector *WGDetector) *Net {
+ 	if ctx == nil {
+ 		ctx = context.Background()
+ 	}
+-	return &Net{
++	n := &Net{
+ 		iFaceDiscover:   pionDiscover{},
+ 		interfaceFilter: InterfaceFilter(disallowList, detector),
+ 		ctx:             ctx,
+ 	}
++	// Non-Android ICE uses this factory even in embedded netstack mode.
++	// An explicit physical link selection also applies to that caller.
++	if discover := physicalInterfaceDiscoverer(); underlay.DirectEnabled() && discover != nil {
++		n.iFaceDiscover = newMobileIFaceDiscover(discover)
++	}
++	return n
+ }
+@@ -109,7 +118,22 @@ func (n *Net) resolveAddr(network, address string) (netip.AddrPort, error) {
  	ctx, cancel := context.WithTimeout(n.ctx, dnsResolveTimeout)
  	defer cancel()
  

@@ -954,10 +954,12 @@
         "app/src/androidTest/kotlin/io/syn443/android/OverlayVaultTest.kt#startedManagedPeerErasesValidGrantBeforeLiveProof",
         "native/engine-netbird/managed_start_test.go",
         "native/netbird-hosted/overlay_wire_test.go",
+        "native/netbird-hosted/overlay_local_identity_test.go",
+        "native/netbird-guard/interface_discovery_test.go",
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The managed controller erases a pending setup credential after durable SDK success, including across restart. The native owner independently suppresses reuse of that credential until current registration proof reconciles the original operation. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
+      "implementationScope": "The managed controller erases a pending setup credential after durable SDK success, including across restart. The native owner independently suppresses reuse of that credential until current registration proof reconciles the original operation. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
       "remainingScope": "Live provider issuance, interruption, key revocation and same-peer continuity on a physical device. A process death before the durable start record still requires provider reconciliation."
     },
     {
@@ -971,10 +973,12 @@
         "native/engine-netbird/managed_start_test.go",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedOverlayStorageTest.kt#startedMarkerRequiresExactPrivateInitializedOwner",
         "native/netbird-hosted/overlay_wire_test.go",
+        "native/netbird-hosted/overlay_local_identity_test.go",
+        "native/netbird-guard/interface_discovery_test.go",
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The device seals the public-key digest before network enrollment and rechecks it after SDK Start. Controller recovery reads the private ownership and start records without reading SDK keys. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
+      "implementationScope": "The device seals the public-key digest before network enrollment and rechecks it after SDK Start. Controller recovery reads the private ownership and start records without reading SDK keys. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
       "remainingScope": "Physical provider peer continuity through changes of transport and separate key and peer retirement."
     },
     {
@@ -3679,6 +3683,8 @@
         "native/check_hosted_netbird_direct.sh",
         "native/netbird-hosted/overlay_direct_test.go",
         "native/netbird-hosted/overlay_wire_test.go",
+        "native/netbird-hosted/overlay_local_identity_test.go",
+        "native/netbird-guard/interface_discovery_test.go",
         "docs/TESTING.md",
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
@@ -3689,7 +3695,7 @@
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
       "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {

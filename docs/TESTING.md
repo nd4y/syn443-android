@@ -1206,8 +1206,16 @@ an ICE-capable peer and no network changes, the guard gets three initial
 attempts and then one callback per hour. Recovery of the physical network or
 a new loss of the direct connection reopens the budget. Tests also cover an
 offline interval, cancellation, an active ICE negotiation, established ICE,
-forced relay and a remote peer with no ICE support. Only the two peer test
-commands use the overlay. The APK embeds the original scheduler.
+forced relay and a remote peer with no ICE support. The APK embeds the
+original scheduler.
+
+A separate test overlay exercises both interface factories in the pinned
+SDK. Linux ICE calls NewNet. Android calls NewNetWithDiscover. With an
+explicit physical source and a direct lease, both must return the selected
+host address and prefix. A callback error must reach the caller. The test
+also checks the selected source without enumerating any host interfaces
+in strict mode, after release and with no callback. Each factory and all
+four cases must finish once in each of the ordinary and race reports.
 
 These checks count opportunities to retry. The isolated bridge below verifies
 the actual paths and payloads with an accelerated address-change monitor.
@@ -1280,9 +1288,22 @@ link detached for at least 14 seconds so the monitor can observe loss before
 restoration. Both peers verify their owned direct UDP path and still-isolated
 control paths. They observe active P2P and exchange one fresh TCP nonce while
 the same processes, management, peer keys and overlay addresses remain in use.
-The added return phase needs its own hosted result. It exercises the SDK's
-automatic reoffer with a shortened fixture poll interval. Real NetBird Cloud
-assignments and physical Wi-Fi and LTE acceptance remain open.
+The fixture exercises the SDK's automatic reoffer with a shortened poll
+interval. Real NetBird Cloud assignments and physical Wi-Fi and LTE
+acceptance remain open.
+
+The local-profile sender starts in an empty namespace. It supplies the
+actual shared interface through the callback format used on Android.
+Only the receiver is preconfigured to exclude its control interface.
+The first successful connection, relay fallback and restoration must
+all yield a live receipt for the same locally enrolled identity. A receipt
+must disappear on each retirement. A then reconnects through VLESS and
+again directly, using only the original local registration evidence. The
+test requires two keyless receipts, no physical ICE discovery by the
+VLESS owner and a fresh interface discovery by its direct successor.
+B checks the deliveries and the original peer independently. The public
+job emits only fixed milestones and a final outcome after both peers exit.
+This does not test the Android permission dialog or a provider account.
 
 ## Registered device-session refresh diagnostics
 

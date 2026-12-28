@@ -274,8 +274,28 @@ run_direct_first_tests() {
     done
 }
 run_direct_first_tests "$work/direct-first-peer.jsonl"
+stdnet_package=github.com/netbirdio/netbird/client/internal/stdnet
+discovery_source="$root/native/netbird-guard/interface_discovery_test.go"
+discovery_target="$work/netbird/client/internal/stdnet/syn443_interface_discovery_test.go"
+test ! -e "$discovery_target"
+test -z "$(gofmt -l "$discovery_source")"
+jq -n --arg target "$discovery_target" --arg source "$discovery_source" \
+    '{Replace:{($target):$source}}' >"$work/interface-test-overlay.json"
+run_interface_tests() {
+    local report=$1 test
+    local entry=TestEmbeddedInterfaceDiscovery
+    shift
+    go test "$@" -overlay="$work/interface-test-overlay.json" -json "$stdnet_package" \
+        -run "^$entry$" -count=1 | tee "$report"
+    for test in "$entry" "$entry"/{NewNet,NewNetWithDiscover} \
+        "$entry"/{NewNet,NewNetWithDiscover}/{direct,callback_error,strict,no_callback}; do
+        jq -es --arg pkg "$stdnet_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
+    done
+}
+run_interface_tests "$work/physical-interface.jsonl"
 if [[ "${SYN443_RACE:-0}" == 1 ]]; then
     run_direct_first_tests "$work/direct-first-peer-race.jsonl" -race
+    run_interface_tests "$work/physical-interface-race.jsonl" -race
 fi
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1

@@ -62,7 +62,8 @@ emit_direct_diagnostics() {
         b.diag-proof-cycle-vless-identity-unchanged b.diag-proof-cycle-direct-identity-unchanged)
     # A marker records a category seen at least once, not the current state.
     # Only paired completion markers are accepted by wait_direct_proof.
-    markers+=(a.diag-cycle-start a.diag-cycle-direct-stopped)
+    markers+=(a.diag-cycle-start a.diag-cycle-direct-stopped
+        a.diag-local-interface a.diag-local-registered a.diag-local-vless a.diag-local-restored)
     for stage in hosts-ready ingress-ready dial-failed dial-ready probe-ingress server-dns tls-failed tls-ready \
         control-h2 probe-certificate probe-dns probe-timeout probe-eof probe-other probe-drained sdk-ingress stopped; do
         markers+=("a.diag-cycle-vless-$stage")
@@ -299,6 +300,10 @@ release_phase cycle.start
 wait_direct_proof cycle-vless
 wait_direct_proof cycle-blocked
 wait_direct_proof cycle-direct
+for phase in interface registered vless restored; do
+    proof="$scratch/exchange/a.diag-local-$phase"
+    [[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
+done
 topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b" "$direct_bridge"
@@ -307,3 +312,4 @@ release_phase runner.done
 [[ "$(timeout 30s docker wait "$peer_a")" == 0 && "$(timeout 30s docker wait "$peer_b")" == 0 ]]
 printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PASS\n'
 printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallback PASS\n'
+printf 'TestHostedNetBirdDirectBridge/local_registration_persists_without_setup PASS\n'
