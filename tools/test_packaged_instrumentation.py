@@ -911,6 +911,22 @@ class PackagedInstrumentationTest(unittest.TestCase):
             for private in ("private message", "lambda", "line: 72", "line: 90"):
                 self.assertNotIn(private, displayed.getvalue())
 
+    def test_completed_phase_pairs_compose_frames_only_with_the_verified_failed_case(self):
+        stack = ('INSTRUMENTATION_STATUS: stack=java.lang.ArrayIndexOutOfBoundsException: hidden\n'
+                 '\tat androidx.compose.runtime.SlotWriter.removeGroup(Private.kt:71)\n'
+                 '\tat custom.package.Main.untrusted(Private.kt:87)\n'
+                 '\tat androidx.compose.runtime.CompositionImpl.applyChanges(Private.kt:90)\n')
+        rows = START + stack + event('firstCase', 1, -2) + SECOND + event('secondCase', 2, -2) + END
+        for expected in (None, {('io.syn443.android.ExampleTest', name) for name in ('firstCase', 'secondCase')}):
+            with self.subTest(known=bool(expected)), redirect_stdout(io.StringIO()) as log:
+                result = parse_run(rows, expected=expected)
+                lines = ['failure: io.syn443.android.ExampleTest.firstCase']
+                if expected:
+                    lines.append('Compose failure: slot_table; frames=remove_group,apply_changes')
+                self.assertEqual(log.getvalue().splitlines(), lines + ['failure: io.syn443.android.ExampleTest.secondCase'])
+                for case in result:
+                    self.assertEqual(case[0].get('message'), 'AndroidJUnitRunner status -2')
+
     def test_failure_location_contains_only_the_current_public_test_line(self):
         stack = ('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: private fixture message\n'
                  '    at io.syn443.android.AnotherTest.other(AnotherTest.kt:92)\n'

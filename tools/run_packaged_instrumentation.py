@@ -519,6 +519,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     active = None
     source_lines = {}
     failure_categories = {}
+    compose_frames = {}
     stack_hint = _InterruptedStack()
     previous_failure = None
     previous_frames = ()
@@ -595,6 +596,12 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 cases[identity] = code
                 previous_failure = stack_hint.category if code == -2 else None
                 previous_frames = tuple(stack_hint.frames) if code == -2 else ()
+                # Android may finish reporting this failure and continue the
+                # suite. Keep the same bounded hints even without a crash.
+                if (expected is not None and previous_failure in _COMPOSE_FAILURES
+                        and 0 < len(previous_frames) <= _FRAME_LIMIT
+                        and all(label in _FRAME_CODES for label in previous_frames)):
+                    compose_frames[identity] = (previous_failure, previous_frames)
                 active = None
             else:
                 raise ValueError('Unpaired instrumentation outcome')
@@ -643,6 +650,9 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
             print(f'{tag}: {classname}.{method}')
             if (classname, method) in failure_categories:
                 print(f'Test failure category: {failure_categories[classname, method]}')
+            if (classname, method) in compose_frames:
+                kind, frames = compose_frames[classname, method]
+                print(f'Compose failure: {kind}; frames=' + ','.join(frames))
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
             if video_ui_checkpoints.get((classname, method)) is not None:

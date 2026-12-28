@@ -92,7 +92,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_owner_review_guards_request_and_delivery(self):
         self.assert_named_outcome_gate('OWNER_REVIEW_REQUIRED', [
             ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 11, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing restricted device review outcomes')
 
     def test_chat_lifecycle_requires_current_generation_and_background_recovery(self):
@@ -1498,7 +1498,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             code = (tests / (suite + '.kt')).read_text(encoding='utf-8')
             cases.update(('io.syn443.android.' + suite, name)
                          for name in re.findall(r'@Test\s+fun\s+(\w+)', code))
-        self.assertEqual(len(cases), 18)
+        self.assertEqual(len(cases), 20)
         scope = {'mode': 'emulator', 'identities': list(cases)}
         exec(gate, scope)
         self.assertEqual(scope['expressive_controls'], cases)
