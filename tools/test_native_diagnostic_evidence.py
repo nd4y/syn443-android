@@ -9,11 +9,27 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
     def rows(self, names=REQUIRED, terminal='pass', package='io.syn443/engine-netbird'):
         return [json.dumps({'Action': action, 'Package': package, 'Test': name}) for name in sorted(names) for action in ('run', terminal)]
 
+    def test_transport_matrix_requires_both_rule_set_paths_and_live_counters(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        for case in ('TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements',
+                     'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
+                     'TestLocalActivityTracksTUNRuleIdentityAndDefault',
+                     'TestLocalGroupsObserveURLTestButCannotOverrideIt',
+                     'TestLocalRoutesMixedDNSRouting'):
+            with self.subTest(case=case):
+                self.assertIn(case, names)
+                others = self.rows(names - {case}, package=package)
+                for data in (others, others + self.rows({case}, terminal='skip', package=package),
+                             others + self.rows({case})):
+                    with self.assertRaises(AssertionError):
+                        verify(data, names, package)
+
     def test_transport_matrix_cannot_omit_leaf_or_replace_package(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(189, verify(rows, names, package))
+        self.assertEqual(200, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):

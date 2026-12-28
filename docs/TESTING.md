@@ -1350,8 +1350,14 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 189 Go run/pass pairs in each of the
-ordinary and race streams. It covers XHTTP client/server modes on h2 and h3,
+The native transport matrix requires 200 Go run/pass pairs in each of the
+ordinary and race streams. Eleven cover local routing. They include two real
+binary rule sets served over loopback HTTPS through nested VLESS exits.
+The test compares TUN decisions with bytes received and independent hop
+counts, then repeats the checks with a warm cache, a changed source URL
+and a return to the original cache. It uses no public rule service.
+
+The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
 The DNS transports are UDP, TCP, TLS, HTTPS, QUIC and HTTP/3. Each runs inside
 VLESS/XHTTP stream-one over h2 through an authenticated HTTP CONNECT entry

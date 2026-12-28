@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.util.AtomicFile
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.openRouteRecord
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalGroupCommit
@@ -229,6 +230,43 @@ class LocalRoutePlanTest {
         }
         assertFalse(p.describe().toString().contains("example.invalid"))
         assertEquals(source.toString(), p.raw)
+    }
+
+    @Test fun remoteRuleSetCacheTracksEachUrlButSurvivesExitAddressRotation() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = context.noBackupFilesDir
+        val source = document()
+        val route = source.getJSONObject("route")
+        val sets = route.getJSONArray("rule_set")
+        sets.put(JSONObject(sets.getJSONObject(0).toString()).put("tag", "second")
+            .put("url", "https://rules.example.invalid/second.srs").put("download_detour", "hop2"))
+        route.getJSONArray("rules").put(JSONObject().put("rule_set", array("second")).put("outbound", "pick"))
+        val base = LocalScheduleFixture(context).document(LocalRoutePlan.parse(source.toString()))
+
+        fun LocalRoutePlan.cacheId(): String {
+            val cache = render(directory, false, false, resolve({ 12001 }))
+                .getJSONObject("experimental").getJSONObject("cache_file")
+            assertTrue(cache.getBoolean("enabled"))
+            assertEquals(File(directory, "local-rule-sets.db").absolutePath, cache.getString("path"))
+            val id = cache.getString("cache_id")
+            assertTrue(Regex("[0-9a-f]{64}").matches(id))
+            return id
+        }
+
+        val original = base.cacheId()
+        for (index in 0 until sets.length()) {
+            // Hold the source fingerprint and both tags fixed. Only one URL changes.
+            val changed = JSONObject(base.raw)
+            changed.getJSONObject("route").getJSONArray("rule_set").getJSONObject(index)
+                .put("url", "https://rules.example.invalid/replacement.srs")
+            assertNotEquals(original, LocalRoutePlan.parse(changed.toString()).cacheId())
+        }
+
+        val address = List(4) { 8 }.joinToString(".")
+        val feed = base.subscriptions.first()
+        val rotated = base.withAddresses(mapOf(feed.index to mapOf(feed.expected.single() to address)))
+        assertEquals(address, rotated.view().getJSONArray("outbounds").getJSONObject(2).getString("server"))
+        assertEquals(original, rotated.cacheId())
     }
 
     private fun JSONObject.mesh() = getJSONArray("outbounds").getJSONObject(4)

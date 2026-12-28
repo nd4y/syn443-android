@@ -4,6 +4,18 @@ from pathlib import Path
 import sys
 
 TRANSPORT_REQUIRED = {
+    'TestLocalActivityBounds',
+    'TestLocalActivityConcurrentAccountingAndRetirement',
+    'TestLocalActivityOnlyForLiveLocalRuntime',
+    'TestLocalActivitySkipsWireGuardGuardAndKeepsEndpointIndex',
+    'TestLocalActivityTracksTUNRuleIdentityAndDefault',
+    'TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements',
+    'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
+    'TestLocalGroupsAreIndexedAndBoundToOneLiveSession',
+    'TestLocalGroupsObserveURLTestButCannotOverrideIt',
+    'TestLocalRoutesMixedDNSRejectsInvalidBindings',
+    'TestLocalRoutesMixedDNSRouting',
+
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/wrong-host',

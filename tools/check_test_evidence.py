@@ -3209,6 +3209,7 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'remoteRuleSetCacheTracksEachUrlButSurvivesExitAddressRotation',
             'liveActivityMapsRenderedRulesToTheOriginalDocument',
             'liveActivityRejectsMismatchedOrUnboundedNativeReads',
             'interruptedAtomicWritesRecoverOnlyCommittedRouteState',
