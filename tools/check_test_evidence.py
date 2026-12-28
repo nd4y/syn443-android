@@ -3260,6 +3260,9 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'importedMeshSelectorWarnsAcrossManualSelections',
+            'nestedMeshSelectorPreservesFirstMatchForLaterMesh',
+            'nonMeshSelectorOnlyShieldsItsDeclaredPrefix',
             'localPeerServiceRendersOnlyOnNetBirdAcrossBothPaths',
             'localPeerServiceRejectsMalformedTargetsAndWrongOwners',
             'remoteRuleSetCacheTracksEachUrlButSurvivesExitAddressRotation',

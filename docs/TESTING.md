@@ -200,8 +200,9 @@ The checks keep their single-use, expiry and physical ownership rules.
 No path is restored from the previous process on trust.
 
 The gate adds one policy case, seven Android cases and eight native cases
-in both standard and race runs. Capability negotiation remains disabled
-while the complete signed launch and device rollout await validation.
+in both standard and race runs. Restricted capability negotiation is
+separate from enrollment. A registered peer must already be running
+without a setup credential in the committed account assignment.
 The ordinary direct and fixed VLESS modes keep their existing behavior.
 
 ## Verified Wi-Fi return for an enrolled peer
@@ -270,11 +271,13 @@ emulator cases cover ownership, detection, route projections, retirement and
 revocation. The tests drive the handoff directly with simulated observations.
 The ordinary service passes the exact launch stamp from render through bind.
 
-The client still declines policies with the restricted detour marker.
-An approved rollout and verification with a managed peer remain
-prerequisites for advertising the capability. A failed check, a cancelled transition
-or an uncertain stop cannot authorize another path. Verify the complete
-transition with a managed peer and independent network observations.
+The initial enrollment path declines a restricted detour. The local
+inventory review can later propose the exact extended capabilities for a
+registered peer. An authenticated approval in the current account session
+enables a policy read. Approval alone never selects a path. A separate
+signed assignment, current detector evidence and a management check
+are required. The service must confirm retirement before starting the
+replacement. Verify the complete transition on physical networks.
 
 ## Explicit direct management target
 
@@ -287,8 +290,9 @@ cannot be switched to Direct by a positive observation.
 
 Both launch projections remove the permission. Tests check a changed
 origin, address substitution, aliases, a missing grant, local imports
-and unrelated nodes. The client still does not advertise the restricted
-capability. Live return probing and Wi-Fi recovery need separate tests.
+and unrelated nodes. Only a reviewed capability proposal can request
+this option after registration. Live return probing and Wi-Fi recovery
+need separate tests.
 
 ## Restricted-mode management scheduling
 
@@ -307,8 +311,11 @@ direct fallback follows a failed probe.
 
 The emulator gate checks 16 routing, scheduling and lifecycle outcomes per
 API. The Go test also exercises 14 rejected peer states before any dial.
-The VLESS switch uses a synthetic enrolled peer in these tests. Negotiation
-of the capability stays disabled until the remaining paths are verified.
+The VLESS switch uses a synthetic enrolled peer in these tests. A manual
+mode selection does not prove automatic detection. A running direct peer
+can observe a new physical network before the controller receives the
+required evidence for a restricted replacement. The VLESS-only boundary
+applies to that transport after selection.
 
 ## Saving a reviewed DNS draft from the mobile editor
 
@@ -1228,7 +1235,14 @@ and TLS VLESS ingress ready, the Go monotonic timer starts at the emergency
 overlay adapter start request. The first fresh nonce echo ends the interval
 when the expected relay and forwarded VLESS bytes corroborate delivery. The
 complete emergency test still has to prove the second endpoint and rejection
-after the VLESS entrance closes.
+after the VLESS entrance closes. Then it must stop the first managed owner
+and verify that no live registration receipt remains. A direct SDK restart
+from the same directory, without a setup key, must recover the same identity
+and deliver one new nonce while the VLESS ingress is still closed. Direct
+describes the connection to the local services. Peer transport remains
+relayed in this loopback test. P2P is covered by the separate bridge.
+The timing checker requires all cases in this order from the hosted package.
+No receipt, namespace or fingerprint is exported.
 
 The report retains its one-sample denominator through setup failure, timeout
 and interruption. A completed, qualified attempt reports its nearest-rank p95
@@ -1343,6 +1357,10 @@ positive warning. Policy order, VPN activation, route selection and closed
 private destinations stay unchanged.
 
 An explicit prefix can point at NetBird directly or through a selector.
+Both local and managed configurations use the validated graph, including
+nested selectors. A reachable NetBird member counts even when a manual
+choice currently uses another path. Three local import tests cover a
+changed selection, a nested selector and a group with no NetBird member.
 Earlier unconditional CIDR routes can cover all or part of a later prefix.
 A conditional route through another outbound cannot exclude every app and
 port. The warning indicates possible overlap. Absence of a warning cannot

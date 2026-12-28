@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -77,6 +79,9 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	}
 	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(vlessPort)))
 	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+	owner := sha256.Sum256([]byte("syn443-hosted-managed-peer-a"))
+	namespace := "managed-netbird/" + base64.RawURLEncoding.EncodeToString(owner[:])
+	directory := filepath.Join(root, namespace)
 	t.Log("SYN443_HOSTED_EMERGENCY start")
 	started := time.Now()
 	outcome := "failed"
@@ -94,7 +99,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	box := wireBox(t, entry, map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
 		"management_url": hostedServerURL, "setup_key": firstKey,
-		"hostname": "hosted-peer-a", "state_directory": filepath.Join(root, "peer-a"),
+		"hostname": "hosted-peer-a", "state_directory": directory, "managed_namespace": namespace,
 	})
 	mesh, ok := box.Outbound().Outbound("mesh")
 	if !ok {
@@ -143,6 +148,9 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	if !hostedRelayPeer(endpoints[0].Addr()) || ingress.forwarded.Load() <= before {
 		t.Fatal("successful endpoint probes lack corroborating relay and VLESS ingress evidence")
 	}
+	// Capture live registration before cutting the control transport. The
+	// emergency timing interval already ended with the first verified echo.
+	evidence := hostedManagedEvidence(t, ctx, namespace)
 	t.Run("closed_vless_no_direct_fallback", func(t *testing.T) {
 		ingress.close()
 		if !hostedManagementLive(ctx, ca) {
@@ -152,6 +160,77 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
 		}
 	})
+	if t.Failed() {
+		return
+	}
+	t.Run("managed_identity_restart_without_key", func(t *testing.T) {
+		requireStoppedOverlay(t, box.Close)
+		if netbird.ManagedRegistrationProof() != "{}" {
+			t.Fatal("stopped managed owner retained a live registration")
+		}
+		hostedUntil(t, ctx, "closed VLESS entrance did not drain", func() bool {
+			ingress.mu.Lock()
+			defer ingress.mu.Unlock()
+			return ingress.closed && len(ingress.active) == 0
+		})
+		drained := ingress.forwarded.Load()
+
+		// The only interface is loopback. Direct here means the SDK can
+		// reach the local control and relay services without a VLESS hop.
+		// The bridge resolves numeric literals itself. Deny all DNS queries.
+		previousResolver := netbird.PhysicalResolver
+		t.Cleanup(func() { netbird.PhysicalResolver = previousResolver })
+		installOverlayPlatform(dnsProtector{exchange: func([]byte) ([]byte, error) {
+			return nil, net.ErrClosed
+		}})
+		restored := wireBox(t, map[string]any{
+			"type": "netbird", "tag": "mesh", "connection_mode": "direct",
+			"management_url": hostedServerURL, "hostname": "hosted-peer-a",
+			"state_directory": directory, "managed_namespace": namespace, "recover_existing": true,
+		})
+		direct, ok := restored.Outbound().Outbound("mesh")
+		if !ok {
+			t.Fatal("missing restored managed outbound")
+		}
+		ready := func() bool { return hostedPeerTransport(endpoints[0].Addr(), "direct", "", true) }
+		hostedUntil(t, ctx, "managed peer did not reconnect to the local relay without VLESS", ready)
+		if hostedManagedEvidence(t, ctx, namespace) != evidence {
+			t.Fatal("managed peer identity changed across transport restart")
+		}
+		// No retry: a late delivery from the denied probe or a duplicate
+		// during recovery must not count as a successful restart.
+		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 1 ||
+			!hostedProbe(ctx, direct, endpoints[0], 1) ||
+			hostedDeliveryCount(root, 1) != 2 || hostedDeliveryCount(root, 2) != 1 ||
+			!ready() || ingress.forwarded.Load() != drained {
+			t.Fatal("managed restart did not prove one fresh delivery with VLESS closed")
+		}
+	})
+}
+
+// Read the SDK recorder on a disposable worker, as the controller does.
+// Only compare the receipt in memory. Never print it, even on failure.
+func hostedManagedEvidence(t *testing.T, parent context.Context, namespace string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	result := make(chan string, 1)
+	go func() { result <- netbird.ManagedRegistrationProof() }()
+	var proof map[string]string
+	select {
+	case raw := <-result:
+		if json.Unmarshal([]byte(raw), &proof) != nil || len(proof) != 2 || proof["namespace"] != namespace {
+			t.Fatal("missing or unbound managed registration")
+		}
+	case <-ctx.Done():
+		t.Fatal("managed registration read timed out")
+	}
+	evidence := proof["identityEvidence"]
+	digest, err := base64.RawURLEncoding.DecodeString(evidence)
+	if err != nil || len(digest) != sha256.Size || base64.RawURLEncoding.EncodeToString(digest) != evidence {
+		t.Fatal("invalid managed identity evidence")
+	}
+	return evidence
 }
 
 // Each embedded SDK is owned by a distinct process because its underlay and

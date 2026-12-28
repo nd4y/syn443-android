@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.net.InetAddresses
 import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.openRouteRecord
@@ -8,6 +9,7 @@ import io.syn443.android.vpn.LocalGroupCommit
 import io.syn443.android.vpn.LocalRouteReadback
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalSelectorState
+import io.syn443.android.vpn.NetBirdWifiRoutes
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Rule
@@ -21,6 +23,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -230,6 +233,61 @@ class LocalRoutePlanTest {
         }
         assertFalse(p.describe().toString().contains("example.invalid"))
         assertEquals(source.toString(), p.raw)
+    }
+
+    private fun meshSelectorDocument() = document().also {
+        it.getJSONArray("outbounds").getJSONObject(6).put("outbounds", array("lan", "mesh")).put("default", "mesh")
+    }
+
+    private fun JSONObject.appendPrefix(prefix: String, outbound: String) {
+        getJSONObject("route").getJSONArray("rules")
+            .put(JSONObject().put("ip_cidr", array(prefix)).put("outbound", outbound))
+    }
+
+    private fun wifiSubnet(host: String) =
+        NetBirdWifiRoutes.onLink(listOf(InetAddresses.parseNumericAddress(host) to 25))
+
+    @Test fun importedMeshSelectorWarnsAcrossManualSelections() {
+        val source = meshSelectorDocument()
+        source.appendPrefix("192.0.2.0/24", "pick")
+        val original = LocalRoutePlan.parse(source.toString())
+        // A manual selection changes the default, but the other branch remains available.
+        for ((plan, selected) in listOf(original to "mesh", original.select(6, 0) to "lan")) {
+            assertEquals(setOf("mesh", "pick"), plan.overlayTags)
+            val rendered = plan.view()
+            assertEquals(selected, rendered.getJSONArray("outbounds").getJSONObject(6).getString("default"))
+            assertEquals(source.getJSONObject("route").toString(), rendered.getJSONObject("route").toString())
+            val routes = checkNotNull(NetBirdWifiRoutes.configured(rendered, plan.overlayTags))
+            assertTrue(routes.overlaps(wifiSubnet("192.0.2.9")))
+            assertFalse(routes.overlaps(wifiSubnet("198.51.100.9")))
+        }
+    }
+
+    @Test fun nestedMeshSelectorPreservesFirstMatchForLaterMesh() {
+        val source = meshSelectorDocument()
+        source.getJSONArray("outbounds").put(node("selector", "outer")
+            .put("outbounds", array("lan", "pick")).put("default", "pick"))
+        source.appendPrefix("192.0.2.0/25", "lan")
+        source.appendPrefix("192.0.2.0/24", "outer")
+        source.appendPrefix("192.0.2.0/24", "mesh")
+        val plan = LocalRoutePlan.parse(source.toString())
+        assertEquals(setOf("mesh", "pick", "outer"), plan.overlayTags)
+        val routes = checkNotNull(NetBirdWifiRoutes.configured(plan.view(), plan.overlayTags))
+        assertFalse(routes.overlaps(wifiSubnet("192.0.2.9")))
+        assertTrue(routes.overlaps(wifiSubnet("192.0.2.129")))
+    }
+
+    @Test fun nonMeshSelectorOnlyShieldsItsDeclaredPrefix() {
+        val source = document()
+        source.appendPrefix("192.0.2.0/25", "pick")
+        val before = LocalRoutePlan.parse(source.toString())
+        assertEquals(setOf("mesh"), before.overlayTags)
+        assertNull(NetBirdWifiRoutes.configured(before.view(), before.overlayTags))
+        source.appendPrefix("192.0.2.0/24", "mesh")
+        val after = LocalRoutePlan.parse(source.toString())
+        val routes = checkNotNull(NetBirdWifiRoutes.configured(after.view(), after.overlayTags))
+        assertFalse(routes.overlaps(wifiSubnet("192.0.2.9")))
+        assertTrue(routes.overlaps(wifiSubnet("192.0.2.129")))
     }
 
     @Test fun remoteRuleSetCacheTracksEachUrlButSurvivesExitAddressRotation() {

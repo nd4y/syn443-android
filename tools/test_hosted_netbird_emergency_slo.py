@@ -5,12 +5,13 @@ from hosted_netbird_emergency_slo import CASES, PREFIX, TEST, report, summarize
 
 
 def result(case, action="pass"):
-    return json.dumps({"Action": action, "Test": case})
+    return json.dumps({"Action": action, "Test": case, "Package": "io.syn443/netbird-hosted"})
 
 
 def marker(phase, case=TEST):
     return json.dumps({
         "Action": "output",
+        "Package": "io.syn443/netbird-hosted",
         "Test": case,
         "Output": f"    overlay_wire_test.go:80: {PREFIX} {phase}\n",
     })
@@ -27,6 +28,23 @@ class HostedNetBirdEmergencySloTest(unittest.TestCase):
         self.assertTrue(report["fixturePassed"])
         self.assertEqual(report["p95Ms"], 30_000)
         self.assertTrue(report["targetMet"])
+
+    def test_managed_restart_cannot_be_omitted_or_reported_before_the_denial(self):
+        restart = TEST + "/managed_identity_restart_without_key"
+        closed = TEST + "/closed_vless_no_direct_fallback"
+        self.assertEqual((closed, restart, TEST), CASES[-3:])
+        expected = [result(case) for case in CASES]
+        timing = [marker("start"), marker("measured 5000")]
+        for replacement in ([], [result(restart, "fail")], [result(restart, "skip")],
+                            [result(restart)] * 2, [result(restart).replace("netbird-hosted", "other")]):
+            report, _, _ = summarize([*timing, *expected[:-2], *replacement, expected[-1]], 0)
+            self.assertFalse(report["fixturePassed"])
+            self.assertIsNone(report["p95Ms"])
+        expected[-2], expected[-3] = expected[-3], expected[-2]
+        report, _, _ = summarize([*timing, *expected], 0)
+        self.assertFalse(report["fixturePassed"])
+        self.assertEqual(report["samples"], [{"outcome": "measured", "elapsedMs": 5000}])
+        self.assertIsNone(report["p95Ms"])
 
     def test_records_late_qualified_attempt_instead_of_discarding_it(self):
         report, _, _ = summarize(

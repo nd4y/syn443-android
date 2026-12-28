@@ -7,9 +7,10 @@ from pathlib import Path
 
 from recovery_slo import ROOT, unique_fields, write
 
+PACKAGE = "io.syn443/netbird-hosted"
 TEST = "TestHostedNetBirdEmergencyRelay"
 CASES = (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
-         TEST + "/closed_vless_no_direct_fallback", TEST)
+         TEST + "/closed_vless_no_direct_fallback", TEST + "/managed_identity_restart_without_key", TEST)
 SETUP_TIMEOUT_REASONS = {
     "local management did not return a server key over TLS",
     "second SDK peer did not publish both userspace listeners",
@@ -28,6 +29,7 @@ MARKER = re.compile(r"overlay_wire_test\.go:\d+: " + PREFIX + r" (start|(measure
 
 def summarize(lines, exit_code):
     results, phases, reasons = Counter(), [], set()
+    terminal = []
     invalid, timed_out, setup_timed_out = False, False, False
     for line in lines:
         try:
@@ -41,6 +43,7 @@ def summarize(lines, exit_code):
         case, action = record.get("Test"), record.get("Action")
         if case in CASES and action in ("pass", "fail", "skip"):
             results[case, action] += 1
+            terminal.append((record.get("Package"), case))
         output = record.get("Output", "")
         if not isinstance(output, str):
             continue
@@ -50,7 +53,8 @@ def summarize(lines, exit_code):
             setup_timed_out = True
         timed_out |= output.startswith("panic: test timed out after ")
         if PREFIX in output:
-            marker = MARKER.fullmatch(output.strip()) if case == TEST and action == "output" else None
+            marker = (MARKER.fullmatch(output.strip()) if case == TEST and action == "output"
+                      and record.get("Package") == PACKAGE else None)
             if not marker or len(phases) >= 2:
                 invalid = True
             elif marker[1] == "start":
@@ -68,7 +72,9 @@ def summarize(lines, exit_code):
         outcome, elapsed = ("timeout" if timed_out else "interrupted"), None
     else:
         outcome, elapsed = ("setup_timeout" if timed_out or setup_timed_out else "not_started"), None
-    fixture_passed = exit_code == 0 and results == Counter({(case, "pass"): 1 for case in CASES})
+    # The restart is meaningful only after proving the closed VLESS path.
+    fixture_passed = (exit_code == 0 and terminal == [(PACKAGE, case) for case in CASES]
+                      and results == Counter({(case, "pass"): 1 for case in CASES}))
     return report(outcome, elapsed, fixture_passed), results, reasons
 
 

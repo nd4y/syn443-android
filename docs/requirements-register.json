@@ -903,10 +903,16 @@
         "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
         "app/src/androidTest/kotlin/io/syn443/android/OverlayHandoffTest.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayHandoff.kt",
-        "app/src/main/aidl/io/syn443/android/vpn/IEngineHost.aidl"
+        "app/src/main/aidl/io/syn443/android/vpn/IEngineHost.aidl",
+        "app/src/main/kotlin/io/syn443/android/vpn/RestrictedReplacement.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedPeerLaunch.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/RestrictedInventoryControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RestrictedReplacementTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RestrictedInventoryControlsTest.kt"
       ],
-      "implementationScope": "The VLESS adapter rejects unsupported datagrams. Engine API 2 binds management probes to a live owner, caller and deadline. The handoff checks the detector result and owner before consuming a proof.",
-      "remainingScope": "The production switch remains disabled. Require safe retirement and reactivation, no direct bootstrap, explicit transport and peer-mode UI and a full physical failover and return."
+      "implementationScope": "Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams.",
+      "remainingScope": "Verify a full signed transition on physical networks including validation before promotion, no direct bootstrap in VLESS, confirmed prior-owner exit, actual path display and return. Local rules alone do not prove managed detection."
     },
     {
       "id": "NB-03",
@@ -916,8 +922,13 @@
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#confirmedIdentityCannotDiscardItsGrantToSilentlyRegisterAgain",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerClaimsNamespaceBeforeFetchAndRestoresProtectedMaterialWithoutRefetch",
-        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerRejectsSignedWrongAddressAndRetriesTheSameReservedOperation"
-      ]
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerRejectsSignedWrongAddressAndRetriesTheSameReservedOperation",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "tools/hosted_netbird_emergency_slo.py",
+        "tools/test_hosted_netbird_emergency_slo.py"
+      ],
+      "implementationScope": "The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
+      "remainingScope": "Live end-to-end issuance by the Control Plane, registration, policy changes and revocation on a physical device remain separate."
     },
     {
       "id": "NB-04",
@@ -929,9 +940,12 @@
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial",
         "docs/overlay-credential-retry.md#restart-after-sdk-success",
         "app/src/androidTest/kotlin/io/syn443/android/OverlayVaultTest.kt#startedManagedPeerErasesValidGrantBeforeLiveProof",
-        "native/engine-netbird/managed_start_test.go"
+        "native/engine-netbird/managed_start_test.go",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "tools/hosted_netbird_emergency_slo.py",
+        "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The managed controller erases a pending setup credential after durable SDK success, including across restart. The native owner independently suppresses reuse of that credential until current registration proof reconciles the original operation.",
+      "implementationScope": "The managed controller erases a pending setup credential after durable SDK success, including across restart. The native owner independently suppresses reuse of that credential until current registration proof reconciles the original operation. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
       "remainingScope": "Live provider issuance, interruption, key revocation and same-peer continuity on a physical device. A process death before the durable start record still requires provider reconciliation."
     },
     {
@@ -943,9 +957,12 @@
         "docs/overlay-credential-retry.md",
         "native/engine-netbird/managed_state.go",
         "native/engine-netbird/managed_start_test.go",
-        "app/src/androidTest/kotlin/io/syn443/android/ManagedOverlayStorageTest.kt#startedMarkerRequiresExactPrivateInitializedOwner"
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedOverlayStorageTest.kt#startedMarkerRequiresExactPrivateInitializedOwner",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "tools/hosted_netbird_emergency_slo.py",
+        "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The device seals the public-key digest before network enrollment and rechecks it after SDK Start. Controller recovery reads the private ownership and start records without reading SDK keys.",
+      "implementationScope": "The device seals the public-key digest before network enrollment and rechecks it after SDK Start. Controller recovery reads the private ownership and start records without reading SDK keys. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
       "remainingScope": "Physical provider peer continuity through changes of transport and separate key and peer retirement."
     },
     {
@@ -984,10 +1001,14 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdWifiRoutes.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdWifiRoutesTest.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalOrderedDns.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalOrderedDnsTest.kt#rejectsNetBirdDnsShadowAcrossNamesAndSuffixes"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalOrderedDnsTest.kt#rejectsNetBirdDnsShadowAcrossNamesAndSuffixes",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRoutePlan.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#importedMeshSelectorWarnsAcrossManualSelections",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#nestedMeshSelectorPreservesFirstMatchForLaterMesh",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#nonMeshSelectorOnlyShieldsItsDeclaredPrefix"
       ],
-      "implementationScope": "Direct-first SDK/strict VLESS detour, local identity and bounded roster/probes. Android checks explicit IPv4 destinations including single-level AND and OR groups of IPv4 prefixes against Wi-Fi before dispatch and on link changes. Local import checks first-match DNS scope for explicit NetBird names and suffixes, including overlapping Wi-Fi rules.",
-      "remainingScope": "Managed credentials and retirement, live assignments, mixed or nested logical rules, dynamic routes, split DNS failures, real Wi-Fi overlap and the cellular matrix remain open."
+      "implementationScope": "Android compares explicit IPv4 destinations with on-link Wi-Fi prefixes using first match per protocol. Managed and local group paths retain all reachable NetBird exits. Supported nested AND and OR predicates are bounded. Local import checks first-match DNS scope for explicit NetBird names and suffixes, including overlapping Wi-Fi rules.",
+      "remainingScope": "Live assignments and dynamic routes, unsupported predicates, split DNS failures, physical overlap and cellular acceptance remain open."
     },
     {
       "id": "OVL-01",
@@ -3645,9 +3666,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "docs/verified-policy-and-routing.md#remaining-checks",
         "native/netbird-guard/relay_retry_test.go",
-        "native/build_engine.sh"
+        "native/build_engine.sh",
+        "tools/hosted_netbird_emergency_slo.py",
+        "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path.",
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
       "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {

@@ -69,9 +69,9 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     private val home = linkedSetOf<String>()
     private val networks = linkedMapOf<String, String>()
     private var mesh: String? = null
-    val overlayTags: Set<String> get() = setOfNotNull(mesh)
     val hasApplications: Boolean get() = applications.isNotEmpty()
     val hasHome: Boolean get() = home.isNotEmpty()
+    val overlayTags: Set<String> = validate()
     fun containsPackage(name: String) = applications.values.any { name in it }
     fun matches(ssid: String?) = ssid != null && ssid in home
 
@@ -93,7 +93,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         }
 
         fun parse(raw: String): LocalRoutePlan = try {
-            LocalRoutePlan(raw, LocalRouteDocument.decode(raw)).apply { validate() }
+            LocalRoutePlan(raw, LocalRouteDocument.decode(raw))
         } catch (_: Exception) {
             // Parser and platform exceptions may contain a private name, URL or credential.
             throw IllegalArgumentException(LocalRouteDocument.INVALID)
@@ -111,7 +111,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         }
     }
 
-    private fun validate() {
+    private fun validate(): Set<String> {
         input.fields("local_routes", "outbounds", "endpoints", "route", "dns")
         options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof",
             "block_inbound", "subscriptions", "peer_service")
@@ -175,8 +175,10 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         else require(nbRules.isEmpty())
         LocalOrderedDns.validate(dns, branches, ruleSets, home)
         // Validate both transports, every group member and DNS bootstrap, even if the device is offline.
-        TransportPaths.validateLocalRoutes(project(false))
+        val wifi = TransportPaths.validateLocalRoutes(project(false))
         if (mesh != null) TransportPaths.validateLocalRoutes(project(true))
+        // Both network projections share the same group membership.
+        return wifi.overlayTags
     }
 
     // Syntax only. Only a live NetBird roster can confirm the peer assignment.
