@@ -17,7 +17,6 @@ import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.UUID
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -64,6 +63,13 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                         stage = "transport"
                         val now = base + offset
                         val source = plan.subscriptions.single()
+                        // Build the expected document before the update without
+                        // using the address projection under test.
+                        val host = List(4) { expected }.joinToString(".")
+                        val approved = JSONObject(plan.raw)
+                        val exit = approved.getJSONArray("outbounds").getJSONObject(2)
+                        check(exit.getString("server") != host)
+                        exit.put("server", host)
                         val changed = LocalSubscriptionRefresh.refreshDue(source, { true },
                             { journal().poll(source, now) },
                             { entry, update ->
@@ -78,10 +84,9 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                         stage = "restore"
                         val snapshot = journal().describe(plan, now / 1000).getJSONObject(0)
                         check(snapshot.getString("result") == status)
-                        val key = source.expected.single()
-                        val host = List(4) { expected }.joinToString(".")
-                        val approved = plan.withAddresses(mapOf(0 to mapOf(key to host)))
-                        check(journal().project(plan, now / 1000).raw == approved.raw)
+                        val restored = journal().project(plan, now / 1000).raw
+                        check(JSONObject(restored).getJSONArray("outbounds").getJSONObject(2).getString("server") == host)
+                        check(restored == approved.toString())
                         check(journal().due(source, now + 1) == null)
                     }
                     fetch(initial, 0, 1)
@@ -102,7 +107,12 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
     private fun document(certificate: ByteArray): LocalRoutePlan {
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(
             MessageDigest.getInstance("SHA-256").digest(certificate))
-        val digest = LocalRoutePlan.sha256("vless://" + UUID(0, 42) + "@_:443?security=tls#fixture")
+        val document = LocalRoutePlanTest().document()
+        val exit = document.getJSONArray("outbounds").getJSONObject(2)
+        val tls = exit.getJSONObject("tls")
+        check(exit.getString("type") == "vless" && tls.getBoolean("enabled"))
+        val digest = LocalRoutePlan.sha256("vless://" + exit.getString("uuid") + "@_:" + exit.getInt("server_port") +
+            "?security=tls&sni=" + tls.getString("server_name") + "#" + exit.getString("tag"))
         fun endpoint(url: String) = JSONObject().put("url", url)
             .put("networks", JSONArray().put(address.hostAddress + "/32"))
         val row = JSONObject().put("minutes", 60)
@@ -110,7 +120,6 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
             .put("direct", endpoint("https://$upstream/source")
                 .put("clientId", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"))
             .put("slots", JSONArray().put(JSONObject().put("index", 2).put("key", digest)))
-        val document = LocalRoutePlanTest().document()
         document.getJSONObject("local_routes").put("subscriptions", JSONArray().put(row))
         return LocalRoutePlan.parse(document.toString())
     }

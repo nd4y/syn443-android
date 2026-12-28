@@ -164,6 +164,23 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.shutdown.assert_called_once()
         self.assertEqual("", self.console.getvalue())
 
+    def test_bad_progress_cannot_be_overridden_by_success_or_trigger_delivery(self):
+        for code in (b"-1", b"-2", b"-3", b"-4", b"", b"private", b"2 extra"):
+            self.frames = READY + b"INSTRUMENTATION_STATUS_CODE: " + code + b"\n" + ARMED + OK
+            observed = []
+            with self.assertRaisesRegex(fixture.FixtureError, "^invalid instrumentation status code$"):
+                fixture.instrument(PORT, observed.append)
+            self.assertEqual([0], observed)
+        # Only the two named stages are mandatory. Auxiliary success/progress
+        # markers must never replace them or cause another connect or exchange.
+        for markers in (b"", b"INSTRUMENTATION_STATUS_CODE: 0\n",
+                        b"INSTRUMENTATION_STATUS_CODE: 1\nINSTRUMENTATION_STATUS_CODE: 2\n" * 2):
+            self.frames = (fixture.STATUS + b"traffic_ready\n" + markers +
+                           fixture.STATUS + b"traffic_armed\n" + markers + OK)
+            observed = []
+            fixture.instrument(PORT, observed.append)
+            self.assertEqual([0, 1], observed)
+
     def test_rejects_missing_repeated_or_mixed_receipts_without_echoing_input(self):
         good = READY + ARMED + OK
         for self.frames in (b"", OK, ARMED + READY + OK, READY + READY + ARMED + OK,

@@ -127,6 +127,12 @@ def instrument(port, step):
             raise FixtureError("instrumentation aborted")
         if position == len(expected) and line.startswith(b"INSTRUMENTATION_"):
             raise FixtureError("extra instrumentation receipt")
+        # A runner may omit or repeat progress reports. A negative status
+        # (including -1 here) is a failure even if the final CODE is -1.
+        if line.startswith(b"INSTRUMENTATION_STATUS_CODE"):
+            if not re.fullmatch(rb"INSTRUMENTATION_STATUS_CODE: [012]", line):
+                raise FixtureError("invalid instrumentation status code")
+            return
         if not line.startswith((STATUS, RESULT, b"INSTRUMENTATION_CODE:")):
             return
         if line != expected[position]:

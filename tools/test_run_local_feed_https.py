@@ -69,7 +69,8 @@ class LocalFeedHttpsTest(unittest.TestCase):
         for attempt in self.context.wrap_socket.call_args_list:
             self.assertEqual(attempt.kwargs, {"server_side": True})
         self.assertEqual(self.tls.sendall.call_count, 4)
-        material = f"vless://{uuid.UUID(int=42)}@_:443?security=tls#fixture"
+        hop = uuid.UUID(fields=(0, 0, 2, 0, 0, 2))
+        material = f"vless://{hop}@_:443?security=tls&sni=proxy.example.invalid#hop2"
         key = hashlib.sha256(material.encode()).hexdigest()
         for step, sent in enumerate(self.tls.sendall.call_args_list):
             headers, body = sent.args[0].split(b"\r\n\r\n", 1)

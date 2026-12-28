@@ -150,9 +150,10 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     private fun trafficPlan(uid: Int, port: Int): LocalRoutePlan {
         fun array(vararg values: Any) = JSONArray(values.toList())
         fun direct(tag: String) = JSONObject().put("tag", tag).put("type", "direct")
+        fun reject(destinations: JSONArray) = JSONObject().put("action", "reject")
+            .put("ip_cidr", destinations).put("source_ip_cidr", array("0.0.0.0/0", "::/0"))
         // The only permitted IP is the emulator's built-in alias for runner loopback.
         val octets = listOf(10, 0, 2, 2)
-        val alias = octets.joinToString(".")
         val host = octets.fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
         val others = JSONArray().put("::/0")
         for (prefix in 1..32) {
@@ -172,11 +173,12 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         root.getJSONObject("route").apply {
             remove("rule_set")
             put("final", "unmatched")
+            // A missing or misattributed UID must not reach the listener via
+            // route.final even when another flow increments the app counter.
             put("rules", array(
-                JSONObject().put("action", "reject").put("ip_cidr", others)
-                    .put("source_ip_cidr", array("0.0.0.0/0", "::/0")),
+                reject(others),
                 JSONObject().put("user_id", array(uid)).put("outbound", "application"),
-                JSONObject().put("ip_cidr", array(alias + "/32")).put("outbound", "unmatched"),
+                reject(array("0.0.0.0/0", "::/0")),
             ))
         }
         root.getJSONObject("dns").apply {

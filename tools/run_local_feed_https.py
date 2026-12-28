@@ -22,7 +22,8 @@ from run_vpn_process_faults import vpn_stopped
 PANEL = "panel.example.invalid"
 DIRECT = "access.example.invalid"
 ORIGINS = (PANEL, DIRECT, PANEL, PANEL)
-MATERIAL = f"vless://{uuid.UUID(int=42)}@_:443?security=tls#fixture"
+# The Android fixture derives its pin independently from hop2 (Java UUID(2, 2)).
+MATERIAL = f"vless://{uuid.UUID(int=(2 << 64) | 2)}@_:443?security=tls&sni=proxy.example.invalid#hop2"
 EXIT_KEY = hashlib.sha256(MATERIAL.encode("utf-8")).hexdigest()
 REQUEST_LIMIT = 4096
 FAILURES = {b"unsupported", b"document", b"transport", b"observe", b"journal", b"restore"}
