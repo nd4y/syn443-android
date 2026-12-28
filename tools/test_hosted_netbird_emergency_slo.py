@@ -98,6 +98,17 @@ class HostedNetBirdEmergencySloTest(unittest.TestCase):
                 self.assertEqual(report["samples"], [{"outcome": "invalid_report", "elapsedMs": None}])
                 self.assertIsNone(report["p95Ms"])
 
+    def test_restart_stages_only_publish_exact_closed_categories(self):
+        def message(value, case=CASES[-2]):
+            return json.dumps({"Action": "output", "Test": case, "Package": "io.syn443/netbird-hosted",
+                               "Output": "    overlay_wire_test.go:175: managed restart: " + value + "\n"})
+        lines = [message("identity-confirmed", TEST), message("unknown"), message("startup-tls extra"),
+                 message("sdk-Started"), message("sdk-Started"), message("reason-identity_unavailable")]
+        value, _, reasons = summarize(lines, 1)
+        self.assertEqual(reasons, {"managed restart: sdk-Started", "managed restart: reason-identity_unavailable"})
+        self.assertFalse(value["fixturePassed"])
+        self.assertNotIn("managed restart:", json.dumps(value))
+
     def test_keeps_existing_relay_assertions_and_discards_raw_output(self):
         raw = "fixture-only opaque marker"
         timing = [marker("start"), marker("measured 20000"), json.dumps({"Output": raw})]

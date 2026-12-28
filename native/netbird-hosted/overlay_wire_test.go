@@ -164,7 +164,17 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		return
 	}
 	t.Run("managed_identity_restart_without_key", func(t *testing.T) {
+		// Record only closed milestones. Raw SDK reports remain in the
+		// isolated fixture, even if a keyless restart never becomes ready.
+		seen := make(map[string]bool)
+		stage := func(value string) {
+			if !seen[value] {
+				seen[value] = true
+				t.Log("managed restart:", value)
+			}
+		}
 		requireStoppedOverlay(t, box.Close)
+		stage("owner-stopped")
 		if netbird.ManagedRegistrationProof() != "{}" {
 			t.Fatal("stopped managed owner retained a live registration")
 		}
@@ -174,6 +184,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			return ingress.closed && len(ingress.active) == 0
 		})
 		drained := ingress.forwarded.Load()
+		stage("entrance-drained")
 
 		// The only interface is loopback. Direct here means the SDK can
 		// reach the local control and relay services without a VLESS hop.
@@ -192,11 +203,25 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if !ok {
 			t.Fatal("missing restored managed outbound")
 		}
-		ready := func() bool { return hostedPeerTransport(endpoints[0].Addr(), "direct", "", true) }
+		stage("outbound-ready")
+		ready := func() bool {
+			observeCycleSender(stage, endpoints[0].Addr(), "direct", "")
+			var status struct {
+				Reason string `json:"reason"`
+			}
+			if json.Unmarshal([]byte(netbird.DeferredStatus()), &status) == nil {
+				switch status.Reason {
+				case "identity_unavailable", "retry_checkpoint_invalid", "capability_invalid":
+					stage("reason-" + status.Reason)
+				}
+			}
+			return hostedPeerTransport(endpoints[0].Addr(), "direct", "", true)
+		}
 		hostedUntil(t, ctx, "managed peer did not reconnect to the local relay without VLESS", ready)
 		if hostedManagedEvidence(t, ctx, namespace) != evidence {
 			t.Fatal("managed peer identity changed across transport restart")
 		}
+		stage("identity-confirmed")
 		// No retry: a late delivery from the denied probe or a duplicate
 		// during recovery must not count as a successful restart.
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 1 ||

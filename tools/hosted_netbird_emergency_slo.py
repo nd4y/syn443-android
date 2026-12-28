@@ -19,6 +19,27 @@ REASONS = SETUP_TIMEOUT_REASONS | {
     "management, signal and the same relayed SDK peer were not observed",
     "first nonce lacks relay and VLESS ingress evidence",
     "successful endpoint probes lack corroborating relay and VLESS ingress evidence",
+    "previous NetBird SDK shutdown was not confirmed",
+    "stopped managed owner retained a live registration",
+    "closed VLESS entrance did not drain",
+    "missing restored managed outbound",
+    "managed peer did not reconnect to the local relay without VLESS",
+    "managed peer identity changed across transport restart",
+    "managed restart did not prove one fresh delivery with VLESS closed",
+    "missing or unbound managed registration",
+    "managed registration read timed out",
+    "invalid managed identity evidence",
+}
+RESTART_STAGES = {
+    "owner-stopped", "entrance-drained", "outbound-ready", "identity-confirmed",
+    "sdk-Configured", "sdk-Starting", "sdk-Started", "sdk-Recovering", "sdk-NeedsAction",
+    "sdk-unknown", "status-unavailable", "selected-route", "management-connected", "signal-connected",
+    "relay-connected", "target-observed", "target-not-connected", "transport-p2p", "transport-relayed",
+    "startup-tls", "startup-dns", "startup-timeout", "startup-transport", "startup-management",
+    "startup-authorization", "startup-other", "reason-identity_unavailable", "reason-identity_metadata_unavailable",
+    "reason-retry_checkpoint_invalid", "reason-capability_invalid", "reason-retry_scheduled",
+    "reason-overlay_unavailable", "reason-enrollment_rejected", "reason-enrollment_required",
+    "reason-state_unavailable", "reason-cleanup_unconfirmed",
 }
 DESTINATION = ROOT / "public-evidence/netbird-emergency/emergency-slo.json"
 TARGET_MS = 30_000
@@ -49,6 +70,10 @@ def summarize(lines, exit_code):
             continue
         observed = {reason for reason in REASONS if reason in output}
         reasons.update(observed)
+        if case == CASES[-2] and action == "output" and record.get("Package") == PACKAGE:
+            stage = re.fullmatch(r"overlay_wire_test\.go:\d+: managed restart: ([a-zA-Z0-9_-]+)", output.strip())
+            if stage and stage[1] in RESTART_STAGES:
+                reasons.add("managed restart: " + stage[1])
         if case == TEST and action == "output" and observed & SETUP_TIMEOUT_REASONS:
             setup_timed_out = True
         timed_out |= output.startswith("panic: test timed out after ")
