@@ -237,21 +237,28 @@ def short_press(target):
 
 
 def deny_camera():
-    deadline = time.monotonic() + 45
+    started = time.monotonic()
+    deadline = started + 45
     stable = None
     attempts = 0
     last_tap = -2.0
+    press_ms = []
+    checks_after_tap = 0
     observed = set()
-    while time.monotonic() < deadline:
+    # The deadline closes the input window. A final press still needs one
+    # bounded PackageManager read, even if dispatch or settling crossed it.
+    while time.monotonic() < deadline or (attempts and checks_after_tap == 0):
         # PackageManager can be slow on a cold image. Read it before taking
         # the UI snapshot, never between the last focus check and the tap.
         granted, user_set = installed_camera_state()
         assert not granted, 'Camera was granted during the denial scenario'
-        if time.monotonic() >= deadline:
-            break
+        if attempts:
+            checks_after_tap += 1
         if user_set:
             assert attempts > 0, 'Unexpected camera decision before denial'
             return
+        if time.monotonic() >= deadline:
+            break
         # A delayed PackageManager decision must win over a retry. Never
         # retain a snapshot from the quiet period as the basis for a press.
         if attempts >= 3 or time.monotonic() - last_tap < 2:
@@ -284,12 +291,17 @@ def deny_camera():
             else:
                 tap(target)
             attempts += 1
+            press_ms.append(int((now - started) * 1000))
             last_tap = time.monotonic()
+            checks_after_tap = 0
             stable = None
         else:
             stable = observation
         time.sleep(.3)
-    raise AssertionError(f'Camera denial was not acknowledged; taps={attempts}, observations={sorted(observed)[:8]}')
+    raise AssertionError(
+        f'Camera denial was not acknowledged; taps={attempts}, press_ms={press_ms}, '
+        f'pm_reads_after_last_tap={checks_after_tap}, observations={sorted(observed)[:8]}'
+    )
 
 
 def visible_owner(nodes):
@@ -410,7 +422,12 @@ def main():
         def label(text):
             return lambda n: n.get('package') == PACKAGE and n.get('text') == text
         tap(find_node(label('Сканировать QR'), 'open scanner', reveal=True, recover_initial_focus=True))
-        deny_camera()
+        try:
+            deny_camera()
+        except AssertionError:
+            # Closed categories only. No packages, request text, or raw dumps.
+            print(f'Camera terminal focus={focused_window()[0]}, display={display_state()}', flush=True)
+            raise
         find_node(label('QR из фото'), 'image alternative')
         find_node(lambda n: n.get('package') == PACKAGE and n.get('class') == 'android.widget.EditText', 'paste alternative')
         assert b'EnrollmentActivity' in adb('shell', 'dumpsys', 'activity', 'top')
