@@ -385,6 +385,16 @@ inventory against the actual test sources. They cover one explicit browser
 launch, native separate-account entry, denied/stale/paused/disposed navigation
 and no duplicate or automatic fallback. They do not authenticate a real browser.
 
+The account lifecycle tests require an initial grant, revocation, actual
+Activity recreation during an unfinished read and a fresh grant from the
+replacement Activity. Unchanged replies avoid replacing the status object.
+Missing or unreadable replies remove the old grant. A foreground visit also
+bounds inventory confirmations, including a pause and resume in one frame.
+Interrupted instrumentation reports only method names from the checked
+source inventory and phase, with the last completed outcome if available.
+A previous pass identifies the boundary, not the cause of the interruption.
+No interrupted suite is accepted as passing.
+
 The [signed cellular grant](cellular-detection.md) requires exact parser,
 identity and Android runtime outcomes. Hosted tests cover signed capability
 negotiation, classic clients, bound TLS probes and conditional mode

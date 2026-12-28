@@ -1493,11 +1493,12 @@ class CoverageEvidenceTest(unittest.TestCase):
         tests = root / 'app/src/androidTest/kotlin/io/syn443/android'
         cases = set()
         for suite in ('ExpressiveNavigationTest', 'MobileDestinationsTest',
-                      'HomeDestinationRoundTripTest', 'AccountNavigationTest'):
+                      'HomeDestinationRoundTripTest', 'AccountNavigationTest',
+                      'AccountLifecycleTest', 'AccountStatusUpdatesTest'):
             code = (tests / (suite + '.kt')).read_text(encoding='utf-8')
             cases.update(('io.syn443.android.' + suite, name)
                          for name in re.findall(r'@Test\s+fun\s+(\w+)', code))
-        self.assertEqual(len(cases), 16)
+        self.assertEqual(len(cases), 18)
         scope = {'mode': 'emulator', 'identities': list(cases)}
         exec(gate, scope)
         self.assertEqual(scope['expressive_controls'], cases)

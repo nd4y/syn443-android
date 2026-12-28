@@ -101,6 +101,8 @@ if mode == "emulator":
         ("io.syn443.android.MobileDestinationsTest", "restoredArchiveCanRetryWithoutCollectingOrExporting"),
         ("io.syn443.android.AccountNavigationTest", "cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized"),
         ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
+        ("io.syn443.android.AccountLifecycleTest", "recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives"),
+        ("io.syn443.android.AccountStatusUpdatesTest", "identicalPayloadKeepsCompositionAndFailureRevokesPermissions"),
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
     assert expressive_controls <= set(identities), "Missing Material 3 navigation and action outcomes"

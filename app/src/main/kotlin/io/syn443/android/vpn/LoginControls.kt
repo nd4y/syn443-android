@@ -29,11 +29,28 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+/** One reader per started UI. An unreadable reply must replace any prior permissions. */
+internal class AccountStatusUpdates {
+    private var previous: String? = null
+
+    fun changed(payload: String?): JSONObject? {
+        val raw = payload ?: "{}"
+        // JSONObject uses reference equality. Replacing it on every poll
+        // would invalidate the entire account and VPN controls every second.
+        if (previous == raw) return null
+        previous = raw
+        return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+    }
+
+    override fun toString() = "AccountStatusUpdates([redacted])"
+}
 
 @Composable
 internal fun LoginControls(
@@ -68,20 +85,34 @@ internal fun LoginControls(
     suspend fun command(method:String,arg:String?=null)=withContext(Dispatchers.IO) {
         runCatching {context.contentResolver.call(uri,method,arg,null)}.getOrNull()
     }
-    LaunchedEffect(visible) {
-        if(visible)while(true) {
-            val visit=foregroundVisit
-            val result=withContext(Dispatchers.IO) {
-                runCatching { readAccount(context.contentResolver) }.getOrNull()
+    val accountReader by rememberUpdatedState(readAccount)
+    LaunchedEffect(lifecycle) {
+        // Stop with the Activity even when Compose cannot deliver another frame.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val updates = AccountStatusUpdates()
+            while (true) {
+                val visit = foregroundVisit
+                val readResumed = panelForeground
+                val reader = accountReader
+                val payload = withContext(Dispatchers.IO) {
+                    runCatching { reader(context.contentResolver)?.getString("json") }.getOrNull()
+                }
+                // A binder read may finish after a pause. Never publish or poll
+                // with a result belonging to the previous foreground visit.
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@repeatOnLifecycle
+                if (visit != foregroundVisit || readResumed != panelForeground) continue
+                updates.changed(payload)?.let { status = it }
+                if (panelForeground) statusVisit = visit
+                // Authorization work must keep advancing on identical snapshots.
+                val awaitingPermit = needsForegroundRenewal(
+                    status.optString("phase"), status.optString("reason"), status.optJSONObject("assignedPolicy"),
+                )
+                if ((awaitingPermit || status.optString("phase") in setOf("PROVISIONING", "INVITING", "ENROLLING")) &&
+                    !status.optBoolean("busy")) {
+                    command("auth-poll", status.optLong("generation", -1).toString())
+                }
+                delay(1000)
             }
-            status=runCatching {JSONObject(result?.getString("json")?:"{}")} .getOrDefault(JSONObject())
-            statusVisit=visit
-            val awaitingPermit=needsForegroundRenewal(status.optString("phase"),status.optString("reason"),status.optJSONObject("assignedPolicy"))
-            if((awaitingPermit || status.optString("phase") in setOf("PROVISIONING","INVITING","ENROLLING")) && !status.optBoolean("busy") &&
-                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                command("auth-poll",status.optLong("generation",-1).toString())
-            }
-            delay(1000)
         }
     }
     val phase=status.optString("phase");val generation=status.optLong("generation",-1)
@@ -294,16 +325,15 @@ internal fun LoginControls(
                 else -> "Повторить"
             })
         }
-        key(foregroundVisit) {
-            val visit = foregroundVisit
-            RestrictedInventoryControls(panelForeground, vpnStopped, phase, loginBusy, generation, revision,
-                current = {
-                    vpnStopped && foregroundVisit == visit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                        status.optString("phase") == "POLICY_CACHED" && !status.optBoolean("busy", true) &&
-                        status.optLong("generation", -1) == generation && status.optLong("intentRevision", -1) == revision
-                },
-                command = { method, argument -> command(method, argument) })
-        }
+        val inventoryVisit = foregroundVisit
+        RestrictedInventoryControls(panelForeground, vpnStopped, phase, loginBusy, generation, revision,
+            current = {
+                vpnStopped && foregroundVisit == inventoryVisit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    status.optString("phase") == "POLICY_CACHED" && !status.optBoolean("busy", true) &&
+                    status.optLong("generation", -1) == generation && status.optLong("intentRevision", -1) == revision
+            },
+            command = { method, argument -> command(method, argument) },
+            visit = inventoryVisit)
         AccountExitControls(visible, phase, generation, revision, status.optBoolean("registrationMayExist", true)) {
             launchGeneration=null
             launchAfterRevision=null

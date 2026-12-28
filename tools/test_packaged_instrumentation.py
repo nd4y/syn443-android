@@ -134,9 +134,14 @@ class LockdownProbeTest(unittest.TestCase):
 class NonLifecycleReceiptTest(unittest.TestCase):
     expected = frozenset(('io.syn443.android.ExampleTest', name) for name in ('firstCase', 'secondCase'))
 
+    def setUp(self):
+        self.inventory = self.enterContext(mock.patch('run_packaged_instrumentation.source_inventory',
+                                                       return_value=self.expected))
+
     def test_main_deadline_reports_active_and_top_three_completed_class_totals_only(self):
         plan = [('io.syn443.android.' + name + 'Test', 'case' + str(index))
                 for index, name in enumerate(('A', 'B', 'A', 'C', 'D', 'E'), 1)]
+        self.inventory.return_value = frozenset(plan)
 
         def collect(command, *, timeout, timing):
             self.assertEqual(timeout, 1500)
@@ -161,6 +166,8 @@ class NonLifecycleReceiptTest(unittest.TestCase):
                 run_phase(Path(temp), ['synthetic'], 1500, frozenset(plan))
             run.assert_called_once()
             self.assertIn('deadline; completed=5/6', str(caught.exception))
+            self.assertIn('; active=io.syn443.android.ETest.case6; previous=io.syn443.android.DTest.case5; '
+                          'previous_result=pass', str(caught.exception))
             self.assertNotIn('private', str(caught.exception))
             self.assertEqual(log.getvalue().splitlines(), [
                 'Non-lifecycle host receipts completed=5/6 elapsed_ms=1500000 '
@@ -244,6 +251,7 @@ class NonLifecycleReceiptTest(unittest.TestCase):
         ):
             method = 'a' * size
             expected = frozenset(('io.syn443.android.' + owner, test) for test in (method, 'secondCase'))
+            self.inventory.return_value = expected
             raw = event(method, 1, 1).replace('ExampleTest', owner).encode()
             timing = HostReceiptTiming([method], 1500)
             timing.begin(0)
@@ -257,6 +265,77 @@ class NonLifecycleReceiptTest(unittest.TestCase):
                     f'active=io.syn443.android.ExampleTest.{method} active_observed_ms=3599999 '
                     'slowest_completed_ms=none\n'
                 ) if report else '')
+
+    def test_unknown_pair_or_unreadable_source_hides_names_in_stop_and_receipts(self):
+        # Class and method both exist, but the pair does not.
+        self.inventory.return_value = frozenset({
+            ('io.syn443.android.ExampleTest', 'secondCase'), ('io.syn443.android.OtherTest', 'firstCase'),
+        })
+        raw = START + PASS + SECOND + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.\n'
+        for error in (None, OSError('private-path'), ValueError('private-inventory')):
+            self.inventory.side_effect = error
+            timing = HostReceiptTiming([], 1200)
+            timing.begin(0)
+            timing.feed(raw.encode(), 1_000_000)
+            timing.stopped(2_000_000)
+            with self.subTest(error=type(error)), redirect_stdout(io.StringIO()) as log:
+                with self.assertRaises(InstrumentationInterrupted) as stopped:
+                    parse_run(raw, expected=self.expected, timing=timing)
+                self.assertEqual(str(stopped.exception), 'Android instrumentation process_crashed; completed=1/2')
+                self.assertEqual(log.getvalue(), '')
+
+
+class InterruptedPhaseTest(unittest.TestCase):
+    phase = (AC21_IDENTITY, HANDOVER_IDENTITY, AC15_IDENTITY)
+
+    def status(self, index, code):
+        owner, method = self.phase[index]
+        return event(method, index + 1, code).replace('io.syn443.android.ExampleTest', owner).replace(
+            'numtests=2', 'numtests=3')
+
+    def test_crash_between_tests_reports_only_last_complete_case_and_closed_result(self):
+        first = self.status(0, 1) + self.status(0, 0)
+        partial = self.status(2, 1).partition('INSTRUMENTATION_STATUS_CODE:')[0]
+        for code, result in ((0, 'pass'), (-1, 'error'), (-2, 'failed'), (-3, 'skipped'), (-4, 'skipped')):
+            raw = first + self.status(1, 1) + 'INSTRUMENTATION_STATUS: stream=private-text\n' + self.status(1, code)
+            for tail in ('', partial):
+                with self.subTest(code=code, partial=bool(tail)), self.assertRaises(InstrumentationInterrupted) as stop:
+                    parse_run(raw + tail + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.', expected=set(self.phase))
+                self.assertEqual(str(stop.exception), 'Android instrumentation process_crashed; completed=2/3; previous='
+                                 + '.'.join(self.phase[1]) + '; previous_result=' + result)
+
+    def test_stop_and_deadline_keep_active_and_previous_distinct(self):
+        raw = self.status(0, 1) + self.status(0, -2) + self.status(1, 1)
+        with self.assertRaises(InstrumentationInterrupted) as stop:
+            parse_run(raw + 'INSTRUMENTATION_FAILED: private-message', expected=set(self.phase))
+        # The unterminated terminal code is not an outcome.
+        timeout = deadline_failure((raw + self.status(1, 0).rstrip('\n')).encode(), expected=set(self.phase))
+        for reason, error in (('runner_stopped', stop.exception), ('deadline', timeout)):
+            self.assertEqual(str(error), f'Android instrumentation {reason}; completed=1/3; active='
+                             + '.'.join(self.phase[1]) + '; previous=' + '.'.join(self.phase[0])
+                             + '; previous_result=failed')
+
+    def test_previous_requires_current_phase_and_rejects_cross_phase_results(self):
+        raw = self.status(0, 1) + self.status(0, 0) + self.status(1, 1)
+        stopped = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed'
+        with self.assertRaises(InstrumentationInterrupted) as stop:
+            parse_run(raw + stopped)
+        self.assertEqual(str(stop.exception), 'Android instrumentation process_crashed; completed=1/3; active='
+                         + '.'.join(self.phase[1]))
+        wrong = {RESOURCE_UI_IDENTITY, self.phase[1], self.phase[2]}
+        with self.assertRaisesRegex(ValueError, '^Instrumentation phase identity inventory mismatch$'):
+            parse_run(raw + stopped, expected=wrong)
+
+    def test_previous_name_bound_does_not_fall_back_to_an_earlier_case(self):
+        for length in (200, 201):
+            name = 'x' * length
+            expected = {('io.syn443.android.ExampleTest', method) for method in ('firstCase', name)}
+            raw = START + PASS + event(name, 2, 1) + event(name, 2, 0)
+            with mock.patch('run_packaged_instrumentation.source_inventory', return_value=frozenset(expected)):
+                error = deadline_failure(raw.encode(), expected=expected)
+            suffix = '; previous=io.syn443.android.ExampleTest.' + name + '; previous_result=pass'
+            self.assertEqual(str(error), 'Android instrumentation deadline; completed=2/2'
+                             + (suffix if length == 200 else ''))
 
 
 class PackagedInstrumentationTest(unittest.TestCase):

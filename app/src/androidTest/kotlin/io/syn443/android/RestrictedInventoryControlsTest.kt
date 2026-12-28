@@ -25,6 +25,7 @@ class RestrictedInventoryControlsTest {
         var stopped by mutableStateOf(true)
         var busy by mutableStateOf(false)
         var phase by mutableStateOf("POLICY_CACHED")
+        var visit by mutableStateOf(0L)
         var generation by mutableStateOf(3L)
         var revision by mutableStateOf(8L)
         var live = true
@@ -61,7 +62,7 @@ class RestrictedInventoryControlsTest {
                 Column {
                     RestrictedInventoryControls(
                         f.resumed, f.stopped, f.phase, f.busy, f.generation, f.revision,
-                        current = { f.live }, command = { method, arg -> f.reply(method, arg) }, elapsed = { f.now },
+                        current = { f.live }, command = { method, arg -> f.reply(method, arg) }, visit = f.visit, elapsed = { f.now },
                     )
                 }
             }
@@ -107,6 +108,11 @@ class RestrictedInventoryControlsTest {
             node("review").performClick()
             node("confirm").assertIsDisplayed()
         }
+        open()
+        // Pause and resume can be coalesced. The current generation alone
+        // cannot authorize reuse of an old confirmation on the next visit.
+        ui.runOnIdle { f.visit++ }
+        node("confirm").assertDoesNotExist()
         open()
         ui.runOnIdle { f.generation++ }
         node("confirm").assertDoesNotExist()

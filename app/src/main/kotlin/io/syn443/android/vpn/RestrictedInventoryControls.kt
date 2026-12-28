@@ -37,10 +37,12 @@ private fun inventoryOffer(reply: Bundle?, at: Long): InventoryOffer? {
 internal fun RestrictedInventoryControls(
     resumed: Boolean, vpnStopped: Boolean, phase: String, busy: Boolean, generation: Long, revision: Long,
     current: () -> Boolean, command: suspend (String, String) -> Bundle?,
-    elapsed: () -> Long = SystemClock::elapsedRealtime,
+    visit: Long = 0L, elapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
     if (!resumed || !vpnStopped || phase != "POLICY_CACHED" || busy || generation < 0 || revision < 0) return
-    key(generation, revision) {
+    // Only a mounted inventory owns a visit key. A pause must discard
+    // pending consent, even if resume occurs before the next Compose frame.
+    key(generation, revision, visit) {
         InventoryForSession(generation, revision, current, command, elapsed)
     }
 }

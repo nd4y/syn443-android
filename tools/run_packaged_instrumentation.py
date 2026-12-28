@@ -91,22 +91,35 @@ class InstrumentationInterrupted(ValueError):
     pass
 
 
-def interruption(reporter_line, completed, total, active):
-    """Describe a runner stop using only bounded counts and a checked-in test identity."""
+def interruption(reporter_line, cases, total, active, expected=None, timing=None):
+    """Keep the checked-in active name and report a paired outcome only for a known phase."""
     reason = {
         None: 'deadline',
         'INSTRUMENTATION_RESULT: shortMsg=Process crashed.': 'process_crashed',
         'INSTRUMENTATION_RESULT: shortMsg=Process crashed': 'process_crashed',
     }.get(reporter_line, 'runner_stopped')
-    summary = f'Android instrumentation {reason}; completed={completed}/{total or 0}'
-    if active is not None:
-        classname, method = active
-        # Never reflect arbitrary status text into the public job log.
-        test_root = Path(__file__).resolve().parents[1] / 'app/src/androidTest/kotlin'
-        if len(classname) <= 200 and len(method) <= 200:
-            source = test_root.joinpath(*classname.split('.')).with_suffix('.kt')
-            if source.is_file() and re.search(r'@Test\s+fun\s+' + re.escape(method) + r'\s*\(', source.read_text(encoding='utf-8')):
-                summary += f'; active={classname}.{method}'
+    summary = f'Android instrumentation {reason}; completed={len(cases)}/{total or 0}'
+    if active is None and (not cases or expected is None):
+        return InstrumentationInterrupted(summary)
+    try:
+        inventory = source_inventory(Path(__file__).resolve().parents[1])
+    except (OSError, ValueError, RuntimeError):
+        # A missing or unreadable checkout must not obscure the original stop.
+        return InstrumentationInterrupted(summary)
+    if expected is not None:
+        if not inventory.issuperset(expected):
+            return InstrumentationInterrupted(summary)
+        inventory = expected
+        _main_receipt_summary(timing, expected, cases, active)
+    if active is not None and active in inventory and max(map(len, active)) <= 200:
+        summary += '; active=' + '.'.join(active)
+    if expected is not None and cases:
+        # Insertion order is the order of validated terminal events. A partial
+        # next status or the source discovery order must never select a case.
+        previous, code = next(reversed(cases.items()))
+        outcome = {0: 'pass', -1: 'error', -2: 'failed', -3: 'skipped', -4: 'skipped'}.get(code)
+        if outcome and previous in inventory and max(map(len, previous)) <= 200:
+            summary += '; previous=' + '.'.join(previous) + '; previous_result=' + outcome
     return InstrumentationInterrupted(summary)
 
 
@@ -408,8 +421,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
-            _main_receipt_summary(timing, expected, cases, active)
-            raise interruption(line, len(cases), total, active)
+            raise interruption(line, cases, total, active, expected, timing)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
                 raise ValueError('Instrumentation terminated abnormally or with missing outcomes')
@@ -497,7 +509,6 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 if frame:
                     source_lines[active] = int(frame[1])
     if timed_out:
-        _main_receipt_summary(timing, expected, cases, active)
         # A stalled owner can consume every subsequent setup deadline. Keep
         # only the earliest complete, sanitized failure from this exact phase.
         if expected and all(owner == VPN_LIFECYCLE_CLASS for owner, _ in expected):
@@ -506,7 +517,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     print(f'Completed VPN deadline before phase timeout: case={position}')
                     _report_vpn_snapshot(vpn_snapshots[identity])
                     break
-        raise interruption(None, len(cases), total, active)
+        raise interruption(None, cases, total, active, expected, timing)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
     if any(cases.values()):
@@ -579,7 +590,7 @@ def deadline_failure(raw, *, timing=None, expected=None):
             return ended
         except (ValueError, OverflowError):
             pass
-    return interruption(None, 0, None, None)
+    return interruption(None, {}, None, None)
 
 
 def run_phase(root, command, seconds, expected):
