@@ -52,6 +52,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     class PackageMismatch : IllegalArgumentException("package_mismatch")
 
     private val options = input.getJSONObject("local_routes")
+    private val peerService = if (options.has("peer_service")) options.text("peer_service", 21) else null
     private val ingress = options.getJSONObject("tun")
     val tun = LocalTun.read(ingress, options.flag("metered"))
     val homeMode = options.text("home_mode")
@@ -112,7 +113,8 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
 
     private fun validate() {
         input.fields("local_routes", "outbounds", "endpoints", "route", "dns")
-        options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof", "block_inbound", "subscriptions")
+        options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof",
+            "block_inbound", "subscriptions", "peer_service")
         options.number("version", 1..1)
         require(isLocal(raw))
         require(hex.matches(options.text("source_sha256")) && options.flag("block_inbound"))
@@ -128,6 +130,10 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                 require(mesh == null)
                 mesh = node.text("tag")
             } else LocalProxyOptions.validate(node)
+        }
+        if (peerService != null) {
+            require(mesh != null)
+            checkPeerService(peerService)
         }
         if (input.has("endpoints")) {
             val endpoints = input.array("endpoints", 1, 0)
@@ -171,6 +177,20 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         // Validate both transports, every group member and DNS bootstrap, even if the device is offline.
         TransportPaths.validateLocalRoutes(project(false))
         if (mesh != null) TransportPaths.validateLocalRoutes(project(true))
+    }
+
+    // Syntax only. Only a live NetBird roster can confirm the peer assignment.
+    private fun checkPeerService(value: String) {
+        fun decimal(part: String, range: IntRange): Int {
+            val number = requireNotNull(part.toIntOrNull())
+            require(number in range && part == number.toString())
+            return number
+        }
+        val address = value.substringBefore(':').split('.')
+        require(address.size == 4)
+        val ip = address.map { decimal(it, 0..255) }
+        require(ip[0] in 1..223 && ip[0] != 127 && !(ip[0] == 169 && ip[1] == 254))
+        decimal(value.substringAfter(':', ""), 1..65535)
     }
 
     private fun checkMesh(node: JSONObject, nbRules: List<JSONObject>) {
@@ -291,6 +311,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             val scope = namespace(node)
             node.put("local_namespace", scope)
             node.put("state_directory", File(root, scope).absolutePath)
+            peerService?.let { node.put("local_peer_service", it) }
         }
         val servers = config.getJSONObject("dns").getJSONArray("servers")
         for (i in 0 until servers.length()) {
@@ -414,6 +435,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             .put("tlsAvailable", proof != null).put("hasHome", hasHome)
             .put("routes", rules.length()).put("dnsRules", dns.getJSONArray("rules").length())
             .put("applications", applications.values.flatten().distinct().size)
+            .apply { if (peerService != null) put("peerService", true) }
     }
 
     override fun toString() = "LocalRoutePlan([redacted])"

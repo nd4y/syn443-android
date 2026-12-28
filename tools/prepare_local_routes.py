@@ -116,7 +116,7 @@ def _subscriptions(values, outputs):
 
 
 def prepare(*, render, status, event, selected, groups, resolved, preferences, metered, registration,
-            home_mode, proof=None, subscriptions=None):
+            home_mode, proof=None, subscriptions=None, peer_service=None):
     """No network access and no mutation of the caller's input. Return (bytes, safe preview)."""
     try:
         require(status["state"] == "Connected" and status["desiredConnected"] is True)
@@ -152,6 +152,7 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
         overlays = [node for node in outputs if node["type"] == "netbird"]
         require(len(overlays) == 1 and set(registration) == {"hostname", "setup_key", "management_url"})
         mesh = overlays[0]
+        require("local_peer_service" not in mesh and "peer_service" not in mesh)
         require(mesh["management_url"] == registration["management_url"])
         require(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", registration["hostname"]))
         require(mesh["hostname"].casefold() != registration["hostname"].casefold())
@@ -168,10 +169,22 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
             options["proof"] = proof
         if subscriptions is not None:
             options["subscriptions"] = _subscriptions(subscriptions, outputs)
+        if peer_service is not None:
+            # Only the owner can add a single endpoint. Never copy it from a
+            # provider, an outbound or a previous service discovery result.
+            import ipaddress
+            require(type(peer_service) is str and 9 <= len(peer_service) <= 21)
+            address, port = peer_service.split(":")
+            ip = ipaddress.IPv4Address(address)
+            require(str(ip) == address and 1 <= ip.packed[0] <= 223 and
+                    not ip.is_loopback and not ip.is_link_local)
+            require(re.fullmatch(r"[1-9][0-9]{0,4}", port) and int(port) <= 65535)
+            options["peer_service"] = peer_service
         copied["local_routes"] = options
         raw = encode(copied)
         require(0 < len(raw) <= 262144)
         return raw, {
+            **({"peerService": True} if peer_service is not None else {}),
             "sha256": hashlib.sha256(raw).hexdigest(),
             "source": sha, "routeRules": len(rules), "dnsRules": len(copied["dns"]["rules"]),
             "dnsServers": len(copied["dns"]["servers"]), "outbounds": len(outputs),

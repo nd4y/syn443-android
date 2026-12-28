@@ -71,6 +71,43 @@ class PreparedTransfer(unittest.TestCase):
                 prepare(**value)
             self.assertIsNone(caught.exception.__context__)
 
+    def test_one_peer_service_has_explicit_consent_and_no_public_target(self):
+        value = example()
+        original = copy.deepcopy(value)
+        default, old_report = prepare(**value)
+        self.assertNotIn("peerService", old_report)
+        self.assertNotIn("peer_service", json.loads(default)["local_routes"])
+        for endpoint in ("192.0.2.21:8443", "198.51.100.2:1", "192.0.2.255:65535"):
+            raw, report = prepare(**value, peer_service=endpoint)
+            route = json.loads(raw)
+            self.assertEqual(route["local_routes"].pop("peer_service"), endpoint)
+            self.assertEqual(route, json.loads(default))
+            self.assertTrue(report.pop("peerService"))
+            self.assertNotIn(endpoint.split(":")[0], json.dumps(report))
+            self.assertNotEqual(report.pop("sha256"), old_report["sha256"])
+            self.assertEqual(report, {k: v for k, v in old_report.items() if k != "sha256"})
+        self.assertEqual(value, original)
+
+    def test_malformed_and_implicit_service_targets_are_refused(self):
+        import ipaddress
+        link_local = ipaddress.IPv4Address(bytes((169, 254, 0, 1)))
+        broadcast = ipaddress.IPv4Address(2**32 - 1)
+        for endpoint in ("", "peer.example.invalid:443", "127.0.0.1:1", "224.0.0.1:1", "0.0.0.0:1",
+                         f"{link_local}:2", f"{broadcast}:65535", "192.0.02.1:1", "192.0.2.1:01",
+                         "192.0.2.1:65536", "192.0.2.1:0", "192.0.2.1:1 ", "192.0.2.1:1\n",
+                         "192.0.2.1/32:443", "[::ffff:192.0.2.1]:80", {}, ["192.0.2.1:1"], 1):
+            with self.subTest(kind=type(endpoint).__name__):
+                with self.assertRaisesRegex(ValueError, "^unverified local route input$") as caught:
+                    prepare(**example(), peer_service=endpoint)
+                self.assertIsNone(caught.exception.__context__)
+        for key in ("peer_service", "local_peer_service"):
+            value = example()
+            config = value["render"]["config"]
+            config["outbounds"][-1][key] = "192.0.2.1:1"
+            value["event"]["configSha256"] = fingerprint(config)
+            with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
+                prepare(**value)
+
     def test_address_sources_are_panel_first_scoped_and_hidden_from_report(self):
         value = example()
         config = value["render"]["config"]

@@ -276,6 +276,71 @@ class LocalRoutePlanTest {
         .put("identityEvidence", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + seed).toByte() }))
         .put("keyless", keyless)
 
+    @Test fun localPeerServiceRendersOnlyOnNetBirdAcrossBothPaths() {
+        val source = document()
+        val base = LocalRoutePlan.parse(source.toString())
+        val baseline = base.describe()
+        assertFalse(baseline.has("peerService"))
+        baseline.remove("digest")
+        val receipt = proof(base.view().mesh().getString("local_namespace"), false)
+        val enrolled = LocalMeshMaterial.prepare(base, null).confirmed(receipt.toString())
+        for (service in listOf("1.0.2.1:1", "223.255.255.255:65535", "192.0.2.0:8443", "192.0.2.255:443")) {
+            source.getJSONObject("local_routes").put("peer_service", service)
+            val plan = LocalRoutePlan.parse(source.toString())
+            assertFalse(JSONObject(plan.raw).mesh().has("local_peer_service"))
+            val description = plan.describe()
+            assertTrue(description.remove("peerService") == true)
+            description.remove("digest")
+            assertTrue(description.toString() == baseline.toString())
+            assertFalse(plan.toString().contains(service.substringBefore(':')))
+            for (mobile in listOf(false, true)) {
+                val config = plan.view(cellular = mobile)
+                assertEquals(if (mobile) "vless" else "direct", config.mesh().getString("connection_mode"))
+                assertTrue(config.mesh().remove("local_peer_service") == service)
+                // No changes to routes, DNS, other outbounds or the peer's identity directory.
+                assertTrue(config.toString() == base.view(cellular = mobile).toString())
+            }
+            val saved = LocalMeshMaterial.prepare(plan, enrolled)
+            assertTrue(saved.enrolled)
+            val keyless = LocalRoutePlan.parse(saved.document).view(cellular = true)
+            saved.attach(keyless)
+            assertFalse(keyless.mesh().has("setup_key"))
+            assertTrue(keyless.mesh().opt("local_peer_service") == service)
+            assertTrue(keyless.mesh().opt("local_identity_evidence") == receipt.opt("identityEvidence"))
+        }
+    }
+
+    @Test fun localPeerServiceRejectsMalformedTargetsAndWrongOwners() {
+        fun reject(source: JSONObject) {
+            val error = assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(source.toString()) }
+            assertEquals("invalid_local_route_document", error.message)
+            assertEquals(null, error.cause)
+        }
+        val service = "192.0.2.10:8443"
+        val source = document()
+        val options = source.getJSONObject("local_routes")
+        val invalid = listOf(JSONObject.NULL, false, 443, JSONObject(), array(service),
+            "", " ", " $service", "$service ", "$service\n", "$service:1", "tcp://$service", "peer.example.invalid:443",
+            "[2001:db8::1]:443", "[::ffff:192.0.2.1]:443", "192.0.2.1", "192.0.2.1:", "192.0.2.1:0",
+            "192.0.2.1:65536", "192.0.2.1:0443", "192.0.2.1:+443", "192.0.2.1:-1", "192.0.2.1:４４３",
+            "192.0.2.1:99999999999", "192.0.2:443", "192.0.2.1.1:443", "192..2.1:443", "192.0.02.1:443",
+            "192.0.2.256:443", "+192.0.2.1:443", "192.0.2.1/32:443", "127.0.0.1:443", "224.0.0.1:443",
+            "0.0.0.0:443", listOf(0, 0, 0, 1).joinToString(".") + ":443",
+            listOf(169, 254, 0, 1).joinToString(".") + ":443", List(4) { 255 }.joinToString(".") + ":443")
+        for (value in invalid) {
+            options.put("peer_service", value)
+            reject(source)
+        }
+        reject(withoutMesh().apply { getJSONObject("local_routes").put("peer_service", service) })
+        reject(document().apply { getJSONObject("local_routes").put("local_peer_service", service) })
+        for (field in listOf("peer_service", "local_peer_service")) {
+            reject(document().apply { mesh().put(field, service) })
+        }
+        options.put("peer_service", service)
+        source.getJSONArray("outbounds").put(JSONObject(source.mesh().toString()).put("tag", "second"))
+        reject(source)
+    }
+
     @Test fun localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery() {
         val imported = plan().also { it.requireExternalRegistration() }
         val spent = JSONObject(imported.raw).mesh().getString("setup_key")

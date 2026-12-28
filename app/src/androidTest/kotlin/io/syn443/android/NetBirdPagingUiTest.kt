@@ -76,6 +76,73 @@ class NetBirdPagingUiTest {
         } finally { compose.mainClock.autoAdvance = original }
     }
 
+    @Test fun peerServiceExpiresIndependentlyOfEchoAndRouteChecks() {
+        val sample = mutableStateOf(NetBirdReportFixture.peerService("ready").also {
+            it.getJSONObject("diagnostics").put("state", "unavailable").put("metadata_unknown", true)
+        })
+        val routes = mutableStateOf(NetBirdReportFixture.resourceHealth("unknown").also {
+            it.getJSONArray("routes").getJSONObject(0).put("configured", false)
+        })
+        var elapsed = 500_000L
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(sample.value, routeHealth = routes.value, resourceClock = { elapsed },
+                    wallClock = { NetBirdReportFixture.NOW }) { _, _ -> error("unexpected command") }
+            }
+        }
+        val note = compose.onNodeWithTag("netbird-peer-service-note")
+        val result = compose.onNodeWithTag("netbird-peer-service")
+        val route = compose.onNodeWithTag("netbird-assigned-target")
+        note.assertTextContains("TCP-подключения к назначенному сервису", substring = true)
+        result.assertDoesNotExist()
+        route.assertDoesNotExist()
+        compose.onNodeWithTag("netbird-diagnose").assertIsNotEnabled()
+        compose.runOnIdle {
+            sample.value = NetBirdReportFixture.peerService("pending").also {
+                it.getJSONObject("diagnostics").put("state", "running").remove("finished")
+            }
+        }
+        result.assertTextContains("Идёт ручная проверка", substring = true)
+        val connected = NetBirdReportFixture.peerService(age = 59_000).also {
+            it.getJSONObject("diagnostics").getJSONArray("results").getJSONObject(0).put("state", "no_reply")
+        }
+        withRestoredClock {
+            compose.mainClock.autoAdvance = false
+            fun display(report: JSONObject) {
+                compose.runOnIdle { sample.value = report }
+                advanceRendering()
+            }
+            display(connected)
+            result.assertTextContains("TCP-соединение установлено", substring = true)
+            compose.onNodeWithTag("netbird-probe-counts").assertTextContains("без ответа ICMP 1", substring = true)
+            compose.mainClock.advanceTimeBy(600)
+            display(JSONObject(connected.toString()))
+            result.assertExists()
+            compose.mainClock.advanceTimeBy(450)
+            advanceRendering()
+            result.assertDoesNotExist()
+            note.assertExists()
+            display(JSONObject(connected.toString()))
+            result.assertDoesNotExist()
+            compose.runOnIdle { routes.value = NetBirdReportFixture.resourceHealth("working", "tcp" to "passed") }
+            display(NetBirdReportFixture.peerService("unconfirmed", age = 3_000))
+            result.assertTextContains("Не удалось подтвердить TCP-соединение", substring = true)
+            route.assertTextEquals("Проверка маршрута NetBird · проверка пройдена")
+            compose.onNodeWithTag("netbird-probe-counts").assertTextContains("Ответили 1", substring = true)
+            display(NetBirdReportFixture.peerService())
+            result.assertTextContains("TCP-соединение установлено", substring = true)
+            elapsed += 60_001L
+            display(JSONObject(sample.value.toString()))
+            result.assertDoesNotExist()
+            display(NetBirdReportFixture.peerService().put("connectionState", "UNKNOWN"))
+            result.assertDoesNotExist()
+            note.assertDoesNotExist()
+            display(NetBirdReportFixture.overlay(total = 1))
+            note.assertDoesNotExist()
+            route.assertTextEquals("Назначенная цель NetBird · проверка пройдена")
+        }
+    }
+
     @Test fun multipleAssignedResourcesShowOnlyCurrentNumberedChecksWithoutCommands() {
         val mixed = NetBirdReportFixture.resourceHealth("failed", "tcp" to "passed", "tls" to "failed",
             "https_204" to "skipped")

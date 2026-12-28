@@ -20,7 +20,12 @@ const localManifestName = "syn443-local-identity.json"
 // is part of the stable peer identity. A managed namespace can never match.
 func validLocalOptions(tag string, opts OutboundOptions) bool {
 	if opts.LocalNamespace == "" {
-		return opts.LocalIdentityEvidence == ""
+		return opts.LocalIdentityEvidence == "" && opts.LocalPeerService == ""
+	}
+	if opts.LocalPeerService != "" {
+		if _, ok := localServiceEndpoint(opts.LocalPeerService); !ok {
+			return false
+		}
 	}
 	if opts.ManagedNamespace != "" || opts.CredentialPending || opts.RecoverExisting ||
 		opts.HoldForPath || opts.HoldIdentityEvidence != "" || tag == "" || opts.Hostname == "" ||

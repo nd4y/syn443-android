@@ -837,10 +837,14 @@
         "docs/overlay-credential-retry.md",
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
-        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "native/netbird-guard/relay_retry_test.go",
+        "native/build_engine.sh",
+        "native/netbird-hosted/overlay_direct_test.go",
+        "docs/TESTING.md"
       ],
-      "implementationScope": "Addressed managed overlay delivery, Keystore grant erasure and strict native sealed-key ownership. New expiry-to-keyless-reconciliation and local activation retry fixes have pending Actions acceptance.",
-      "remainingScope": "Managed issuer/resource integration, provider peer reconciliation, complete UI and exact physical Cloud/keyless-recovery acceptance remain open."
+      "implementationScope": "Direct SDK control, ICE priority, delayed relay, retry limits and a return to P2P on the hosted bridge. The virtual clock exercises the default timer, configured limits, active ICE, cancellation and an early loss signal.",
+      "remainingScope": "Real-device ICE timing and reconnection with default scheduling, provider provisioning and physical access checks remain open."
     },
     {
       "id": "NB-02",
@@ -921,9 +925,15 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
-        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery",
+        "native/engine-netbird/local_peer_service.go",
+        "native/engine-netbird/local_peer_service_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt",
+        "docs/local-route-migration.md"
       ],
-      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. Assigned resource checks expire independently after 120 seconds. Repeated snapshots of the same observation keep their original deadline. Neither timer issues a probe.",
+      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. Assigned resource checks expire independently after 120 seconds. Repeated snapshots of the same observation keep their original deadline. Neither timer issues a probe. Local plans may opt into one manual TCP connection to a uniquely assigned peer. The SDK job fences observations by owner, network and current roster. Android reports this separately from ICMP and expires it on screen.",
       "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Live ICE, handshake, counters and assigned-resource availability under real handover, large-roster checks, plus exact Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
     },
     {
@@ -3580,9 +3590,11 @@
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
-        "docs/verified-policy-and-routing.md#remaining-checks"
+        "docs/verified-policy-and-routing.md#remaining-checks",
+        "native/netbird-guard/relay_retry_test.go",
+        "native/build_engine.sh"
       ],
-      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed.",
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path.",
       "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {

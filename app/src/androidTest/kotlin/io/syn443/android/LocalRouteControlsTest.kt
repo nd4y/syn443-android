@@ -404,6 +404,33 @@ class LocalRouteControlsTest {
         }
     }
 
+    @Test fun peerServicePreviewRequiresAnExplicitBooleanAndNeverShowsItsEndpoint() {
+        fun preview() = JSONObject().put("digest", "a".repeat(64))
+        val review = mutableStateOf(preview())
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog("", review.value, installed = false, enabled = true, busy = false,
+                    cancel = {}, choose = { fail("unexpected file selection") },
+                    confirm = { fail("unexpected install") })
+            }
+        }
+        val notice = ui.onNodeWithTag("local-peer-service-preview")
+        notice.assertDoesNotExist()
+        for (invalid in listOf(false, "true", 1, JSONObject.NULL, "example.invalid:8443")) {
+            ui.runOnIdle { review.value = preview().put("peerService", invalid) }
+            notice.assertDoesNotExist()
+        }
+        ui.runOnIdle { review.value = preview().put("peerService", true).put("endpoint", "example.invalid:8443") }
+        notice.performScrollTo().assertIsDisplayed()
+            .assertTextContains("При ручной проверке пиров NetBird", substring = true)
+            .assertTextContains("одну попытку TCP-подключения", substring = true)
+        ui.onNodeWithText("example.invalid", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("8443", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("local-routes-install").assertIsNotEnabled()
+        ui.runOnIdle { review.value = preview() }
+        notice.assertDoesNotExist()
+    }
+
     @Test fun showsPublicRecipientAndRequiresReviewedDigest() {
         val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
         val review = mutableStateOf<JSONObject?>(null)

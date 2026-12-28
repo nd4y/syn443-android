@@ -48,12 +48,25 @@ internal object NetBirdPresentation {
         override fun toString() = "NetBirdProbePage([redacted])"
     }
 
+    const val PEER_SERVICE_NOTICE = "При ручной проверке пиров NetBird приложение также сделает одну попытку " +
+        "TCP-подключения к назначенному сервису. Для этого в списке должно быть не больше 1024 пиров."
+
+    enum class PeerService(val wire: String, val label: String?) {
+        READY("ready", null),
+        PENDING("pending", "Идёт ручная проверка"),
+        CONNECTED("connected", "TCP-соединение установлено. Ответ приложения не проверялся"),
+        UNCONFIRMED("unconfirmed", "Не удалось подтвердить TCP-соединение"),
+        NOT_ASSIGNED("not_assigned", "Не удалось однозначно определить пира для сервиса"),
+        UNAVAILABLE("unavailable", "Проверка TCP-соединения недоступна"),
+    }
+
     data class Report(val active: Boolean?, val phase: String, val mode: String?, val proxy: String?,
         val management: Boolean?, val signal: Boolean?, val canDiagnose: Boolean, val stale: Boolean,
         val reason: String?, val failure: String?, val peers: Section, val diagnostics: Section,
         val diagnosticState: String, val coverage: Coverage?, val diagnosticStale: Boolean?, val failureTruncated: Boolean? = null,
         val cancellableJob: String? = null, val relayStatus: String? = null, val hasMore: Boolean = false,
-        val recentSnapshot: Boolean = false, val finishedAt: Instant? = null, val tcpPathLabel: String? = null) {
+        val recentSnapshot: Boolean = false, val finishedAt: Instant? = null, val tcpPathLabel: String? = null,
+        val peerService: PeerService? = null) {
         // A fresh SDK connection sample does not date a diagnostic job.
         // Running checks may outlive the network that started them.
         val diagnosticWarning: String? get() = when {
@@ -360,6 +373,29 @@ internal object NetBirdPresentation {
         return timestamp("finished")?.takeIf { it >= started }
     }
 
+    // The TCP attempt runs at the end of a manual job. Its finish time, independent
+    // of a later roster sample or route-health read, bounds all terminal outcomes.
+    internal fun peerServiceLifetimeMs(finished: Instant?, nowWallMs: Long): Long {
+        if (finished == null || finished <= Instant.EPOCH || finished > Instant.ofEpochMilli(nowWallMs)) return 0
+        return (60_001L - (nowWallMs - finished.toEpochMilli())).coerceAtLeast(0L)
+    }
+
+    private fun peerService(job: JSONObject, owner: Boolean, controls: Boolean, coverage: Coverage?,
+                            finished: Instant?, nowWallMs: Long): PeerService? {
+        if (!owner) return null
+        val wire = job.opt("peer_service") as? String ?: return null
+        val service = PeerService.entries.firstOrNull { it.wire == wire } ?: return null
+        if (service == PeerService.READY || job.opt("stale") != false) return PeerService.READY
+        val state = job.opt("state")
+        if (service == PeerService.PENDING)
+            return if (state == "preparing" || state == "running") service else PeerService.READY
+        if (!controls || job.opt("metadata_unknown") != false || state !in setOf("completed", "partial") ||
+            coverage == null || coverage.total == 0 || state == "completed" && !coverage.complete ||
+            coverage.total > 1024 && service != PeerService.UNAVAILABLE ||
+            peerServiceLifetimeMs(finished, nowWallMs) == 0L) return PeerService.READY
+        return service
+    }
+
     fun read(overlay: JSONObject, nowWallMs: Long = System.currentTimeMillis(), peerExpired: Boolean = false,
              snapshotExpired: Boolean = false): Report {
         val state = overlay.opt("peer_state") as? JSONObject
@@ -422,6 +458,15 @@ internal object NetBirdPresentation {
                 bool(it, "signal_connected") != null &&
                 (it.opt("metadata_unknown") == false || !scoped && !it.has("metadata_unknown"))
         }?.let { tcpPathLabel(it, labelLimit) }
+        val finished = finishTime(diagnostics, nowWallMs)
+        val service = diagnostics?.let {
+            peerService(it, scoped && currentTransport,
+                bool(state, "metadata_unknown") == false && bool(state, "management_connected") == true &&
+                    bool(state, "signal_connected") == true &&
+                    (!overlay.has("last_failure") || overlay.opt("last_failure") == "") &&
+                    (!overlay.has("last_failure_truncated") || bool(overlay, "last_failure_truncated") == false),
+                progress, finished, nowWallMs)
+        }
         return Report(bool(overlay, "active"), phase, mode, currentProxy,
             if (currentTransport) bool(state, "management_connected") else null,
             if (currentTransport) bool(state, "signal_connected") else null,
@@ -433,8 +478,8 @@ internal object NetBirdPresentation {
             (diagnostics?.opt("job_id") as? String)?.takeIf { validDiagnosticId(it) &&
                 bool(overlay, "active") == true && bool(diagnostics, "stale") == false &&
                 diagnostics?.optString("state") in setOf("preparing", "running") },
-            relayStatus = relay, recentSnapshot = recent, finishedAt = finishTime(diagnostics, nowWallMs),
-            tcpPathLabel = tcpPath,
+            relayStatus = relay, recentSnapshot = recent, finishedAt = finished,
+            tcpPathLabel = tcpPath, peerService = service,
             hasMore = recent && progress != null && progress.unprobed > 0 && diagnostics?.opt("state") == "partial" &&
                 bool(diagnostics, "stale") == false && bool(diagnostics, "has_more") == true)
     }

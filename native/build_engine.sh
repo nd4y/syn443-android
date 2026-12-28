@@ -256,6 +256,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
 fi
 peer_tests=(TestDirectFirstDefersRelayUntilUnreachable TestSuccessfulP2PDoesNotOpenRelayUntilLost TestDirectFirstWaitCancelsWithEngine TestDirectFirstRearmsAfterRestoration TestDirectFirstDiscardsReplacedWorker)
 peer_tests+=(TestRelayRetryBudgetWithoutNetworkChange TestRelayRetryResetsOnNetworkRecovery TestRelayRetrySkipsIneligiblePeers)
+peer_tests+=(TestDirectFirstLeaseGraceBoundary)
 peer_package=github.com/netbirdio/netbird/client/internal/peer
 retry_source="$root/native/netbird-guard/relay_retry_test.go"
 retry_target="$work/netbird/client/internal/peer/syn443_relay_retry_test.go"
@@ -268,7 +269,7 @@ run_direct_first_tests() {
     local report=$1
     shift
     go test "$@" -overlay="$work/peer-test-overlay.json" -json "$peer_package" -run "^($peer_filter)$" -count=1 | tee "$report"
-    for test in "${peer_tests[@]}"; do
+    for test in "${peer_tests[@]}" TestDirectFirstLeaseGraceBoundary/{default,minimum,maximum,active,cancelled,lost}; do
         jq -es --arg pkg "$peer_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
     done
 }

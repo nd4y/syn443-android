@@ -8,6 +8,12 @@ from check_native_protocol_evidence import _tokens, _function, _unique_object, _
 MODULE = 'io.syn443/engine-netbird'
 BRIDGE = 'io.syn443/bridge'
 MODULE_ROOTS = frozenset({
+    'TestLocalServiceRequiresOptionalOwnerAndLiteral',
+    'TestLocalServiceSingleTCPIndependentOfEcho',
+    'TestLocalServiceRequiresUniqueCurrentPeer',
+    'TestLocalServiceIndeterminateDialDoesNotPublishSuccess',
+    'TestLocalServiceRetiresLateDialWithJob',
+    'TestLocalServiceBlocksRetiredSnapshotAndForgedResults',
     'TestManagedRestartBeforeControllerProofSkipsSetup',
     'TestManagedFailedStartPreservesSealedRetry',
     'TestManagedStartCorruptionRejectedBeforeSDK',
@@ -44,7 +50,7 @@ MAX_BYTES = 64 * 1024 * 1024
 
 def report_sources(root):
     module = '\n'.join((root / 'native/engine-netbird' / name).read_text(encoding='utf-8')
-                       for name in ('managed_start_test.go', 'report_view_test.go', 'report_tcp_paths_test.go', 'proxy_paths_test.go'))
+                       for name in ('local_peer_service_test.go', 'managed_start_test.go', 'report_view_test.go', 'report_tcp_paths_test.go', 'proxy_paths_test.go'))
     bridge = '\n'.join((root / 'native/bridge' / name).read_text(encoding='utf-8')
                        for name in ('netbird_view_test.go', 'route_attempted_checks_test.go'))
     return module, bridge

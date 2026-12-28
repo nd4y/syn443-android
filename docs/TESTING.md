@@ -509,15 +509,23 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) require 30 named
+[Bounded NetBird report views](netbird-report-views.md) require 33 named
 Android outcomes plus the separate path checks. Three model cases and two
 profile cases verify that the selection for future dials can differ from the
 leaf serving open TCP connections. They exercise stale and contradictory
 evidence, display changes and byte limits. Both native streams must include
-17 source-bound module roots and five bridge roots plus both package
+29 source-bound module roots and five bridge roots plus both package
 completions. The hosted VLESS peer also requires at least one tracked TCP
 connection through its expected exit. The direct peer must report no VLESS
 socket observation. Physical carrier checks remain separate.
+The optional local peer service has six named native tests in both Go
+streams. They require a single dial on the captured SDK, a uniquely assigned
+peer, no application writes and no success after cancellation or a network,
+authorization or peer change. A synthetic peer supplies the socket here.
+The separate hosted SDK fixture delivers a payload through two real listeners.
+It does not run the local owner's manual diagnostic. Instrumentation covers
+consent, direct and detoured rendering, fresh status and expiry on screen.
+
 The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs four bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
@@ -1176,6 +1184,14 @@ stays off until a current signed permit is ready. Cancellation, initial device
 provisioning, and a denied refresh each prevent the held request from starting VPN.
 
 ## NetBird direct recovery and emergency relay integration
+
+The Go test overlay exercises the pinned SDK's initial direct-first timer
+with a virtual clock. It requires the default eight seconds and both supported
+limits (two and thirty). A replacement offer keeps the original timer and
+only its latest address is admitted. Active ICE, cancellation and a confirmed
+loss of the direct path have separate checks. Both regular and race runs must
+include all six results. The test substitutes a local callback for opening
+the relay. It measures the admission decision, not a radio handover.
 
 The peer tests use a Go test overlay on the pinned SDK. They run its connection
 classifier and reconnection guard under a virtual clock. With a usable relay,

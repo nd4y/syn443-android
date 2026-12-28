@@ -610,6 +610,9 @@ internal fun LocalRouteImportDialog(
                     Text(digest, Modifier.testTag("local-routes-file-digest"), fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
                     RouteCounts(preview)
+                    if (preview.opt("peerService") == true) Text(
+                        NetBirdPresentation.PEER_SERVICE_NOTICE, Modifier.testTag("local-peer-service-preview"),
+                    )
                     val planned = preview.optJSONArray("subscriptions")?.length() ?: 0
                     if (planned > 0) Text(
                         "Источников подписок - $planned. После установки SYN443 обратится к панели за обновлениями. " +

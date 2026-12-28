@@ -23,10 +23,16 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 23, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 29, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
+
+    def test_missing_local_service_owner_or_late_result_is_not_a_pass(self):
+        for name in ('TestLocalServiceRequiresUniqueCurrentPeer', 'TestLocalServiceRetiresLateDialWithJob'):
+            with self.subTest(name=name):
+                with self.assertRaises(AssertionError):
+                    self.verify([r for r in self.rows() if r.get('Test') != name])
 
     def test_completed_start_and_lost_callback_must_be_exercised(self):
         for name in ('TestManagedRestartBeforeControllerProofSkipsSetup',

@@ -533,7 +533,7 @@ func DeferredStatus() string {
 	diagnostics := unknownDiagnostics(views.Diagnostics, false)
 	if diagnosticRaw != "" {
 		var owned diagnosticReport
-		if decodeReport(diagnosticRaw, &owned) && validDiagnosticReport(owned) {
+		if decodeReport(diagnosticRaw, &owned) && owned.validFor(current) {
 			diagnostics = owned
 		}
 	}

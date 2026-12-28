@@ -66,6 +66,25 @@ private fun displayedResources(health: JSONObject?, clock: () -> Long): NetBirdP
     return view
 }
 
+// Page changes and repeated copies of the same job must not renew its TCP result.
+@Composable
+private fun displayedPeerService(model: NetBirdPresentation.Report, nowWallMs: Long,
+                                 clock: () -> Long): NetBirdPresentation.PeerService? {
+    val service = model.peerService ?: return null
+    if (service == NetBirdPresentation.PeerService.READY || service == NetBirdPresentation.PeerService.PENDING)
+        return service
+    val finished = model.finishedAt
+    val lifetime = NetBirdPresentation.peerServiceLifetimeMs(finished, nowWallMs)
+    val deadline = remember(finished) { clock() + lifetime }
+    var expired by remember(finished) { mutableStateOf(false) }
+    if (expired || clock() >= deadline) return NetBirdPresentation.PeerService.READY
+    LaunchedEffect(finished) {
+        delay(deadline - clock())
+        expired = true
+    }
+    return service
+}
+
 // An engine receipt is independent of the last peer list. For example, an
 // enrollment rejection may arrive before the first peer sample ever exists.
 private fun NetBirdPresentation.Report.moduleLabel(): String {
@@ -104,17 +123,19 @@ internal fun NetBirdControls(
     start: NetBirdStart.Action? = null,
     routeHealth: JSONObject? = null,
     resourceClock: () -> Long = android.os.SystemClock::elapsedRealtime,
+    wallClock: () -> Long = System::currentTimeMillis,
     command: (String, String?) -> Unit,
 ) {
     if (overlay.opt("configuredInRunningProfile") == false && overlay.opt("active") != true) {
         Text("В текущей конфигурации VPN нет NetBird", Modifier.testTag("netbird-profile-absent"))
         return
     }
-    val now = System.currentTimeMillis()
+    val now = wallClock()
     val snapshotExpired = netBirdExpired(overlay, NetBirdPresentation.snapshotLifetimeMs(overlay))
     val expired = snapshotExpired || netBirdPeerExpired(overlay, now)
     val model = NetBirdPresentation.read(overlay, now, peerExpired = expired, snapshotExpired = snapshotExpired)
     val resources = displayedResources(routeHealth, resourceClock)
+    val service = displayedPeerService(model, now, resourceClock)
     var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var peerTimeout by remember { mutableStateOf(false) }
@@ -163,7 +184,7 @@ internal fun NetBirdControls(
             val health = OverlayProviderHealth.details("netbird", now) {
                 if (expired) null else OverlayProviderHealth.Sample(overlay, resources.target)
             }
-            OverlayHealthSummary(health, resources)
+            OverlayHealthSummary(health, resources, separateService = service != null)
         } else {
             Text(model.connection, Modifier.testTag("netbird-connection"))
             AssignedResources(resources.target, resources)
@@ -194,6 +215,14 @@ internal fun NetBirdControls(
         if (model.hasMore) {
             Text("Следующий запуск продолжит проверку по обновлённому списку. Охват показан для текущего задания.",
                 Modifier.testTag("netbird-continue"))
+        }
+        if (service != null) {
+            Text(NetBirdPresentation.PEER_SERVICE_NOTICE, Modifier.testTag("netbird-peer-service-note"),
+                style = MaterialTheme.typography.bodySmall)
+            service.label?.let {
+                Text("Сервис NetBird · $it", Modifier.testTag("netbird-peer-service")
+                    .semantics { liveRegion = LiveRegionMode.Polite })
+            }
         }
         val canRequest = model.canDiagnose && model.cancellableJob == null
         Button(shapes = ButtonDefaults.shapes(), onClick = { if (canRequest) start?.submit?.invoke() },
@@ -251,7 +280,8 @@ internal fun NetBirdControls(
 }
 
 @Composable
-internal fun OverlayHealthSummary(health: JSONObject, resources: NetBirdPresentation.ResourceView? = null) {
+internal fun OverlayHealthSummary(health: JSONObject, resources: NetBirdPresentation.ResourceView? = null,
+                                  separateService: Boolean = false) {
     if (health.opt("provider") != "netbird" || health.opt("implementation") != "available") return
     val network = if (health.opt("network") == "assigned") "адрес назначен" else "нет свежих данных"
     val control = when (health.opt("control")) {
@@ -278,12 +308,18 @@ internal fun OverlayHealthSummary(health: JSONObject, resources: NetBirdPresenta
     Text("Сеть NetBird · $network", Modifier.testTag("overlay-network"))
     Text(control, Modifier.testTag("netbird-connection"))
     Text("Пиры$scope · $peers", Modifier.testTag("overlay-peer-path"))
-    AssignedResources(target, resources)
+    AssignedResources(target, resources, separateService)
 }
 
 @Composable
-private fun AssignedResources(target: OverlayTarget, resources: NetBirdPresentation.ResourceView?) {
-    val title = if (resources?.multiple == true) "Назначенные ресурсы NetBird" else "Назначенная цель NetBird"
+private fun AssignedResources(target: OverlayTarget, resources: NetBirdPresentation.ResourceView?,
+                              separateService: Boolean = false) {
+    if (separateService && target == OverlayTarget.UNASSIGNED) return
+    val title = when {
+        separateService -> "Проверка маршрута NetBird"
+        resources?.multiple == true -> "Назначенные ресурсы NetBird"
+        else -> "Назначенная цель NetBird"
+    }
     Text("$title · ${target.label}", Modifier.testTag("netbird-assigned-target"))
     if (resources == null || resources.target != target) return
     resources.lines.forEachIndexed { index, line ->

@@ -17,6 +17,15 @@ internal object NetBirdReportFixture {
     fun tcpPath(state: String = "single", count: Int = 1, proxy: String = "edge-open") =
         JSONObject().put("state", state).put("count", count).put("proxy", proxy)
 
+    fun peerService(result: Any = "connected", age: Long = 0, total: Int = 1): JSONObject =
+        overlay(total = total).put("phase", "Started").put("configuredInRunningProfile", true)
+            .put("connectionState", "DIRECT").also { value ->
+                value.getJSONObject("peer_state").put("connection_unknown", false).put("label_limit", 256)
+                value.getJSONObject("diagnostics").put("peer_service", result)
+                    .put("started", Instant.ofEpochMilli(NOW - age - 500).toString())
+                    .put("finished", Instant.ofEpochMilli(NOW - age).toString())
+            }
+
     fun resourceHealth(state: String, vararg checks: Pair<String, String>): JSONObject {
         val entries = JSONArray()
         for ((method, result) in checks) entries.put(JSONObject().put("method", method).put("state", result))
@@ -56,6 +65,85 @@ internal object NetBirdReportFixture {
 
 class NetBirdReportTest {
     private fun read(value: JSONObject) = NetBirdPresentation.read(value, NetBirdReportFixture.NOW)
+
+    @Test fun peerServiceRequiresScopedFreshTerminalEvidence() {
+        val ready = NetBirdPresentation.PeerService.READY
+        val connected = NetBirdPresentation.PeerService.CONNECTED
+        assertNull(read(NetBirdReportFixture.overlay()).peerService)
+        for (invalid in listOf("private.example.invalid", "CONNECTED", true, 1, JSONObject.NULL, JSONObject()))
+            assertNull(read(NetBirdReportFixture.peerService(invalid)).peerService)
+        val empty = NetBirdReportFixture.peerService("ready", total = 0)
+        empty.getJSONObject("diagnostics").put("state", "unavailable").put("metadata_unknown", true)
+        assertEquals(ready, read(empty).peerService)
+        assertNull(ready.label)
+        for (phase in listOf("preparing", "running")) {
+            val pending = NetBirdReportFixture.peerService("pending")
+            pending.getJSONObject("diagnostics").put("state", phase).remove("finished")
+            assertEquals(NetBirdPresentation.PeerService.PENDING, read(pending).peerService)
+            pending.getJSONObject("diagnostics").put("state", "completed")
+            assertEquals(ready, read(pending).peerService)
+        }
+        for (result in listOf(connected, NetBirdPresentation.PeerService.UNCONFIRMED,
+            NetBirdPresentation.PeerService.NOT_ASSIGNED, NetBirdPresentation.PeerService.UNAVAILABLE)) {
+            for (age in listOf(0L, 60_000L)) {
+                val value = NetBirdReportFixture.peerService(result.wire, age)
+                assertEquals(result, read(value).peerService)
+                val job = value.getJSONObject("diagnostics").put("state", "partial")
+                job.getJSONArray("results").getJSONObject(0).put("state", "no_reply")
+                assertEquals(result, read(value).peerService)
+                assertEquals(1, read(value).probePage?.noReply)
+            }
+            for (age in listOf(-1L, 60_001L))
+                assertEquals(ready, read(NetBirdReportFixture.peerService(result.wire, age)).peerService)
+        }
+        val viaProxy = NetBirdReportFixture.peerService().put("mode", "vless").put("connectionState", "VLESS")
+        viaProxy.getJSONObject("peer_state").put("mode", "vless").put("selected_proxy", "synthetic-edge")
+        assertEquals(connected, read(viaProxy).peerService)
+        assertEquals(connected, read(NetBirdReportFixture.peerService(total = 1024)).peerService)
+        assertEquals(ready, read(NetBirdReportFixture.peerService(total = 1025)).peerService)
+        assertEquals(NetBirdPresentation.PeerService.UNAVAILABLE,
+            read(NetBirdReportFixture.peerService("unavailable", total = 1025)).peerService)
+    }
+
+    @Test fun peerServiceWithdrawsOnNetworkLossAndInvalidMetadata() {
+        fun rejected(edit: (JSONObject) -> Unit) {
+            val report = read(NetBirdReportFixture.peerService().also(edit))
+            assertNull(report.peerService?.label)
+        }
+        for (name in listOf("configuredInRunningProfile", "connectionState", "snapshotAgeMs", "active", "mode"))
+            rejected { it.remove(name) }
+        rejected { it.put("active", false) }
+        rejected { it.put("connectionState", "UNKNOWN") }
+        rejected { it.put("phase", "Recovering") }
+        rejected { it.put("last_failure", "unavailable") }
+        rejected { it.put("last_failure", JSONObject.NULL) }
+        rejected { it.put("last_failure_truncated", true) }
+        rejected { it.put("connectionState", "NO_MANAGEMENT").getJSONObject("peer_state").put("management_connected", false) }
+        rejected { it.put("snapshotAgeMs", 25_001) }
+        rejected { it.getJSONObject("peer_state").put("sampled_at",
+            Instant.ofEpochMilli(NetBirdReportFixture.NOW - 25_001).toString()) }
+        rejected { it.put("connectionState", "NO_SIGNAL").getJSONObject("peer_state").put("signal_connected", false) }
+        rejected { it.getJSONObject("peer_state").put("connection_unknown", true) }
+        for (section in listOf("peer_state", "diagnostics")) {
+            rejected { it.getJSONObject(section).remove("metadata_unknown") }
+            rejected { it.getJSONObject(section).put("metadata_unknown", true) }
+            rejected { it.getJSONObject(section).put("metadata_unknown", "false") }
+        }
+        for (field in listOf("stale", "started", "finished", "coverage", "view"))
+            rejected { it.getJSONObject("diagnostics").remove(field) }
+        for (phase in listOf("preparing", "running", "cancelled", "unavailable", "no_peers", "unknown"))
+            rejected { it.getJSONObject("diagnostics").put("state", phase) }
+        for (stale in listOf(true, "false", 0))
+            rejected { it.getJSONObject("diagnostics").put("stale", stale) }
+        for (time in listOf("invalid", Instant.EPOCH.toString(), NetBirdReportFixture.NOW,
+            Instant.ofEpochMilli(NetBirdReportFixture.NOW - 501).toString()))
+            rejected { it.getJSONObject("diagnostics").put("finished", time) }
+        for (peer in listOf(false, true)) {
+            val expired = NetBirdPresentation.read(NetBirdReportFixture.peerService(), NetBirdReportFixture.NOW,
+                peerExpired = peer, snapshotExpired = !peer)
+            assertNull(expired.peerService)
+        }
+    }
 
     @Test fun assignedResourceChecksRequireOrderedOutcomesMatchingTheFreshRoute() {
         val passing = NetBirdReportFixture.resourceHealth("working", "tcp" to "passed", "ssh_banner" to "passed",

@@ -19,6 +19,8 @@ type OutboundOptions struct {
 	// from an imported document. Android derives the namespace from the peer.
 	LocalNamespace        string `json:"local_namespace,omitempty"`
 	LocalIdentityEvidence string `json:"local_identity_evidence,omitempty"`
+	// Owner-selected, manual-only TCP check in a local route plan.
+	LocalPeerService string `json:"local_peer_service,omitempty"`
 	// Local-only fail-closed placeholder. It cannot start the SDK or touch
 	// identity storage while addressed credentials are unavailable.
 	CredentialPending bool `json:"credential_pending,omitempty"`
