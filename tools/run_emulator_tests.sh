@@ -179,6 +179,9 @@ local_failed=0
 python3 tools/run_local_route_traffic.py || local_failed=1
 python3 tools/run_local_feed_https.py || local_failed=1
 install_fresh_vpn_fixture
+# Give DNS its own UID, cache and fresh VPN, including after a prior failure.
+python3 tools/run_local_route_traffic.py --datagram || local_failed=1
+install_fresh_vpn_fixture
 python3 tools/run_local_route_import.py --schedule || local_failed=1
 if [ "$local_failed" != 0 ]; then exit 1; fi
 install_fresh_vpn_fixture

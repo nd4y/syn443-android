@@ -18,6 +18,18 @@ output. A separate TUN scenario allows only the test APK UID to reach a
 loopback listener. It requires a nonce exchange and the corresponding increase
 in the route counter during the same network generation.
 
+A second disposable install runs `run_local_route_traffic.py --datagram`.
+One test UID sends a UDP payload and receives an exact reply, then asks the
+VPN DNS server for an A record over UDP and an AAAA record over TCP. Both
+names match two ordered suffix rules. Two UDP listeners on runner loopback
+distinguish the primary from the broader rule and the final resolver. Only
+the primary can answer the challenge. Any test name at the fallback fails
+the scenario. The test application checks the A response and the empty
+NOERROR response to AAAA. It requires the same IPv4-only VPN on both sides.
+The UID rule must gain exactly one UDP decision and no TCP decision. The
+intercepted DNS requests do not count as ordinary flows. The test does not
+exercise IPv6 forwarding or any public resolver.
+
 A separate fresh install exercises cold subscription scheduling with VPN off.
 The first driver persists two synthetic records and their attempt times before
 a scheduling request can be sent. The fixture temporarily disables its own
