@@ -229,6 +229,7 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag("local-activity-open").performClick()
         ui.onNodeWithTag("local-activity-list").performScrollToNode(hasTestTag("local-activity-empty"))
         ui.onNodeWithTag("local-activity-empty").assertExists()
+        ui.onNodeWithText("Записей - 0 · TCP 0 · UDP 0").assertExists()
         ui.onNodeWithTag("local-activity-refresh").performClick()
         ui.runOnIdle {
             assertEquals(1, requests)
@@ -240,6 +241,7 @@ class LocalRouteControlsTest {
             }
         }
         ui.onNodeWithTag("local-activity-empty").assertDoesNotExist()
+        ui.onNodeWithText("Записей - 33 · TCP 3795 · UDP 528").assertExists()
         val list = ui.onNodeWithTag("local-activity-list")
         list.performScrollToIndex(0)
         ui.onNodeWithText("не подтверждают доставку", substring = true).assertExists()
@@ -249,6 +251,14 @@ class LocalRouteControlsTest {
         list.performScrollToNode(hasTestTag("local-activity-row-31"))
         ui.onNodeWithText("Правило №32 · приложение").assertExists()
         ui.onNodeWithText("TCP 131 · UDP 32").assertExists()
+        ui.runOnIdle {
+            snapshot.value = JSONArray().apply {
+                for (i in 0..1) put(JSONObject().put("rule", i).put("outbound", 5)
+                    .put("kind", "direct").put("match", "ip")
+                    .put("tcp", Int.MAX_VALUE).put("udp", i))
+            }
+        }
+        ui.onNodeWithText("Записей - 2 · TCP 4294967294 · UDP 1").assertExists()
         ui.onNodeWithTag("local-activity-close").performClick()
         ui.onNodeWithTag("local-activity-list").assertDoesNotExist()
         ui.onNodeWithTag("local-activity-open").performClick()
