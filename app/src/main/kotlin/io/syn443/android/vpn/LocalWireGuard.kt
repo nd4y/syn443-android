@@ -14,7 +14,14 @@ internal class LocalWireGuard private constructor(
     val peerRequiresIPv6: Boolean,
     val resolvePeer: Boolean,
     val resolver: String,
+    private val allowedPrefixes: List<Pair<ByteArray, Int>>,
 ) {
+    fun allows(address: ByteArray): Boolean = allowedPrefixes.any { (base, bits) ->
+        base.size == address.size && (0 until bits).all { bit ->
+            ((base[bit / 8].toInt() xor address[bit / 8].toInt()) and (128 ushr (bit % 8))) == 0
+        }
+    }
+
     companion object {
         private const val INVALID = "invalid_local_wireguard"
         private val fields = setOf("type", "tag", "address", "mtu", "detour", "private_key", "peers", "domain_resolver")
@@ -62,7 +69,9 @@ internal class LocalWireGuard private constructor(
         private const val IPV6 = 2
 
         // Interface addresses retain their host bits. Peer prefixes are networks.
-        private fun prefixes(values: JSONArray, network: Boolean, seen: MutableSet<String>): Int {
+        private fun prefixes(
+            values: JSONArray, seen: MutableSet<String>, networks: MutableList<Pair<ByteArray, Int>>? = null,
+        ): Int {
             var families = 0
             for (index in 0 until values.length()) {
                 val value = values.opt(index)
@@ -76,10 +85,11 @@ internal class LocalWireGuard private constructor(
                 require((ip is Inet6Address) == (':' in host) && (':' in host || host == ip.hostAddress) &&
                     bits <= bytes.size * 8 &&
                     seen.add(ip.hostAddress + "/" + bits)) { INVALID }
-                if (network) {
+                if (networks != null) {
                     for (bit in bits until bytes.size * 8) {
                         require(bytes[bit / 8].toInt() and (128 ushr (bit % 8)) == 0) { INVALID }
                     }
+                    networks.add(bytes to bits)
                 } else {
                     require(!ip.isAnyLocalAddress && !ip.isLoopbackAddress && !ip.isMulticastAddress) { INVALID }
                 }
@@ -98,7 +108,7 @@ internal class LocalWireGuard private constructor(
             val tag = node.text("tag")
             require(node.text("detour") != tag) { INVALID }
             node.keyMaterial("private_key")
-            val assigned = prefixes(node.array("address", 16), false, mutableSetOf())
+            val assigned = prefixes(node.array("address", 16), mutableSetOf())
             val mtu = node.number("mtu", 576..65535)
             if (assigned and IPV6 != 0) require(mtu >= 1280) { INVALID }
             val peers = node.array("peers", 16)
@@ -106,6 +116,7 @@ internal class LocalWireGuard private constructor(
             var resolvePeer = false
             var peerRequiresIPv6 = false
             val networks = mutableSetOf<String>()
+            val allowedPrefixes = mutableListOf<Pair<ByteArray, Int>>()
             val publicKeys = mutableSetOf<String>()
             for (index in 0 until peers.length()) {
                 val peer = requireNotNull(peers.optJSONObject(index)) { INVALID }
@@ -115,7 +126,7 @@ internal class LocalWireGuard private constructor(
                 require(publicKeys.add(peer.text("public_key"))) { INVALID }
                 if (peer.has("pre_shared_key")) peer.keyMaterial("pre_shared_key")
                 if (peer.has("persistent_keepalive_interval")) peer.number("persistent_keepalive_interval", 0..65535)
-                allowed = allowed or prefixes(peer.array("allowed_ips", 64), true, networks)
+                allowed = allowed or prefixes(peer.array("allowed_ips", 64), networks, allowedPrefixes)
                 val host = peer.text("address")
                 if (InetAddresses.isNumericAddress(host)) {
                     val ip = InetAddresses.parseNumericAddress(host)
@@ -142,7 +153,7 @@ internal class LocalWireGuard private constructor(
                 require(!resolvePeer) { INVALID }
                 ""
             }
-            return LocalWireGuard(tag, usable and IPV6 != 0, peerRequiresIPv6, resolvePeer, resolver)
+            return LocalWireGuard(tag, usable and IPV6 != 0, peerRequiresIPv6, resolvePeer, resolver, allowedPrefixes)
         }
     }
 }

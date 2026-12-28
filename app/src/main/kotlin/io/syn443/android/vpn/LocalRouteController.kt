@@ -105,43 +105,27 @@ internal class LocalRouteController(private val context: Context) {
         if (current == null || args.getString("digest") != current.digest) throw Failure("stale")
         if (action == "subscription") {
             val next = current.subscription(args.getInt("index", -1), requireNotNull(args.getString("mode")))
-            if (next !== current) {
-                store.saveLocalRoutes(next, previous, generation)
-                RouteSnapshot.configure(next.raw, next.digest)
-                LocalSubscriptionWork.schedule(context, subscriptions = next.subscriptions, restart = true)
-            }
-            return response(next)
+            if (next === current) return response(current)
+            val storedPlan = store.saveLocalRoutes(next, previous, generation)
+            RouteSnapshot.configure(storedPlan.raw, storedPlan.digest)
+            LocalSubscriptionWork.schedule(context, subscriptions = storedPlan.subscriptions, restart = true)
+            return response(storedPlan)
         }
         if (action == "home") {
             val next = current.home(requireNotNull(args.getString("mode")))
-            store.saveLocalRoutes(next, previous, generation)
-            RouteSnapshot.configure(next.raw, next.digest)
-            return response(next)
+            val storedPlan = store.saveLocalRoutes(next, previous, generation)
+            RouteSnapshot.configure(storedPlan.raw, storedPlan.digest)
+            return response(storedPlan)
         }
         val index = args.getInt("index", -1)
         val member = args.getInt("member", -1)
         current.select(index, member) // Validate both positions before crossing the process boundary.
-        // Do not hold the StateStore lock across a binder call. Only persist an
-        // acknowledged choice for the same, still-current engine owner.
-        val before = if (owner == null) -1 else selected(owner, index)
-        if (owner != null && (before < 0 || !owner.selectLocalGroup(index, member) ||
-                selected(owner, index) != member)) throw Failure("selection_failed")
-        val next = try {
-            store.chooseLocalGroup(current.digest, generation, index, member, owner)
-        } catch (_: Exception) {
-            if (owner != null && LifecycleAccess.localRouteOwner(generation) === owner &&
-                selected(owner, index) == member) owner.selectLocalGroup(index, before)
-            throw Failure("stale")
+        val next = if (owner == null) {
+            store.chooseLocalGroup(current.digest, generation, index, member, null)
+        } else {
+            owner.commitLocalGroup(generation, current.digest, index, current.positions().getInt(index.toString()), member)
+                ?: throw Failure("selection_failed")
         }
         return response(next)
-    }
-
-    private fun selected(owner: TunnelService, index: Int): Int {
-        val groups = JSONArray(owner.localGroupStatus())
-        for (i in 0 until groups.length()) {
-            val group = groups.getJSONObject(i)
-            if (group.optInt("index", -1) == index && group.opt("manual") == true) return group.optInt("selected", -1)
-        }
-        return -1
     }
 }

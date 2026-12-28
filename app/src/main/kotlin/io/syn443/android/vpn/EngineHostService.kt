@@ -102,7 +102,8 @@ class EngineHostService : Service() {
     @Volatile private var adaptiveInvalidated=false
     private val proofRunning=java.util.concurrent.atomic.AtomicBoolean()
     private val overlayViewQueued=java.util.concurrent.atomic.AtomicBoolean()
-    private var managedProofEnabled=false
+    private var identityProofEnabled = false
+    private var localProofSession = false
     private var routePoll:RoutePollTask<Runtime>?=null // native worker only
     private var adaptivePoll:Runnable?=null
     private var adaptivePollUntil=0L
@@ -151,7 +152,7 @@ class EngineHostService : Service() {
         task.run()
     }
     private fun sampleIdentity(session:String) {
-        if(!managedProofEnabled)return
+        if (!identityProofEnabled) return
         val runtime=engine ?: return
         if(!proofRunning.compareAndSet(false,true))return
         // SDK snapshot code can block. One disposable worker per isolated host
@@ -311,7 +312,8 @@ class EngineHostService : Service() {
                     val outbounds=org.json.JSONObject(config).getJSONArray("outbounds")
                     val local = localRouteSession && leaseDeadline == 0L && routeSelection.isEmpty() &&
                         (0 until outbounds.length()).none { outbounds.getJSONObject(it).has("managed_namespace") }
-                    managedProofEnabled=(0 until outbounds.length()).any {
+                    localProofSession = local
+                    identityProofEnabled = (0 until outbounds.length()).any {
                         val outbound=outbounds.getJSONObject(it)
                         if (local) outbound.optString("type") == "netbird" &&
                             outbound.optString("local_namespace").isNotEmpty()
@@ -393,7 +395,7 @@ class EngineHostService : Service() {
             leaseDeadline(session, 1L)
             worker.post { stopRoutePoll();adaptivePoll?.let(worker::removeCallbacks);adaptivePoll=null;runCatching { engine?.cancel(); engine?.close() }; finishHost() }
         }
-        override fun pulse(session: String) {
+        override fun pulse(session: String, localIdentityConfirmed: Boolean) {
             if (session != token) return
             worker.post { if (session == token && engine?.pulse() == 1L) {
                 callback?.event(session, PULSE)
@@ -408,7 +410,9 @@ class EngineHostService : Service() {
                 }
                 engine?.netBirdStatus()?.let { callback?.overlayState(session, it) }
                 if(routePoll==null)engine?.routeCheckStatus()?.let { callback?.routeState(session, it) }
-                sampleIdentity(session)
+                // Only the controller can confirm the durable local handoff for this session.
+                // Keep the managed proof path independent from this acknowledgement.
+                if (!localProofSession || !localIdentityConfirmed) sampleIdentity(session)
                 engine?.let {publishAdaptive(session,it)}
             } }
         }
@@ -739,7 +743,7 @@ class EngineHostService : Service() {
         override fun selectLocalGroup(session: String, index: Int, member: Int) = binder.selectLocalGroup(session, index, member)
         override fun leaseDeadline(token: String, deadline: Long) = binder.leaseDeadline(token, deadline)
         override fun stop(token: String) = binder.stop(token)
-        override fun pulse(token: String) = binder.pulse(token)
+        override fun pulse(token: String, localIdentityConfirmed: Boolean) = binder.pulse(token, localIdentityConfirmed)
         override fun fencePeerStarts(token: String) = binder.fencePeerStarts(token)
         override fun diagnoseNetBird(token: String, latestStartMs: Long) = binder.diagnoseNetBird(token, latestStartMs)
         override fun netBirdView(token: String, request: String) = binder.netBirdView(token, request)

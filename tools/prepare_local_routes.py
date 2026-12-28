@@ -186,18 +186,40 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recipient", help="Public recipient SPKI from the client")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--recipient", help="Public recipient SPKI from the client")
+    group.add_argument("--recipient-file", type=Path, help="Local recipient public key exported by the client")
+    parser.add_argument("--recipient-sha256", help="Compare the DER fingerprint shown by the receiving device")
     parser.add_argument("--output", type=Path, help="New encrypted file outside any checkout")
     args = parser.parse_args()
     try:
-        require((args.recipient is None) == (args.output is None))
+        recipient = args.recipient
+        if args.recipient_file is not None:
+            require(args.recipient_file.is_file())
+            with args.recipient_file.open("rb") as stream:
+                encoded = stream.read(601)
+            require(0 < len(encoded) <= 600)
+            recipient = encoded.decode("ascii")
+        if recipient is not None:
+            from seal_local_routes import recipient_fingerprint
+            observed = recipient_fingerprint(recipient)
+            if args.recipient_sha256 is not None:
+                require(args.recipient_sha256.lower() == observed)
+            if args.output is None:
+                print(json.dumps({"recipientSha256": observed}, separators=(",", ":")))
+                return 0
+        else:
+            require(args.output is None and args.recipient_sha256 is None)
         data = sys.stdin.buffer.read(1_048_577)
         require(len(data) <= 1_048_576)
         raw, report = prepare(**json.loads(data.decode("utf-8"), object_pairs_hook=distinct))
         if args.output is not None:
             from seal_local_routes import seal
-            blob = seal(args.recipient, raw)
-            with args.output.open("xb") as stream:
+            parent = args.output.parent.resolve(strict=True)
+            require(not any((path / ".git").exists() for path in (parent, *parent.parents)))
+            require(args.output.name not in ("", ".", ".."))
+            blob = seal(recipient, raw)
+            with (parent / args.output.name).open("xb") as stream:
                 stream.write(blob)
         print(json.dumps(report, separators=(",", ":")))
     except Exception:

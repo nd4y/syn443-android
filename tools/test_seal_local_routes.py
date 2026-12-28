@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -46,6 +48,50 @@ class SealLocalRoutesTest(unittest.TestCase):
             self.assertTrue(self._unwrap(second) != material)
         self.assertEqual(len(blob), MAX_BLOB_BYTES)
         self.assertEqual(MAX_BLOB_BYTES, 262_564)
+
+    def test_recipient_document_requires_valid_spki_and_checked_destination(self):
+        from test_prepare_local_routes import example
+        from prepare_local_routes import prepare
+
+        def invoke(*args, source=b""):
+            return subprocess.run([sys.executable, str(Path(__file__).with_name("prepare_local_routes.py")), *args],
+                                  input=source, capture_output=True, timeout=15)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spki = Path(tmp) / "recipient.txt"
+            output = Path(tmp) / "profile.bin"
+            spki.write_bytes(self.recipient.encode())
+            fingerprint = hashlib.sha256(self.spki).hexdigest()
+            base = ("--recipient-file", spki)
+            check = invoke(*base)
+            self.assertEqual(check.returncode, 0)
+            self.assertEqual(json.loads(check.stdout), {"recipientSha256": fingerprint})
+            src = json.dumps(example()).encode()
+            expected, report = prepare(**example())
+            bad = "a" if fingerprint[0] != "a" else "b"
+            mismatch = invoke(*base, "--recipient-sha256", bad + fingerprint[1:], "--output", output, source=src)
+            self.assertEqual(mismatch.returncode, 2)
+            self.assertFalse(output.exists())
+            options = (*base, "--recipient-sha256", fingerprint, "--output", output)
+            ready = invoke(*options, source=src)
+            self.assertEqual(ready.returncode, 0)
+            self.assertEqual(json.loads(ready.stdout), report)
+            blob = output.read_bytes()
+            opened = AESGCM(self._unwrap(blob)).decrypt(blob[392:404], blob[404:], blob[:404] + self.spki)
+            self.assertTrue(opened == expected)
+            self.assertEqual(invoke(*options, source=src).returncode, 2)
+            self.assertTrue(output.read_bytes() == blob)
+            # Even the encrypted transfer stays outside Git.
+            repo = Path(tmp) / "repo"
+            (repo / ".git").mkdir(parents=True)
+            dest = repo / "data.bin"
+            self.assertEqual(invoke(*base, "--output", dest, source=src).returncode, 2)
+            self.assertFalse(dest.exists())
+            for content in [self.recipient.encode() + b"\n", b"a" * 601, bytes([255])]:
+                spki.write_bytes(content)
+                bad = invoke(*base)
+                self.assertEqual(bad.returncode, 2)
+                self.assertNotIn(self.recipient.encode(), bad.stdout + bad.stderr)
 
     def test_header_recipient_and_payload_are_authenticated(self):
         blob = seal(self.recipient, b"{}")

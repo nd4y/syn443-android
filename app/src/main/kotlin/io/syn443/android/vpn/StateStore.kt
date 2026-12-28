@@ -323,7 +323,7 @@ class StateStore private constructor(private val application: Application) {
     @Synchronized internal fun localMeshEnrolled() = !policyStore.managed() && localMaterial()?.enrolled == true
 
     @Synchronized internal fun chooseLocalGroup(previous: String, generation: Long, index: Int, member: Int,
-                                                owner: TunnelService?): LocalRoutePlan {
+                                                owner: TunnelService?, currentSession: () -> Boolean = { true }): LocalRoutePlan {
         val cp = checkpoint()
         require(!policyStore.managed() && cp.generation == generation)
         if (owner == null) require(localRoutesWritable())
@@ -332,6 +332,8 @@ class StateStore private constructor(private val application: Application) {
         val current = localSelectorState.apply(base)
         require(current.digest == previous)
         val next = current.select(index, member)
+        // The guard reads local session fields only. Never call Binder under this lock.
+        require(currentSession())
         localSelectorState.save(base, next)
         return localSelectorState.apply(base)
     }

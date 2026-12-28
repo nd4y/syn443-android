@@ -717,7 +717,7 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
-    private fun <T> withLocalRouteHost(denied: T, request: (IEngineHost, String) -> T): T {
+    private fun <T> withLocalRouteHost(denied: T, request: (IEngineHost, String, () -> Boolean) -> T): T {
         val session = token ?: return denied
         val owner = host ?: return denied
         val generation = boundGeneration
@@ -727,17 +727,30 @@ class TunnelService : VpnService() {
             Recovery.current(store.checkpoint(), generation) && !policies.managed()
         return runCatching {
             if (!current()) return denied
-            val result = request(owner, session)
+            val result = request(owner, session, ::current)
             if (current()) result else denied
         }.getOrDefault(denied)
     }
 
     internal fun localGroupStatus(): String =
-        withLocalRouteHost("[]") { owner, session -> owner.localGroups(session) ?: "[]" }
+        withLocalRouteHost("[]") { owner, session, _ -> owner.localGroups(session) ?: "[]" }
 
-    internal fun selectLocalGroup(index: Int, member: Int): Boolean =
-        index >= 0 && member >= 0 && withLocalRouteHost(false) { owner, session ->
-            owner.selectLocalGroup(session, index, member)
+    internal fun commitLocalGroup(generation: Long, digest: String, index: Int, before: Int, member: Int): LocalRoutePlan? =
+        withLocalRouteHost<LocalRoutePlan?>(null) { owner, session, current ->
+            if (index < 0 || generation != boundGeneration) return@withLocalRouteHost null
+            LocalGroupCommit.apply(before, member, current,
+                selected = { LocalGroupCommit.selected(owner.localGroups(session) ?: "[]", index) },
+                switch = { choice -> owner.selectLocalGroup(session, index, choice) },
+                persist = { store.chooseLocalGroup(digest, generation, index, member, this, current) },
+                reload = {
+                    handler.post {
+                        if (session == token && owner === host && ownsReadyEngine(generation) && localRouteSession &&
+                            Recovery.current(store.checkpoint(), generation) && !policies.managed()) {
+                            refreshAfterRetirement = true
+                            retire(false)
+                        }
+                    }
+                })
         }
 
     private fun networkApplyOwner(now: Long, includeStarted: Boolean = false): NetworkApplyTiming.Owner? {
@@ -1366,7 +1379,10 @@ class TunnelService : VpnService() {
             if (retiring) return // The bounded drain loop owns retirement progress.
             if (host != null) {
                 if ((!ready && now - startAt > 15_000) || (ready && now - lastPulse > 35_000)) failed("native_progress_timeout")
-                else if (now - lastPulse > 8_000) runCatching { host?.pulse(checkNotNull(token)) }.onFailure { failed("native_ipc_failed") }
+                else if (now - lastPulse > 8_000) runCatching {
+                    val session = checkNotNull(token)
+                    host?.pulse(session, localRouteSession && localMeshConfirmed == session)
+                }.onFailure { failed("native_ipc_failed") }
                 if (periodicProbeDue(now)) probe(fromTick = true)
                 if(ready && network!=null)checkRoutes(detectorTick=true)
             } else reconcile()

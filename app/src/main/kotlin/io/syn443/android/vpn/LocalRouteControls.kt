@@ -9,6 +9,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -69,6 +71,14 @@ internal object LocalRoutePicker : ActivityResultContracts.OpenDocument() {
         super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
 
+internal object LocalRecipientDocument : ActivityResultContracts.CreateDocument("text/plain") {
+    override fun createIntent(context: Context, input: String): Intent {
+        require(routeDigest.matches(input))
+        return super.createIntent(context, "syn443-recipient-${input.take(12)}.txt")
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+    }
+}
+
 internal fun readLocalRouteFile(input: InputStream): ByteArray {
     val limit = LocalRouteEnvelope.MAX_BLOB_BYTES
     val buffer = ByteArray(limit + 1)
@@ -85,13 +95,20 @@ internal fun readLocalRouteFile(input: InputStream): ByteArray {
 
 // No plaintext, recipient or pending confirmation enters saved state. Closing a screen
 // also retires work that is still in the picker, key generator or preview provider.
-internal class LocalRouteTransfer : AutoCloseable {
+internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemClock::elapsedRealtime) : AutoCloseable {
+    private val started = elapsedMs()
     private var recipient: LocalRouteEnvelope? = null
     private var pending: ByteArray? = null
     private var closed = false
+    private var opened = false
+
+    fun remainingMs(): Long {
+        val age = elapsedMs() - started
+        return if (age in 0L until 600_000L) 600_000L - age else 0L
+    }
 
     fun createRecipient(): String {
-        val candidate = LocalRouteEnvelope()
+        val candidate = LocalRouteEnvelope(elapsedMs)
         synchronized(this) {
             if (closed || recipient != null || pending != null) {
                 candidate.close()
@@ -102,8 +119,27 @@ internal class LocalRouteTransfer : AutoCloseable {
         }
     }
 
+    @Synchronized private fun publicRecipient(): String {
+        check(!closed && !opened && pending == null && remainingMs() > 0)
+        return checkNotNull(recipient).publicKey
+    }
+
+    fun writePublicKey(target: Uri, open: (Uri) -> OutputStream?) {
+        require(target.scheme == ContentResolver.SCHEME_CONTENT && !target.authority.isNullOrBlank())
+        val key = publicRecipient()
+        // Opening a document can block. Recheck this same session before writing any bytes.
+        checkNotNull(open(target)).use { output ->
+            check(publicRecipient() == key)
+            output.write(key.toByteArray(Charsets.US_ASCII))
+        }
+    }
+
     fun preview(blob: ByteArray, call: (String, Bundle) -> JSONObject): JSONObject {
-        val key = synchronized(this) { checkNotNull(recipient) }
+        val key = synchronized(this) {
+            check(!closed && !opened && remainingMs() > 0)
+            opened = true
+            checkNotNull(recipient)
+        }
         return review(key.open(blob), call)
     }
 
@@ -181,9 +217,9 @@ internal fun LocalRouteControls(
         preview = null
     }
     DisposableEffect(Unit) { onDispose { transfer?.close() } }
-    LaunchedEffect(transfer) {
+    LaunchedEffect(transfer, current) {
         val owner = transfer ?: return@LaunchedEffect
-        delay(600_000L)
+        delay(owner.remainingMs())
         if (owner === transfer) {
             cancel()
             notice = "Время переноса истекло. Создайте новый ключ и подготовьте файл заново."
@@ -258,10 +294,48 @@ internal fun LocalRouteControls(
         }
     }
     val owner = transfer
-    if (owner != null) {
-        LocalRouteImportDialog(recipient, preview, installed, writable && waiting == null, busy, ::cancel,
+    if (owner != null) key(owner) {
+        // A new receiver must never inherit an outstanding destination or its callback.
+        val exportScope = rememberCoroutineScope()
+        var choosingDestination by remember { mutableStateOf(false) }
+        var savingRecipient by remember { mutableStateOf(false) }
+        var exportMessage by remember { mutableStateOf("") }
+        val destination = rememberLauncherForActivityResult(LocalRecipientDocument) { target ->
+            if (!choosingDestination || transfer !== owner) return@rememberLauncherForActivityResult
+            choosingDestination = false
+            if (target == null || preview != null || owner.remainingMs() == 0L) return@rememberLauncherForActivityResult
+            savingRecipient = true
+            exportScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        owner.writePublicKey(target) { resolver.openOutputStream(it, "wt") }
+                    }
+                    exportMessage = "Открытый ключ сохранён. Передайте файл на компьютер."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    exportMessage = "Не удалось сохранить ключ. Выберите другое место на телефоне."
+                } finally {
+                    savingRecipient = false
+                }
+            }
+        }
+        LocalRouteImportDialog(recipient, preview, installed, writable && waiting == null && !choosingDestination,
+            busy || savingRecipient, ::cancel, savingRecipient = savingRecipient, exportMessage = exportMessage,
+            saveRecipient = { fingerprint ->
+                if (transfer === owner && writable && !choosingDestination && !savingRecipient &&
+                    waiting == null && preview == null && owner.remainingMs() > 0) {
+                    exportMessage = ""
+                    choosingDestination = true
+                    try { destination.launch(fingerprint) }
+                    catch (_: Exception) {
+                        choosingDestination = false
+                        exportMessage = "Не удалось открыть окно сохранения файла."
+                    }
+                }
+            },
             choose = {
-                if (writable && waiting == null && transfer === owner) {
+                if (writable && waiting == null && transfer === owner && !choosingDestination && !savingRecipient) {
                     waiting = owner
                     try { picker.launch(arrayOf("*/*")) }
                     catch (_: Exception) {
@@ -368,6 +442,7 @@ private fun RouteCounts(state: JSONObject) {
 internal fun LocalRouteImportDialog(
     recipient: String, preview: JSONObject?, installed: Boolean, enabled: Boolean, busy: Boolean,
     cancel: () -> Unit, choose: () -> Unit, confirm: (String) -> Unit,
+    saveRecipient: (String) -> Unit = {}, savingRecipient: Boolean = false, exportMessage: String = "",
 ) {
     val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
     var checked by remember(digest) { mutableStateOf(false) }
@@ -385,6 +460,12 @@ internal fun LocalRouteImportDialog(
                     val fingerprint = remember(recipient) { digestOf(Base64.getUrlDecoder().decode(recipient)) }
                     Text(fingerprint, Modifier.testTag("local-routes-key-digest"), fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
+                    FilledTonalButton(onClick = { saveRecipient(fingerprint) }, enabled = enabled && !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("local-routes-save-key"), shapes = ButtonDefaults.shapes()) {
+                        Text("Сохранить открытый ключ")
+                    }
+                    if (exportMessage.isNotEmpty()) Text(exportMessage,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
                     Text("Ключ действует 10 минут для одного файла. Выберите зашифрованный файл на этом телефоне.")
                 }
                 if (preview != null && digest != null) {
@@ -413,6 +494,7 @@ internal fun LocalRouteImportDialog(
                     Text(when {
                         preview != null -> "Сохраняем настройки…"
                         recipient.isEmpty() -> "Создаём одноразовый ключ…"
+                        savingRecipient -> "Сохраняем открытый ключ…"
                         else -> "Проверяем файл…"
                     }, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }

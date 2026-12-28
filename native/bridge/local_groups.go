@@ -109,7 +109,8 @@ func (e *Runtime) LocalGroups() string {
 			if entry.manual || !slices.Equal(selected.All(), entry.members) {
 				return "[]"
 			}
-			row.Selected = slices.Index(entry.members, selected.Now())
+			// Now falls back to UDP while the TCP probe is still pending.
+			row.Selected = slices.Index(entry.members, selected.NowTCP())
 			row.UDP = slices.Index(entry.members, selected.NowUDP())
 		default:
 			return "[]"

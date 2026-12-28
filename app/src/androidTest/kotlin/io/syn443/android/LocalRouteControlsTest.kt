@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import io.syn443.android.vpn.LocalRecipientDocument
 import io.syn443.android.vpn.LocalRouteGroups
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalRoutePicker
@@ -21,6 +23,7 @@ import io.syn443.android.vpn.WifiAccessAction
 import io.syn443.android.vpn.localRouteError
 import io.syn443.android.vpn.readLocalRouteFile
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
@@ -107,24 +110,76 @@ class LocalRouteControlsTest {
         }
     }
 
+    @Test fun publicRecipientExportIsLocalAndExpiresWithTransfer() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val target = Uri.parse("content://documents.example.invalid/item")
+        var elapsed = 19L
+        LocalRouteTransfer { elapsed }.use { transfer ->
+            val key = transfer.createRecipient()
+            val hash = MessageDigest.getInstance("SHA-256").digest(Base64.getUrlDecoder().decode(key))
+                .joinToString("") { "%02x".format(Locale.ROOT, it) }
+            val request = LocalRecipientDocument.createIntent(context, hash)
+            assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.action)
+            assertEquals("text/plain", request.type)
+            assertTrue(request.hasCategory(Intent.CATEGORY_OPENABLE))
+            assertTrue(request.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false))
+            assertEquals("syn443-recipient-${hash.take(12)}.txt", request.getStringExtra(Intent.EXTRA_TITLE))
+            assertNull(request.clipData)
+            assertNull(request.data)
+            assertThrows(IllegalArgumentException::class.java) { LocalRecipientDocument.createIntent(context, key) }
+            assertThrows(IllegalArgumentException::class.java) {
+                transfer.writePublicKey(Uri.parse("file:///example.txt")) { error("opened a file path") }
+            }
+            val output = ByteArrayOutputStream()
+            transfer.writePublicKey(target) { assertEquals(target, it); output }
+            assertArrayEquals(key.toByteArray(Charsets.US_ASCII), output.toByteArray())
+            output.reset()
+            elapsed += 599_999L
+            assertEquals(1L, transfer.remainingMs())
+            assertThrows(IllegalStateException::class.java) {
+                transfer.writePublicKey(target) { elapsed++; output }
+            }
+            assertEquals(0, output.size())
+            assertEquals(0L, transfer.remainingMs())
+            assertThrows(IllegalStateException::class.java) {
+                transfer.writePublicKey(target) { throw AssertionError("opened an expired destination") }
+            }
+        }
+    }
+
     @Test fun showsPublicRecipientAndRequiresReviewedDigest() {
         val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
         val review = mutableStateOf<JSONObject?>(null)
         val confirmed = mutableListOf<String>()
+        val exports = mutableListOf<String>()
+        val saving = mutableStateOf(false)
         var choices = 0
         ui.setContent {
             Syn443Theme {
-                LocalRouteImportDialog(key, review.value, installed = true, enabled = true, busy = false,
-                    cancel = {}, choose = { choices++ }, confirm = { confirmed.add(it) })
+                LocalRouteImportDialog(key, review.value, installed = true, enabled = true, busy = saving.value,
+                    cancel = {}, choose = { choices++ }, confirm = { confirmed.add(it) },
+                    savingRecipient = saving.value, saveRecipient = { exports.add(it); saving.value = true })
             }
         }
         ui.onNodeWithContentDescription(key).assertIsDisplayed()
+        ui.runOnIdle { assertTrue(exports.isEmpty()) }
+        ui.onNodeWithTag("local-routes-save-key").performScrollTo().assertIsEnabled().performClick()
+        ui.onNodeWithTag("local-routes-save-key").assertIsNotEnabled()
+        ui.onNodeWithTag("local-routes-pick").assertIsNotEnabled()
+        val hash = MessageDigest.getInstance("SHA-256").digest(Base64.getUrlDecoder().decode(key))
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        ui.runOnIdle {
+            assertEquals(listOf(hash), exports)
+            assertEquals(0, choices)
+            saving.value = false
+        }
         ui.onNodeWithTag("local-routes-pick").assertIsEnabled().performClick()
         ui.runOnIdle {
             assertEquals(1, choices)
             review.value = JSONObject().put("digest", "a".repeat(64)).put("routes", 3)
         }
         ui.onNodeWithTag("local-routes-public-key").assertDoesNotExist()
+        ui.onNodeWithTag("local-routes-save-key").assertDoesNotExist()
         for (tag in listOf("a", "b")) {
             if (tag == "b") ui.runOnIdle { review.value = JSONObject().put("digest", tag.repeat(64)) }
             ui.onNodeWithTag("local-routes-file-digest").assertTextEquals(tag.repeat(64))

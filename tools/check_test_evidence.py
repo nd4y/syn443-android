@@ -3130,6 +3130,7 @@ if mode == 'emulator':
             'limitsWifiAccessToExplicitSteps',
             'pickerBoundsAndSafeErrors',
             'showsPublicRecipientAndRequiresReviewedDigest',
+            'publicRecipientExportIsLocalAndExpiresWithTransfer',
         },
         'LocalRouteEnvelopeTest': {
             'admitsOnlyOneConcurrentOpen',
@@ -3179,6 +3180,7 @@ if mode == 'emulator':
             'bindsOnlyConfiguredPackages',
             'localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery',
             'localMeshNeverTrustsAnUnboundOrReplayedReceipt',
+            'lostSelectorRepliesRestoreOnlyTheOwningSession',
             'onlySelectorsAcceptChanges',
             'preservesOrderAndBothPaths',
             'protectsHomeAndKeepsWireGuardFallback',
@@ -3188,6 +3190,7 @@ if mode == 'emulator':
         },
         'LocalWireGuardTest': {
             'addressesAndAllowedNetworksBothConstrainWireGuardFamilies',
+            'directNumericDnsMustMatchOneWireGuardPeer',
             'detouredVlessResolvesItsNameLocallyOnlyWithAnExplicitBinding',
             'endpointAndPeerAllowOnlyBoundedUserspaceOptions',
             'legacyDnsUsesFirstOutboundAndRequiresAnEarlierBootstrapTransport',

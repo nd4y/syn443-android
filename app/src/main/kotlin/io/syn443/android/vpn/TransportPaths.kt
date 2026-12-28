@@ -711,7 +711,13 @@ internal object TransportPaths {
                     "udp", "quic", "h3" -> require(path.udp) { "dns_udp_unavailable" }
                     "tcp", "tls", "https" -> require(path.tcp) { "dns_tcp_unavailable" }
                 }
-                if (':' in server.text("server")) require(path.ipv6) { "dns_ipv6_unavailable" }
+                val host = server.text("server")
+                if (':' in host) require(path.ipv6) { "dns_ipv6_unavailable" }
+                // Only a direct endpoint detour sends this literal to a WireGuard peer.
+                // A proxy can resolve the name or dial the DNS server from its own exit.
+                if (wireGuard != null && tag == wireGuard.tag && InetAddresses.isNumericAddress(host)) {
+                    require(wireGuard.allows(InetAddresses.parseNumericAddress(host).address)) { "dns_wireguard_unavailable" }
+                }
             }
         }
         checkResolverDependencies(config, byTag, declaredServers ?: JSONArray(), local, wireGuard)

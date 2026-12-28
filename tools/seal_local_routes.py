@@ -30,6 +30,13 @@ def _recipient(text: str) -> tuple[rsa.RSAPublicKey, bytes]:
     return key, der
 
 
+def recipient_fingerprint(public_key: str) -> str:
+    """Digest of the exact DER bytes displayed on the receiving device."""
+    import hashlib
+    _, der = _recipient(public_key)
+    return hashlib.sha256(der).hexdigest()
+
+
 def seal(public_key: str, raw: bytes) -> bytes:
     """Return a versioned binary envelope, preserving the original JSON bytes."""
     try:

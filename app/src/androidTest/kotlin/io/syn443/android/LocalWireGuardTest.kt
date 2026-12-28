@@ -106,6 +106,45 @@ class LocalWireGuardTest {
         assertTrue(tunnel in checkGraph(config).onlyIPv4Tags)
     }
 
+    @Test fun directNumericDnsMustMatchOneWireGuardPeer() {
+        reject("dns_wireguard_unavailable") { it.peer().put("allowed_ips", array("192.0.2.0/24", "::/0")) }
+        val config = document()
+        config.endpoint().put("address", array("192.0.2.100/32", "2001:db8::1/128"))
+        config.peer().put("allowed_ips", array("192.0.2.0/24"))
+        config.endpoint().getJSONArray("peers").put(JSONObject().put("address", "192.0.2.10")
+            .put("port", 51820).put("public_key", key(4))
+            .put("allowed_ips", array("198.51.100.52/31", "2001:db8::52/127")))
+        val server = config.server("private")
+        for (host in listOf("198.51.100.53", "2001:db8::53")) {
+            server.put("server", host)
+            checkGraph(config)
+        }
+        for (host in listOf("198.51.100.54", "2001:db8::54")) {
+            server.put("server", host)
+            assertEquals("dns_wireguard_unavailable", assertThrows(IllegalArgumentException::class.java) {
+                checkGraph(config)
+            }.message)
+        }
+        server.remove("server")
+        server.remove("type")
+        for (address in listOf("198.51.100.54", "198.51.100.54:53", "[2001:db8::54]:53")) {
+            server.put("address", address)
+            assertEquals("dns_wireguard_unavailable", assertThrows(IllegalArgumentException::class.java) {
+                checkGraph(config)
+            }.message)
+        }
+        server.put("address", "198.51.100.53:53")
+        checkGraph(config)
+        server.put("address", "https://private.example.invalid/dns-query").put("address_resolver", "physical")
+        checkGraph(config)
+        // The peer only needs a route to the proxy. The proxy dials the DNS server.
+        config.peer().put("address", "192.0.2.11")
+        config.hop("hop7").put("detour", tunnel)
+        server.remove("address_resolver")
+        server.put("address", "198.51.100.54:53").put("detour", "hop7")
+        checkGraph(config)
+    }
+
     @Test fun endpointAndPeerAllowOnlyBoundedUserspaceOptions() {
         for ((key, value) in listOf(
             "type" to "vless", "system" to false, "listen_port" to 0, "name" to "extra",

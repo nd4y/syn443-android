@@ -1,7 +1,6 @@
 package io.syn443.android.vpn
 
 import io.syn443.android.vpn.LocalRouteDocument.fields
-import io.syn443.android.vpn.LocalRouteDocument.flag
 import io.syn443.android.vpn.LocalRouteDocument.text
 import java.util.Base64
 import org.json.JSONObject
@@ -80,7 +79,7 @@ internal class LocalMeshMaterial private constructor(val document: String, priva
         frame.fields("localNamespace", "identityEvidence", "keyless")
         require(frame.text("localNamespace") == namespace())
         val received = evidence(frame.text("identityEvidence"))
-        val keyless = frame.flag("keyless")
+        val keyless = requireNotNull(frame.opt("keyless") as? Boolean)
         if (enrolled) {
             require(keyless && value == received)
             return this

@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalGroupCommit
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalSelectorState
 import javax.crypto.spec.SecretKeySpec
@@ -178,7 +179,11 @@ class LocalRoutePlanTest {
         assertThrows(IllegalArgumentException::class.java) { base.requireExternalRegistration() }
         assertThrows(IllegalArgumentException::class.java) { LocalMeshMaterial.prepare(base, null) }
 
-        val initial = base.view()
+        val directory = folder.newFolder()
+        fun selectors() = LocalSelectorState(directory) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val selected = base.select(6, 1)
+        selectors().save(base, selected)
+        val initial = selectors().apply(base).view()
         LocalMeshMaterial.fromStorage(pending.encoded()).attach(initial)
         assertEquals(spent, initial.mesh().getString("setup_key"))
         assertFalse(initial.mesh().has("local_registration"))
@@ -191,7 +196,10 @@ class LocalRoutePlanTest {
 
         val restart = LocalMeshMaterial.fromStorage(enrolled.encoded())
         assertTrue(restart.enrolled)
-        val cellular = base.view(cellular = true)
+        val restored = selectors().apply(LocalRoutePlan.parse(restart.document))
+        assertEquals(selected.digest, restored.digest)
+        assertEquals(1, restored.positions().getInt("6"))
+        val cellular = restored.view(cellular = true)
         restart.attach(cellular)
         assertEquals(initial.mesh().getString("state_directory"), cellular.mesh().getString("state_directory"))
         assertFalse(cellular.mesh().has("setup_key"))
@@ -274,6 +282,38 @@ class LocalRoutePlanTest {
         bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
         file.writeBytes(bytes)
         assertThrows(Exception::class.java) { state.apply(p) }
+    }
+
+    @Test fun lostSelectorRepliesRestoreOnlyTheOwningSession() {
+        var selected = 0
+        var live = true
+        var writes = 0
+        var reloads = 0
+        fun apply(change: (Int) -> Boolean) = LocalGroupCommit.apply(
+            0, 1, { live }, { selected }, change, { ++writes }, { reloads++ }
+        )
+        // A failed Binder reply is not proof that the engine rejected the request.
+        assertEquals(null, apply { selected = it; it == 0 })
+        assertEquals(0, selected)
+        assertEquals(0, writes)
+        assertEquals(0, reloads)
+        assertEquals(null, apply { selected = it; if (it == 1) error("reply lost") else true })
+        assertEquals(0, selected)
+        assertEquals(0, reloads)
+        assertEquals(null, apply { selected = it; live = false; true })
+        assertEquals(1, selected) // No compensating mutation on the new network epoch.
+        assertEquals(1, reloads)
+        assertEquals(0, writes)
+        selected = 0
+        live = true
+        assertEquals(null, LocalGroupCommit.apply<Int>(0, 1, { live }, { selected },
+            { selected = it; true }, { error("disk write") }, { reloads++ }))
+        assertEquals(2, reloads)
+        selected = 0
+        assertEquals(1, apply { selected = it; true })
+        assertEquals(1, selected)
+        assertEquals(1, writes)
+        assertEquals(2, reloads)
     }
 
     @Test fun onlySelectorsAcceptChanges() {

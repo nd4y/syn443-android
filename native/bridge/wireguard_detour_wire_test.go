@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -48,7 +50,17 @@ func TestWireGuardEndpointUsesVerifiedURLTestDatagramPath(t *testing.T) {
 	// The actual carrier is VLESS. The server-side test relay lets us
 	// observe its decrypted UDP payload independently of the endpoint.
 	inbound, carrier := vlessWireNodes(t, []string{"h2", "http/1.1"}, nil, nil)
-	wireConfiguredBox(t, []map[string]any{inbound}, []map[string]any{relay.node("socks", "relay")})
+	// Hold the HTTP response until after the snapshot. The UDP choice must
+	// become usable independently, without implying any selected TCP member.
+	releaseTCP := make(chan struct{})
+	tcp := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-releaseTCP }))
+	t.Cleanup(tcp.Close)
+	defer close(releaseTCP)
+	wireNetworkBox(t, []map[string]any{inbound}, []map[string]any{
+		relay.node("socks", "relay"), {"type": "direct", "tag": "probe"},
+	}, map[string]any{"route": map[string]any{"final": "relay", "rules": []any{
+		map[string]any{"network": "tcp", "outbound": "probe"},
+	}}})
 	carrier["tag"] = "carrier"
 	local, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -74,7 +86,7 @@ func TestWireGuardEndpointUsesVerifiedURLTestDatagramPath(t *testing.T) {
 			map[string]any{"type": "direct", "tag": "ordinary"},
 			carrier,
 			map[string]any{"type": "urltest", "tag": "pool", "outbounds": []string{"carrier"},
-				"url": "http://127.0.0.1:1/probe", "udp_url": "udp://" + addr.String() + "?name=" + udpProbeQuestion},
+				"url": tcp.URL + "/probe", "udp_url": "udp://" + addr.String() + "?name=" + udpProbeQuestion},
 		},
 		"route": map[string]any{"final": "ordinary", "rules": []any{
 			map[string]any{"port": 53, "action": "hijack-dns"},
@@ -84,7 +96,7 @@ func TestWireGuardEndpointUsesVerifiedURLTestDatagramPath(t *testing.T) {
 	if err != nil {
 		t.Fatal("cannot create endpoint fixture")
 	}
-	r, err := NewRuntime(string(body), "", 0, dnsProtector{exchange: func([]byte) ([]byte, error) { return nil, errors.New("unexpected DNS") }}, "first", 1, 0)
+	r, err := NewRoutedRuntime(string(body), "", 0, dnsProtector{exchange: func([]byte) ([]byte, error) { return nil, errors.New("unexpected DNS") }}, nil, "first", 1, 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,5 +152,10 @@ func TestWireGuardEndpointUsesVerifiedURLTestDatagramPath(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("relay did not carry the endpoint datagram")
+	}
+	var rows []localGroupView
+	if json.Unmarshal([]byte(r.LocalGroups()), &rows) != nil || len(rows) != 1 ||
+		rows[0] != (localGroupView{Index: 2, Size: 1, Selected: -1, UDP: 0}) {
+		t.Fatal("URLTest must report the WireGuard UDP member without a TCP selection")
 	}
 }

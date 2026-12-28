@@ -9,7 +9,7 @@ interface IEngineHost {
     oneway void start(in ParcelFileDescriptor tun, String config, String routeSelection, String token, String interfaceName, int interfaceIndex, long leaseDeadline, long initialGeneration, long initialEpoch, boolean localRouteSession, IPlatform platform);
     oneway void leaseDeadline(String token, long deadline);
     oneway void stop(String token);
-    oneway void pulse(String token);
+    oneway void pulse(String token, boolean localIdentityConfirmed);
     boolean fencePeerStarts(String token);
     oneway void diagnoseNetBird(String token, long latestStartMs);
     oneway void checkRoutes(String token, String request);
