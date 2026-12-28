@@ -32,6 +32,8 @@ class LocalFeedHttpsTest(unittest.TestCase):
         self.errors = self.enterContext(redirect_stderr(io.StringIO()))
         self.prepare = self.enterContext(patch.object(feed, "prepare"))
         self.guard = self.enterContext(patch.object(feed, "check_target"))
+        self.enterContext(patch.object(feed.time, "time", return_value=100))
+        self.adb = self.enterContext(patch.object(feed, "adb", return_value=b"100"))
         self.off = self.enterContext(patch.object(feed, "vpn_stopped", return_value=True))
         self.context = MagicMock()
         self.certs = self.enterContext(patch.object(feed, "certificates", return_value=(self.context, CA)))
@@ -117,10 +119,12 @@ class LocalFeedHttpsTest(unittest.TestCase):
         self.off.return_value = False
         self.assertEqual(feed.main(), 1)
         self.certs.assert_not_called()
+        self.adb.assert_not_called()
         self.socket.assert_not_called()
         self.off.return_value = True
         self.guard.side_effect = feed.FixtureError("denied")
         self.assertEqual(feed.main(), 1)
+        self.adb.assert_not_called()
         self.process.assert_not_called()
 
     def test_reject_invalid_public_ca_or_port_before_adb(self):
@@ -152,11 +156,109 @@ class LocalFeedHttpsTest(unittest.TestCase):
         feed.run()
         self.assertEqual(self.tls.sendall.call_count, 4)
 
+    def test_guest_clock_waits_for_fixed_issuance_before_first_socket(self):
+        self.adb.side_effect = [b"98", b"100"]
+        with patch.object(feed.time, "sleep") as pause:
+            feed.run()
+        pause.assert_called_once_with(2)
+        self.assertEqual(self.adb.call_count, 2)
+        for call in self.adb.call_args_list:
+            self.assertEqual(call.args, ("shell", "date", "+%s"))
+            self.assertTrue(0 < call.kwargs["timeout"] <= 5)
+        self.process.assert_called_once()
+        self.assertEqual(self.server.accept.call_count, 4)
+
+    def test_clock_outside_window_stalled_or_invalid_never_launches_driver(self):
+        self.adb.side_effect = [b"84", b"116", b"private", b"99", b"99", b"99", b"99"]
+        with patch.object(feed.time, "sleep"):
+            for _ in range(4):
+                self.assertEqual(feed.main(), 1)
+        self.process.assert_not_called()
+        self.server.accept.assert_not_called()
+        self.assertIn("clock outside fixture window", self.errors.getvalue())
+        self.assertIn("invalid emulator clock", self.errors.getvalue())
+        self.assertIn("clock did not reach", self.errors.getvalue())
+        self.assertNotIn("private", self.errors.getvalue())
+
+    def test_clock_obeys_overall_deadline_before_adb_or_sleep(self):
+        with patch.object(feed.time, "sleep") as pause:
+            with self.assertRaises(feed.FixtureError):
+                feed.await_issuance(100, time.monotonic() - 1)
+            self.adb.assert_not_called()
+            self.adb.return_value = b"95"
+            with self.assertRaisesRegex(feed.FixtureError, "clock did not reach"):
+                feed.await_issuance(100, time.monotonic() + 2)
+            pause.assert_not_called()
+
+    def test_socket_failures_report_fixed_phases_without_raw_errors_or_retries(self):
+        for method, error, phase in (
+            (self.server.accept, OSError("private"), "accept unavailable"),
+            (self.context.wrap_socket, ssl.SSLError("private"), "handshake TLS error"),
+            (self.tls.recv, ConnectionResetError("private"), "read peer closed"),
+            (self.tls.sendall, BrokenPipeError("private"), "write peer closed"),
+        ):
+            with self.subTest(phase):
+                self.selector.select.side_effect = [self.incoming]
+                self.server.accept.reset_mock()
+                self.tls.recv.side_effect = [PANEL]
+                method.side_effect = error
+                self.assertEqual(feed.main(), 1)
+                self.server.accept.assert_called_once()
+                self.assertIn("HTTPS exchange 1 " + phase, self.errors.getvalue())
+                self.assertNotIn("private", self.errors.getvalue())
+                method.side_effect = None
+
+    def test_only_known_tls_reasons_reach_the_log(self):
+        for reason, expected in (("SSLV3_ALERT_CERTIFICATE_EXPIRED", "certificate lifetime"),
+                                 ("TLSV1_ALERT_UNKNOWN_CA", "unknown CA"), ("private", "TLS error")):
+            error = ssl.SSLError("private")
+            error.reason = reason
+            self.selector.select.side_effect = [self.incoming]
+            self.context.wrap_socket.side_effect = error
+            self.assertEqual(feed.main(), 1)
+            self.assertIn("HTTPS exchange 1 handshake " + expected, self.errors.getvalue())
+            self.assertNotIn("private", self.errors.getvalue())
+
+    def test_android_failure_category_survives_fragmented_output_after_alert(self):
+        failed = OK.replace(b"=ok", b"=tls").replace(b"-1", b"0")
+        self.selector.select.side_effect = [self.done, self.incoming]
+        self.output.side_effect = [(x for x in [failed[:9]]), (x for x in [failed[9:]])]
+        self.context.wrap_socket.side_effect = ConnectionResetError("private")
+        self.assertEqual(feed.main(), 1)
+        self.assertIn("handshake peer closed (Android tls)", self.errors.getvalue())
+        self.assertNotIn("private", self.errors.getvalue())
+        self.assertEqual(self.output.call_args.args[2], 4096 - 9)
+        self.assertLessEqual(self.output.call_args.args[1], time.monotonic() + 3)
+        self.process.assert_called_once()
+        self.server.accept.assert_called_once()
+
+    def test_drain_cannot_excuse_failure_or_disclose_malformed_output(self):
+        failed = OK.replace(b"=ok", b"=transport").replace(b"-1", b"0")
+        for raw in (OK, failed * 2, failed + b"private", failed.replace(b"transport", b"private"),
+                    failed.replace(b"CODE: 0", b"CODE: -1")):
+            self.selector.select.side_effect = [self.incoming]
+            self.chunks = [raw]
+            self.context.wrap_socket.side_effect = ConnectionResetError("private")
+            self.assertEqual(feed.main(), 1)
+        self.assertNotIn("private", self.errors.getvalue())
+        self.assertNotIn("(Android", self.errors.getvalue())
+        self.assertEqual(self.errors.getvalue().count("handshake peer closed"), 5)
+
+    def test_drain_bound_or_timeout_preserves_first_failure(self):
+        self.assertEqual(feed.failed_exchange_detail(self.child, b"x" * 4096, time.monotonic() + 100), "")
+        self.output.assert_not_called()
+        self.selector.select.side_effect = [self.incoming]
+        self.output.side_effect = [(x for x in []), feed.FixtureError("private")]
+        self.context.wrap_socket.side_effect = ssl.SSLError("private")
+        self.assertEqual(feed.main(), 1)
+        self.assertNotIn("private", self.errors.getvalue())
+        self.assertIn("handshake TLS error", self.errors.getvalue())
+
     def test_exchange_error_reports_only_stage_and_step(self):
         self.selector.select.side_effect = [self.incoming]
         self.context.wrap_socket.side_effect = OSError("private")
         self.assertEqual(1, feed.main())
-        self.assertIn("HTTPS exchange 1 unavailable", self.errors.getvalue())
+        self.assertIn("HTTPS exchange 1 handshake unavailable", self.errors.getvalue())
         self.assertNotIn("private", self.errors.getvalue())
         self.tls.sendall.assert_not_called()
 
@@ -175,7 +277,8 @@ class LocalFeedHttpsTest(unittest.TestCase):
         self.tls.sendall.assert_not_called()
 
     def test_receipts_allow_only_exact_result_and_fixed_failure_names(self):
-        for stage in (b"unsupported", b"document", b"transport", b"observe", b"journal", b"restore"):
+        for stage in (b"unsupported", b"document", b"transport", b"observe", b"journal", b"restore",
+                      b"capacity", b"cancelled", b"deadline", b"dns", b"tls", b"eof", b"protocol"):
             failure = OK.replace(b"=ok", b"=" + stage).replace(b"-1", b"0")
             with self.assertRaisesRegex(feed.FixtureError, "instrumentation rejected " + stage.decode() + "$"):
                 feed.receipt(failure)

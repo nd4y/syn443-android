@@ -1,6 +1,6 @@
 """Disposable Actions AVD only. Two synthetic HTTPS origins on one loopback listener."""
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager
 import gzip
 import hashlib
 import json
@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 
-from run_local_route_import import DRIVER, FixtureError, check_target
+from run_local_route_import import DRIVER, FixtureError, adb, check_target
 from run_local_route_traffic import output, prepare, process, remaining, stage
 from run_vpn_process_faults import vpn_stopped
 
@@ -26,7 +26,10 @@ ORIGINS = (PANEL, DIRECT, PANEL, PANEL)
 MATERIAL = f"vless://{uuid.UUID(int=(2 << 64) | 2)}@_:443?security=tls&sni=proxy.example.invalid#hop2"
 EXIT_KEY = hashlib.sha256(MATERIAL.encode("utf-8")).hexdigest()
 REQUEST_LIMIT = 4096
-FAILURES = {b"unsupported", b"document", b"transport", b"observe", b"journal", b"restore"}
+FAILURES = frozenset({
+    b"unsupported", b"document", b"transport", b"observe", b"journal", b"restore",
+    b"capacity", b"cancelled", b"deadline", b"dns", b"tls", b"eof", b"protocol",
+})
 
 
 def certificates(deadline):
@@ -106,33 +109,82 @@ def response(step):
     return ("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body
 
 
+def await_issuance(issued_by, deadline):
+    """Wait for guest time to reach a fixed upper bound on the new certs' notBefore."""
+    end = min(deadline, time.monotonic() + 20)
+    for attempt in range(4):
+        raw = adb("shell", "date", "+%s", timeout=min(5, remaining(end)))
+        if not re.fullmatch(rb"[0-9]{1,12}", raw):
+            raise FixtureError("invalid emulator clock")
+        lag = issued_by - int(raw)
+        if abs(lag) > 15:
+            raise FixtureError("emulator clock outside fixture window")
+        if lag <= 0:
+            return
+        if attempt == 3 or lag >= remaining(end):
+            break
+        # The guest and host clocks are independent. Never adjust either one
+        # or retry a connection with a different certificate or verifier.
+        time.sleep(lag)
+    raise FixtureError("emulator clock did not reach certificate issuance")
+
+
+@contextmanager
+def exchange_stage(step, operation):
+    # Only the operation and fixed classifications may enter the public log.
+    label = "HTTPS exchange " + str(step + 1) + " " + operation
+    with stage(label):
+        try:
+            yield
+        except (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError):
+            raise FixtureError(label + " peer closed") from None
+        except ssl.SSLError as error:
+            reason = {
+                "SSLV3_ALERT_BAD_CERTIFICATE": "certificate rejected",
+                "SSLV3_ALERT_CERTIFICATE_EXPIRED": "certificate lifetime",
+                "SSLV3_ALERT_CERTIFICATE_UNKNOWN": "certificate unknown",
+                "TLSV1_ALERT_UNKNOWN_CA": "unknown CA",
+            }.get(getattr(error, "reason", None), "TLS error")
+            raise FixtureError(label + " " + reason) from None
+
+
 def exchange(server, context, step, port, ca, deadline):
     if step >= len(ORIGINS):
         raise FixtureError("too many feed requests")
-    with server.accept()[0] as raw:
-        raw.settimeout(remaining(deadline))
-        with context.wrap_socket(raw, server_side=True) as tls:
+    with exchange_stage(step, "accept"):
+        raw = server.accept()[0]
+    with raw:
+        with exchange_stage(step, "handshake"):
+            raw.settimeout(remaining(deadline))
+            connection = context.wrap_socket(raw, server_side=True)
+        with connection as tls:
             if tls.selected_alpn_protocol() != "http/1.1":
                 raise FixtureError("unexpected feed protocol")
             request = bytearray()
-            while b"\r\n\r\n" not in request:
-                tls.settimeout(remaining(deadline))
-                part = tls.recv(REQUEST_LIMIT + 1 - len(request))
-                if not part or len(request) + len(part) > REQUEST_LIMIT:
-                    raise FixtureError("missing or oversized feed request")
-                request.extend(part)
+            with exchange_stage(step, "read"):
+                while b"\r\n\r\n" not in request:
+                    tls.settimeout(remaining(deadline))
+                    part = tls.recv(REQUEST_LIMIT + 1 - len(request))
+                    if not part or len(request) + len(part) > REQUEST_LIMIT:
+                        raise FixtureError("missing or oversized feed request")
+                    request.extend(part)
             validate_request(bytes(request), step, port, ca)
-            tls.settimeout(remaining(deadline))
-            tls.sendall(response(step))
+            with exchange_stage(step, "write"):
+                tls.settimeout(remaining(deadline))
+                tls.sendall(response(step))
 
 
-def receipt(data):
+def receipt_match(data):
     lines = [line for line in data.replace(b"\r\n", b"\n").split(b"\n") if line]
     empty_stream = b"INSTRUMENTATION_RESULT: stream="
     if empty_stream in lines[:-1]:
         lines.remove(empty_stream)
-    match = re.fullmatch(rb"INSTRUMENTATION_RESULT: localFeed=([a-z]+)\n"
-                         rb"INSTRUMENTATION_CODE: (-1|0)", b"\n".join(lines))
+    return re.fullmatch(rb"INSTRUMENTATION_RESULT: localFeed=([a-z]+)\n"
+                        rb"INSTRUMENTATION_CODE: (-1|0)", b"\n".join(lines))
+
+
+def receipt(data):
+    match = receipt_match(data)
     if match and match.groups() == (b"ok", b"-1"):
         return
     if match and match[1] in FAILURES and match[2] == b"0":
@@ -140,12 +192,31 @@ def receipt(data):
     raise FixtureError("unexpected feed instrumentation receipt")
 
 
+def failed_exchange_detail(child, prefix, deadline):
+    # The transport is already closed. A bounded, best-effort drain may
+    # explain a peer alert, but a driver success can never erase host failure.
+    if len(prefix) >= 4096:
+        return ""
+    try:
+        until = min(deadline, time.monotonic() + 3)
+        with closing(output(child, until, 4096 - len(prefix))) as tail:
+            match = receipt_match(bytes(prefix) + b"".join(tail))
+    except (FixtureError, OSError, subprocess.SubprocessError):
+        return ""
+    if match and match[1] in FAILURES and match[2] == b"0":
+        return " (Android " + match[1].decode("ascii") + ")"
+    return ""
+
+
 def instrument(server, context, ca, deadline):
     port = server.getsockname()[1]
     public_ca = base64.b64encode(ca).decode("ascii")
     if not 1024 <= port <= 65535 or not 1 <= len(public_ca) <= 4096:
         raise FixtureError("invalid local feed arguments")
+    issued_by = int(time.time())
     check_target()
+    with stage("guest certificate clock"):
+        await_issuance(issued_by, deadline)
     # Consume only one ready block at a time. Even a partial stream marker
     # can precede the requests, so draining stdout to EOF here would deadlock.
     with process("am", "instrument", "-w", "-e", "localFeedPort", str(port),
@@ -171,8 +242,11 @@ def instrument(server, context, ca, deadline):
                         raise FixtureError("feed request count mismatch")
                     return
                 server.settimeout(remaining(deadline))
-                with stage("HTTPS exchange " + str(step + 1)):
+                try:
                     exchange(server, context, step, port, ca, deadline)
+                except FixtureError as error:
+                    detail = failed_exchange_detail(child, data, deadline)
+                    raise FixtureError(str(error) + detail) from None
                 step += 1
 
 
