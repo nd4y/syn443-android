@@ -1572,8 +1572,13 @@ class VpnLifecycleTest {
     }
 
     @Test fun secondUidAccountsConcurrentTcpUdpAcrossBothSwitches() {
+        @Suppress("DEPRECATION")
+        val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
+        val appUid = AndroidProcess.myUid()
+        assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != appUid)
+        assertTrue(appUid == context.applicationInfo.uid)
         SecondUidSwitchFixture().use { fixture ->
-            val config = fixture.config(server.localPort)
+            val config = fixture.config(server.localPort, testUid, appUid)
             call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
             connect()
             awaitOwnedDefaultRoutes()
@@ -1585,12 +1590,17 @@ class VpnLifecycleTest {
             for (leg in 0..2) {
                 val token = fixture.token(leg)
                 val method = if (leg < 2) "switchCut" else "switchRecovered"
-                val expected = if (leg < 2) "cut" else "recovered"
+                val expected = if (leg < 2) "cut" else "recovered_udp6"
                 val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
                     .toString(Charsets.UTF_8)
-                fixture.verify(leg)
+                val failure = Regex("""\bresult=invalid_(uid|before|switch|udp6_(?:source|first|deny|last)|after)\b""")
+                    .find(output)?.groupValues?.get(1)
                 val receipt = Regex("""\bresult=""" + token + "_" + expected + """\b""")
-                assertTrue("Unexpected second UID result on leg $leg", receipt.containsMatchIn(output))
+                assertTrue(
+                    "Unexpected second UID result on leg $leg at ${failure ?: "receipt"}",
+                    failure == null && receipt.findAll(output).count() == 1,
+                )
+                fixture.verify(leg)
                 assertEquals(owner, pid())
                 assertEquals(tunnel, connectivity.activeNetwork)
                 val observed = status()

@@ -152,11 +152,11 @@ def exchange(server):
 
 def datagram_receipt(client, nonce, deadline):
     raw = b"".join(output(client, deadline, 512)).rstrip(b"\r\n")
-    if raw == b"Result: Bundle[{result=" + nonce + b"_ok}]":
+    if raw == b"Result: Bundle[{result=" + nonce + b"_v6_blocked_ok}]":
         return
     failed = re.fullmatch(
         rb"Result: Bundle\[\{result=invalid_datagram_(argument|(?:timeout_)?(?:uid|permission|before|"
-        rb"(?:dns_)?udp_(?:connect|send|read|reply)|dns_tcp_(?:connect|write|read|reply)|after))\}\]", raw)
+        rb"ipv6_(?:before|after)|(?:dns_)?udp_(?:connect|send|read|reply)|dns_tcp_(?:connect|write|read|reply)|after))\}\]", raw)
     if failed:
         raise FixtureError("datagram UID rejected " + failed[1].decode("ascii"))
     raise FixtureError("datagram receipt mismatch")
@@ -349,6 +349,7 @@ def run(datagram=False):
                 with stage("VPN shutdown"):
                     await_condition(vpn_stopped, timeout=30)
     if datagram:
+        print("Local TUN test UID blocked IPv6 route before and after IPv4 UDP delivery", flush=True)
         print("Local TUN test UID UDP, ordered DNS A/UDP and AAAA/TCP and shutdown passed", flush=True)
     else:
         print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)

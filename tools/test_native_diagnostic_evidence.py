@@ -33,7 +33,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(204, verify(rows, names, package))
+        self.assertEqual(209, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -41,6 +41,21 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
         for stream in ('native-tests', 'native-race-tests'):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
+
+    def test_local_xhttp_import_requires_both_echoes_and_denials(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        root = 'TestLocalXHTTPImportedOptions'
+        required = {root, root + '/packet-up/valid', root + '/packet-up/wrong-uuid',
+                    root + '/stream-one/valid', root + '/stream-one/wrong-uuid'}
+        self.assertEqual(required, {name for name in names if name.startswith(root)})
+        for name in required:
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
 
     def test_authenticated_hops_and_udp_require_distinct_bridge_outcomes(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names

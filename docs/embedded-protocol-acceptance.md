@@ -24,6 +24,7 @@ failed; that failure is distinct from the native protocol result.
 | VLESS/XHTTP/h2 | `stream-one` with h2-only ALPN and actual SOCKS entry counter |
 | VLESS/XHTTP/h3 | `stream-one` with h3-only ALPN/QUIC and actual target payload |
 | VLESS/XHTTP packet-up | h2 and packet-up transport, actual payload |
+| Local XHTTP import fixture | Additional h2 stream-one and packet-up [uplink, echo and denial checks](xhttp-wire-matrix.md#imported-xhttp-options) with synthetic import options |
 | SOCKS5 UDP | Actual UDP ASSOCIATE control channel, datagram envelope, UDP relay and independent echo target counter |
 | SOCKS5 UDP over HTTP entry | Unsupported packet path must fail without physical UDP escape |
 | SSH | Actual SSH password/key handshake, pinned generated host key, direct-tcpip channel and target payload; wrong key/password/refused endpoint cannot reach target |

@@ -19,6 +19,7 @@ TRANSPORT_REQUIRED = {
     'TestLocalGroupsObserveURLTestButCannotOverrideIt',
     'TestLocalRoutesMixedDNSRejectsInvalidBindings',
     'TestLocalRoutesMixedDNSRouting',
+    'TestLocalXHTTPImportedOptions',
 
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',
@@ -43,6 +44,9 @@ TRANSPORT_REQUIRED.update('TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH/' + ca
 TRANSPORT_REQUIRED.update('TestRegisteredSOCKS5AuthenticatedUDPAssociation/' + case for case in (
     'valid', 'wrong-user', 'wrong-password'))
 _XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
+TRANSPORT_REQUIRED.update(
+    f'TestLocalXHTTPImportedOptions/{mode}/{case}'
+    for mode in ('packet-up', 'stream-one') for case in ('valid', 'wrong-uuid'))
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredXHTTPClientServerMatrix/{version}/{client}/{server}'
     for version in ('h2', 'h3') for client in _XHTTP_MODES for server in _XHTTP_MODES)

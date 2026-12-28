@@ -1384,8 +1384,8 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 204 Go run/pass pairs in each of the
-ordinary and race streams. Fifteen cover local routing. They include two real
+The native transport matrix requires 209 Go run/pass pairs in each of the
+ordinary and race streams. Twenty cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
 counts, then repeats the checks with a warm cache, a changed source URL
@@ -1399,6 +1399,26 @@ then initiates independent flows back to the same ports on the client.
 Both must reach the real guard after decryption without reaching the local
 listeners. The original sockets must still exchange new payloads afterwards.
 Neither a failed peer dial nor a handshake alone satisfies these assertions.
+
+Five of the local results cover the imported XHTTP options described in
+[the wire matrix](xhttp-wire-matrix.md#imported-xhttp-options). They require
+an observed h2 uplink in each successful and denied attempt. A parser-only
+test or an echo over an unrelated path cannot satisfy this check.
+
+The Android app UID and the test APK UID differ. On the final return to the
+first SOCKS5 exit, `secondUidAccountsConcurrentTcpUdpAcrossBothSwitches`
+checks IPv6 UDP from the test UID. The selected relay must observe the exact
+address, port and two distinct payloads with the IPv6 address type. Between
+those exchanges a datagram to the port reserved for the app UID must receive
+no answer and reach neither relay. The original TCP and IPv4 UDP accounting
+and the 25-second deadline still apply.
+
+The local IPv4-only import has a different contract. The second UID must
+observe the default IPv6 unreachable route where Android exposes route types
+(API 33+). On every tested API, unbound IPv6 UDP connect calls before and
+after successful IPv4 UDP and DNS traffic must report host or network
+unreachable. These lookups send no application bytes. An old nonce receipt
+without both checks is refused. This does not measure a physical underlay.
 
 The matrix also covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.

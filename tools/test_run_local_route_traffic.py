@@ -13,6 +13,7 @@ NONCE = "c" * 32
 REQUEST = b"SYN443 request " + NONCE.encode() + b"\n"
 RESPONSE = b"SYN443 response " + NONCE.encode() + b"\n"
 RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_ok}]\n"
+DATAGRAM_RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_v6_blocked_ok}]\n"
 READY = fixture.STATUS + b"traffic_ready\r\nINSTRUMENTATION_STATUS_CODE: 2\r\n"
 ARMED = fixture.STATUS + b"traffic_armed\nINSTRUMENTATION_STATUS_CODE: 2\n"
 OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
@@ -117,6 +118,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
 
     def datagram_case(self):
         self.datagram = True
+        self.echo = DATAGRAM_RECEIPT
         self.fallback = MagicMock()
         self.fallback.getsockname.return_value = ("127.0.0.1", PORT + 1)
         primary, sink = MagicMock(), MagicMock()
@@ -143,6 +145,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.datagram_case()
         self.assertEqual(0, fixture.main(["--datagram"]))
         self.assertEqual(2, self.socket.call_count)
+        self.assertEqual(1, self.console.getvalue().count("blocked IPv6 route"))
         self.assertTrue(all(c.args == (fixture.socket.AF_INET, fixture.socket.SOCK_DGRAM)
                             for c in self.socket.call_args_list))
         for listener in (self.server, self.fallback):
@@ -200,12 +203,22 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.assertFalse(any("touch" in c for c in self.commands))
         self.shutdown.assert_called_once()
 
+    def test_old_datagram_success_cannot_prove_ipv6_block(self):
+        self.datagram_case()
+        self.echo = RECEIPT
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.assertIn("datagram receipt mismatch", self.errors.getvalue())
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.assertNotIn("blocked IPv6 route", self.console.getvalue())
+        self.shutdown.assert_called_once()
+
     def test_datagram_receipt_rejects_stale_mixed_and_unknown_codes(self):
-        for self.echo in (b"", RECEIPT + RECEIPT, RECEIPT.replace(b"c" * 32, b"e" * 32),
+        for self.echo in (b"", DATAGRAM_RECEIPT + DATAGRAM_RECEIPT, DATAGRAM_RECEIPT.replace(b"c" * 32, b"e" * 32),
                           b"Result: Bundle[{result=invalid_datagram_unapproved}]"):
             with self.assertRaisesRegex(fixture.FixtureError, "^datagram receipt mismatch$"):
                 fixture.datagram_receipt(self.client, NONCE.encode(), 1)
-        for stage in (b"argument", b"timeout_udp_read", b"dns_udp_reply", b"dns_tcp_connect", b"after"):
+        for stage in (b"argument", b"timeout_udp_read", b"dns_udp_reply", b"dns_tcp_connect", b"after",
+                      b"ipv6_before", b"ipv6_after", b"timeout_ipv6_before", b"timeout_ipv6_after"):
             self.echo = b"Result: Bundle[{result=invalid_datagram_" + stage + b"}]\n"
             with self.assertRaisesRegex(fixture.FixtureError, "^datagram UID rejected " + stage.decode() + "$"):
                 fixture.datagram_receipt(self.client, NONCE.encode(), 1)
