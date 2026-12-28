@@ -19,7 +19,6 @@ import androidx.work.multiprocess.RemoteWorkerService
 import androidx.work.multiprocess.RemoteWorkManager
 import androidx.work.workDataOf
 import java.util.UUID
-import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -31,16 +30,37 @@ import kotlinx.coroutines.withContext
  * WorkManager operation. Wait for its completion before submitting the latest
  * intent so a recovery check cannot race an outstanding cancellation. */
 internal class LocalSubscriptionCommands {
+    class Hints(val edited: Set<Int> = emptySet(), val early: Map<Int, UUID> = emptyMap())
+    private val edited = mutableSetOf<Int>()
+    private val early = mutableMapOf<Int, UUID>()
     private class Change(val start: (() -> Unit) -> Unit, val completed: () -> Unit = {})
     private var revision = Any()
     private var running: Change? = null
     private var pending: Change? = null
 
+    // Every pass reads the newest document. Coalescing successive passes must
+    // also preserve independent edits and early deliveries on other slots.
+    fun request(changedSlot: Int? = null, earlyRun: Pair<Int, UUID>? = null,
+                start: (Hints, () -> Unit) -> Unit) {
+        synchronized(this) {
+            if (changedSlot != null) edited.add(changedSlot)
+            if (earlyRun != null) early[earlyRun.first] = earlyRun.second
+        }
+        submit { done ->
+            val hints = synchronized(this) {
+                Hints(edited.toSet(), early.toMap()).also { edited.clear(); early.clear() }
+            }
+            start(hints, done)
+        }
+    }
+
     fun submit(observed: Any? = null, start: (() -> Unit) -> Unit) {
         val change = Change(start)
         synchronized(this) {
             if (observed != null && (observed !== revision || pending != null)) return
-            revision = Any()
+            // Concurrent retirements belong to the same revision. A second
+            // denial may arrive after the first pass has read the journal.
+            if (observed == null) revision = Any()
             if (running != null) {
                 pending = change
                 return
@@ -105,104 +125,157 @@ internal class LocalSubscriptionCommands {
 }
 
 internal object LocalSubscriptionWork {
-    private const val NAME = "local-subscription-refresh"
+    private const val LEGACY = "local-subscription-refresh"
+    private const val PREFIX = "$LEGACY-v2-"
+    private val slots = 0 until LocalSubscription.MAX_SOURCES
     private val commands = LocalSubscriptionCommands()
-    private val direct = Executor { it.run() }
     private val io = Dispatchers.IO.asExecutor()
 
     private fun controller(context: Context) =
         Application.getProcessName() == context.packageName + ":controller"
 
-    // WorkManager persists this data. The source and its credentials stay in
-    // the controller's protected store, including across profile replacements.
+    // WorkManager persists this data. No provider, mode, digest or owner is
+    // stored there. The slot is only a position in the current signed-off plan.
     internal fun input(context: Context) = workDataOf(
         RemoteListenableWorker.ARGUMENT_PACKAGE_NAME to context.packageName,
         RemoteListenableWorker.ARGUMENT_CLASS_NAME to RemoteWorkerService::class.java.name,
     )
 
-    internal fun intervalMinutes(subscriptions: List<LocalSubscription>): Long =
-        subscriptions.minOf { it.minutes }.toLong()
-
-    // An expired or depleted source still allows a renewal check. Its restriction
-    // takes priority over "waiting" in the UI when the transport has changed.
-    internal fun awaitingAttempt(result: String, due: () -> Boolean): Boolean = when (result) {
-        "waiting" -> true
-        "expired", "exhausted" -> due()
-        else -> false
+    internal fun name(slot: Int): String {
+        require(slot in slots)
+        return PREFIX + slot
     }
 
-    internal fun restorePolicy(minutes: Long, waiting: Boolean, existing: List<WorkInfo>, now: Long): ExistingPeriodicWorkPolicy? {
-        val live = existing.filterNot { it.state.isFinished }
-        if (live.isEmpty()) return ExistingPeriodicWorkPolicy.KEEP
-        val current = live.single()
-        // A newly selected mode has no attempt yet. A delayed job for the old
-        // mode must not defer its first download. Leave an in-flight job, a
-        // due job waiting for a network and WorkManager's own backoff intact.
-        if (waiting && current.state == WorkInfo.State.ENQUEUED && current.runAttemptCount == 0 &&
-            current.nextScheduleTimeMillis > now) return ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
-        // RemoteWorkManager 2.12.0 forwards UPDATE via updateUniquePeriodicWorkRequest.
-        // The worker keeps its id, run state, attempt count and last enqueue time.
-        if (current.periodicityInfo?.repeatIntervalMillis != TimeUnit.MINUTES.toMillis(minutes))
-            return ExistingPeriodicWorkPolicy.UPDATE
-        return null
+    internal fun position(tags: Set<String>): Int? {
+        val tag = tags.filter { it.startsWith(PREFIX) }.singleOrNull() ?: return null
+        val slot = tag.removePrefix(PREFIX).toIntOrNull() ?: return null
+        return slot.takeIf { it in slots && name(it) == tag }
     }
 
-    private fun enqueue(app: Context, minutes: Long, policy: ExistingPeriodicWorkPolicy, done: () -> Unit) {
-        val request = PeriodicWorkRequestBuilder<LocalSubscriptionWorker>(minutes, TimeUnit.MINUTES)
+    internal sealed interface Operation
+    internal class Install(val timing: LocalSubscriptionTiming, val policy: ExistingPeriodicWorkPolicy) : Operation
+    internal class Cancel(val id: UUID) : Operation
+    internal class Changes(val installs: List<Install>, val retire: List<UUID>, val legacy: List<UUID>)
+
+    internal fun changes(desired: List<LocalSubscriptionTiming>, existing: List<WorkInfo>, now: Long,
+                         hints: LocalSubscriptionCommands.Hints = LocalSubscriptionCommands.Hints()): Changes {
+        // WorkInfo does not expose unique names. Query only our 17 names and
+        // split the result using the matching ordinal tag. The old job has none.
+        val active = existing.filterNot { it.state.isFinished }.groupBy { position(it.tags) }
+        val wanted = desired.associateBy { it.slot }
+        val installs = mutableListOf<Install>()
+        val retire = mutableListOf<UUID>()
+        for (slot in slots) {
+            val timing = wanted[slot]
+            val jobs = active[slot].orEmpty()
+            if (timing == null) {
+                retire.addAll(jobs.map { it.id })
+                continue
+            }
+            val job = jobs.singleOrNull()
+            val policy = when {
+                jobs.isEmpty() -> ExistingPeriodicWorkPolicy.KEEP
+                job == null -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+                // An early worker is about to finish. Re-arm only that UUID's
+                // slot for the remainder instead of losing a full period.
+                hints.early[slot] == job.id -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+                slot in hints.edited -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+                // A crash between saving the mode and scheduling it can leave a
+                // delayed job. Preserve running, network-waiting and retry jobs.
+                timing.firstAttempt && job.state == WorkInfo.State.ENQUEUED &&
+                    job.runAttemptCount == 0 && job.nextScheduleTimeMillis > now ->
+                    ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+                job.periodicityInfo?.repeatIntervalMillis != TimeUnit.MINUTES.toMillis(timing.minutes) ->
+                    ExistingPeriodicWorkPolicy.UPDATE
+                else -> continue
+            }
+            installs += Install(timing, policy)
+        }
+        return Changes(installs, retire, active[null].orEmpty().map { it.id })
+    }
+
+    private fun enqueue(app: Context, manager: RemoteWorkManager, install: Install) = with(install) {
+        val tag = name(timing.slot)
+        val request = PeriodicWorkRequestBuilder<LocalSubscriptionWorker>(timing.minutes, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
+            .setInitialDelay(timing.delayMs, TimeUnit.MILLISECONDS)
             .setInputData(input(app))
+            .addTag(tag)
             .build()
-        RemoteWorkManager.getInstance(app).enqueueUniquePeriodicWork(NAME, policy, request)
-            .addListener({ done() }, direct)
+        manager.enqueueUniquePeriodicWork(tag, policy, request)
     }
 
-    fun schedule(context: Context, subscriptions: List<LocalSubscription>, restart: Boolean = false) {
-        if (!restart) return reconcile(context)
-        val app = context.applicationContext
-        if (!controller(app) || !LifecycleAccess.unlocked(app)) return
-        val minutes = intervalMinutes(subscriptions)
-        commands.submit { done ->
-            enqueue(app, minutes, ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, done)
+    // One writer waits for the remote database. A failed operation cannot
+    // suppress other sources or remove the migration trigger prematurely.
+    internal fun applyChanges(changes: Changes, current: () -> Boolean,
+                              submit: (Operation, (Boolean) -> Unit) -> Unit, done: (stale: Boolean) -> Unit) {
+        val operations: List<Operation> = changes.installs + changes.retire.map(::Cancel)
+        fun next(index: Int, succeeded: Boolean) {
+            val operation = when {
+                index < operations.size -> operations[index]
+                !succeeded || index - operations.size >= changes.legacy.size -> return done(false)
+                else -> Cancel(changes.legacy[index - operations.size])
+            }
+            try {
+                if (!current()) return done(true)
+                submit(operation) { ok -> next(index + 1, succeeded && ok) }
+            } catch (_: Exception) {
+                next(index + 1, false)
+            }
+        }
+        next(0, true)
+    }
+
+    // Cold start, boot, edit and retirement all use the same durable plan.
+    // Read it after the asynchronous database query, never from a UI snapshot.
+    private fun sync(app: Context, hints: LocalSubscriptionCommands.Hints, done: () -> Unit) {
+        io.execute {
+            try {
+                val store = StateStore.get(app)
+                val manager = RemoteWorkManager.getInstance(app)
+                val names = listOf(LEGACY) + slots.map(::name)
+                val jobs = manager.getWorkInfos(WorkQuery.fromUniqueWorkNames(*names.toTypedArray()))
+                jobs.addListener({
+                    try {
+                        val existing = jobs.get()
+                        val now = System.currentTimeMillis()
+                        val (target, desired) = store.serialized {
+                            val live = store.subscriptionTarget()
+                            val schedule = if (live == null) emptyList() else store.subscriptionSchedule(live, now)
+                            live to schedule
+                        }
+                        applyChanges(changes(desired, existing, now, hints), {
+                            LifecycleAccess.unlocked(app) &&
+                                (if (target == null) store.subscriptionTarget() == null else store.ownsSubscription(target))
+                        }, { change, complete ->
+                            val operation = when (change) {
+                                is Install -> enqueue(app, manager, change)
+                                is Cancel -> manager.cancelWorkById(change.id)
+                            }
+                            operation.addListener({ complete(runCatching { operation.get() }.isSuccess) }, io)
+                        }) { stale ->
+                            done()
+                            // A Connect can change the generation while this
+                            // pass is pending and its own recovery is coalesced.
+                            if (stale) reconcile(app)
+                        }
+                    } catch (_: Exception) { done() }
+                }, io)
+            } catch (_: Exception) { done() }
         }
     }
 
-    // The local document is durable before enqueue. Re-read it after process
-    // death, including a restart with VPN off. No source identity enters WorkManager.
+    fun schedule(context: Context, changedSlot: Int? = null) {
+        val app = context.applicationContext
+        if (!controller(app) || !LifecycleAccess.unlocked(app)) return
+        commands.request(changedSlot) { hints, done -> sync(app, hints, done) }
+    }
+
     fun reconcile(context: Context, completed: () -> Unit = {}) {
         val app = context.applicationContext
         if (!controller(app) || !LifecycleAccess.unlocked(app)) return completed()
-        commands.reconcile(completed) { done ->
-            io.execute {
-                try {
-                    val store = StateStore.get(app)
-                    val target = store.subscriptionTarget() ?: return@execute done()
-                    val jobs = RemoteWorkManager.getInstance(app).getWorkInfos(WorkQuery.fromUniqueWorkNames(NAME))
-                    jobs.addListener({
-                        try {
-                            val existing = jobs.get()
-                            val plan = target.plan
-                            val minutes = intervalMinutes(plan.subscriptions)
-                            val policy = store.serialized {
-                                val live = store.subscriptionTarget() ?: return@serialized null
-                                if (live.plan.digest != plan.digest) return@serialized null
-                                val now = System.currentTimeMillis()
-                                val statuses = store.subscriptionStatus(plan)
-                                val results = (0 until statuses.length()).map { statuses.getJSONObject(it).getString("result") }
-                                if (results.all { it == "denied" }) return@serialized null
-                                val waiting = results.indices.any { index ->
-                                    awaitingAttempt(results[index]) {
-                                        store.subscriptionDue(live, plan.subscriptions[index], now) != null
-                                    }
-                                }
-                                restorePolicy(minutes, waiting, existing, now)
-                            }
-                            if (policy != null) enqueue(app, minutes, policy, done) else done()
-                        } catch (_: Exception) { done() }
-                    }, io)
-                } catch (_: Exception) { done() }
-            }
-        }
+        commands.reconcile(completed) { done -> sync(app, LocalSubscriptionCommands.Hints(), done) }
     }
 
     fun afterBoot(context: Context, receipt: BroadcastReceiver.PendingResult?) {
@@ -215,23 +288,32 @@ internal object LocalSubscriptionWork {
         reconcile(context) { handler.removeCallbacks(release); handler.post(release) }
     }
 
-    fun cancel(context: Context) {
-        val app = context.applicationContext
-        if (!controller(app) || !LifecycleAccess.unlocked(app)) return
-        commands.submit { done ->
-            RemoteWorkManager.getInstance(app).cancelUniqueWork(NAME).addListener({ done() }, direct)
-        }
-    }
+    // The empty replacement is already committed. A later import takes
+    // precedence even when the cancellation was queued behind a binder call.
+    fun cancel(context: Context) = schedule(context)
 
-    internal suspend fun execute(app: Context, id: UUID) = commands.execute(
+    internal suspend fun execute(app: Context, id: UUID, slot: Int?) = commands.execute(
         controller(app), { LifecycleAccess.unlocked(app) },
-        { withContext(Dispatchers.IO) { LocalSubscriptionRefresh.run(app) } },
+        {
+            if (slot == null) {
+                // A legacy job may be the first entry after an app upgrade.
+                // Keep its retry until all per-slot operations are committed.
+                schedule(app)
+                false
+            } else withContext(Dispatchers.IO) {
+                LocalSubscriptionRefresh.run(app, slot) {
+                    commands.request(earlyRun = slot to id) { hints, done -> sync(app, hints, done) }
+                }
+            }
+        },
     ) { done ->
-        // No sources remain eligible. Retire only this instance, never a successor.
-        RemoteWorkManager.getInstance(app).cancelWorkById(id).addListener({ done() }, direct)
+        // Re-evaluate the journal, including other revocations. Only obsolete
+        // jobs are retired by UUID, never a successor with the same slot name.
+        sync(app, LocalSubscriptionCommands.Hints(), done)
     }
 }
 
 class LocalSubscriptionWorker(context: Context, parameters: WorkerParameters) : RemoteCoroutineWorker(context, parameters) {
-    override suspend fun doRemoteWork(): Result = LocalSubscriptionWork.execute(applicationContext, id)
+    override suspend fun doRemoteWork(): Result =
+        LocalSubscriptionWork.execute(applicationContext, id, LocalSubscriptionWork.position(tags))
 }

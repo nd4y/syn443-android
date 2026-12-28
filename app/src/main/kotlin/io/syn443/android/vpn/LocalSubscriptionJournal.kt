@@ -8,6 +8,13 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Only this non-identifying part of the journal is needed for scheduling. */
+internal data class LocalSubscriptionTiming(
+    val slot: Int, val minutes: Long, val delayMs: Long, val firstAttempt: Boolean,
+)
+
+internal class LocalSubscriptionPoll(val timing: LocalSubscriptionTiming, val previousSeconds: Long)
+
 /** Called while holding StateStore. This journal cannot change the approved route
  * definition or its revision. It is read only when constructing a new engine. */
 internal class LocalSubscriptionJournal(directory: File, private val key: () -> SecretKey) {
@@ -82,14 +89,28 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         return result
     }
 
-    fun due(source: LocalSubscription, now: Long): Long? {
-        val row = read().entry(source)
-        if (row.optString("result") == "denied") return null
-        val last = row.optLong("attempt", 0)
-        // Expiry and quota exhaustion still permit a scheduled check for renewal.
-        if (row.optString("mode") == source.mode && last > 0 && now - last in 0L until source.minutes * 60_000L) return null
-        return row.optLong("until", 0)
+    // Only an explicit revocation disables renewal. Base each interval on this
+    // source's actual attempt, including failures, never on a sibling's wakeup.
+    private fun JSONObject.timing(source: LocalSubscription, now: Long): LocalSubscriptionTiming? {
+        if (optString("result") == "denied") return null
+        val last = optLong("attempt", 0)
+        val first = optString("mode") != source.mode || last <= 0L || last > now
+        val delay = if (first) 0L else (source.minutes * 60_000L - (now - last)).coerceAtLeast(0L)
+        return LocalSubscriptionTiming(source.index, source.minutes.toLong(), delay, first)
     }
+
+    fun schedule(plan: LocalRoutePlan, now: Long): List<LocalSubscriptionTiming> {
+        val state = read()
+        return plan.subscriptions.mapNotNull { state.entry(it).timing(it, now) }
+    }
+
+    fun poll(source: LocalSubscription, now: Long): LocalSubscriptionPoll? {
+        val row = read().entry(source)
+        return LocalSubscriptionPoll(row.timing(source, now) ?: return null, row.optLong("until", 0L))
+    }
+
+    fun due(source: LocalSubscription, now: Long): Long? =
+        poll(source, now)?.takeIf { it.timing.delayMs == 0L }?.previousSeconds
 
     fun project(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000): LocalRoutePlan {
         if (plan.subscriptions.isEmpty()) return plan

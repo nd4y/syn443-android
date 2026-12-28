@@ -23,6 +23,7 @@ internal class LocalSubscription private constructor(
     companion object {
         const val PANEL = "panel"
         const val DIRECT = "direct"
+        const val MAX_SOURCES = 16
         private val hash = Regex("[0-9a-f]{64}")
         private val tokenFormat = Regex("[A-Za-z0-9_-]{43}")
 
@@ -46,7 +47,7 @@ internal class LocalSubscription private constructor(
 
         fun read(options: JSONObject, outputs: JSONArray): List<LocalSubscription> {
             if (!options.has("subscriptions")) return emptyList()
-            val list = options.array("subscriptions", 16)
+            val list = options.array("subscriptions", MAX_SOURCES)
             val providers = mutableSetOf<String>()
             val readers = mutableSetOf<String>()
             val clients = mutableSetOf<String>()
