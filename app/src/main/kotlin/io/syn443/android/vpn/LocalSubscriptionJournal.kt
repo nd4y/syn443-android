@@ -102,7 +102,8 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     }
 
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
-               expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false) {
+               expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
+               evidenceTimeMs: Long? = null) {
         val source = plan.subscriptions[index]
         require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
@@ -114,16 +115,31 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         val row = clean.entry(source)
         require(row.optString("result") != "denied")
         val previous = row.optLong("until", 0)
+        val shortens = expiry > 0 && (previous == 0L || expiry < previous)
+        // A mode change keeps the same scope. Preserve the latest direct observation
+        // across retries and process death until a demonstrably newer projection wins.
+        val directAt = row.optLong("directAt", 0)
+        if (source.isPanel && directAt > 0 && result != "denied" &&
+            (evidenceTimeMs != null || result == "ok" || result == "changed") &&
+            (evidenceTimeMs == null || evidenceTimeMs <= directAt || evidenceTimeMs > now)) {
+            row.put("attempt", now).put("mode", source.mode).put("result", "failed")
+            return write(clean)
+        }
+        if (!source.isPanel && (patch != null || result == "exhausted" || result == "expired" || shortens)) {
+            val latest = maxOf(directAt, now, evidenceTimeMs ?: now)
+            row.put("directAt", maxOf(latest, row.optLong("attempt", 0), row.optLong("updatedAt", 0)))
+        }
         if (result == "exhausted") row.put("quotaBlocked", true)
         if (result == "denied" || result == "expired" || result == "exhausted") row.remove("addresses")
         val verified = !row.optBoolean("quotaBlocked") || quotaVerified
         if (patch != null && verified) {
             require(expiry > now / 1000 || expiry == 0L && previous == 0L)
             plan.withAddresses(mapOf(index to patch))
+            if (source.isPanel) row.remove("directAt")
             row.remove("quotaBlocked")
             row.put("addresses", JSONObject(patch)).put("updatedAt", now)
             row.put("until", expiry)
-        } else if (expiry > 0 && (previous == 0L || expiry < previous)) {
+        } else if (shortens) {
             // An unaccepted replacement can shorten, but never extend, the old lease.
             row.put("until", expiry)
         }

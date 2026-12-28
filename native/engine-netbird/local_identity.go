@@ -58,7 +58,7 @@ func validLocalStorage(opts OutboundOptions) bool {
 			return false
 		}
 	}
-	for _, name := range []string{"identity.lock", "config.json", "state.json", "syn443-retry.json", localManifestName} {
+	for _, name := range []string{"identity.lock", "config.json", "state.json", sharedRetryFile, directRetryFile, vlessRetryFile, localManifestName} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if !os.IsNotExist(err) && (err != nil || !info.Mode().IsRegular()) {
 			return false
@@ -134,7 +134,7 @@ func prepareLocalIdentity(opts OutboundOptions) (*localIdentity, error) {
 			return nil, errLocalIdentity
 		}
 		for _, entry := range entries {
-			if entry.Name() != "identity.lock" && entry.Name() != "syn443-retry.json" {
+			if entry.Name() != "identity.lock" && entry.Name() != sharedRetryFile {
 				return nil, errLocalIdentity
 			}
 		}

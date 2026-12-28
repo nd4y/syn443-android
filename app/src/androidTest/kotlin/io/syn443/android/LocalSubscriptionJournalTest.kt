@@ -66,9 +66,18 @@ class LocalSubscriptionJournalTest {
         return Reply(200, headers, JSONObject().put("version", 1).put("exits", exits).toString().toByteArray())
     }
 
+    private fun accessReply(value: String, status: Int = 200, slot: String = key): Reply {
+        val source = panelReply(slot)
+        return Reply(status, source.headers + ("SYN443-Feed-Access" to listOf(value)),
+            if (status == 200) source.body else byteArrayOf())
+    }
+
+    private fun Reply.withAge(ms: String) = copy(headers = headers + ("SYN443-Feed-Age-Ms" to listOf(ms)))
+
     private fun LocalSubscriptionJournal.save(base: LocalRoutePlan, source: LocalSubscription,
                                               update: LocalSubscriptionRefresh.Observation) =
-        record(base, source.index, update.result, update.at, update.expiry, update.patch, update.quotaVerified)
+        record(base, source.index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
+            update.evidenceTimeMs)
 
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
@@ -176,6 +185,191 @@ class LocalSubscriptionJournalTest {
                 LocalSubscriptionRefresh.validate(json.copy(status = 410), panel, 50, 0)
             }
         }
+    }
+
+    @Test fun panelAccessHeaderBindsStatusAndRejectsAmbiguity() {
+        val base = plan()
+        fun observe(reply: Reply) = LocalSubscriptionRefresh.observe(base, base.subscriptions.single(), reply, 50_000L, 75)
+        val valid = "v1;quota=ok;expires=9007199254740991"
+        val accepted = accessReply(valid)
+        val fresh = observe(accepted)
+        assertTrue(fresh.quotaVerified)
+        assertEquals(9_007_199_254_740_991L, fresh.expiry)
+        val retained = observe(accessReply("v1;quota=unknown;expires=0"))
+        assertFalse(retained.quotaVerified)
+        assertEquals(75L, retained.expiry)
+        assertEquals("expired", observe(accessReply("v1;quota=unknown;expires=50", 204)).result)
+        val skew = observe(accessReply("v1;quota=ok;expires=51", 204))
+        assertEquals("failed", skew.result)
+        assertEquals(51L, skew.expiry)
+        assertNull(skew.patch)
+        assertFalse(skew.quotaVerified)
+        assertEquals(75L, observe(accessReply(valid, 204)).expiry)
+        val spent = observe(accessReply("v1;quota=spent;expires=0", 204))
+        assertEquals("exhausted", spent.result)
+        assertEquals(75L, spent.expiry)
+        assertNull(spent.patch)
+        val outage = accessReply("v1;quota=unknown;expires=60", 503)
+        val shortened = observe(outage)
+        assertEquals("failed", shortened.result)
+        assertEquals(60L, shortened.expiry)
+        assertNull(shortened.patch)
+        assertFalse(shortened.quotaVerified)
+        assertEquals(60L, LocalSubscriptionRefresh.validate(outage, true, 50, 0))
+        assertEquals(45L, LocalSubscriptionRefresh.validate(outage, true, 50, 45))
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(outage, false, 50, 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(accepted, false, 50, 0)
+        }
+        for (invalid in listOf("", "v2;quota=ok;expires=100", "v1;quota=OK;expires=100",
+            "v1;quota=spent;expires=1", "v1;quota=ok;expires=00", "v1;quota=ok;expires=-1",
+            "v1;quota=ok;expires=9007199254740992", "v1;quota=ok;expires=100;expires=200",
+            "v1;quota=ok;expires=100 ", "$valid,$valid")) {
+            assertThrows(IllegalArgumentException::class.java) { observe(accessReply(invalid)) }
+        }
+        val mixed = accepted.copy(headers = accepted.headers + ("Subscription-USERINFO" to listOf("")))
+        for (bad in listOf(mixed,
+            accepted.copy(headers = accepted.headers + ("syn443-feed-access" to listOf(valid))),
+            accepted.copy(headers = accepted.headers + ("SYN443-Feed-Access" to listOf(valid, valid))),
+            accessReply("v1;quota=unknown;expires=0", 204), accessReply("v1;quota=spent;expires=0", 204).copy(body = accepted.body),
+            outage.copy(body = accepted.body), outage.copy(status = 401), outage.copy(status = 502),
+            outage.copy(headers = outage.headers + ("syn443-feed-access" to listOf(valid))),
+            accessReply("v1;quota=unknown;expires=0", 503), accessReply(valid, 503),
+            accessReply("v1;quota=spent;expires=60", 503), accessReply("v1;quota=spent;expires=0", 401))) {
+            assertThrows(IllegalArgumentException::class.java) { observe(bad) }
+        }
+        assertEquals(9_007_199_254_740_991L, observe(accepted.withAge("2147483647")).expiry)
+        for (age in listOf("", "01", "-1", "+0", "10 ", "0,0", "2147483648", "00000000000")) {
+            assertThrows(IllegalArgumentException::class.java) { observe(accepted.withAge(age)) }
+        }
+        val timed = accepted.withAge("1")
+        for (bad in listOf(panelReply(key).withAge("0"), outage.withAge("0"),
+            timed.copy(headers = timed.headers + ("syn443-feed-age-ms" to listOf("1"))),
+            timed.copy(headers = timed.headers + ("SYN443-Feed-Age-Ms" to listOf("1", "1"))))) {
+            assertThrows(IllegalArgumentException::class.java) { observe(bad) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalSubscriptionRefresh.validate(panelReply(key).withAge("0"), false, 50, 0)
+        }
+        assertEquals("denied", observe(mixed.withAge("invalid").copy(status = 410)).result)
+    }
+
+    @Test fun panelQuotaRenewalSurvivesModeChanges() {
+        fun link(host: String) = "vless://" + UUID(2, 2) + "@" + host + ":443?security=tls#hop2"
+        val slot = LocalRoutePlan.sha256(link("_"))
+        val panel = LocalRoutePlan.parse(document { it.getJSONArray("slots").getJSONObject(0).put("key", slot) }.toString())
+        val direct = panel.subscription(0, "direct")
+        val store = journal()
+        fun source(at: Long, plan: LocalRoutePlan, reply: Reply) {
+            val feed = plan.subscriptions.single()
+            val previous = checkNotNull(store.due(feed, Long.MAX_VALUE))
+            store.save(plan, feed, LocalSubscriptionRefresh.observe(plan, feed, reply, at * 1000, previous))
+        }
+        fun device(at: Long, used: Int, expires: Int) = source(at, direct, Reply(200, mapOf(
+            "subscription-userinfo" to listOf("upload=0;download=$used;total=10;expire=$expires")
+        ), link(address()).toByteArray()))
+        fun server(at: Long, quota: String, expires: Int, status: Int = 200) {
+            val reply = accessReply("v1;quota=$quota;expires=$expires", status, slot)
+            source(at, panel, if (status == 200) reply.withAge("0") else reply)
+        }
+        fun blocked(at: Long) {
+            for (plan in listOf(panel, direct)) assertEquals(plan.digest, store.project(plan, at).digest)
+        }
+        device(10, 1, 120)
+        val good = store.project(panel, 10).digest
+        assertNotEquals(panel.digest, good)
+        device(12, 10, 120)
+        server(13, "unknown", 0)
+        blocked(13)
+        server(14, "ok", 0)
+        assertEquals(good, store.project(panel, 14).digest)
+        assertEquals(120L, store.due(panel.subscriptions.single(), Long.MAX_VALUE))
+        // One response can report both an expired lease and a spent quota.
+        server(16, "spent", 15, 204)
+        server(17, "unknown", 300, 503)
+        blocked(17)
+        server(17, "ok", 0)
+        blocked(17)
+        server(18, "unknown", 300)
+        blocked(18)
+        source(19, panel, accessReply("v1;quota=ok;expires=300").withAge("0")) // wrong exit
+        blocked(19)
+        server(20, "ok", 300)
+        assertEquals(good, store.project(panel, 20).digest)
+        server(21, "unknown", 260, 503)
+        assertEquals("failed", store.describe(panel, 21).getJSONObject(0).getString("result"))
+        assertEquals(good, store.project(panel, 259).digest)
+        blocked(260)
+        server(21, "unknown", 500, 503)
+        blocked(260)
+        server(22, "unknown", 21, 204)
+        device(23, 1, 0)
+        blocked(23)
+        device(24, 1, 400)
+        assertEquals(good, store.project(panel, 24).digest)
+        server(25, "unknown", 0, 410)
+        blocked(25)
+        assertNull(store.due(direct.subscriptions.single(), Long.MAX_VALUE))
+    }
+
+    @Test fun olderPanelCannotReplaceDirectEvidence() {
+        val panel = plan()
+        val direct = panel.subscription(0, "direct")
+        val feed = panel.subscriptions.single()
+        val fresh = accessReply("v1;quota=ok;expires=120")
+        val local = mapOf(key to listOf(8, 8, 8, 8).joinToString("."))
+        val store = journal()
+        fun cached(start: Long, end: Long, reply: Reply) {
+            val previous = checkNotNull(store.due(feed, Long.MAX_VALUE))
+            val update = LocalSubscriptionRefresh.observe(panel, feed, reply, end, previous, start)
+            // Read the encrypted state again on each commit, including after a mode switch.
+            journal().save(panel, feed, update)
+        }
+        store.record(direct, 0, "ok", 10_000, 90, local)
+        val recent = store.project(panel, 10).digest
+        assertNotEquals(panel.digest, recent)
+        cached(11_000, 13_000, fresh.withAge("1200")) // Older at request start, newer if measured from receipt.
+        cached(13_000, 13_100, fresh.withAge("3000")) // Equal timestamps cannot establish freshness.
+        cached(13_300, 13_200, fresh.withAge("0")) // Local clock went backwards during the request.
+        cached(13_400, 13_500, panelReply(key))
+        cached(13_600, 13_700, fresh)
+        val stale = store.describe(panel, 14).getJSONObject(0)
+        assertEquals("failed", stale.getString("result"))
+        assertEquals(10_000L, stale.getLong("updatedAt"))
+        assertEquals(recent, store.project(panel, 14).digest)
+        assertEquals(90L, store.due(feed, 13_700L + feed.minutes * 60_000L))
+        cached(15_000, 15_100, fresh.withAge("4999"))
+        val renewed = store.project(panel, 15).digest
+        assertNotEquals(recent, renewed)
+        assertNotEquals(panel.digest, renewed)
+        assertEquals(120L, store.due(feed, Long.MAX_VALUE))
+
+        store.record(direct, 0, "changed", 16_000, 20)
+        store.record(panel, 0, "failed", 16_100)
+        cached(16_200, 16_300, accessReply("v1;quota=unknown;expires=120", 503))
+        store.record(panel, 0, "failed", 16_400)
+        cached(17_000, 17_100, fresh.withAge("2000"))
+        assertEquals(20L, store.due(feed, Long.MAX_VALUE))
+        cached(17_200, 17_300, accessReply("v1;quota=ok;expires=0").withAge("0"))
+        assertEquals("ok", store.describe(panel, 17).getJSONObject(0).getString("result"))
+        assertEquals(20L, store.due(feed, Long.MAX_VALUE))
+        assertEquals(panel.digest, store.project(panel, 20).digest)
+        store.record(direct, 0, "exhausted", 18_000, 20)
+        cached(19_000, 19_100, fresh.withAge("1500"))
+        assertEquals("exhausted", store.describe(panel, 19).getJSONObject(0).getString("result"))
+        store.record(direct, 0, "expired", 21_000, 20)
+        cached(22_000, 22_100, fresh.withAge("2000"))
+        assertEquals(panel.digest, store.project(panel, 22).digest)
+        cached(23_000, 23_100, fresh.withAge("0"))
+        assertEquals(renewed, store.project(panel, 23).digest)
+        store.record(direct, 0, "ok", 24_000, 120, local, evidenceTimeMs = 30_000)
+        cached(25_000, 25_100, fresh.withAge("0"))
+        assertEquals(recent, store.project(panel, 25).digest)
+        cached(26_000, 26_100, fresh.withAge("bad").copy(status = 410))
+        assertNull(store.due(feed, Long.MAX_VALUE))
+        assertEquals(panel.digest, store.project(panel, 26).digest)
     }
 
     @Test fun scheduleAndResponseLimitsFollowTheSelectedSources() {

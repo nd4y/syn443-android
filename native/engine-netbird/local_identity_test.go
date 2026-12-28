@@ -471,3 +471,97 @@ func TestLocalIdentityStopDuringSuccessfulStartPreservesKeylessRecovery(t *testi
 		t.Fatal("new owner failed to recover the exact registered peer")
 	}
 }
+
+func TestLocalRecoveryKeepsIndependentRetryBudgetsAfterEnrollment(t *testing.T) {
+	for _, previous := range []string{"direct", "vless"} {
+		t.Run(previous, func(t *testing.T) {
+			opts := localTestOptions(t)
+			shared := retryCheckpoint(opts)
+			opts.ConnectionMode, opts.Detour = "direct", ""
+			if retryCheckpoint(opts) != shared {
+				t.Fatal("split enrollment budget")
+			}
+			opts.ConnectionMode, opts.Detour = "vless", "vless"
+			owner, _, receipt := localTestRegistration(t, opts)
+			if err := owner.Close(); err != nil {
+				t.Fatal(err)
+			}
+			opts.SetupKey, opts.LocalIdentityEvidence = "", receipt
+			byMode := func(mode string) OutboundOptions {
+				o := opts
+				if mode == "direct" {
+					o.ConnectionMode, o.Detour = "direct", ""
+				}
+				return o
+			}
+			old := byMode(previous)
+			path := retryCheckpoint(old)
+			if path == shared {
+				t.Fatal("keyless peer still using enrollment budget")
+			}
+			delay := retryState{Attempt: 7, Next: time.Now().Add(45 * time.Second).UnixMilli()}
+			if err := writeRetry(path, delay); err != nil {
+				t.Fatal(err)
+			}
+			next := "direct"
+			if previous == "direct" {
+				next = "vless"
+			}
+			other := byMode(next)
+			if retryCheckpoint(other) == path || retryCheckpoint(other) == shared {
+				t.Fatal("ambiguous retry scope")
+			}
+			check := func(o OutboundOptions, wait bool) {
+				value, err := NewDeferredOutbound(localTestContext(), nil, logger.NOP(), "overlay", o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d := value.(*Deferred)
+				defer d.Close()
+				entered := make(chan bool, 1)
+				d.current.newClient = func(actual embed.Options) (peerClient, error) {
+					entered <- actual.SetupKey == ""
+					return localTestPeer(), nil
+				}
+				if err = d.Start(adapter.StartStateStarted); err != nil {
+					t.Fatal(err)
+				}
+				timeout := time.NewTimer(3 * time.Second)
+				defer timeout.Stop()
+				poll := time.NewTicker(5 * time.Millisecond)
+				defer poll.Stop()
+				for {
+					select {
+					case keyless := <-entered:
+						if wait || !keyless {
+							t.Fatal("ignored backoff or reused grant")
+						}
+						return
+					case <-poll.C:
+						s := d.state.Load().(moduleState)
+						if s.Reason == "retry_scheduled" {
+							if !wait || s.Retry != delay {
+								t.Fatal("backoff leaked across transports")
+							}
+							return
+						}
+					case <-d.done:
+						t.Fatal("unexpected recovery failure")
+					case <-timeout.C:
+						t.Fatal("transport switch was delayed")
+					}
+				}
+			}
+			check(old, true)
+			check(other, false)
+			check(old, true)
+			alias := retryCheckpoint(other)
+			if err := os.Symlink(path, alias); err != nil {
+				t.Fatal(err)
+			}
+			if validLocalStorage(other) {
+				t.Fatal("aliased backoff file admitted")
+			}
+		})
+	}
+}
