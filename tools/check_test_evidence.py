@@ -653,6 +653,7 @@ if mode=="identity":
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsEnforcesPerRequestWireAndInflatedLimits'),
         ('io.syn443.identity.SubscriptionDownloadTest','subscriptionByteLimitCannotExceedDeviceBudget'),
+        ('io.syn443.identity.SubscriptionDownloadTest','strictSubscriptionAdmitsOnlyTheFirstHttpWrite'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
         ('io.syn443.identity.SubscriptionDownloadTest','strictOriginStopsBeforeAnyRedirectAndClearsItsBody'),
         ('io.syn443.identity.SubscriptionDownloadTest','subscriptionResponsePreservesJsonAndRejectsDuplicateQuotaInStrictMode'),
@@ -3184,6 +3185,9 @@ if mode == 'emulator':
             'inheritedCeilingConstrainsNewReadersWithoutRenewingAnExistingDeadline',
             'cachedRestrictionCannotUndoANewerDirectRenewal',
             'refreshChecksOwnershipCancellationAndRevokedRetirement',
+            'missingNetworkAndHandoverLeaveDailySourceDueWithoutDelayingHourlyPoll',
+            'stableDnsTlsFailuresAndLossAfterAdmissionConsumeOnlyTheirOwnInterval',
+            'cancellationDuringNetworkSelectionOrDispatchNeverRecordsAnAttempt',
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {

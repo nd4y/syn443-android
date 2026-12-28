@@ -142,9 +142,12 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
         val blocked = if (source.isPanel) emptySet() else setOf("https://$panel:$port")
         val scope = IdentityScope()
         try {
+            val writes = java.util.concurrent.atomic.AtomicInteger()
             val response = SubscriptionDownload(http, maxBytes = LocalSubscriptionRefresh.maxBytes(source.isPanel))
-                .fetch(credential, route, scope, blocked, strictOrigin = true)
+                .fetch(credential, route, scope, blocked, strictOrigin = true,
+                    onFirstWrite = { check(writes.incrementAndGet() == 1) })
             try {
+                check(writes.get() == 1)
                 physical.check()
                 stage = "observe"
                 return LocalSubscriptionRefresh.observe(plan, source, response, now, previous, now)

@@ -5,9 +5,14 @@ import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionJournal
 import io.syn443.android.vpn.LocalSubscriptionRefresh
 import io.syn443.android.vpn.LocalSubscriptionTiming
+import io.syn443.identity.DeliveryException
+import io.syn443.identity.DeliveryFailure
+import io.syn443.identity.HttpRoute
 import io.syn443.identity.Reply
 import io.syn443.identity.SubscriptionLimits
 import java.io.File
+import java.net.InetAddress
+import java.net.Socket
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
@@ -19,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -677,6 +683,142 @@ class LocalSubscriptionJournalTest {
         assertEquals(listOf(0, 1, 0), attempts)
         assertEquals(3, grants)
         assertTrue(journal().schedule(base, late + 60 * minute).isEmpty())
+    }
+
+    private class TestNetwork : HttpRoute {
+        var available = true
+        override fun check() {
+            if (!available) throw DeliveryException(DeliveryFailure.TRANSPORT)
+        }
+        override fun resolve(host: String): List<InetAddress> = throw AssertionError("Unexpected DNS lookup")
+        override fun bind(socket: Socket) { throw AssertionError("Unexpected socket") }
+    }
+
+    private suspend fun refreshOnNetwork(
+        plan: LocalRoutePlan, slot: Int, at: Long, select: () -> HttpRoute,
+        request: suspend (HttpRoute, () -> Unit) -> LocalSubscriptionRefresh.Observation,
+    ): Pair<Boolean?, LocalSubscriptionRefresh.Observation?> {
+        val source = plan.subscriptions[slot]
+        var recorded: LocalSubscriptionRefresh.Observation? = null
+        val completed = LocalSubscriptionRefresh.refreshDue(source, { true }, { journal().poll(source, at) },
+            { current, update ->
+                assertNull(recorded)
+                journal().save(plan, current, update)
+                recorded = update
+            }, { throw AssertionError("Source was not due") }, { emptySet() }
+        ) { _, _, _ -> LocalSubscriptionRefresh.onPhysicalNetwork(select, request) }
+        return completed to recorded
+    }
+
+    @Test fun missingNetworkAndHandoverLeaveDailySourceDueWithoutDelayingHourlyPoll() = runBlocking {
+        val minute = 60_000L
+        val start = 10_000L
+        val at = start + 59 * minute
+        val panel = twoSources(60, 1440)
+        val direct = panel.subscription(1, "direct")
+        val daily = direct.subscriptions[1]
+        val slotKey = daily.expected.single()
+        val deadline = 200_000L
+        journal().record(panel, 0, "failed", start)
+        journal().record(panel, 1, "ok", start, deadline, mapOf(slotKey to address()))
+        val confirmed = journal().project(direct, at / 1000).digest
+        assertNotEquals(direct.digest, confirmed)
+        val before = listOf(LocalSubscriptionTiming(0, 60, minute, false), LocalSubscriptionTiming(1, 1440, 0, true))
+        assertEquals(before, journal().schedule(direct, at))
+
+        val noRoute = refreshOnNetwork(direct, 1, at, {
+            throw DeliveryException(DeliveryFailure.TRANSPORT)
+        }) { _, _ -> throw AssertionError("No route selected") }
+        assertEquals(false to null, noRoute)
+        assertEquals(before, journal().schedule(direct, at))
+        val wifi = TestNetwork()
+        assertEquals(false to null, refreshOnNetwork(direct, 1, at, { wifi }) { route, _ ->
+            wifi.available = false
+            route.check()
+            throw AssertionError("Lost Wi-Fi was still usable")
+        })
+        wifi.available = true
+        lateinit var lateWrite: () -> Unit
+        assertEquals(false to null, refreshOnNetwork(direct, 1, at, { wifi }) { route, admit ->
+            route.check()
+            lateWrite = admit
+            wifi.available = false
+            // A lookup can fail before the transport reports that its network disappeared.
+            throw DeliveryException(DeliveryFailure.DNS)
+        })
+        wifi.available = true
+        assertThrows(IllegalStateException::class.java) { lateWrite() }
+        assertEquals(before, journal().schedule(direct, at))
+        assertEquals(deadline, journal().due(daily, at))
+        assertEquals(confirmed, journal().project(direct, at / 1000).digest)
+
+        val mobile = TestNetwork()
+        val hourlyAt = start + 60 * minute
+        val hourly = refreshOnNetwork(direct, 0, hourlyAt, { mobile }) { route, admit ->
+            route.check()
+            admit()
+            LocalSubscriptionRefresh.observe(direct, direct.subscriptions[0], panelReply(key), hourlyAt, 0)
+        }
+        assertEquals(true, hourly.first)
+        assertEquals("ok", hourly.second?.result)
+        val retryAt = at + 15 * minute
+        val rotated = listOf(8, 8, 8, 8).joinToString(".")
+        val retry = refreshOnNetwork(direct, 1, retryAt, { mobile }) { route, admit ->
+            assertSame(mobile, route)
+            route.check()
+            admit()
+            LocalSubscriptionRefresh.Observation("ok", retryAt, deadline, mapOf(slotKey to rotated))
+        }
+        assertEquals(true, retry.first)
+        assertEquals(rotated, JSONObject(journal().project(direct, retryAt / 1000).raw)
+            .getJSONArray("outbounds").getJSONObject(3).getString("server"))
+        assertEquals(listOf(LocalSubscriptionTiming(0, 60, 46 * minute, false),
+            LocalSubscriptionTiming(1, 1440, 1440 * minute, false)), journal().schedule(direct, retryAt))
+    }
+
+    @Test fun stableDnsTlsFailuresAndLossAfterAdmissionConsumeOnlyTheirOwnInterval() = runBlocking {
+        val panel = twoSources(60, 1440)
+        for (failure in listOf(DeliveryFailure.DNS, DeliveryFailure.TLS, DeliveryFailure.TRANSPORT)) {
+            val afterWrite = failure == DeliveryFailure.TRANSPORT
+            val plan = if (afterWrite) panel.subscription(1, "direct") else panel
+            val slot = if (failure == DeliveryFailure.DNS) 0 else 1
+            val source = plan.subscriptions[slot]
+            val network = TestNetwork()
+            val (completed, update) = refreshOnNetwork(plan, slot, System.currentTimeMillis(), { network }) { route, admit ->
+                route.check()
+                if (afterWrite) {
+                    admit()
+                    network.available = false
+                }
+                throw DeliveryException(failure)
+            }
+            assertEquals(true, completed)
+            assertEquals("failed", update?.result)
+            val next = checkNotNull(update).at + source.minutes * 60_000L
+            assertNull(journal().due(source, next - 1))
+            assertEquals(0L, journal().due(source, next))
+        }
+    }
+
+    @Test fun cancellationDuringNetworkSelectionOrDispatchNeverRecordsAnAttempt() = runBlocking {
+        val base = plan()
+        val cancelled = CancellationException()
+        for (stage in listOf("selection", "before", "after")) {
+            val network = TestNetwork()
+            val failure = runCatching {
+                refreshOnNetwork(base, 0, 10_000, {
+                    if (stage == "selection") throw cancelled
+                    network
+                }) { _, admit ->
+                    if (stage == "after") admit()
+                    network.available = false
+                    throw cancelled
+                }
+            }.exceptionOrNull()
+            assertSame(cancelled, failure)
+            assertEquals(0L, journal().due(base.subscriptions.single(), 10_000))
+            assertEquals("waiting", journal().describe(base).getJSONObject(0).getString("result"))
+        }
     }
 
     @Test fun scheduleAndResponseLimitsFollowTheSelectedSources() {

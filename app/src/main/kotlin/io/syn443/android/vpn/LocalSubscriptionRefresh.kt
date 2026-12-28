@@ -2,6 +2,8 @@ package io.syn443.android.vpn
 
 import android.content.Context
 import io.syn443.identity.BoundedHttp
+import io.syn443.identity.DeliveryException
+import io.syn443.identity.DeliveryFailure
 import io.syn443.identity.HttpRoute
 import io.syn443.identity.IdentityScope
 import io.syn443.identity.Reply
@@ -15,6 +17,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class LocalSubscriptionTarget(val plan: LocalRoutePlan, val generation: Long) {
     override fun toString() = "LocalSubscriptionTarget([redacted])"
@@ -33,6 +36,39 @@ internal object LocalSubscriptionRefresh {
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
+    private class PhysicalRouteDeferred : Exception()
+
+    /** The interval belongs to an attempted refresh. Missing physical connectivity
+     * is not a request. The HTTP thread can outlive a timeout, so race its first
+     * write against retirement before allowing WorkManager to try again. */
+    internal suspend fun <T> onPhysicalNetwork(
+        select: () -> HttpRoute, request: suspend (HttpRoute, () -> Unit) -> T,
+    ): T {
+        val route = try { select() } catch (e: DeliveryException) {
+            if (e.reason == DeliveryFailure.TRANSPORT) throw PhysicalRouteDeferred()
+            throw e
+        }
+        val closed = AtomicBoolean(false)
+        try {
+            return request(route) { check(closed.compareAndSet(false, true)) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (closed.compareAndSet(false, true)) {
+                // A failed DNS/TLS exchange on a stable connection is still an
+                // attempt. Only a lost route before dispatch can defer the poll.
+                try { route.check() } catch (lost: DeliveryException) {
+                    if (lost.reason == DeliveryFailure.TRANSPORT) throw PhysicalRouteDeferred()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Unknown route state cannot establish a handover.
+                }
+            }
+            throw failure
+        } finally { closed.set(true) }
+    }
+
     /** WorkManager is allowed to deliver replacements concurrently while an old worker retires. */
     suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = lock.withLock {
         val store = StateStore.get(context)
@@ -45,9 +81,7 @@ internal object LocalSubscriptionRefresh {
                 store.storeSubscription(target, source.index, update.result, update.at, update.expiry,
                     update.patch, update.quotaVerified, update.evidenceTimeMs, update.bounds)
             }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
-            val scope = IdentityScope()
-            try {
-                val physical = PhysicalIdentityRoute.capture(context)
+            onPhysicalNetwork({ PhysicalIdentityRoute.capture(context) }) { physical, admit ->
                 val route = object : HttpRoute by physical {
                     override fun check() {
                         job.ensureActive()
@@ -62,16 +96,19 @@ internal object LocalSubscriptionRefresh {
                 }
                 route.check()
                 val requestStartedAt = System.currentTimeMillis()
-                val response = runInterruptible(Dispatchers.IO) {
-                    SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
-                        .fetch(request, route, scope, deniedOrigins, strictOrigin = true)
-                }
+                val scope = IdentityScope()
                 try {
-                    route.check()
-                    observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
-                        .also { route.check() }
-                } finally { response.body.fill(0) }
-            } finally { scope.cancel() }
+                    val response = runInterruptible(Dispatchers.IO) {
+                        SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
+                            .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = admit)
+                    }
+                    try {
+                        route.check()
+                        observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
+                            .also { route.check() }
+                    } finally { response.body.fill(0) }
+                } finally { scope.cancel() }
+            }
         }
     }
 
@@ -98,6 +135,9 @@ internal object LocalSubscriptionRefresh {
             download(source, next.previousSeconds, blocked)
         } catch (e: CancellationException) {
             throw e
+        } catch (_: PhysicalRouteDeferred) {
+            job.ensureActive()
+            return false
         } catch (_: Exception) {
             Observation("failed", System.currentTimeMillis())
         }
