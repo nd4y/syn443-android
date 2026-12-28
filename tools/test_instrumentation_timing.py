@@ -214,7 +214,8 @@ class InstrumentationTimingTest(unittest.TestCase):
             self.assertFalse((Path(temp) / 'public-evidence').exists())
 
     def test_existing_main_guards_publish_only_failure_timings_and_never_turn_partial_status_into_outcome(self):
-        self.assertEqual(14, len(set(LOCAL_ROUTE_CLASSES)))
+        self.assertEqual(15, len(set(LOCAL_ROUTE_CLASSES)))
+        self.assertIn('io.syn443.android.LocalRouteActivityTest', LOCAL_ROUTE_CLASSES)
         self.assertEqual(360, LOCAL_ROUTE_SECONDS)
         excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES)
         # Report in reverse filter order. Neither receipts nor XML depend on set iteration.
