@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -71,10 +72,17 @@ class AccountNavigationTest {
 
     @Test fun signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut() {
         val portal = java.util.concurrent.atomic.AtomicBoolean(true)
+        var mounted = 0
+        var disposed = 0
         compose.setContent {
             Syn443Theme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    LoginControls(vpnStopped = false) {
+                    LoginControls(vpnStopped = false, connection = {
+                        DisposableEffect(Unit) {
+                            mounted++
+                            onDispose { disposed++ }
+                        }
+                    }) {
                         Bundle().apply {
                             putString("json", JSONObject().put("phase", "SIGNED_OUT")
                                 .put("generation", 0).put("configured", true).put("profilePanel", portal.get())
@@ -97,6 +105,20 @@ class AccountNavigationTest {
         }
         device.assertIsNotEnabled()
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
+        for (granted in listOf(true, false, true, false)) {
+            portal.set(granted)
+            compose.waitUntil(10_000) {
+                val actions = compose.onAllNodesWithTag("auth-service-panel").fetchSemanticsNodes()
+                actions.size == if (granted) 1 else 0
+            }
+            if (granted) compose.onNodeWithTag("auth-service-panel").assertIsEnabled()
+            else compose.onNodeWithTag("auth-service-panel").assertDoesNotExist()
+            device.assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals(1, mounted)
+                assertEquals(0, disposed)
+            }
+        }
     }
 
     @Test fun restartingCannotLaunchThePreviousBrowserRequest() {

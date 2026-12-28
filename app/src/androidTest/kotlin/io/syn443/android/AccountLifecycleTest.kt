@@ -46,9 +46,12 @@ class AccountLifecycleTest {
     private fun awaitPanel(granted: Boolean) {
         val portal = hasTestTag("auth-service-panel")
         compose.waitUntil(5_000) {
-            val matches = if (granted) compose.onAllNodes(portal and isEnabled()).fetchSemanticsNodes().size == 1
-                else compose.onAllNodes(portal).fetchSemanticsNodes().isEmpty()
-            matches && compose.onAllNodesWithTag("auth-start").fetchSemanticsNodes().size == 1
+            // The replacement activity can be resumed before Compose attaches
+            // its first root. Absence of the root cannot count as a revocation.
+            val matches = if (granted)
+                compose.onAllNodes(portal and isEnabled()).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            else compose.onAllNodes(portal).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+            matches && compose.onAllNodesWithTag("auth-start").fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
         compose.onNodeWithTag("auth-start").assertIsNotEnabled()
         val panel = compose.onNodeWithTag("auth-service-panel")

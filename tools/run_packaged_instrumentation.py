@@ -91,7 +91,68 @@ class InstrumentationInterrupted(ValueError):
     pass
 
 
-def interruption(reporter_line, cases, total, active, expected=None, timing=None):
+_FAILURE_CATEGORIES = {
+    'androidx.compose.ui.test.ComposeTimeoutException': 'compose_timeout',
+    'java.lang.AssertionError': 'assertion',
+    'junit.framework.AssertionFailedError': 'assertion',
+    'org.junit.ComparisonFailure': 'assertion',
+    'java.lang.IllegalStateException': 'invalid_state',
+}
+_FAILURE_HEADS = {
+    **_FAILURE_CATEGORIES,
+    'java.lang.ArrayIndexOutOfBoundsException': 'index_error',
+    'java.lang.IndexOutOfBoundsException': 'index_error',
+    'androidx.compose.runtime.ComposeRuntimeError': 'unknown',
+    'java.lang.IllegalArgumentException': 'unknown',
+    'java.lang.RuntimeException': 'unknown',
+}
+_FAILURE_CODES = frozenset(_FAILURE_HEADS.values()) | {'slot_table', 'compose_change', 'compose_assertion', 'lifecycle'}
+
+
+class _InterruptedStack:
+    """Keep only closed codes from one stack field, never an exception message or a frame."""
+    def __init__(self):
+        self.category = None
+        self.await_frame = False
+
+    def header(self, exception):
+        if self.category is not None:  # More than one stack header is ambiguous.
+            self.category = 'unknown'
+            self.await_frame = False
+            return
+        self.category = _FAILURE_HEADS.get(exception, 'unknown')
+        self.await_frame = exception in _FAILURE_HEADS and self.category != 'compose_timeout'
+
+    def frame(self, line):
+        if not self.await_frame:
+            return
+        # Assertions often contain multiple lines. Only the first direct frame may
+        # refine the category, never a later wrapper, suppressed error or nested cause.
+        text = line.lstrip()
+        if text.startswith(('Caused by:', 'Suppressed:')):
+            self.await_frame = False
+        if not text.startswith('at '):
+            return
+        self.await_frame = False
+        if len(text) > 512:
+            return
+        match = re.fullmatch(r'at ([A-Za-z0-9_.$-]+)\((?:[A-Za-z0-9_.$]+(?::[0-9]+)?|Unknown Source|Native Method)\)', text)
+        if not match:
+            return
+        target = match[1]
+        if re.match(r'androidx\.compose\.runtime\.(?:composer\.gapbuffer\.)?Slot(?:Table|Writer|Reader)[.$]', target):
+            self.category = 'slot_table'
+        elif target.startswith(('androidx.compose.runtime.changelist.', 'androidx.compose.runtime.CompositionImpl.applyChanges',
+                                'androidx.compose.runtime.CompositionImpl.applyLateChanges')):
+            self.category = 'compose_change'
+        elif self.category == 'assertion' and target.startswith('androidx.compose.ui.test.'):
+            self.category = 'compose_assertion'
+        elif target.startswith(('androidx.lifecycle.', 'androidx.test.core.app.ActivityScenario.',
+                                'androidx.activity.ComponentActivity.')):
+            self.category = 'lifecycle'
+
+
+def interruption(reporter_line, cases, total, active, expected=None, timing=None, previous_failure=None):
     """Keep the checked-in active name and report a paired outcome only for a known phase."""
     reason = {
         None: 'deadline',
@@ -120,6 +181,8 @@ def interruption(reporter_line, cases, total, active, expected=None, timing=None
         outcome = {0: 'pass', -1: 'error', -2: 'failed', -3: 'skipped', -4: 'skipped'}.get(code)
         if outcome and previous in inventory and max(map(len, previous)) <= 200:
             summary += '; previous=' + '.'.join(previous) + '; previous_result=' + outcome
+            if code == -2:
+                summary += '; previous_failure=' + (previous_failure if previous_failure in _FAILURE_CODES else 'unknown')
     return InstrumentationInterrupted(summary)
 
 
@@ -409,6 +472,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     active = None
     source_lines = {}
     failure_categories = {}
+    stack_hint = _InterruptedStack()
+    previous_failure = None
     vpn_snapshots = {}
     ac21_checkpoints = {}
     handover_checkpoints = {}
@@ -421,7 +486,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
-            raise interruption(line, cases, total, active, expected, timing)
+            raise interruption(line, cases, total, active, expected, timing, previous_failure)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
                 raise ValueError('Instrumentation terminated abnormally or with missing outcomes')
@@ -433,13 +498,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 # Retain a fixed category only. The message and arbitrary class names
                 # can contain application or user data.
                 exception = value.partition(':')[0]
-                category = {
-                    'androidx.compose.ui.test.ComposeTimeoutException': 'compose_timeout',
-                    'java.lang.AssertionError': 'assertion',
-                    'java.lang.IllegalStateException': 'invalid_state',
-                    'junit.framework.AssertionFailedError': 'assertion',
-                    'org.junit.ComparisonFailure': 'assertion',
-                }.get(exception)
+                stack_hint.header(exception)
+                category = _FAILURE_CATEGORIES.get(exception)
                 if category:
                     failure_categories[active] = category
                 if active == VIDEO_UI_IDENTITY:
@@ -482,8 +542,10 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
             total = count
             if code == 1 and active is None and identity not in cases:
                 active = identity
+                stack_hint = _InterruptedStack()
             elif code in (0, -1, -2, -3, -4) and active == identity:
                 cases[identity] = code
+                previous_failure = stack_hint.category if code == -2 else None
                 active = None
             else:
                 raise ValueError('Unpaired instrumentation outcome')
@@ -491,6 +553,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 timing.confirm(identity, code)
             fields.clear()
         elif reading_stack:
+            stack_hint.frame(line)
             if active == RESOURCE_UI_IDENTITY and failure_categories.get(active) == 'compose_timeout':
                 checkpoint = resource_ui_checkpoint(line)
                 if checkpoint is not None:
@@ -517,7 +580,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     print(f'Completed VPN deadline before phase timeout: case={position}')
                     _report_vpn_snapshot(vpn_snapshots[identity])
                     break
-        raise interruption(None, cases, total, active, expected, timing)
+        raise interruption(None, cases, total, active, expected, timing, previous_failure)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
     if any(cases.values()):

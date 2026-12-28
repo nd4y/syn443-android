@@ -175,67 +175,68 @@ internal fun LoginControls(
     val signedOut = phase == "SIGNED_OUT"
     val configured = status.opt("configured") as? Boolean
     val current = visible && panelForeground && statusVisit == foregroundVisit
-    if (signedOut && configured != null && generation >= 0) {
-        if(configured && status.optBoolean("profilePanel")) {
-            Text("Управление", style=MaterialTheme.typography.titleLargeEmphasized)
-            ServicePortalEntry(current && !loginBusy && !openingPortal && !startingLogin && launchGeneration==null) {
-                if (openingPortal || startingLogin) return@ServicePortalEntry
-                val visit=foregroundVisit
-                openingPortal=true
-                message=""
-                scope.launch {
-                    val ticket=java.util.UUID.randomUUID().toString().replace("-","")
-                    fun active()=panelForeground && visit==foregroundVisit && status.optString("phase")=="SIGNED_OUT" &&
-                        status.optLong("generation",-1)==generation && status.optBoolean("profilePanel")
-                    try {
-                        val admitted=withContext(Dispatchers.IO) {
-                            context.contentResolver.call(uri,"auth-portal-start",ticket,
-                                Bundle().apply {putLong("generation",generation)})?.getBoolean("admitted")==true
+    SignedOutSection(
+        visible = signedOut && configured != null && generation >= 0,
+        configured = configured == true,
+        vpnStopped = vpnStopped,
+        portal = status.optBoolean("profilePanel"),
+        portalEnabled = current && !loginBusy && !openingPortal && !startingLogin && launchGeneration == null,
+        loginReady = current && !status.optBoolean("busy", true) && !openingPortal && !startingLogin && launchGeneration == null,
+        message = message,
+        onPortal = openPortal@{
+            if (openingPortal || startingLogin) return@openPortal
+            val visit=foregroundVisit
+            openingPortal=true
+            message=""
+            scope.launch {
+                val ticket=java.util.UUID.randomUUID().toString().replace("-","")
+                fun active()=panelForeground && visit==foregroundVisit && status.optString("phase")=="SIGNED_OUT" &&
+                    status.optLong("generation",-1)==generation && status.optBoolean("profilePanel")
+                try {
+                    val admitted=withContext(Dispatchers.IO) {
+                        context.contentResolver.call(uri,"auth-portal-start",ticket,
+                            Bundle().apply {putLong("generation",generation)})?.getBoolean("admitted")==true
+                    }
+                    check(admitted)
+                    repeat(50) {
+                        if(!active())return@launch
+                        val origin=command("auth-portal-result",ticket)?.getString("origin")
+                        if(origin!=null) {
+                            if(active())AdminPanelBrowser.openService(checkNotNull(activity),origin)
+                            return@launch
                         }
-                        check(admitted)
-                        repeat(50) {
-                            if(!active())return@launch
-                            val origin=command("auth-portal-result",ticket)?.getString("origin")
-                            if(origin!=null) {
-                                if(active())AdminPanelBrowser.openService(checkNotNull(activity),origin)
-                                return@launch
-                            }
-                            delay(100)
-                        }
-                        if(active())message="Не удалось проверить адрес панели. Проверьте срок действия настроек сервиса."
-                    } catch(e:kotlinx.coroutines.CancellationException) {throw e}
-                    catch(_:Exception) {
-                        if(active())message="Не удалось открыть панель. Проверьте доступность браузера и повторите попытку."
-                    } finally {openingPortal=false}
-                }
+                        delay(100)
+                    }
+                    if(active())message="Не удалось проверить адрес панели. Проверьте срок действия настроек сервиса."
+                } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+                catch(_:Exception) {
+                    if(active())message="Не удалось открыть панель. Проверьте доступность браузера и повторите попытку."
+                } finally {openingPortal=false}
             }
-            Text("VPN на этом телефоне", style=MaterialTheme.typography.titleMediumEmphasized)
-        }
-        SignInEntry(configured, vpnStopped, current && !status.optBoolean("busy", true) && !openingPortal && !startingLogin && launchGeneration==null,
-            onLogin = {
-                if (!startingLogin && !openingPortal) scope.launch {
-                    startingLogin=true
-                    try {
-                        message = ""
-                        launchAfterRevision = null
-                        val admitted = startLogin?.invoke(generation)
-                            ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
-                        if (admitted)
-                            launchGeneration = generation + 1
-                        else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
-                    } finally { startingLogin=false }
-                }
-            },
-            onInvitation = {
-                context.startActivity(Intent(context, EnrollmentActivity::class.java)
-                    .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
-            })
-        if (message.isNotEmpty()) Text(message)
-    }
+        },
+        onLogin = {
+            if (!startingLogin && !openingPortal) scope.launch {
+                startingLogin=true
+                try {
+                    message = ""
+                    launchAfterRevision = null
+                    val admitted = startLogin?.invoke(generation)
+                        ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
+                    if (admitted)
+                        launchGeneration = generation + 1
+                    else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
+                } finally { startingLogin=false }
+            }
+        },
+        onInvitation = {
+            context.startActivity(Intent(context, EnrollmentActivity::class.java)
+                .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
+        },
+    )
     // Keep this slot stable when the account changes, including while a VPN
     // consent request is in flight.
     connection()
-    if(phase.isNotEmpty())Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    AccountDetails(phase.isNotEmpty()) {
         val updateOffline = phase == "POLICY_CACHED" && cachedPermit &&
             (reason == "TRANSPORT" || reason == "UNAVAILABLE")
         if (!signedOut) Text(
@@ -383,6 +384,41 @@ internal fun LoginControls(
         }
         if(!signedOut && message.isNotEmpty())Text(message)
     }
+}
+
+// The initial account result may insert both the sign-in and details sections.
+// Keep their composition groups separate and leave VPN consent mounted between
+// them. Changing the portal grant alone must not replace the device sign-in.
+@Composable
+private fun SignedOutSection(
+    visible: Boolean,
+    configured: Boolean,
+    vpnStopped: Boolean,
+    portal: Boolean,
+    portalEnabled: Boolean,
+    loginReady: Boolean,
+    message: String,
+    onPortal: () -> Unit,
+    onLogin: () -> Unit,
+    onInvitation: () -> Unit,
+) {
+    if (!visible) return
+    ServicePortalSection(configured && portal, portalEnabled, onPortal)
+    SignInEntry(configured, vpnStopped, loginReady, onLogin, onInvitation)
+    if (message.isNotEmpty()) Text(message)
+}
+
+@Composable
+private fun ServicePortalSection(visible: Boolean, enabled: Boolean, onOpen: () -> Unit) {
+    if (!visible) return
+    Text("Управление", style = MaterialTheme.typography.titleLargeEmphasized)
+    ServicePortalEntry(enabled, onOpen)
+    Text("VPN на этом телефоне", style = MaterialTheme.typography.titleMediumEmphasized)
+}
+
+@Composable
+private fun AccountDetails(visible: Boolean, body: @Composable () -> Unit) {
+    if (visible) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { body() }
 }
 
 @Composable

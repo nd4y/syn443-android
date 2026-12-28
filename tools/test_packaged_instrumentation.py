@@ -302,7 +302,8 @@ class InterruptedPhaseTest(unittest.TestCase):
                 with self.subTest(code=code, partial=bool(tail)), self.assertRaises(InstrumentationInterrupted) as stop:
                     parse_run(raw + tail + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.', expected=set(self.phase))
                 self.assertEqual(str(stop.exception), 'Android instrumentation process_crashed; completed=2/3; previous='
-                                 + '.'.join(self.phase[1]) + '; previous_result=' + result)
+                                 + '.'.join(self.phase[1]) + '; previous_result=' + result
+                                 + ('; previous_failure=unknown' if code == -2 else ''))
 
     def test_stop_and_deadline_keep_active_and_previous_distinct(self):
         raw = self.status(0, 1) + self.status(0, -2) + self.status(1, 1)
@@ -313,7 +314,67 @@ class InterruptedPhaseTest(unittest.TestCase):
         for reason, error in (('runner_stopped', stop.exception), ('deadline', timeout)):
             self.assertEqual(str(error), f'Android instrumentation {reason}; completed=1/3; active='
                              + '.'.join(self.phase[1]) + '; previous=' + '.'.join(self.phase[0])
-                             + '; previous_result=failed')
+                             + '; previous_result=failed; previous_failure=unknown')
+
+    def test_interruption_reports_only_closed_first_failure_codes_for_the_last_paired_failure(self):
+        prefix = self.status(0, 1) + self.status(0, 0) + self.status(1, 1)
+        stop = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
+        for error, frame, category in (
+                ('java.lang.ArrayIndexOutOfBoundsException',
+                 'androidx.compose.runtime.composer.gapbuffer.SlotWriter.moveSlotGapTo', 'slot_table'),
+                ('java.lang.IndexOutOfBoundsException', 'androidx.compose.runtime.SlotTable.clear', 'slot_table'),
+                ('java.lang.IllegalStateException', 'androidx.compose.runtime.changelist.Operation$RemoveCurrentGroup.execute',
+                 'compose_change'),
+                ('androidx.compose.runtime.ComposeRuntimeError', 'androidx.compose.runtime.CompositionImpl.applyChangesInLocked',
+                 'compose_change'),
+                ('java.lang.AssertionError', 'androidx.compose.ui.test.SemanticsNodeInteraction.fetchOneOrThrow',
+                 'compose_assertion'),
+                ('androidx.compose.ui.test.ComposeTimeoutException', 'androidx.lifecycle.LifecycleRegistry.addObserver',
+                 'compose_timeout'),
+                ('java.lang.IllegalStateException', 'androidx.test.core.app.ActivityScenario.recreate', 'lifecycle'),
+                ('org.junit.ComparisonFailure', 'org.junit.Assert.assertEquals', 'assertion'),
+                ('java.lang.IllegalStateException', 'private.androidx.lifecycle.Custom.fail', 'invalid_state'),
+                ('java.lang.ArrayIndexOutOfBoundsException', 'private.slot_table.Example.fail', 'index_error'),
+                ('private.CustomException', 'androidx.compose.runtime.SlotTable.clear', 'unknown')):
+            stack = (f'INSTRUMENTATION_STATUS: stack={error}: content://private/989654\n'
+                     '  private message with slot_table and ComposeTimeoutException\n'
+                     f'\tat {frame}(PrivateName.kt:989654)\n'
+                     '\tat androidx.compose.runtime.SlotTable.clear(PrivateName.kt:989654)\n')
+            raw = prefix + stack + self.status(1, -2)
+            with self.subTest(category=category), redirect_stdout(io.StringIO()) as log:
+                with self.assertRaises(InstrumentationInterrupted) as crash:
+                    parse_run(raw + stop, expected=set(self.phase))
+                deadline = deadline_failure(raw.encode(), expected=set(self.phase))
+                self.assertEqual(log.getvalue(), '')
+                for reason, error_result in (('process_crashed', crash.exception), ('deadline', deadline)):
+                    self.assertEqual(str(error_result), f'Android instrumentation {reason}; completed=2/3; previous='
+                                     + '.'.join(self.phase[1]) + '; previous_result=failed; previous_failure=' + category)
+
+    def test_interruption_does_not_borrow_a_hint_from_stream_duplicate_headers_or_unfinished_tests(self):
+        first = self.status(0, 1) + 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: private\n'
+        slot = '\tat androidx.compose.runtime.SlotWriter.removeGroup(Private.kt:989654)\n'
+        timeout = 'INSTRUMENTATION_STATUS: stack=androidx.compose.ui.test.ComposeTimeoutException: private\n'
+        stopped = 'INSTRUMENTATION_ABORTED: private'
+        for detail, category in (
+                ('INSTRUMENTATION_STATUS: stream=private\n' + slot, 'assertion'),
+                ('Caused by: java.lang.IndexOutOfBoundsException: private\n' + slot, 'assertion'),
+                ('\tSuppressed: java.lang.IllegalStateException\n' + slot, 'assertion'),
+                ('\tat private.frame(Private.kt:989654)\n' + slot, 'assertion'),
+                (slot + timeout, 'unknown')):
+            raw = first + detail + self.status(0, -2) + self.status(1, 1) + timeout
+            with self.subTest(category=category), self.assertRaises(InstrumentationInterrupted) as failure:
+                parse_run(raw + stopped, expected=set(self.phase))
+            self.assertEqual(str(failure.exception), 'Android instrumentation runner_stopped; completed=1/3; active='
+                             + '.'.join(self.phase[1]) + '; previous=' + '.'.join(self.phase[0])
+                             + '; previous_result=failed; previous_failure=' + category)
+        for code in (0, -1, -3, -4):
+            raw = first + slot + self.status(0, -2) + self.status(1, 1) + timeout + self.status(1, code)
+            with self.subTest(code=code), self.assertRaises(InstrumentationInterrupted) as failure:
+                parse_run(raw + stopped, expected=set(self.phase))
+            self.assertNotIn('previous_failure=', str(failure.exception))
+        with self.assertRaises(InstrumentationInterrupted) as unplanned:
+            parse_run(first + slot + self.status(0, -2) + stopped)
+        self.assertEqual(str(unplanned.exception), 'Android instrumentation runner_stopped; completed=1/3')
 
     def test_previous_requires_current_phase_and_rejects_cross_phase_results(self):
         raw = self.status(0, 1) + self.status(0, 0) + self.status(1, 1)
