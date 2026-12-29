@@ -45,13 +45,12 @@ Remnawave/x-ui/3x-ui remain extension contracts.
 
 ## M4 - autonomous routing and support (partial)
 The [exit-country checks and private TCP hub](exit-country-probe.md) connect
-declarations, normalized candidates and fresh native receipts internally. Managed
-graph signed-policy acceptance and the shared scheduler remain open. The
-[negotiated managed TCP runtime](managed-adaptive-runtime.md) wires a bounded
-frontier to owned native probes, one-use receipts and per-group selection.
-Pure-lease continuity and fair resumable progress require their own exact CI
-and managed-chain device checks. This is a scoped runtime primitive, not full
-four-mode autonomous routing acceptance.
+declarations, normalized candidates and fresh native receipts internally.
+The [negotiated managed TCP runtime](managed-adaptive-runtime.md) handles
+signed graph policies, bounded search, owned native probes, one-use receipts
+and per-group selection. Local details distinguish a validated path from a
+TCP session that received a response. Common resource scheduling, deployment
+and physical coverage across four network modes remain open.
 Basic SQL user/admin chat,
 Android/web UI and device media compression have scoped acceptance. Full contextual
 quarantine/graph exploration for four network modes, cohort rollout, central

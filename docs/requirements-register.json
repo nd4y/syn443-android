@@ -802,6 +802,16 @@
       "text": "Кандидаты маршрутов формируются из ориентированного графа разрешённых подключений. Конкретная цепочка - простой путь без циклов, с ограничением глубины, первоначально четыре proxy-перехода. Разрешённые комбинации задаются политикой и capabilities; каталог не обязан заранее перечислять каждую цепочку. UI показывает порядок входов и фактический конечный выход. Запрещены ссылки на себя, обход через защищённый служебный сокет и DNS-зависимость от ещё не поднятого пути.",
       "status": "partial",
       "evidence": [
+        "docs/managed-adaptive-runtime.md",
+        "native/bridge/private_tcp_reply.go",
+        "native/bridge/private_tcp_reply_test.go",
+        "native/bridge/xhttp_h3_carrier_dns_wire_test.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdaptiveDialCommit.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#tcpRepliesRequireCurrentSelectionAndFreshOwner",
+        "app/src/androidTest/kotlin/io/syn443/android/VerifiedRoutePathTest.kt#adaptivePathRequiresVerifiedCurrentMeasurementAndHidesUnsafeValues",
         "docs/private-path-construction.md",
         "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
@@ -825,7 +835,7 @@
         "tools/test_native_diagnostic_evidence.py",
         "tools/test_run_local_route_traffic.py"
       ],
-      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member.",
+      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery.",
       "remainingScope": "Physical verification and comparable evidence for all managed transport combinations remain open."
     },
     {
@@ -833,6 +843,7 @@
       "text": "IPv4 интернет-трафик обязателен. Для IPv6 первая версия должна либо обеспечивать проверенный путь, либо явно блокировать его в политике; нельзя допускать незаметный прямой обход VPN. NetBird IPv6 не является обязательным для 1.0.",
       "status": "partial",
       "evidence": [
+        "native/bridge/xhttp_h3_carrier_dns_wire_test.go",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
         "tools/check_test_evidence.py",
@@ -858,7 +869,7 @@
         "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
-      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal."
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery."
     },
     {
       "id": "PROTO-04",
@@ -933,6 +944,8 @@
       "text": "Первоначальная выдача NetBird выполняется через однократное зачисление устройства или отдельную OIDC-интеграцию NetBird. Успешный вход в наш Keycloak не назначает пользователю доступ ко всем NetBird peers. Управляющий backend хранит служебный доступ к NetBird только на сервере. NetBird - первый реализуемый overlay-провайдер общего контракта OVL; его API/идентичность и формат peer не являются универсальными правилами для будущих систем.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedGrantFailureNeverUsesAKeyAndAuthenticationDenialWithdrawsBaseAuthority",
+        "docs/overlay-credential-retry.md",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#confirmedIdentityCannotDiscardItsGrantToSilentlyRegisterAgain",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerClaimsNamespaceBeforeFetchAndRestoresProtectedMaterialWithoutRefetch",
@@ -941,7 +954,7 @@
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity.",
+      "implementationScope": "The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. A credential fetch conflict can spend one existing retry on a new policy check. A pending result or unchanged assignment keeps normal polling.",
       "remainingScope": "Live end-to-end issuance by the Control Plane, registration, policy changes and revocation on a physical device remain separate."
     },
     {
@@ -949,6 +962,8 @@
       "text": "Для автоматического зачисления предлагаются одноразовые setup keys с минимальными группами и сроком жизни. Они передаются только конкретному устройству и удаляются после использования. Обновление политики, перезапуск и смена сети не создают нового peer. [NetBird setup keys](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys).",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#expiredManagedAttemptRecoversOnSupervisorTickWithoutFetchingPolicy",
+        "docs/overlay-credential-retry.md",
         "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#interruptedRegistrationErasesSetupBeforeKeylessProbeAndNeedsNativeProof",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerNativeReceiptErasesGrantAndRecoversKeylessWhileConsumptionIsOffline",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial",
@@ -970,7 +985,7 @@
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py"
       ],
-      "implementationScope": "The managed controller erases pending setup material on a possible dispatch and preserves the original operation for keyless recovery. Admission follows request preparation and precedes the RPC. The SDK guard also covers authentication retries and reconnection. Only a current live proof and the completed start record can reconcile an attempted operation. A single proof retires sibling recovery probes for the same identity while each signed policy is independently checked. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode.",
+      "implementationScope": "The managed controller erases pending setup material on a possible dispatch and preserves the original operation for keyless recovery. Admission follows request preparation and precedes the RPC. The SDK guard also covers authentication retries and reconnection. Only a current live proof and the completed start record can reconcile an attempted operation. A single proof retires sibling recovery probes for the same identity while each signed policy is independently checked. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. After engine retirement the supervisor can recheck an expired credential locally using a sealed attempt in the same namespace. The operation still needs a current engine proof before acknowledgement.",
       "remainingScope": "Live provider issuance, interrupted registration, key revocation and same-peer continuity on a physical device. Outcome ambiguity between admission and provider acceptance needs provider reconciliation."
     },
     {
@@ -3606,6 +3621,7 @@
       "specRow": " Каждый заявленный протокол и транспорт | TCP/DNS/TLS/UDP только по заявленной матрице, unsupported не теряется молча |",
       "status": "partial",
       "evidence": [
+        "native/bridge/xhttp_h3_carrier_dns_wire_test.go",
         "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RouteCheckPlanTest.kt",
@@ -3631,7 +3647,7 @@
         "tools/test_enrolled_driver.py",
         "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
       ],
-      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal.",
+      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery.",
       "remainingScope": "Physical endpoint and handover checks, and coverage of the full declared transport matrix remain open."
     },
     {

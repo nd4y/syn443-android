@@ -48,11 +48,14 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredSSHIPv6Loopback',
     'TestRegisteredProxyDNSAAAAIPv6',
     'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP',
+    'TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
     'TestRegisteredDNSAAAAThroughXHTTP',
     'TestRegisteredDNSAAAAThroughH3XHTTP',
 }
+TRANSPORT_REQUIRED.update('TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP/' + case for case in (
+    'valid', 'wrong-carrier-uuid', 'wrong-exit-uuid'))
 TRANSPORT_REQUIRED.update('TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH/' + case for case in (
     'valid', 'wrong-root', 'wrong-name', 'wrong-connect-password', 'wrong-socks-password'))
 TRANSPORT_REQUIRED.update('TestRegisteredSOCKS5AuthenticatedUDPAssociation/' + case for case in (
@@ -136,6 +139,8 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+    'TestPrivateTCPReplyRequiresWinningRoutedStream',
+    'TestPrivateTCPReplyRejectsUnboundAndRetiredChoices',
     'TestPrivateDNSRcodeRequiresTypedFailure',
     'TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof',
     'TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof',

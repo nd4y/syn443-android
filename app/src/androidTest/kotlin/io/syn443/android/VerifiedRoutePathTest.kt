@@ -120,22 +120,38 @@ class VerifiedRoutePathTest {
         update(status(scope))
         path.assertTextEquals("Последняя успешная проверка · graph-in → graph-out · узел выхода graph-out")
         compose.onNodeWithTag("route-1-search").assertTextEquals("Выбранный маршрут подтверждён свежей проверкой")
+        val tcp = compose.onNodeWithTag("route-1-tcp-answered")
+        tcp.assertDoesNotExist()
+        fun withReply(count: Any) = status(scope).also {
+            it.getJSONObject("routeHealth").getJSONArray("routes").getJSONObject(0).put("tcpAnswered", count)
+        }
+        update(withReply(3))
+        tcp.assertTextEquals("Сеансы TCP с ответом по выбранному пути · 3")
+        update(withReply(Int.MAX_VALUE.toLong()))
+        tcp.assertTextEquals("Сеансы TCP с ответом по выбранному пути · не менее 2147483647")
+        for (invalid in listOf(0, -1, "1", false, 1.5, 2_147_483_648L)) {
+            update(withReply(invalid))
+            tcp.assertDoesNotExist()
+        }
         RouteSnapshot.adaptiveSearch(scope, mapOf("managed" to AdaptiveSearchState.SEARCHING))
-        update(status(scope))
+        update(withReply(1))
+        tcp.assertDoesNotExist()
         path.assertTextEquals(unconfirmed)
         compose.onNodeWithText("graph-out", substring = true).assertDoesNotExist()
         RouteSnapshot.adaptiveSearch(scope, mapOf("managed" to AdaptiveSearchState.VERIFIED))
         for (bad in listOf(JSONArray().put("https://private.example.invalid/"), JSONArray().put(42),
             JSONArray(listOf("reused", "reused")), JSONArray(listOf("a", "b", "c", "d", "e")))) {
-            val unsafe = status(scope)
+            val unsafe = withReply(1)
             unsafe.getJSONObject("routeHealth").getJSONArray("routes").getJSONObject(0).put("measuredPath", bad)
             update(unsafe)
+            tcp.assertDoesNotExist()
             path.assertTextEquals(unconfirmed)
             compose.onNodeWithText("private.example.invalid", substring = true).assertDoesNotExist()
         }
-        val pending = status(scope)
+        val pending = withReply(1)
         pending.getJSONObject("routeHealth").getJSONArray("routes").getJSONObject(0).put("checkPending", true)
         update(pending)
+        tcp.assertDoesNotExist()
         path.assertTextEquals(unconfirmed)
     }
 

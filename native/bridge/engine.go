@@ -258,6 +258,7 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 			_ = instance.Close()
 			return nil, errors.New("managed graph owner failed")
 		}
+		instance.Router().AppendTracker(&privateReplyTracker{ref: adaptiveReference})
 	}
 	r.routes.limit = func() time.Duration {
 		if !guard.allowed() {

@@ -39,7 +39,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(236, verify(rows, names, package))
+        self.assertEqual(240, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -90,7 +90,10 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         required.update(f'{local}/{network}' for network in ('home', 'other', 'mobile'))
         required.update(f'{chain}/{transport}/{result}' for transport in ('udp', 'tcp')
                         for result in ('valid', 'wrong-host', 'wrong-uuid'))
-        self.assertEqual(required, {name for name in names if name.startswith((chain, local))})
+        carrier = 'TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP'
+        required.add(carrier)
+        required.update(carrier + '/' + case for case in ('valid', 'wrong-carrier-uuid', 'wrong-exit-uuid'))
+        self.assertEqual(required, {name for name in names if name.startswith((chain, local, carrier))})
         for name in sorted(required):
             others = self.rows(names - {name}, package=package)
             success = self.rows({name}, package=package)
@@ -236,7 +239,16 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         self.assertIn('TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof', PATH_REQUIRED)
         self.assertIn('TestPrivateDNSWitnessFollowsOnlyDecisiveFailures', PATH_REQUIRED)
         self.assertIn('TestPrivateDNSRcodeRequiresTypedFailure', PATH_REQUIRED)
-        self.assertEqual(64, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
+        package = 'io.syn443/bridge'
+        self.assertEqual(66, verify(self.rows(PATH_REQUIRED, package=package), PATH_REQUIRED, package))
+        for name in ('TestPrivateTCPReplyRequiresWinningRoutedStream', 'TestPrivateTCPReplyRejectsUnboundAndRetiredChoices'):
+            self.assertIn(name, PATH_REQUIRED)
+            others = self.rows(PATH_REQUIRED - {name}, package=package)
+            passed = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), passed * 2, passed[::-1], passed[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, PATH_REQUIRED, package)
         for rows in [self.rows(PATH_REQUIRED), self.rows(sorted(PATH_REQUIRED)[:-1], package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='skip', package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='fail', package='io.syn443/bridge')]:

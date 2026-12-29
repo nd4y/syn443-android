@@ -619,6 +619,99 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun tcpRepliesRequireCurrentSelectionAndFreshOwner() {
+        Harness(sharedIngressConfig()).use { h ->
+            val at = android.os.SystemClock.elapsedRealtime()
+            h.ready(at)
+            val probe = checkNotNull(h.tick(at))
+            val hops = hopsOf(probe)
+            assertEquals(2, hops.size)
+            fun dial() = JSONObject().put("schemaVersion", 1).put("group", probe.getString("group"))
+                .put("scope", h.nativeScope).put("selectionToken", 57L).put("hops", JSONArray(hops))
+            fun reply(count: Any = 1, completed: Any = at, path: JSONObject = dial()) =
+                JSONObject().put("dial", path).put("answered", count).put("completedBootMs", completed)
+            fun ack() = h.result(probe, "selected", 10, selected = true).put("selectionToken", 57L)
+            fun frame(value: JSONObject = reply()) = ack().put("tcpReplies", JSONArray().put(value))
+            fun row(now: Long = at, owner: RouteScope = h.scope, on: Boolean = true, ready: Boolean = true,
+                    same: Boolean = true) = RouteSnapshot.readAt(on, ready, owner, now, sameConfig = same,
+                includeTcpReplies = true).getJSONArray("routes").getJSONObject(0)
+
+            h.report(h.result(probe, "verified", 10).put("tcpReplies", JSONArray().put(reply())), at)
+            assertFalse(row().has("tcpAnswered"))
+            assertFalse(h.view().getBoolean("requiredReady"))
+            assertEquals("commit", h.commands.last().getString("command"))
+            val commands = h.commands.size
+            h.report(frame(), at)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertEquals(1, row().opt("tcpAnswered"))
+            val status = JSONObject().put("desiredOn", true).put("engineActive", true)
+                .put("generation", h.scope.intent).put("networkEpoch", h.scope.network).put("configRevision", h.scope.config)
+            val ordinary = RouteSnapshot.view(status, includeManual = true, includeIngressDependencies = true, includeStability = true)
+            assertFalse(ordinary.toString().contains("tcpAnswered"))
+            val local = RouteSnapshot.view(status, includeTcpReplies = true).getJSONArray("routes").getJSONObject(0)
+            assertEquals(1, local.opt("tcpAnswered"))
+            val before = h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals(before.keys().asSequence().toSet() + "tcpAnswered", local.keys().asSequence().toSet())
+            assertFalse(local.toString().contains(h.nativeScope))
+            assertFalse(row(owner = h.scope.copy(network = h.scope.network + 1)).has("tcpAnswered"))
+            assertFalse(row(owner = h.scope.copy(engine = "other-engine")).has("tcpAnswered"))
+            assertFalse(row(on = false).has("tcpAnswered"))
+            assertFalse(row(ready = false).has("tcpAnswered"))
+            assertFalse(row(same = false).has("tcpAnswered"))
+            assertNull(h.tick(at + 1))
+            assertEquals(1, row(at + 1).opt("tcpAnswered"))
+
+            // A reserve probe can describe a different path while the incumbent serves traffic.
+            val reserve = frame().put("code", "verified").put("hops", JSONArray(listOf("hop-03", "hop-04")))
+            reserve.remove("selectionToken")
+            h.report(reserve, at + 1)
+            assertEquals(1, row(at + 1).opt("tcpAnswered"))
+
+            // A malformed frame replaces earlier observations without affecting route health.
+            for (bad in listOf(
+                ack(), ack().put("tcpReplies", JSONArray()), ack().put("tcpReplies", reply()),
+                ack().put("tcpReplies", JSONArray().put(reply()).put(reply(2))),
+                ack().put("tcpReplies", JSONArray().put(reply()).put(42)),
+                frame().put("groupSelected", false), frame().put("selectionToken", 58),
+                frame().put("hops", JSONArray(hops.reversed())),
+                frame().put("policyScope", Policy.hash("other-policy")), frame().put("scope", Policy.hash("other-owner")),
+                frame(reply(0)), frame(reply(-1)), frame(reply(2_147_483_648L)), frame(reply("1")), frame(reply(1.0)),
+                frame(reply(completed = at - 1)), frame(reply(completed = at + 2)),
+                frame(reply(completed = 0)), frame(reply(completed = Long.MIN_VALUE)),
+                frame(reply(completed = at.toString())), frame(reply(completed = at.toDouble())),
+                frame(reply().put("unapproved", true)), frame(reply().also { it.remove("completedBootMs") }),
+                frame(reply(path = dial().put("selectionToken", 56))), frame(reply(path = dial().put("selectionToken", "57"))),
+                frame(reply(path = dial().put("schemaVersion", 2))), frame(reply(path = dial().put("group", "other"))),
+                frame(reply(path = dial().put("scope", Policy.hash("retired")))), frame(reply(path = dial().put("extra", 0))),
+                frame(reply(path = dial().put("hops", JSONArray(hops.reversed())))),
+            )) {
+                h.report(frame(), at + 1)
+                assertEquals(1, row(at + 1).opt("tcpAnswered"))
+                h.report(bad, at + 1)
+                assertFalse(row(at + 2).has("tcpAnswered"))
+                assertTrue(h.view().getBoolean("requiredReady"))
+            }
+            assertEquals(commands, h.commands.size)
+            assertTrue(h.historicalFailures.isEmpty())
+
+            h.report(frame(), at + 60_000)
+            assertEquals(1, row(at + 60_000).opt("tcpAnswered"))
+            assertFalse(row(at + 60_001).has("tcpAnswered"))
+            h.report(frame(), at + 60_001)
+            assertFalse(row(at + 60_001).has("tcpAnswered"))
+            assertEquals("working", row(at + 60_001).getString("state"))
+            for (time in listOf(at + 60_001, at + 60_002)) {
+                h.report(frame(reply(Int.MAX_VALUE.toLong(), time)), time)
+                assertEquals(Int.MAX_VALUE, row(time).opt("tcpAnswered"))
+            }
+            assertFalse(row(at + 120_001).has("tcpAnswered")) // The signed check expired first.
+            assertTrue(h.controller.awaitInvalidatedOwner(h.epoch + 1, at + 60_003))
+            assertFalse(row(at + 60_003).has("tcpAnswered"))
+            h.report(frame(reply(Int.MAX_VALUE, at + 60_003)), at + 60_003)
+            assertFalse(row(at + 60_003).has("tcpAnswered"))
+        }
+    }
+
     @Test fun aRepeatedOrOlderSelectionCannotConfirmTheSamePathAgain() {
         Harness(config(choices = 1)).use { h ->
             val policy = AdaptivePolicyBinding(4, h.scope.config, Policy.hash("synthetic-policy-authority"), 150_000, 1)
@@ -628,7 +721,21 @@ class ManagedAdaptiveRoutesTest {
                 if (at > 1_000) assertTrue(h.controller.requestGroupCheck(h.scope, "managed-00"))
                 val probe = checkNotNull(h.tick(at))
                 assertEquals("commit", h.measured(probe, at, 10).getString("command"))
-                h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", token), at)
+                fun selected(receipt: Long): JSONObject {
+                    val dial = JSONObject().put("schemaVersion", 1).put("scope", h.nativeScope)
+                        .put("group", probe.getString("group")).put("selectionToken", receipt).put("hops", JSONArray(hopsOf(probe)))
+                    val reply = JSONObject().put("dial", dial).put("answered", 1).put("completedBootMs", at)
+                    return h.result(probe, "selected", 10, selected = true).put("selectionToken", token)
+                        .put("tcpReplies", JSONArray().put(reply))
+                }
+                fun answered() = RouteSnapshot.readAt(true, true, h.scope, at, includeTcpReplies = true)
+                    .getJSONArray("routes").getJSONObject(0).has("tcpAnswered")
+                if (token == 58L) {
+                    h.report(selected(57L), at)
+                    assertFalse(answered())
+                }
+                h.report(selected(token), at)
+                assertEquals(expected != null, answered())
                 assertEquals(listOfNotNull(expected), h.controller.advisoryCandidates(h.scope, 4, at).map { it.selection })
                 // Losing correlation does not reject the newly verified route.
                 assertTrue(h.view().getBoolean("requiredReady"))
@@ -656,6 +763,28 @@ class ManagedAdaptiveRoutesTest {
             assertNull(dial(bad))
         for (token in listOf(0L, -1L, 9_007_199_254_740_992L)) assertNull(dial(commit.hops, token))
         assertFalse(commit.toString().contains(scope))
+
+        val tags = (0 until 16).associate { "group-$it" to "managed-$it" }
+        val selections = tags.entries.associate { (group, tag) -> tag to
+            checkNotNull(io.syn443.android.vpn.AdaptiveDialCommit.from(group, scope, 19, commit.hops)) }
+        val values = JSONArray(tags.keys.map { group ->
+            val witness = JSONObject().put("schemaVersion", 1).put("group", group).put("scope", scope)
+                .put("selectionToken", 19).put("hops", JSONArray(commit.hops))
+            JSONObject().put("dial", witness).put("answered", 1).put("completedBootMs", 2_000)
+        })
+        val report = JSONObject().put("tcpReplies", values)
+        fun projected() = io.syn443.android.vpn.AdaptiveTcpReply.read(report, tags, selections, 62_000)
+        val replies = projected()
+        assertEquals(selections.keys, replies.keys)
+        val last = replies.getValue("managed-15")
+        assertFalse(last.toString().contains(scope))
+        assertEquals(1, last.count(JSONArray(commit.hops), 2_000, 62_000))
+        assertNull(last.count(JSONArray(commit.hops.reversed()), 2_000, 62_000))
+        assertNull(last.count(JSONArray(commit.hops), 2_000, 61_999))
+        values.getJSONObject(0).put("completedBootMs", 1_999)
+        assertEquals(selections.keys - "managed-0", projected().keys)
+        values.put(values.getJSONObject(0))
+        assertTrue(projected().isEmpty())
     }
 
     @Test fun healthyStaticDirectCannotReplaceAnUnavailableManagedProxyOrChain() {

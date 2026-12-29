@@ -9,7 +9,11 @@ acceptance. Full M2/M3 scope remains incomplete.
 The new follow-up keeps pending overlay delivery independent of the long policy
 refresh interval. The existing desired-On/eligible-network supervisor path uses
 the bounded generation/backoff admission, refreshes an expiring session if needed
-and retries the same durable credential operation without fetching policy again.
+and retries the same durable credential operation. A pending response keeps
+the ordinary policy interval. A fetch conflict may trigger one earlier signed
+policy read for that operation within the existing backoff. An unchanged
+assignment returns to regular polling. A conflict during acknowledgement
+does not advance the policy read.
 There is no additional timer or native restart-budget charge. Logout prevents
 admission, and current scope/epoch/queue fences still reject late work. Ordinary
 forced policy refresh retains priority. The backoff starts at 5 seconds, increases
@@ -83,3 +87,14 @@ The isolated hosted process test verifies management peer IDs, public keys,
 addresses and single usage across a hard stop before the success record.
 Acceptance on a real provider must check the peer identity before and after
 an interrupted enrollment, key retirement, policy refresh and handover.
+
+## Expiry after an interrupted engine
+
+The controller may outlive the engine while a setup grant expires.
+On an eligible supervisor tick it rechecks the signed assignment, stopped
+owner, material stamp and durable registration attempt for that specific
+SDK namespace. A matching sealed identity can enter keyless reconciliation
+locally. An absent marker on a sibling assignment cannot supply evidence.
+This step makes no network request and never resends an expired setup key.
+Acknowledgement still requires a successful engine start and a current
+native identity proof. Policy validity and the existing retry budget apply.

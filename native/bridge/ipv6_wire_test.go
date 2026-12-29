@@ -293,21 +293,32 @@ func TestRegisteredDNSAAAAThroughXHTTP(t *testing.T) {
 	}
 }
 
+type h3IngressObservation struct {
+	received  atomic.Bool
+	exchanged atomic.Bool
+}
+
+func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32) *atomic.Bool {
+	t.Helper()
+	observed := observeH3IngressFromWire(t, exit, calls, netip.MustParseAddr("127.0.0.1"))
+	return &observed.exchanged
+}
+
 // QUIC needs one stable source port in both directions, including when a
 // single client datagram produces several server packets. The sole peer
 // behind the observer is the owned XHTTP h3 endpoint.
-func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32) *atomic.Bool {
+func observeH3IngressFromWire(t *testing.T, exit map[string]any, calls *atomic.Int32, expected netip.Addr) *h3IngressObservation {
 	t.Helper()
 	endpoint := netip.MustParseAddrPort(net.JoinHostPort(exit["server"].(string), strconv.Itoa(exit["server_port"].(int))))
-	if !endpoint.Addr().IsLoopback() {
-		t.Fatal("expected a loopback h3 server")
+	if !endpoint.Addr().Is4() || !endpoint.Addr().IsLoopback() || !expected.Is4() || !expected.IsLoopback() {
+		t.Fatal("expected loopback h3 peers")
 	}
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	exit["server_port"] = socket.LocalAddr().(*net.UDPAddr).Port
-	var exchanged atomic.Bool
+	var observed h3IngressObservation
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -321,7 +332,7 @@ func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32
 				}
 				return
 			}
-			if n == 0 || source.Addr() != endpoint.Addr() {
+			if n == 0 {
 				continue
 			}
 			destination := endpoint
@@ -330,12 +341,18 @@ func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32
 					t.Error("h3 server responded before the first client packet")
 					return
 				}
-				if !exchanged.Load() && calls.Load() != 0 {
+				if !observed.exchanged.Load() && calls.Load() != 0 {
 					t.Error("resolver received a question before the h3 handshake")
 				}
-				exchanged.Store(true)
+				observed.exchanged.Store(true)
 				destination = client
 			} else {
+				// Even a one-way datagram must fail the denied-carrier case.
+				observed.received.Store(true)
+				if source.Addr() != expected {
+					t.Error("unexpected h3 client source")
+					return
+				}
 				if client.IsValid() && source != client {
 					t.Error("unexpected second h3 client")
 					return
@@ -358,7 +375,7 @@ func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32
 			t.Error("h3 ingress did not retire")
 		}
 	})
-	return &exchanged
+	return &observed
 }
 
 func TestRegisteredDNSAAAAThroughH3XHTTP(t *testing.T) {

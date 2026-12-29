@@ -92,12 +92,11 @@ fresh typed detours, source/profile substitution, file/insecure options and the
 count/per-entry/aggregate bounds. All fifteen constructor/pool/traffic/selection/
 catalogue cases must pass in ordinary and race JSON evidence.
 
-This primitive is not exposed through the Java API, accepted configuration or a
-signed device capability. Socket ownership grants no route selection authority.
-It still needs an independently authorized immutable catalogue resolver, graph
-eligibility, shared priority/energy admission, contextual memory, signed issuance
-and client integration. Those gates must be implemented and
-accepted before runtime use. No physical adaptive path is claimed.
+The construction API remains private. The [negotiated TCP runtime](managed-adaptive-runtime.md)
+owns catalogue admission and selection under a signed graph policy. Only
+the active selector may authorize new application connections. A reply
+on a draining connection cannot confirm a new choice. End-to-end evidence
+on a physical device and the common resource governor remain open.
 
 The earlier construction primitive and ordinary/race cases passed [exact c43 Actions43715523260](https://github.com/nd4y/syn443-android/actions/runs/43715523260).
 The constructor/pool/traffic/selection components passed exact [6c9 Actions43759199241](https://github.com/nd4y/syn443-android/actions/runs/43759199241).

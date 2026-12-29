@@ -8118,18 +8118,36 @@ index af64c1e..997e481 100644
  	}
  	if r.nekoTracker != nil {
 diff --git a/route/conn.go b/route/conn.go
-index 4527afd..dbe3cc9 100644
+index 4527afd..40e0d10 100644
 --- a/route/conn.go
 +++ b/route/conn.go
 @@ -92,6 +92,7 @@
  }
 
  func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-+	ctx, reply := adapter.TakeRoutedReply(ctx)
++	ctx, flow := adapter.TakeRoutedFlow(ctx)
  	ctx = adapter.WithContext(ctx, &metadata)
  	var (
  		remoteConn net.Conn
-@@ -137,11 +138,12 @@
+@@ -126,6 +127,17 @@
+ 		m.logger.ErrorContext(ctx, err)
+ 		return
+ 	}
++	// Only the winning outer socket may supply a more precise counter.
++	// Nested handshakes and concurrent losing dials cannot bind this reply.
++	var reply N.CountFunc
++	if flow != nil {
++		reply = flow.Reply
++		if stream, ok := remoteConn.(interface {
++			BindRoutedReply(adapter.RoutedFlow) N.CountFunc
++		}); ok {
++			reply = stream.BindRoutedReply(flow)
++		}
++	}
+ 	if metadata.TLSFragment || metadata.TLSRecordFragment {
+ 		remoteConn = tf.NewConn(remoteConn, ctx, metadata.TLSFragment, metadata.TLSRecordFragment, metadata.TLSFragmentFallbackDelay)
+ 	}
+@@ -137,11 +149,12 @@
  	if m.kickWriteHandshake(ctx, remoteConn, conn, serverFirst, true, &done, onClose) {
  		return
  	}
@@ -8144,7 +8162,7 @@ index 4527afd..dbe3cc9 100644
  	ctx = adapter.WithContext(ctx, &metadata)
  	var (
  		remotePacketConn   net.PacketConn
-@@ -257,8 +259,8 @@
+@@ -257,8 +270,8 @@
  	}
  	destination := bufio.NewPacketConn(remotePacketConn)
  	var done atomic.Bool
@@ -8155,7 +8173,7 @@ index 4527afd..dbe3cc9 100644
  }
 
  func newActiveTimeoutPacketConn(ctx context.Context, conn N.PacketConn, timeout time.Duration) (context.Context, N.PacketConn) {
-@@ -296,8 +298,14 @@
+@@ -296,8 +309,14 @@
  		strings.Contains(errMsg, "INTERNAL_ERROR; received from peer")
  }
 
@@ -8172,7 +8190,7 @@ index 4527afd..dbe3cc9 100644
  	if err != nil {
  		common.Close(source, destination)
  	} else if duplexDst, isDuplex := destination.(N.WriteCloser); isDuplex {
-@@ -391,8 +399,12 @@
+@@ -391,8 +410,12 @@
  	return true
  }
 
@@ -8189,10 +8207,10 @@ index 4527afd..dbe3cc9 100644
  			m.logger.DebugContext(ctx, "packet upload finished")
 diff --git a/adapter/routed_flow.go b/adapter/routed_flow.go
 new file mode 100644
-index 0000000..b788282
+index 0000000..b80bf0a
 --- /dev/null
 +++ b/adapter/routed_flow.go
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,58 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package adapter
 +
@@ -8235,11 +8253,19 @@ index 0000000..b788282
 +
 +// A nested dial can report a group choice, but must never count its own
 +// handshake or a child connection's bytes as an application reply.
-+func TakeRoutedReply(ctx context.Context) (context.Context, N.CountFunc) {
++func TakeRoutedFlow(ctx context.Context) (context.Context, RoutedFlow) {
 +	value, ok := ctx.Value(flowObservationKey{}).(flowObservation)
 +	if !ok || value.flow == nil || value.dialing {
 +		return ctx, nil
 +	}
 +	value.dialing = true
-+	return context.WithValue(ctx, flowObservationKey{}, value), value.flow.Reply
++	return context.WithValue(ctx, flowObservationKey{}, value), value.flow
++}
++
++func TakeRoutedReply(ctx context.Context) (context.Context, N.CountFunc) {
++	ctx, flow := TakeRoutedFlow(ctx)
++	if flow == nil {
++		return ctx, nil
++	}
++	return ctx, flow.Reply
 +}

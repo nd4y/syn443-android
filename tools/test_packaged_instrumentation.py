@@ -954,7 +954,11 @@ class PackagedInstrumentationTest(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')
         body = source.split('    @Test fun resourceSnapshotIsExplicitAndVisible() {', 1)[1].split('    private fun resourceTimeoutCheckpoint()', 1)[0]
-        self.assertEqual(1, body.count('onNodeWithTag("vpn-details").performScrollTo().performClick()'))
+        # First expand, collapse, reopen. Only one measurement is requested.
+        toggle = 'onNodeWithTag("vpn-details").performScrollTo().performClick()'
+        self.assertEqual(3, body.count(toggle))
+        self.assertIn('onNodeWithTag("resource-refresh").performScrollTo().performClick()', body.split(toggle)[1])
+        self.assertIn('onNodeWithTag("resource-status").assertDoesNotExist()', body.split(toggle)[2])
         self.assertEqual(1, body.count('onNodeWithTag("resource-refresh").performScrollTo().performClick()'))
         original = 'compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }'
         self.assertEqual(1, body.count(original))

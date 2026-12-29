@@ -8,7 +8,7 @@ import android.os.Build
 import android.view.ContextThemeWrapper
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.luminance
@@ -26,6 +26,8 @@ class PrototypeTest {
     @Test fun resourceSnapshotIsExplicitAndVisible() {
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("resource-status").assertDoesNotExist()
+        compose.onNodeWithTag("resource-sample").assertDoesNotExist()
         compose.onNodeWithTag("resource-refresh").performScrollTo().performClick()
         try {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }
@@ -34,6 +36,20 @@ class PrototypeTest {
             throw failure
         }
         compose.onNodeWithTag("resource-status").assertTextContains("без фонового сбора", substring = true)
+        compose.onNodeWithTag("resource-refresh").assertIsEnabled()
+        fun sample() = compose.onNodeWithTag("resource-sample").performScrollTo().assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        val measured = sample()
+        assertTrue("Missing process readings", measured.contains("Контроллер:") && measured.contains("Движок:"))
+
+        compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("resource-refresh").assertDoesNotExist()
+        compose.onNodeWithTag("resource-status").assertDoesNotExist()
+        compose.onNodeWithTag("resource-sample").assertDoesNotExist()
+        compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("resource-refresh").assertIsEnabled()
+        compose.onNodeWithTag("resource-status").assertTextContains("без фонового сбора", substring = true)
+        assertTrue("Reopening diagnostics lost the measured snapshot", sample() == measured)
     }
 
     private fun resourceTimeoutCheckpoint(): String {

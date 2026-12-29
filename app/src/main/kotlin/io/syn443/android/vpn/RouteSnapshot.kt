@@ -198,6 +198,7 @@ object RouteSnapshot {
     private val ipv6Literal=Regex("[0-9a-fA-F:.]{2,45}")
     private var measuredPaths=emptyMap<String,JSONArray>()
     private var selectedDials = emptyMap<String, AdaptiveDialCommit>()
+    private var answeredDials = emptyMap<String, AdaptiveTcpReply>()
     private var measuredDials = emptyMap<String, Pair<String, AdaptiveDialCommit>>()
     private var checkPlans=emptyMap<String,JSONObject>()
     private val codesAllowed=setOf("ok","outbound_unavailable","cancelled","dial_failed","unsupported","ssh_banner_mismatch","tls_failed","request_failed","response_failed","http_response_mismatch","exit_evidence_invalid","exit_ip_mismatch","exit_country_mismatch","path_changed","check_timeout","probe_unavailable")
@@ -346,6 +347,7 @@ object RouteSnapshot {
     @Synchronized fun invalidate() {
         overlayProgress = null
         selectedDials = emptyMap()
+        answeredDials = emptyMap()
         measuredDials = emptyMap()
         current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
         completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null;addressedKey=null}
@@ -357,7 +359,8 @@ object RouteSnapshot {
     /** Coordinator-prepared diagnostics only; never route evidence. */
     @Synchronized internal fun adaptiveSearch(scope:RouteScope,states:Map<String,AdaptiveSearchState>,
         dependencies:Map<String,IngressDependencyCooldown> = emptyMap(),
-        selected:Map<String,AdaptiveDialCommit> = emptyMap()) {
+        selected:Map<String,AdaptiveDialCommit> = emptyMap(),
+        replies:Map<String,AdaptiveTcpReply>? = null) {
         if(scope!=live || states.size>16 || dependencies.size>16)return
         // Copy only configured adaptive rows. No graph IDs, paths, receipts or
         // native scopes are exposed by this additive diagnostic projection.
@@ -366,6 +369,12 @@ object RouteSnapshot {
         selectedDials = rows.mapNotNull { row ->
             if (searches[row.id] != AdaptiveSearchState.VERIFIED) return@mapNotNull null
             selected[row.tag]?.let { row.id to it }
+        }.toMap()
+        // A scheduler tick republishes the search without a new heartbeat. Only
+        // the same acknowledged selection may retain its original reply time.
+        answeredDials = if (replies?.isEmpty() ?: answeredDials.isEmpty()) emptyMap() else rows.mapNotNull { row ->
+            val reply = if (replies == null) answeredDials[row.id] else replies[row.tag]
+            reply?.takeIf { it.matches(selectedDials[row.id]) }?.let { row.id to it }
         }.toMap()
         measuredDials = measuredDials.filterValues { (id, dial) -> selectedDials[id]?.matches(dial) == true }
         ingressDependencies=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->dependencies[row.tag]?.let {row.id to it}}.toMap()
@@ -380,6 +389,7 @@ object RouteSnapshot {
         val ids=rows.filter {it.type=="syn443-adaptive" && it.tag in tags}.map {it.id}.toSet()
         if(adaptiveManual?.id?.let { it in ids }==true)adaptiveManual=null
         selectedDials = selectedDials - ids
+        answeredDials = answeredDials - ids
         measuredDials = measuredDials.filterValues { it.first !in ids }
         selectedHistory = selectedHistory - ids
         observations=observations-ids;codes=codes-ids;timings=timings-ids;receipts=receipts-ids
@@ -436,6 +446,9 @@ object RouteSnapshot {
         if(checkCode!=null && (ok || code!="check_failed" || (checkCode !in completedProbeFailures && checkCode!="exit_evidence_invalid")))return
         if(cause!=null && (checkCode!="dial_failed" || cause !in setOf(RouteFailureCause.DNS_TIMEOUT,RouteFailureCause.DNS_NOT_FOUND,RouteFailureCause.DNS_FAILED)))return
         val row=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"} ?: return
+        // A new measurement may commit the same hops with a different token.
+        // Do not expose the preceding count while the coordinator publishes that token.
+        if (row.id in answeredDials) answeredDials = answeredDials - row.id
         val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
         // A selected path alone cannot confirm the current signed V2 predicates.
         if (ok && (!row.canConfirm || row.profile != null && projection == null)) {
@@ -530,13 +543,14 @@ object RouteSnapshot {
             SystemClock.elapsedRealtime()))
     }
 
-    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false,includeIngressDependencies:Boolean=false,includeStability:Boolean=false):JSONObject {
+    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false,includeIngressDependencies:Boolean=false,
+        includeStability:Boolean=false,includeTcpReplies:Boolean=false):JSONObject {
         val scope = live?.copy(intent=status.optLong("generation"),network=status.optLong("networkEpoch"))
         val on = status.optBoolean("desiredOn")
         val ready = status.optBoolean("engineActive") && live != null
         val sameConfig = live?.config == revision && status.optString("configRevision") == revision
         val now = SystemClock.elapsedRealtime()
-        return readAt(on,ready,scope,now,sameConfig,includeIngressDependencies,includeStability).also { report ->
+        return readAt(on,ready,scope,now,sameConfig,includeIngressDependencies,includeStability,includeTcpReplies).also { report ->
             // Only the app's own UI receives the clock used to calculate ageMs.
             // A reserialized status must not renew an old route observation.
             if (includeManual && rows.any { it.type == "netbird" }) report.put("snapshotElapsedMs", now)
@@ -868,7 +882,7 @@ object RouteSnapshot {
 
     /** Internal deterministic test seam. Production callers cannot supply a clock. */
     @Synchronized internal fun readAt(on:Boolean,ready:Boolean,scope:RouteScope?,now:Long,sameConfig:Boolean=true,
-        includeIngressDependencies:Boolean=false,includeStability:Boolean=false):JSONObject {
+        includeIngressDependencies:Boolean=false,includeStability:Boolean=false,includeTcpReplies:Boolean=false):JSONObject {
         require(now>=0)
         val sameOwner = sameConfig && scope != null && scope == live
         val activeOwner = on && ready && sameOwner
@@ -935,6 +949,10 @@ object RouteSnapshot {
                         val visible=if(search==AdaptiveSearchState.VERIFIED && state!=RouteState.WORKING)
                             AdaptiveSearchState.SEARCH_INCOMPLETE else search
                         value.put("search",JSONObject().put("state",visible.name))
+                        if (includeTcpReplies && currentSnapshot && visible == AdaptiveSearchState.VERIFIED &&
+                            !checking && sample != null && codes[row.id] == "ok") {
+                            answeredDials[row.id]?.count(path, sample.elapsedMs, now)?.let { value.put("tcpAnswered", it) }
+                        }
                         if (includeStability && currentSnapshot && visible == AdaptiveSearchState.VERIFIED) {
                             val assessment = selectedHistory[row.id]?.at(now)
                             value.put("stability", RouteStabilityProjection.json(assessment))

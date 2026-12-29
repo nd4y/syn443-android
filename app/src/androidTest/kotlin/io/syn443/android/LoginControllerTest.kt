@@ -122,10 +122,12 @@ class LoginControllerTest {
         var beforeOverlayFetch:(()->Unit)?=null
         val overlayFetchEntered=CountDownLatch(1);val releaseOverlayFetch=CountDownLatch(1)
         var overlayReference=Identity.random()
-        val overlaySetupValue=UUID.randomUUID().toString()
+        var overlayVersion=1L
+        var overlayNetwork="fixture-network"
+        var overlaySetupValue=UUID.randomUUID().toString()
         val overlayFetchBodies=mutableListOf<String>();val overlayConsumeBodies=mutableListOf<String>()
         fun overlayBinding(thumb:String)=OverlayCredentialBinding(OverlayAddress(bootstrap.serviceId,LoginRecovery.ownerTag(bootstrap,"synthetic-owner"),sessions.getValue(thumb).deviceId,
-            "home","netbird","fixture-resource","fixture-network",1,"https://overlay.example.invalid"),thumb,overlayReference,1,0,now()+3_600_000)
+            "home","netbird","fixture-resource",overlayNetwork,1,"https://overlay.example.invalid"),thumb,overlayReference,overlayVersion,0,now()+3_600_000)
         private fun managedEngine(thumb:String):String {
             val b=overlayBinding(thumb);val a=b.address
             return org.json.JSONObject().put("outbounds",org.json.JSONArray().put(org.json.JSONObject().put("type","netbird").put("tag",managedTag)
@@ -4713,8 +4715,9 @@ class LoginControllerTest {
     }
 
     @Test fun managedGrantFailureNeverUsesAKeyAndAuthenticationDenialWithdrawsBaseAuthority() {
-        for(code in listOf(202,400,409,429,503,401,403))fixture{f->
+        fun exercise(code:Int,advance:AtomicLong=AtomicLong())=fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}){f->
             f.server.policyReady=true;f.server.managedOverlayPolicy=true;f.server.overlayFetchStatus=code
+            if(code==202 || code==409)f.server.policyRefreshAfterMs=600_000
             f.controller.callback(f.begin());f.idle()
             val login=f.journal.snapshot()
             if(code==401 || code==403) {
@@ -4730,7 +4733,62 @@ class LoginControllerTest {
                 assertEquals(OverlayPhase.RESERVED,OverlayVault(context,login.overlayNamespaces.single(),{true},{0},f.namespace).snapshot()!!.phase)
             }
             assertEquals(1,f.server.overlayFetchBodies.size);assertTrue(f.server.overlayConsumeBodies.isEmpty())
+            if(code!=202 && code!=409)return@fixture
+            val namespace=login.overlayNamespaces.single()
+            val vault=OverlayVault(context,namespace,{true},{0},f.namespace)
+            val original=checkNotNull(vault.snapshot()).operation
+            val hash=checkNotNull(f.controller.assignedRuntime.read(login).candidate).payload.contentHash
+            assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
+            assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(),listOf(true),true));f.idle()
+            val policy="/v1/device/policy"
+            val fetch="/v1/device/overlay/fetch"
+            val consume="/v1/device/overlay/consume"
+            fun tick(ms:Long):List<String> {
+                f.server.clockAdvanceMs=advance.addAndGet(ms)
+                val start=f.server.paths.size
+                assertTrue(f.controller.refreshAssignment(false));f.idle()
+                return f.server.paths.drop(start).filter{it==policy || it==fetch || it==consume}
+            }
+            f.server.overlayFetchStatus=409
+            if(code==202) {
+                // Pending alone retries just the same operation. The conflict that
+                // follows cannot itself authorize a replacement or bypass backoff.
+                assertEquals(listOf(fetch),tick(5_000))
+                assertEquals(listOf(original.body(),original.body()),f.server.overlayFetchBodies)
+                assertFalse(f.controller.refreshAssignment(false));f.idle()
+                assertEquals(OverlayPhase.RESERVED,vault.snapshot()!!.phase)
+                assertFalse(f.controller.overlayHasSetup(hash));assertTrue(f.server.overlayConsumeBodies.isEmpty())
+                f.server.overlayReference=Identity.random();f.server.overlayVersion=2
+                f.server.policyRevision=2;f.server.overlayFetchStatus=200
+                assertEquals(listOf(policy,consume,fetch),tick(10_000))
+                val next=checkNotNull(vault.snapshot())
+                assertEquals(OverlayPhase.ENROLLING,next.phase)
+                assertEquals(namespace,next.operation.namespace)
+                assertNotEquals(original.operationId,next.operation.operationId)
+                assertEquals(f.server.overlayReference,next.operation.reference);assertEquals(2L,next.operation.version)
+                assertEquals(listOf(original.body()),f.server.overlayConsumeBodies)
+                assertEquals(listOf(original.body(),original.body(),next.operation.body()),f.server.overlayFetchBodies)
+                val candidate=checkNotNull(f.controller.assignedRuntime.read(f.journal.snapshot()).candidate)
+                assertEquals(2L,candidate.payload.revision);assertNotEquals(hash,candidate.payload.contentHash)
+                assertEquals("enrolling",f.controller.overlayLaunchMode(candidate.payload.contentHash))
+                assertFalse(f.controller.overlayHasSetup(hash))
+            } else {
+                // A server returning the same signed assignment and 409 each
+                // time earns just one early policy read, then the ordinary one.
+                assertEquals(listOf(policy,fetch),tick(5_000))
+                assertEquals(listOf(fetch),tick(10_000))
+                assertEquals(listOf(fetch),tick(20_000))
+                assertEquals(listOf(policy,fetch),tick(210_000))
+                assertEquals(List(5){original.body()},f.server.overlayFetchBodies)
+                assertTrue(f.server.overlayConsumeBodies.isEmpty())
+                assertEquals(OverlayPhase.RESERVED,vault.snapshot()!!.phase)
+                assertEquals("waiting",f.controller.overlayLaunchMode(hash));assertFalse(f.controller.overlayHasSetup(hash))
+            }
+            val current=f.journal.snapshot()
+            assertEquals(login.deviceId,current.deviceId);assertEquals(login.thumbprint,current.thumbprint)
+            assertEquals(login.generation,current.generation);assertEquals(login.overlayNamespaces,current.overlayNamespaces)
         }
+        for(code in listOf(202,400,409,429,503,401,403))exercise(code)
     }
     @Test fun interruptedManagedRegistrationExpiresIntoKeylessProbeUntilCurrentNativeProof()=fixture{f->
         f.server.policyReady=true;f.server.managedOverlayPolicy=true;f.server.overlayCredentialLifetimeMs=10_000
@@ -4756,6 +4814,100 @@ class LoginControllerTest {
         val keyless=org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0)
         assertFalse(keyless.has("setup_key"));assertFalse(keyless.has("recover_existing"))
         f.restart();assertEquals("keyless",f.controller.overlayLaunchMode(hash));assertEquals(1,f.server.overlayFetchBodies.size)
+    }
+
+    @Test fun expiredManagedAttemptRecoversOnSupervisorTickWithoutFetchingPolicy() {
+        for(marked in listOf(false,true)) {
+            val advance=AtomicLong()
+            fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}){f->
+                f.server.policyReady=true;f.server.managedOverlayPolicy=true
+                f.server.policyRefreshAfterMs=600_000;f.server.overlayCredentialLifetimeMs=60_000
+                f.controller.callback(f.begin());f.idle()
+                assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
+                assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(),listOf(true),true));f.idle()
+                val login=f.journal.snapshot();val owned=login.overlayNamespaces.single()
+                val raw=f.controller.assignedRuntime.config(login);val hash=Policy.hash(raw)
+                val root=File(context.noBackupFilesDir,f.namespace)
+                val vault=OverlayVault(context,owned,{true},{0},f.namespace)
+                val original=checkNotNull(vault.snapshot())
+                assertEquals(OverlayPhase.ENROLLING,original.phase)
+                val first=UUID.randomUUID().toString()
+                val stamp=checkNotNull(f.controller.overlayStamp(hash))
+                f.controller.overlayStarting(first,hash,stamp)
+                val evidence=Identity.random()
+                val storage=ManagedOverlayStorage(context,f.namespace)
+                val directory=storage.directory(owned)
+                fun record(name:String,value:String) {
+                    val file=File(directory,name)
+                    file.writeText(value,Charsets.US_ASCII);android.system.Os.chmod(file.path,384)
+                }
+                var sibling:OverlayVault?=null
+                var siblingState:OverlayEnrollment?=null
+                if(marked) {
+                    // A distinct candidate has its own expiring grant but no
+                    // dispatch. Only the active namespace must be recovered.
+                    val network=f.server.overlayNetwork
+                    f.server.overlayNetwork="fixture-network-next";f.server.overlayReference=Identity.random()
+                    f.server.overlaySetupValue=UUID.randomUUID().toString();f.server.policyRevision=2
+                    f.server.clockAdvanceMs=advance.addAndGet(6_000)
+                    assertTrue(f.controller.refreshAssignment(true));f.idle()
+                    val other=f.journal.snapshot().overlayNamespaces.single{it!=owned}
+                    sibling=OverlayVault(context,other,{true},{0},f.namespace)
+                    siblingState=checkNotNull(sibling.snapshot())
+                    assertEquals(OverlayPhase.ENROLLING,siblingState.phase)
+                    assertNull(storage.recoveryEvidence(other))
+                    f.server.overlayNetwork=network // The only expected ACK is for the original operation.
+                    check(directory.mkdirs())
+                    record("syn443-managed-identity.json","""{"schemaVersion":1,"namespace":"$owned","initialized":true,"identityEvidence":"$evidence"}""")
+                    record("syn443-registration-attempt-v1","attempt-v1:$evidence")
+                    assertEquals(evidence,storage.recoveryEvidence(owned))
+                } else assertNull(storage.recoveryEvidence(owned))
+                val requests=f.server.paths.toList()
+                val before=f.journal.snapshot()
+                f.server.policyStatus=503
+                f.server.clockAdvanceMs=advance.addAndGet(65_000)
+                fun tick()=f.controller.refreshAssignment(false,networkHandle=1L,vpnGeneration=1L)
+                assertFalse(tick());f.idle() // A still running owner may finish registration.
+                assertEquals(original,vault.snapshot())
+                assertThrows(io.syn443.android.vpn.OverlayLaunchPending::class.java){f.controller.renderAssigned(raw,root)}
+                f.controller.overlayStopped(first)
+                assertTrue(tick());f.idle()
+                assertEquals(requests,f.server.paths)
+                assertEquals(before,f.journal.snapshot());assertEquals(raw,f.controller.assignedRuntime.config(before))
+                assertEquals(siblingState,sibling?.snapshot())
+                assertFalse(tick());f.idle()
+                if(!marked) {
+                    assertEquals(original,vault.snapshot())
+                    assertThrows(io.syn443.android.vpn.OverlayLaunchPending::class.java){f.controller.renderAssigned(raw,root)}
+                    return@fixture
+                }
+                val pending=checkNotNull(vault.snapshot())
+                assertEquals(original.operation,pending.operation)
+                assertEquals(OverlayPhase.RECONCILING,pending.phase);assertEquals("",pending.identityEvidence)
+                assertEquals("reconciling",f.controller.overlayLaunchMode(hash))
+                val probe=JSONObject(f.controller.renderAssigned(raw,root)).getJSONArray("outbounds").getJSONObject(0)
+                assertTrue(probe.getBoolean("recover_existing"));assertFalse(probe.has("setup_key"))
+                assertEquals(owned,probe.getString("managed_namespace"))
+                val second=UUID.randomUUID().toString()
+                assertThrows(io.syn443.android.vpn.OverlayLaunchPending::class.java){f.controller.overlayStarting(second,hash,stamp)}
+                f.controller.overlayStarting(second,hash,f.controller.overlayStamp(hash))
+                val proof=JSONObject().put("namespace",owned).put("identityEvidence",evidence).toString()
+                assertFalse(f.controller.overlayIdentity(first,hash,proof){true})
+                assertTrue(f.controller.overlayIdentity(second,hash,proof){true});f.idle()
+                assertEquals(pending,vault.snapshot()) // An attempt without a completed Start cannot confirm registration.
+                record("syn443-managed-start-v1",evidence)
+                assertEquals(evidence,storage.startedEvidence(owned))
+                assertEquals(pending,vault.snapshot());assertEquals(requests,f.server.paths)
+                assertNull(f.controller.captureOverlayLease(second,hash))
+                assertTrue(f.controller.overlayIdentity(second,hash,proof){true});f.idle()
+                assertEquals(OverlayPhase.ACKNOWLEDGED,vault.snapshot()!!.phase)
+                assertEquals("keyless",f.controller.overlayLaunchMode(hash))
+                assertEquals(listOf(original.operation.body()),f.server.overlayConsumeBodies)
+                assertEquals(requests+"/v1/device/overlay/consume",f.server.paths)
+                assertEquals(login.deviceId,f.journal.snapshot().deviceId)
+                f.controller.overlayStopped(second)
+            }
+        }
     }
 
     @Test fun interruptedManagedAttemptRecoversActiveAndCandidateWithOneProof()=fixture{f->

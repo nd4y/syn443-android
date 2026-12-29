@@ -46,6 +46,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -136,8 +139,7 @@ fun VpnControls(
     var historyView by remember { mutableStateOf(Any()) }
     var currentHistoryView by remember { mutableStateOf<Any?>(null) }
     var revealOnOpen by remember { mutableStateOf(false) }
-    var resources by remember { mutableStateOf<JSONObject?>(null) }
-    var resourcesBusy by remember { mutableStateOf(false) }
+    val resources = remember { mutableStateOf<String?>(null) }
     var exits by remember { mutableStateOf<JSONObject?>(null) }
     var exitsBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -178,6 +180,7 @@ fun VpnControls(
         val extras = if (includeHistory) Bundle().apply {
             putBoolean("includeRouteFailureHistory", true)
             putBoolean("includeSlowEngineStop", true)
+            putBoolean("includeRouteReplies", true)
             putBoolean("retryRouteFailureHistory", retryHistory)
         } else null
         context.contentResolver.withControllerReader { it.status(extras) }
@@ -394,32 +397,10 @@ fun VpnControls(
                     }
                 }
             }
-            Button(shapes = ButtonDefaults.shapes(), onClick = {
-                resourcesBusy = true
-                scope.launch {
-                    resources = withContext(Dispatchers.IO) { runCatching {
-                        val result = context.contentResolver.call(controlUri, "resources", null, null)
-                        check(result?.getBoolean("ok") == true)
-                        JSONObject(checkNotNull(result?.getString("json")))
-                    }.getOrNull() }
-                    resourcesBusy = false
-                    if (resources == null) message = "Не удалось получить показатели ресурсов"
-                }
-            }, enabled = !resourcesBusy, modifier = Modifier.testTag("resource-refresh")) { Text("Измерить ресурсы") }
-            resources?.let { snapshot ->
-                Text("Ресурсы: снимок по запросу, без фонового сбора", Modifier.testTag("resource-status"))
-                Text("Возраст при запросе: ${snapshot.optLong("sampleAgeMs")} мс. CPU: 100% = одно логическое ядро. Это не замер батареи.")
-                val processes = snapshot.getJSONArray("processes")
-                for (i in 0 until processes.length()) {
-                    val process = processes.getJSONObject(i)
-                    val role = if (process.getString("role") == "controller") "Контроллер" else "Движок"
-                    if (process.getString("state") != "available") Text("$role: показатели недоступны (${process.getString("state")})")
-                    else {
-                        val rss = if (process.isNull("rssBytes")) "н/д" else "${process.getLong("rssBytes") / 1_048_576} MiB"
-                        val window = process.getJSONObject("window")
-                        val cpu = if (window.isNull("cpuPermille")) "нужно два измерения с интервалом от 30 с" else "${window.getLong("cpuPermille") / 10.0}% за ${window.getLong("elapsedMs") / 1000} с"
-                        Text("$role: RSS $rss; CPU $cpu; потоки ${process.opt("threads")}; дескрипторы ${process.opt("fileDescriptors")}")
-                    }
+            val view = historyView
+            key(view) {
+                ResourceSnapshotControls(resources, current = { visible && detailsOpen && view === historyView }) {
+                    message = "Не удалось получить показатели ресурсов"
                 }
             }
             Button(shapes = ButtonDefaults.shapes(), onClick = {
@@ -461,6 +442,78 @@ fun VpnControls(
                     Text("$date: $reason")
                 }
             }
+        }
+    }
+}
+
+// A provider call already running on IO can outlive its cancelled UI owner.
+// Serialize the reads across replacement panels without blocking the main thread.
+private val resourceMeasurement = Mutex()
+
+@Composable
+private fun ResourceSnapshotControls(
+    snapshot: MutableState<String?>,
+    current: () -> Boolean,
+    onFailure: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resolver = context.applicationContext.contentResolver
+    val lifecycle = (context as LifecycleOwner).lifecycle
+    val scope = rememberCoroutineScope()
+    var request by remember { mutableStateOf<Any?>(null) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) request = null
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    fun measure() {
+        if (request != null || !current()) return
+        val ticket = Any()
+        request = ticket
+        scope.launch {
+            val result = resourceMeasurement.withLock {
+                if (!isActive || request !== ticket || !current()) return@launch
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val reply = resolver.call(controlUri, "resources", null, null)
+                        check(reply?.getBoolean("ok") == true)
+                        resourceSnapshotText(JSONObject(checkNotNull(reply?.getString("json"))))
+                    }.getOrNull()
+                }
+            }
+            if (!isActive || request !== ticket || !current()) return@launch
+            request = null
+            snapshot.value = result
+            if (result == null) onFailure()
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(shapes = ButtonDefaults.shapes(), onClick = ::measure, enabled = request == null,
+            modifier = Modifier.testTag("resource-refresh")) { Text("Измерить ресурсы") }
+        snapshot.value?.let { text ->
+            Text("Ресурсы: снимок по запросу, без фонового сбора", Modifier.testTag("resource-status"))
+            Text(text, Modifier.testTag("resource-sample"))
+        }
+    }
+}
+
+private fun resourceSnapshotText(snapshot: JSONObject): String = buildString {
+    append("Возраст при запросе: ${snapshot.optLong("sampleAgeMs")} мс. CPU: 100% = одно логическое ядро. Это не замер батареи.")
+    val processes = snapshot.getJSONArray("processes")
+    for (i in 0 until processes.length()) {
+        val process = processes.getJSONObject(i)
+        val role = if (process.getString("role") == "controller") "Контроллер" else "Движок"
+        append('\n')
+        if (process.getString("state") != "available") append("$role: показатели недоступны (${process.getString("state")})")
+        else {
+            val rss = if (process.isNull("rssBytes")) "н/д" else "${process.getLong("rssBytes") / 1_048_576} MiB"
+            val window = process.getJSONObject("window")
+            val cpu = if (window.isNull("cpuPermille")) "нужно два измерения с интервалом от 30 с" else "${window.getLong("cpuPermille") / 10.0}% за ${window.getLong("elapsedMs") / 1000} с"
+            append("$role: RSS $rss; CPU $cpu; потоки ${process.opt("threads")}; дескрипторы ${process.opt("fileDescriptors")}")
         }
     }
 }
