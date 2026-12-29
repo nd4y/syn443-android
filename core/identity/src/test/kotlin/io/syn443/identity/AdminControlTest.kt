@@ -65,7 +65,53 @@ class AdminControlTest {
         for(view in listOf(page,page.devices.single(),report,config,runtime,checkNotNull(runtime.report))) {
             assertFalse(view.toString().contains(f.device));assertTrue(view.toString().contains("[redacted]"))
         }
+        verifyDiagnosticRequests(f,session)
+        assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
     }
+
+    private fun verifyDiagnosticRequests(f:AdminControlFixture,session:AdminSession) {
+        val offset=f.calls.size
+        val now=f.oauth.wall
+        val windowWire=(" \n"+f.diagnosticWindow()+"\n").padEnd(1024)
+        f.handler={f.reply(windowWire)}
+        val window=f.client.diagnosticWindow(f.device,session,IdentityScope())
+        assertEquals(windowWire,window.wireJson());assertEquals("requested",window.state)
+        assertEquals(f.device,window.device);assertEquals(f.diagnosticId,window.windowId)
+        assertEquals(now-1_234,window.requestedAtMs);assertEquals(now+58_766,window.expiresAtMs)
+        assertEquals(now+1_000,window.observedAtMs)
+        val resultWire=(" \n"+f.diagnosticResult()+"\n").padEnd(1024)
+        f.handler={f.reply(resultWire)}
+        val result=checkNotNull(f.client.diagnosticResult(f.device,window,session,IdentityScope()))
+        assertEquals(resultWire,result.wireJson());assertEquals(now,result.receivedAtMs)
+        assertEquals(now+1_000,result.observedAtMs)
+        assertEquals(window.device,result.device);assertEquals(window.windowId,result.windowId)
+        assertEquals("AdminDiagnosticWindow([redacted])",window.toString())
+        assertEquals("AdminDiagnosticResult([redacted])",result.toString())
+        val pair=f.calls.drop(offset)
+        assertEquals(listOf("diagnostics.window.get","diagnostics.window.result.read"),
+            pair.map {Identity.objectJSON(checkNotNull(it.body).decodeToString()).getValue("action").jsonPrimitive.content})
+        f.verify(pair.first(),session);f.verify(pair.last(),session,windowId=f.diagnosticId)
+        assertEquals(f.calls.size,f.calls.map {f.claims(it).getValue("jti")}.toSet().size)
+        assertEquals(f.calls.size,f.calls.map {Identity.objectJSON(checkNotNull(it.body).decodeToString()).getValue("requestId")}.toSet().size)
+        for(state in listOf("canceled","none")) {
+            f.handler={f.reply(f.diagnosticWindow(state=state))}
+            val blocked=f.client.diagnosticWindow(f.device,session,IdentityScope())
+            assertEquals(state,blocked.state)
+            if(state=="none") {
+                assertEquals("",blocked.windowId);assertEquals(0L,blocked.requestedAtMs);assertEquals(0L,blocked.expiresAtMs)
+            }
+            val before=f.calls.size;val signatures=f.signatures
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {
+                f.client.diagnosticResult(f.device,blocked,session,IdentityScope())
+            }
+            assertEquals(before,f.calls.size);assertEquals(signatures,f.signatures)
+        }
+        val before=f.calls.size;val signatures=f.signatures
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.diagnosticResult("other",window,session,IdentityScope())}
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.diagnosticWindow("",session,IdentityScope())}
+        assertEquals(before,f.calls.size);assertEquals(signatures,f.signatures)
+    }
+
     @Test fun paginationRequiresAtMostThirtyTwoUniqueOrderedDevicesAndExactContinuation() {
         val f=AdminControlFixture();val session=f.login()
         val ids=(0 until 32).map {"synthetic-"+it.toString().padStart(2,'0')}
@@ -525,7 +571,49 @@ class AdminControlTest {
             assertEquals(before+2,f.calls.size)
         }
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
+        verifyDiagnosticDenials(f,session)
+        assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
     }
+
+    private fun verifyDiagnosticDenials(f:AdminControlFixture,session:AdminSession) {
+        f.handler={f.reply(f.diagnosticWindow())}
+        val window=f.client.diagnosticWindow(f.device,session,IdentityScope())
+        val unavailable="""{"code":"diagnostic_result_unavailable"}"""
+        f.handler={f.reply(unavailable+"\n",404)}
+        val before404=f.calls.size
+        assertNull(f.client.diagnosticResult(f.device,window,session,IdentityScope()))
+        assertEquals(before404+1,f.calls.size)
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.diagnosticWindow(f.device,session,IdentityScope())}
+        for((reply,reason) in listOf(
+            f.reply("""{"code":"catalog_reauthentication_required"}""",403) to AdminFailure.REAUTHENTICATE,
+            f.reply("""{"code":"catalog_denied"}""",403) to AdminFailure.ACCESS_DENIED,
+            f.reply(unavailable,403) to AdminFailure.ACCESS_DENIED,
+            f.reply(unavailable,401) to AdminFailure.REAUTHENTICATE,
+            f.reply(unavailable,503) to AdminFailure.TRANSPORT,
+            f.reply("""{"code":"catalog_invalid"}""",400) to AdminFailure.INVALID_REPLY
+        )) {
+            f.handler={reply};val before=f.calls.size
+            AdminAuthFixture.failure(reason){f.client.diagnosticWindow(f.device,session,IdentityScope())}
+            AdminAuthFixture.failure(reason){f.client.diagnosticResult(f.device,window,session,IdentityScope())}
+            assertEquals(before+2,f.calls.size)
+        }
+        for(reply in listOf(
+            f.reply(unavailable),f.reply("""{"code":"unknown"}""",404),
+            f.reply("""{"code":"diagnostic_result_unavailable","other":null}""",404),
+            f.reply("""{"code":"diagnostic_result_unavailable","code":"diagnostic_result_unavailable"}""",404),
+            f.reply(unavailable,404,mapOf("DPoP-Nonce" to listOf("synthetic-control-nonce"))),
+            f.reply(unavailable,404,mapOf("content-type" to listOf("text/html"))),
+            f.reply(unavailable,404,at=f.oauth.wall-60_000)
+        )) {
+            f.handler={reply};val before=f.calls.size
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.diagnosticResult(f.device,window,session,IdentityScope())}
+            assertEquals(before+1,f.calls.size)
+        }
+        val canceled=IdentityScope()
+        f.handler={canceled.cancel();f.reply(unavailable,404)}
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.diagnosticResult(f.device,window,session,canceled)}
+    }
+
     @Test fun replyBoundsDuplicateJsonWrongContentAndStaleDatesCannotReachThePrivateMailbox() {
         val f=AdminControlFixture();val session=f.login()
         val cases=listOf(f.reply("x".repeat(32_769)),f.reply(""),f.reply("[]"),
@@ -540,7 +628,68 @@ class AdminControlTest {
         AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceConfiguration(f.device,session,IdentityScope())}
         f.handler={f.reply("x".repeat(4097))}
         AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceRuntime(f.device,session,IdentityScope())}
+        verifyDiagnosticBounds(f,session)
     }
+
+    private fun verifyDiagnosticBounds(f:AdminControlFixture,session:AdminSession) {
+        val now=f.oauth.wall
+        val upper=now+1_000
+        fun readWindow(wire:String):AdminDiagnosticWindow {
+            f.handler={f.reply(wire)}
+            return f.client.diagnosticWindow(f.device,session,IdentityScope())
+        }
+        fun readResult(wire:String,window:AdminDiagnosticWindow):AdminDiagnosticResult? {
+            f.handler={f.reply(wire)}
+            return f.client.diagnosticResult(f.device,window,session,IdentityScope())
+        }
+        val raw=f.diagnosticWindow()
+        val open=readWindow(raw)
+        // The API can cap a requested TTL at an earlier whole-second grant deadline.
+        val clipped=readWindow(f.diagnosticWindow(now-999,now))
+        assertEquals("requested",clipped.state);assertTrue(clipped.observedAtMs>=clipped.expiresAtMs)
+        assertEquals("expired",readWindow(f.diagnosticWindow(now-59_000,upper,"expired")).state)
+        assertEquals("requested",readWindow(f.diagnosticWindow(now-1,now+899_999)).state)
+        assertEquals("requested",readWindow(f.diagnosticWindow(now-1,now+60_000)).state)
+        val start=upper-86_400_000
+        val past=readWindow(f.diagnosticWindow(start,start+60_000,"expired"))
+        val historic=checkNotNull(readResult(f.diagnosticResult(start+1),past))
+        assertEquals(start+1,historic.receivedAtMs);assertEquals(upper,historic.observedAtMs)
+        assertNotNull(readResult(f.diagnosticResult(past.expiresAtMs-1),past))
+        assertNotNull(readResult(f.diagnosticResult(open.requestedAtMs),open))
+        assertNotNull(readResult(f.diagnosticResult(upper),open))
+        for(at in listOf(start,past.expiresAtMs)) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){readResult(f.diagnosticResult(at),past)}
+        }
+        fun change(wire:String,key:String,value:JsonElement)=f.changed(wire,mapOf(key to value))
+        for(wire in listOf(
+            raw.padEnd(1025),raw.replaceFirst("{","{\"state\":\"requested\","),
+            change(raw,"state",JsonPrimitive("active")),change(raw,"state",JsonPrimitive("none")),
+            change(raw,"state",JsonPrimitive("expired")),change(raw,"device",JsonPrimitive("other")),
+            change(raw,"windowId",JsonPrimitive("A".repeat(42)+"B")),change(raw,"windowId",JsonNull),
+            change(raw,"requestedAtMs",JsonPrimitive("1")),change(raw,"expiresAtMs",JsonPrimitive(false)),
+            change(raw,"observedAtMs",JsonPrimitive(now)),change(f.diagnosticWindow(state="none"),"windowId",JsonNull),
+            f.diagnosticWindow(0,60_000),f.diagnosticWindow(upper+1),f.diagnosticWindow(now,now),
+            f.diagnosticWindow(now,now-1_000),f.diagnosticWindow(now,now+901_000),
+            f.diagnosticWindow(now,now+59_999),f.diagnosticWindow(now,now+60_001),
+            f.diagnosticWindow(now,now+900_001),f.diagnosticWindow(now-1,now+900_000)
+        ))AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){readWindow(wire)}
+        val result=f.diagnosticResult()
+        val counts=f.diagnosticCounters()
+        fun withCounter(name:String,value:JsonElement)=f.diagnosticResult(counters=JsonObject(counts+(name to value)))
+        for(wire in listOf(
+            result.padEnd(1025),change(result,"device",JsonPrimitive("other")),
+            change(result,"windowId",JsonPrimitive(Identity.hash("different-window".toByteArray()))),
+            change(result,"receivedAtMs",JsonPrimitive(now.toString())),change(result,"extra",JsonNull),
+            f.diagnosticResult(open.requestedAtMs-1),f.diagnosticResult(upper+1),
+            f.diagnosticResult(counters=JsonNull),f.diagnosticResult(counters=JsonObject(counts-"dns")),
+            withCounter("extra",JsonPrimitive(0)),withCounter("engine_failure",JsonPrimitive(4097)),
+            withCounter("network",JsonPrimitive(1)),withCounter("engine",JsonPrimitive(-1)),
+            withCounter("lifecycle",JsonPrimitive("0")),withCounter("recovery",JsonPrimitive(false)),
+            withCounter("transport",JsonNull),result.replace("\"dns\":0","\"dns\":0.0"),
+            result.replace("\"dns\":0","\"dns\":0,\"dns\":0")
+        ))AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){readResult(wire,open)}
+    }
+
     @Test fun newApiClockCanRejectAccessButCannotExtendLeaseOrRollBackItsAcceptedFloor() {
         val f=AdminControlFixture();val session=f.login();val deadline=session.accessUntilElapsedMs
         f.oauth.elapsed=deadline-5000
@@ -711,7 +860,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
     }
     fun claims(call:Call)=Identity.objectJSON(Policy.utf8(Policy.decode64(call.headers.getValue("DPoP").split('.')[1])))
     fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
-        includeSelectedRoute:Boolean=false) {
+        includeSelectedRoute:Boolean=false,windowId:String="") {
         assertEquals("POST",call.method);assertEquals(oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("DPoP "+session.accessToken,call.headers["Authorization"])
         assertFalse(call.headers.keys.any {it.equals("origin",true)})
@@ -726,6 +875,10 @@ internal class AdminControlFixture(lifetime:Long=3600) {
                 if(prefix.isNotEmpty())put("prefix",prefix)
                 if(owner.isNotEmpty())put("owner",owner)
             } else put("id",device)
+            if(windowId.isNotEmpty()) {
+                assertEquals("diagnostics.window.result.read",action)
+                put("windowId",windowId)
+            }
             if(includeReportExpiry)put("includeReportExpiry",true)
             if(includeSelectedRoute) {
                 assertEquals("configuration.runtime.get",action)
@@ -733,7 +886,12 @@ internal class AdminControlFixture(lifetime:Long=3600) {
             }
         }
         assertEquals(expected,payload)
-        assertEquals(if(action=="configuration.devices.list")32_768 else if(action=="configuration.inventory.get")524_288 else 4096,call.max)
+        assertEquals(when(action) {
+            "configuration.devices.list"->32_768
+            "configuration.inventory.get"->524_288
+            "diagnostics.window.get","diagnostics.window.result.read"->1024
+            else->4096
+        },call.max)
         val raw=call.headers.getValue("DPoP").split('.')
         val header=Identity.objectJSON(Policy.utf8(Policy.decode64(raw[0])))
         assertEquals(setOf("alg","typ","jwk"),header.keys);assertEquals("ES256",header.getValue("alg").jsonPrimitive.content)
@@ -789,6 +947,19 @@ internal class AdminControlFixture(lifetime:Long=3600) {
         put("device",device);put("owner","synthetic-owner");put("state","unassigned");put("revision",0);put("hash","")
         put("policyRevision",0);put("mode","");put("approvalUntilMs",0);put("layers",JsonArray(emptyList()));put("currentRevision",0)
         put("publicationSource","not_issued");put("activation",buildJsonObject {put("state","not_issued");put("activePolicyRevision",0)})
+    })
+    val diagnosticId=Identity.hash("synthetic-diagnostic-window".toByteArray())
+    fun diagnosticWindow(start:Long=oauth.wall-1_234,end:Long=start+60_000,state:String="requested")=
+        Canonical.encode(buildJsonObject {
+            put("device",device);put("state",state)
+            if(state!="none") {put("windowId",diagnosticId);put("requestedAtMs",start);put("expiresAtMs",end)}
+        })
+    fun diagnosticCounters()=buildJsonObject {
+        put("lifecycle",0);put("recovery",0);put("network",0);put("dns",0)
+        put("transport",0);put("engine",0);put("engine_failure",4096)
+    }
+    fun diagnosticResult(at:Long=oauth.wall,counters:JsonElement=diagnosticCounters())=Canonical.encode(buildJsonObject {
+        put("device",device);put("windowId",diagnosticId);put("receivedAtMs",at);put("counters",counters)
     })
     fun runtime(state:String="recent",reportChanges:Map<String,JsonElement> = emptyMap()):String=Canonical.encode(buildJsonObject {
         put("device",device);put("observedAtMs",oauth.wall);put("state",state)

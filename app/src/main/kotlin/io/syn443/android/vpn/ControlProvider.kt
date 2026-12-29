@@ -90,7 +90,11 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
         revision=input.get("publicationRevision") as? Long ?: return false
         hash=input.get("publicationHash") as? String ?: return false
     }
-    return generation>=0 && input.keySet()==fields && readStart(id,generation,kind,target,prefix,revision,hash,owner)
+    val windowId=if(action==AdminReadAction.DIAGNOSTIC_RESULT) {
+        fields+="windowId"
+        input.get("windowId") as? String ?: return false
+    } else ""
+    return generation>=0 && input.keySet()==fields && readStart(id,generation,kind,target,prefix,revision,hash,owner,windowId)
 }
 
 /** Decode only the editor envelope. The provider checks the caller and operation ID

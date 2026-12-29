@@ -2,9 +2,28 @@
 
 The [mobile administrator screen](mobile-admin-native-ui.md) uses typed
 reads on `AdminProtocol` for user and device lists, configuration and
-the last runtime report. Publishing and editing use separate calls.
+the last runtime report. Two separate actions read diagnostics. Publishing and editing use separate calls.
 GitHub Actions covers the protocol with injected replies. Live Keycloak,
 permissions, gateway access and physical acceptance are tracked separately.
+
+The card sends `diagnostics.window.get` only on an explicit check. A
+second action reads `diagnostics.window.result.read` for the displayed
+device and window. Each server read uses a fresh DPoP proof, the
+administrator session, and its own authorization check. A request to
+read a result brackets it with two window reads. The device, window
+ID, request time and deadline must still agree. A request may expire
+during the check. Replacement, cancellation and authorization errors
+discard the response. Only the exact authenticated
+`404 diagnostic_result_unavailable` response represents a missing
+result. A challenge for fresh authentication retires the admin session.
+
+The transport bounds each response at 1024 bytes. The private IPC
+envelope carries at most 4096 bytes. Both decoders require the complete
+set of seven non-negative integer counters with a total of at most
+4096. Result delivery must be inside the request window and less than
+24 hours old. The UI deducts elapsed IPC time from the conservative
+server deadlines. No window creation, cancellation or permission
+change is implicit in these reads.
 
 The device card opts into selected route evidence with
 `configuration.runtime.get` and `includeSelectedRoute: true`. The client

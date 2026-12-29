@@ -22,7 +22,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
@@ -59,7 +62,8 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val publication:AdminPublicationInfo?=null,val promotion:AdminPromotionView?=null,val promotionError:String="",
     val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false,
     val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false,
-    val userFilter:AdminUserFilter=AdminUserFilter()) {
+    val userFilter:AdminUserFilter=AdminUserFilter(), val diagnostics:AdminDiagnosticView?=null,
+    val diagnosticError:String="") {
     override fun toString()="AdminUiModel([redacted])"
 }
 
@@ -87,7 +91,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val filterIssues:(Boolean)->Unit={},
     val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
     val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions(),
-    val restoreDevice:(String)->Unit={})
+    val restoreDevice:(String)->Unit={}, val loadDiagnostics:(String)->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
@@ -130,7 +134,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         sequence++
         val ticket=sequence
         operation=scope.launch {
-            model=model.copy(working=true,message="",cardFilteredOut=false,promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
+            model=model.copy(working=true,message="",cardFilteredOut=false,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
             try {block(ticket)}
             catch(e:CancellationException){throw e}
             catch(e:Exception) {if(current(ticket)) {
@@ -362,6 +366,21 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             displayedFilter.owner == model.userFilter.owner
     }
 
+    suspend fun checkCardOwner(ticket: Long, device: String, owner: String, afterRead: Boolean = true): Boolean {
+        fun ownsCard() = current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
+            model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == device && model.userFilter.owner == owner
+        // readResult can publish a body just before finishWorker clears busy.
+        // Only poll local status after a finished read. Never retry the read.
+        repeat(if (afterRead) 4 else 1) { attempt ->
+            if (attempt > 0) delay(50)
+            if (!ownsCard()) return false
+            val observed = status(ticket)
+            if (!ownsCard()) return false
+            if (!observed.busy) return true
+        }
+        throw AdminUiFailure("BUSY")
+    }
+
     fun openCard(device: String, refreshRow: Boolean) {
         if (!cardActionAllowed() || !AdminWire.id.matches(device)) return
         val page = model.page ?: return
@@ -375,20 +394,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             // suspension. The rest of the page, its cursor and its search stay put.
             model = model.copy(page = page.withRow(row.withoutReport()).expireReports(readClock()), selected = device,
                 configuration = null, runtime = null, showConfiguration = false, showRuntime = false, publication = null)
-            fun ownsCard() = current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
-                model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == device && model.userFilter.owner == owner
-            suspend fun stillOwned(afterRead: Boolean = true): Boolean {
-                // readResult can publish a body just before finishWorker clears busy.
-                // Only poll local status after a finished read. Never retry the read.
-                repeat(if (afterRead) 4 else 1) { attempt ->
-                    if (attempt > 0) delay(50)
-                    if (!ownsCard()) return false
-                    val observed = status(ticket)
-                    if (!ownsCard()) return false
-                    if (!observed.busy) return true
-                }
-                throw AdminUiFailure("BUSY")
-            }
+            suspend fun stillOwned(afterRead: Boolean = true) = checkCardOwner(ticket, device, owner, afterRead)
             try {
                 val verified = if (owner.isNotEmpty() || refreshRow || row.needsRefresh || selectedDevice == device) {
                     if (!stillOwned(afterRead = false)) return@execute
@@ -423,7 +429,62 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    // Each tap reads only the displayed device. A result cannot inherit a
+    // different request that replaced the window between the two actions.
+    val displayedDiagnostic = model.diagnostics
+    fun loadDiagnostics(windowId: String) {
+        if (!cardActionAllowed() || !AdminWire.id.matches(selectedDevice) || model.runtime == null) return
+        val owner = model.configuration?.owner ?: return
+        val filter = displayedFilter.owner
+        if (filter.isNotEmpty() && owner != filter) return
+        val expected = if (windowId.isEmpty()) null else {
+            displayedDiagnostic?.takeIf {
+                it === model.diagnostics && it.device == selectedDevice && editorDigest(windowId) &&
+                    it.windowId == windowId && it.state in setOf("requested", "expired")
+            } ?: return
+        }
+        focusManager.clearFocus()
+        execute { ticket ->
+            fun stillOpen(): Boolean {
+                expireReceipts()
+                return current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
+                    model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == selectedDevice &&
+                    model.configuration?.owner == owner && model.runtime != null &&
+                    model.userFilter.owner == filter && model.editor == null
+            }
+            try {
+                if (!stillOpen() || !checkCardOwner(ticket, selectedDevice, filter, afterRead = false) || !stillOpen())
+                    return@execute
+                val view = bridge.diagnostics(favoriteOwner, selectedDevice, windowId)
+                if (!stillOpen() || !checkCardOwner(ticket, selectedDevice, filter) || !stillOpen()) return@execute
+                if (view.device != selectedDevice) throw AdminUiFailure("INVALID_REPLY")
+                if (expected == null) {
+                    if (view.outcome != "window") throw AdminUiFailure("INVALID_REPLY")
+                } else if (view.windowId != expected.windowId || view.requestedAtMs != expected.requestedAtMs ||
+                    view.expiresAtMs != expected.expiresAtMs || view.state !in setOf("requested", "expired") ||
+                    view.outcome !in setOf("available", "unavailable", "retired")) {
+                    throw AdminUiFailure("CONFLICT")
+                }
+                model = model.copy(diagnostics = view.aged(readClock()))
+            } catch (error: AdminUiFailure) {
+                if (error.code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+                if (!stillOpen()) return@execute
+                // Diagnostics have a separate permission. A failure is never a
+                // request to rediscover the device outside the selected scope.
+                if (error.code == "ACCESS_DENIED") {
+                    model = AdminUiModel(status = model.status, working = true, message = adminErrorText(error.code))
+                } else {
+                    val message = if (error.code == "CONFLICT")
+                        "Запрос диагностики изменился или больше недоступен. Проверьте его заново."
+                    else adminErrorText(error.code)
+                    model = model.copy(diagnosticError = message)
+                }
+            }
+        }
+    }
+
     val actions=AdminUiActions(
+        loadDiagnostics = ::loadDiagnostics,
         users = AdminUserActions(
             expand = { expanded ->
                 if (cardActionAllowed() && displayedFilter === model.userFilter && expanded != displayedFilter.expanded) {
@@ -473,7 +534,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         closeSelection = {
             if (cardActionAllowed()) model = model.copy(
                 selected = "", configuration = null, runtime = null, publication = null, message = "",
-                showConfiguration = false, showRuntime = false,
+                diagnostics = null, diagnosticError = "", showConfiguration = false, showRuntime = false,
             )
         },
         markFavorite = { device, checked ->
@@ -527,6 +588,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if (cardActionAllowed()) {
                 val selectedIssue=model.page?.devices?.any {it.id==model.selected && it.hasPolicyIssue}==true
                 model=if(enabled && model.selected.isNotEmpty() && !selectedIssue) model.copy(issuesOnly=true,selected="",configuration=null,runtime=null,
+                    diagnostics=null,diagnosticError="",
                     showConfiguration=false,showRuntime=false,publication=null)
                 else model.copy(issuesOnly=enabled, cardFilteredOut=false)
             }
@@ -751,6 +813,19 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.toggleRuntime,modifier=Modifier.testTag("admin-runtime-toggle")) {Text(if(model.showRuntime)"Скрыть отчёт" else "Показать последний отчёт")}}
                     if(model.showRuntime)itemsIndexed(model.runtime.chunks) {index,chunk->
                         SelectionContainer {Text(chunk,Modifier.testTag("admin-runtime-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}
+                    }
+                }
+                if (model.configuration != null && model.runtime != null) item(key = "card-diagnostics") {
+                    key(status.generation, model.selected) {
+                        AdminDiagnosticControls(
+                            model.diagnostics?.takeIf { it.device == model.selected }, !busy,
+                            { actions.loadDiagnostics("") }, actions.loadDiagnostics,
+                        )
+                        if (model.diagnosticError.isNotEmpty()) Text(
+                            model.diagnosticError, Modifier.testTag("admin-diagnostics-error")
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
             }

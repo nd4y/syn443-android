@@ -33,6 +33,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.AdminSessionFamily", "io.syn443.identity.AdminLogout",
             "io.syn443.identity.AdminDiscovery", "io.syn443.identity.AdminDiscoveryGuard", "io.syn443.identity.AdminProtocol.Companion",
             "io.syn443.identity.AdminControl", "io.syn443.identity.AdminControl.Read", "io.syn443.identity.AdminActivation", "io.syn443.identity.AdminDeviceSummary", "io.syn443.identity.AdminDevicePage", "io.syn443.identity.AdminUserPage",
+            "io.syn443.identity.AdminDiagnosticWindow", "io.syn443.identity.AdminDiagnosticResult", "io.syn443.identity.AdminDiagnostics",
             "io.syn443.identity.AdminDeviceConfiguration", "io.syn443.identity.AdminRuntimeReport", "io.syn443.identity.AdminDeviceRuntime",
             "io.syn443.identity.AdminControlJson", "io.syn443.identity.AdminControlJson.Reader",
             "io.syn443.identity.AdminServiceDiscovery", "io.syn443.identity.AdminServiceDiscovery.Companion", "io.syn443.identity.AdminServiceManifest",

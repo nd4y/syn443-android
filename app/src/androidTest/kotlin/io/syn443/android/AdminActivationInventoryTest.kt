@@ -21,6 +21,86 @@ import java.util.Date
 class AdminActivationInventoryTest {
     @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun diagnosticWireRejectsMixedWindowsAndRetiresCountersIndependently() {
+        val device = "synthetic-device"
+        val id = "A".repeat(43)
+        val window = JSONObject().put("device", device).put("state", "requested")
+            .put("windowId", id).put("requestedAtMs", 2001L).put("expiresAtMs", 62001L)
+        val counters = JSONObject().put("lifecycle", 1).put("recovery", 2).put("network", 3)
+            .put("dns", 4).put("transport", 5).put("engine", 6).put("engine_failure", 4075)
+        val result = JSONObject().put("device", device).put("windowId", id).put("receivedAtMs", 3001L)
+            .put("counters", counters)
+        val wire = JSONObject().put("window", window).put("observedAtMs", 4001L)
+            .put("outcome", "available").put("result", result)
+        fun parse(source: String = wire.toString(), target: String = device, expected: String = id,
+                  start: Long = 1100, now: Long = 1175) =
+            diagnosticView(source.encodeToByteArray(), target, expected, start, now)
+        val view = parse()
+        assertEquals(listOf(1,2,3,4,5,6,4075), view.counters)
+        assertFalse(view.toString().contains(device))
+        assertFalse(view.toString().contains(id))
+        val document = AdminDocument(listOf("synthetic"), "synthetic")
+        val model = AdminUiModel(selected = device, configuration = document, runtime = document, diagnostics = view)
+        assertEquals(59100L, model.nextReportDeadline()!!)
+        assertSame(model, model.expireReports(59099))
+        val ended = model.expireReports(59100)
+        assertEquals("expired", ended.diagnostics!!.state)
+        assertEquals(view.counters, ended.diagnostics!!.counters)
+        assertEquals(86_400_100L, ended.nextReportDeadline()!!)
+        assertSame(ended, ended.expireReports(86_400_099L))
+        val retired = ended.expireReports(86_400_100L)
+        assertNull(retired.nextReportDeadline())
+        assertEquals("retired", retired.diagnostics!!.outcome)
+        assertTrue(retired.diagnostics!!.counters.isEmpty())
+        assertEquals(0L, retired.diagnostics!!.receivedAtMs)
+        assertEquals("retired", parse(now = 86_400_100L).outcome)
+        assertTrue(model.expireReports(-1L).diagnostics!!.counters.isEmpty())
+        assertNull(model.copy(selected = "other").expireReports(1175).diagnostics)
+
+        fun reject(change: (JSONObject) -> Unit) {
+            val invalid = JSONObject(wire.toString()).also(change)
+            assertTrue(runCatching { parse(invalid.toString()) }.isFailure)
+        }
+        reject { it.put("payload", 1) }
+        reject { it.put("observedAtMs", "4001") }
+        reject { it.put("observedAtMs", 3000) }
+        reject { it.put("observedAtMs", 86_403_001L) }
+        reject { it.put("outcome", "unavailable") }
+        reject { it.getJSONObject("window").put("state", "expired") }
+        reject { it.getJSONObject("window").put("state", "canceled") }
+        reject { it.getJSONObject("window").put("requestedAtMs", 3002).put("expiresAtMs", 63002) }
+        reject { it.getJSONObject("window").put("expiresAtMs", 62002) }
+        reject { it.getJSONObject("window").put("expiresAtMs", 903000) }
+        reject { it.getJSONObject("window").put("windowId", id.dropLast(1) + "B") }
+        reject { it.getJSONObject("result").put("device", "other") }
+        reject { it.getJSONObject("result").put("windowId", "w".repeat(43)) }
+        reject { it.getJSONObject("result").put("receivedAtMs", 62001); it.put("observedAtMs", 62001) }
+        reject { it.getJSONObject("result").getJSONObject("counters").put("dns", "4") }
+        reject { it.getJSONObject("result").getJSONObject("counters").put("dns", 5) }
+        reject { it.getJSONObject("result").getJSONObject("counters").put("dns", -1) }
+        reject { it.getJSONObject("result").getJSONObject("counters").put("other", 0) }
+        reject { it.getJSONObject("result").getJSONObject("counters").remove("dns") }
+        assertTrue(runCatching { parse(wire.toString().replace("\"dns\":4", "\"dns\":1,\"dns\":4")) }.isFailure)
+        assertTrue(runCatching { parse(wire.toString().replace("\"dns\":4", "\"dns\":4.0")) }.isFailure)
+        assertTrue(runCatching { parse(start = 1176) }.isFailure)
+        assertTrue(runCatching { parse(start = Long.MAX_VALUE, now = Long.MAX_VALUE) }.isFailure)
+        assertTrue(runCatching { parse(expected = "") }.isFailure)
+        assertTrue(runCatching { parse(target = "other") }.isFailure)
+        assertTrue(runCatching { parse(wire.toString().padEnd(4097)) }.isFailure)
+        wire.remove("result")
+        wire.put("outcome", "unavailable")
+        assertTrue(parse().counters.isEmpty())
+        wire.put("outcome", "window")
+        window.put("expiresAtMs", 6000L)
+        assertEquals(3099L, parse(expected = "").windowDeadline!!)
+        assertEquals("expired", parse(expected = "", now = 3099L).state)
+        window.put("state", "canceled")
+        assertNull(parse(expected = "").windowDeadline)
+        wire.put("window", JSONObject().put("device", device).put("state", "none"))
+        assertEquals("none", parse(expected = "").state)
+        assertTrue(runCatching { parse() }.isFailure)
+    }
+
     private fun report(outcome:String,active:Long=4L,state:String="reported")=
         JSONObject().put("state",state).put("policyRevision",4).put("activePolicyRevision",active)
             .put("receivedAtMs",900).put("outcome",outcome)

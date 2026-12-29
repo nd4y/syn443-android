@@ -22,6 +22,21 @@ clears the device prefix. **Сбросить выбор пользователя
 authorized inventory. An access denial clears the results. Signing out or
 leaving the foreground discards the selection and both search fields.
 
+## Read a diagnostic result
+
+Open a device card and use «Проверить запрос» to see whether a diagnostic
+window exists. For an active or expired request, use «Проверить результат»
+to read its seven event counters. Opening the card causes no diagnostic
+request or new collection on the target. An unavailable result does
+not disclose why it is missing. A summary is evidence from the past,
+independent of the current VPN state.
+
+The app drops the counters when their display period ends, the
+administrator leaves the screen, the session changes, or a new operation
+starts. Expiration of a request does not invalidate a previously received
+report within the 24-hour limit. These timers run without network polling.
+The raw response and identifiers are excluded from the diagnostic widget.
+
 ## Restore individual device settings
 
 On a fully loaded card, choose **Вернуть предыдущие настройки**. Verify the

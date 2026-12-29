@@ -805,6 +805,147 @@ class AdminControllerTest {
         assertEquals("", saved.operationBinding)
         assertEquals(0, f.controlCalls())
     }
+    private fun diagnosticReadChecks(f: Fixture) {
+        val generation = f.gen()
+        val windowId = Identity.hash("synthetic diagnostic window".toByteArray())
+        val other = Identity.hash("replacement diagnostic window".toByteArray())
+        fun input(result: Boolean = true) = Bundle().apply {
+            putLong("generation", generation)
+            putString("action", if (result) "diagnostic-result" else "diagnostic-window")
+            putString("target", f.device)
+            if (result) putString("windowId", windowId)
+        }
+
+        val before = f.controlCalls()
+        for (invalid in listOf(
+            input().apply { putLong("generation", generation + 1) },
+            input().apply { remove("windowId") },
+            input().apply { putString("windowId", "") },
+            input().apply { putString("windowId", windowId.dropLast(1) + "B") },
+            input().apply { putBoolean("windowId", false) },
+            input().apply { putString("owner", other) },
+            input().apply { putString("prefix", "device") },
+            input().apply { putString("target", "") },
+            input().apply { putString("action", "runtime") },
+            input(false).apply { putString("windowId", "") },
+            input(false).apply { putString("windowId", windowId) },
+        )) assertFalse(f.controller.startAdminRead(id(), invalid))
+        assertFalse(f.controller.readStart(id(), generation, "diagnostic-result", f.device))
+        assertFalse(f.controller.readStart(id(), generation, "diagnostic-window", f.device, windowId = windowId))
+        assertEquals(before, f.controlCalls())
+
+        val now = f.wall
+        fun window(state: String, key: String = windowId, start: Long = now - 60_000, end: Long = now + 60_000) =
+            """{"device":"${f.device}","state":"$state","windowId":"$key","requestedAtMs":$start,"expiresAtMs":$end}"""
+        fun counters(received: Long) =
+            """{"device":"${f.device}","windowId":"$windowId","receivedAtMs":$received,"counters":{"lifecycle":1,"recovery":0,"network":2,"dns":0,"transport":0,"engine":0,"engine_failure":0}}"""
+        val requests = mutableSetOf<String>()
+        fun read(first: String, result: Reply? = null, last: String? = null, advance: Long = 0L,
+                 windowOnly: Boolean = false, cancel: Boolean = false, retire: Boolean = false): AdminController.ReadResult {
+            val expected = if (last != null) 3 else if (result != null) 2 else 1
+            val step = AtomicInteger()
+            val gate = if (cancel) f.gate() else null
+            f.onExchange = { call ->
+                val index = step.getAndIncrement()
+                assertTrue(index < expected)
+                assertEquals(f.metadata.apiOrigin + "/v1/control/action", call.url)
+                val request = Identity.objectJSON(checkNotNull(call.body).decodeToString())
+                assertEquals(setOf("action", "version", "requestId", "payload"), request.keys)
+                assertTrue(requests.add(request.getValue("requestId").jsonPrimitive.content))
+                assertEquals(1, request.getValue("version").jsonPrimitive.int)
+                assertEquals(if (index == 1) "diagnostics.window.result.read" else "diagnostics.window.get",
+                    request.getValue("action").jsonPrimitive.content)
+                val payload = buildJsonObject {
+                    put("id", f.device)
+                    if (index == 1) put("windowId", windowId)
+                }
+                assertEquals(payload, request.getValue("payload"))
+                when (index) {
+                    0 -> f.reply(first)
+                    1 -> checkNotNull(result).also { gate?.hold() }
+                    else -> { f.elapsed += advance; f.reply(checkNotNull(last)) }
+                }
+            }
+            val operation = id()
+            assertTrue(f.controller.startAdminRead(operation, input(!windowOnly)))
+            if (gate != null) {
+                gate.reached()
+                assertTrue(f.controller.readCancel(operation, generation))
+                gate.release.countDown()
+            }
+            f.phase(if (retire) "REAUTHENTICATE" else "AUTHENTICATED")
+            assertEquals(expected, step.get())
+            val reply = f.controller.readResult(operation, generation)
+            if (!cancel && !retire) assertTrue(f.controller.readCancel(operation, generation))
+            assertEquals("gone", f.controller.readResult(operation, generation).state)
+            return reply
+        }
+        fun done(reply: AdminController.ReadResult, outcome: String, latest: String, result: String? = null) {
+            assertEquals("done", reply.state)
+            val body = reply.bodyBytes()
+            assertTrue(body.size in 1..4096)
+            val wire = Identity.objectJSON(body.decodeToString())
+            val clock = wire.getValue("observedAtMs").jsonPrimitive
+            assertFalse(clock.isString)
+            assertTrue(clock.long >= f.wall + 1000)
+            assertEquals(buildJsonObject {
+                put("observedAtMs", clock.long)
+                put("window", Identity.objectJSON(latest))
+                put("outcome", outcome)
+                if (result != null) put("result", Identity.objectJSON(result))
+            }, wire)
+            val view = io.syn443.android.admin.diagnosticView(
+                body, f.device, if (outcome == "window") "" else windowId, 17L, 17L,
+            )
+            assertEquals(f.device, view.device)
+            assertEquals(outcome, view.outcome)
+            assertEquals(if (outcome == "available") listOf(1,0,2,0,0,0,0) else emptyList<Int>(), view.counters)
+        }
+        fun failed(reply: AdminController.ReadResult, reason: String = "CONFLICT") {
+            assertEquals("failed", reply.state)
+            assertEquals(reason, reply.reason)
+            assertTrue(reply.bodyBytes().isEmpty())
+        }
+        val empty = """{"device":"${f.device}","state":"none"}"""
+        val active = window("requested")
+        val data = counters(now - 1000)
+        fun missing() = f.reply("""{"code":"diagnostic_result_unavailable"}""", 404)
+        done(read(empty, windowOnly = true), "window", empty)
+        done(read(active, windowOnly = true), "window", active)
+        done(read(active, f.reply(data), active), "available", active, data)
+        failed(read(window("requested", other)))
+        failed(read(window("canceled")))
+        failed(read(active, f.reply(status = 403)), "ACCESS_DENIED")
+        failed(read(active, f.reply(data), window("requested", other)))
+        failed(read(active, f.reply(data), window("requested", end = now + 61_000)))
+        failed(read(active, missing(), window("canceled")))
+        val canceled = read(active, f.reply(data), cancel = true)
+        assertEquals("gone", canceled.state)
+        assertTrue(canceled.bodyBytes().isEmpty())
+
+        val expiring = window("requested", end = now + 1000)
+        val expired = window("expired", end = now + 1000)
+        done(read(expiring, f.reply(data), expired, advance = 1000), "available", expired, data)
+        done(read(expired, missing(), expired), "unavailable", expired)
+        failed(read(expired, f.reply(data), expiring))
+
+        // The last get takes five seconds. Its Date upper bound adds the RTT
+        // and one second of precision, reaching the exact retention boundary.
+        val received = f.wall + 11_000L - 86_400_000L
+        val old = window("expired", start = received - 1000, end = received + 59_000)
+        failed(read(old, f.reply(counters(received)), old, advance = 5000))
+        assertFalse(f.snapshot().toString().contains(windowId))
+
+        // A fresh-authentication challenge retires this isolated admin session
+        // before any further window read. It must not look like a missing result.
+        val owned = f.record()
+        val challenge = f.reply("""{"code":"catalog_reauthentication_required"}""", 403)
+        val retired = read(active, challenge, retire = true)
+        assertEquals("gone", retired.state)
+        assertTrue(retired.bodyBytes().isEmpty())
+        f.signedOutKeyAbsent(owned.alias)
+        assertEquals(0, f.refreshCalls())
+    }
     @Test fun publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts() {
         Fixture().use {f->
             restoreEditorIpc(f)
@@ -832,6 +973,8 @@ class AdminControllerTest {
             assertEquals(Identity.hash("synthetic publication author".toByteArray()),facts.getString("authorRef"))
             assertTrue(result.bodyBytes().size<=1024);assertEquals(1,f.controlCalls())
             assertTrue(f.controller.readCancel(operation,generation));assertEquals("gone",f.controller.readResult(operation,generation).state)
+            f.assertVpnPreserved()
+            diagnosticReadChecks(f)
             f.assertVpnPreserved()
         }
     }

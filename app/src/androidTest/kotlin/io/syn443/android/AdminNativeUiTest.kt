@@ -1,10 +1,26 @@
 package io.syn443.android
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import io.syn443.android.admin.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -114,7 +130,130 @@ class AdminNativeUiTest {
         assertThrows(Exception::class.java) {AdminWire.document(byteArrayOf(0xc3.toByte(),0x28),AdminReadAction.RUNTIME,"device-a")}
         assertThrows(IllegalArgumentException::class.java) {AdminWire.document("{\"device\":\"foreign\"}".toByteArray(),AdminReadAction.CONFIGURATION,"device-a")}
     }
-    @Test fun runtimeEvidenceDatesBothClocksAndExpiresWithoutClaimingLiveConnectivity(): Unit = runBlocking(Dispatchers.IO) {
+    @Test fun runtimeEvidenceDatesBothClocksAndExpiresWithoutClaimingLiveConnectivity() {
+        verifyRuntimeReceipts()
+        verifyReadOnlyDiagnostics()
+    }
+
+    private fun verifyReadOnlyDiagnostics() {
+        val device = "device-fixture"
+        val first = "A".repeat(43)
+        val second = "B".repeat(42) + "A"
+        val requested = 1_700_000_000_000L
+        val received = requested + 12_000
+        val values = listOf(0, 1, 2, 3, 4, 5, 6)
+        fun snapshot(state: String, outcome: String = "window", id: String = first): AdminDiagnosticView {
+            val none = state == "none"
+            val available = outcome == "available"
+            val observed = when {
+                outcome == "retired" -> received + 86_400_000
+                state == "expired" -> requested + 65_000
+                else -> requested + 25_000
+            }
+            return AdminDiagnosticView(device, if (none) "" else id, state,
+                if (none) 0L else requested, if (none) 0L else requested + 60_000, observed, outcome,
+                if (available) received else 0L, if (available) values else emptyList(),
+                if (state == "requested") 35_000L else null, if (available) 86_347_000L else null)
+        }
+        val model = mutableStateOf<AdminDiagnosticView?>(null)
+        val enabled = mutableStateOf(true)
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    // A 320 dp card viewport after AdminScreen's horizontal insets.
+                    Box(Modifier.fillMaxSize()) {
+                        Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                            AdminDiagnosticControls(model.value, enabled.value, { calls += "window" }, { calls += it })
+                        }
+                    }
+                }
+            }
+        }
+        fun node(suffix: String) = compose.onNodeWithTag("admin-diagnostics-$suffix")
+        fun show(view: AdminDiagnosticView) = compose.runOnIdle { model.value = view }
+        fun click(suffix: String) = node(suffix).performScrollTo().assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp).assertIsEnabled().assertHasClickAction().performClick()
+        fun hidden() {
+            node("counters").assertDoesNotExist()
+            node("counter-engine_failure").assertDoesNotExist()
+            compose.onNodeWithText("Сервер получил отчёт", substring = true).assertDoesNotExist()
+        }
+        compose.onNodeWithText("Диагностика устройства")
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        compose.onNodeWithText("Просмотр не запускает сбор.", substring = true).assertExists()
+        node("result").assertDoesNotExist()
+        hidden()
+        click("window")
+        show(snapshot("none"))
+        node("state").assertTextEquals("Запроса на диагностику нет.")
+        node("result").assertDoesNotExist()
+        click("window")
+        show(snapshot("requested"))
+        node("state").assert(hasText("Запрос действует до", substring = true))
+        node("outcome").assertTextEquals("Результат ещё не проверен.")
+        hidden()
+        compose.runOnIdle { enabled.value = false }
+        node("window").assertIsNotEnabled()
+        node("result").assertIsNotEnabled()
+        compose.runOnIdle { enabled.value = true }
+        click("result")
+        show(snapshot("requested", "unavailable"))
+        node("outcome").assertTextEquals("Результат недоступен. Причина неизвестна.")
+        hidden()
+        show(snapshot("expired", id = second))
+        node("state").assert(hasText("Срок запроса истёк", substring = true))
+        click("result")
+        show(snapshot("expired", "available", second))
+        val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM)
+            .format(java.util.Date(received))
+        node("outcome").performScrollTo().assertIsDisplayed().assertTextEquals("Сервер получил отчёт $date.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithText("Счётчики не подтверждают текущее подключение VPN.").assertExists()
+        compose.onNodeWithText("События за время сбора - 21").assertExists()
+        assertEquals(7, node("counters").fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount)
+        val labels = listOf("lifecycle" to "Этапы работы VPN", "recovery" to "Восстановление",
+            "network" to "Смена и доступность сети", "dns" to "DNS", "transport" to "Проверки транспорта",
+            "engine" to "События движка", "engine_failure" to "Ошибки движка")
+        labels.forEachIndexed { index, (tag, label) ->
+            val counter = node("counter-$tag").performScrollTo().assertIsDisplayed()
+                .assertTextEquals("$label - ${values[index]}")
+            assertEquals(index, counter.fetchSemanticsNode().config[SemanticsProperties.CollectionItemInfo].rowIndex)
+            val layouts = mutableListOf<TextLayoutResult>()
+            counter.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
+            assertFalse(layout.didOverflowHeight || layout.multiParagraph.didExceedMaxLines)
+            assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
+            for (line in 0 until layout.lineCount) {
+                assertFalse(layout.isLineEllipsized(line))
+                val width = layout.getLineRight(line) - layout.getLineLeft(line)
+                assertTrue(width in 0f..layout.size.width.toFloat())
+            }
+        }
+        for (privateValue in listOf(device, first, second)) {
+            compose.onAllNodes(hasText(privateValue, substring = true) or
+                hasContentDescription(privateValue, substring = true), useUnmergedTree = true).assertCountEquals(0)
+        }
+        show(snapshot("expired", "retired", second))
+        node("outcome").assertTextEquals("Срок показа результата истёк. Счётчики скрыты.")
+        hidden()
+        node("result").assertIsEnabled()
+        show(snapshot("canceled", id = second))
+        node("state").assertTextEquals("Запрос отменён.")
+        node("result").assertDoesNotExist()
+        hidden()
+        compose.runOnIdle {
+            assertEquals(listOf("window", "window", first, second), calls)
+            model.value = null
+        }
+        node("state").assertDoesNotExist()
+        node("result").assertDoesNotExist()
+        hidden()
+    }
+
+    private fun verifyRuntimeReceipts(): Unit = runBlocking(Dispatchers.IO) {
         fun sample() = JSONObject().put("version", 1).put("sequence", 37).put("build", 74)
             .put("phase", "online").put("policyRevision", 23).put("engineKnown", true).put("engineActive", true)
             .put("network", "wifi").put("sampledAtMs", 98_000).put("receivedAtMs", 100_000)

@@ -42,6 +42,17 @@ When the emulator shows an error dialog, an unparseable event can identify
 only a bounded field category and a possible focus category. These diagnostics
 cannot establish ownership, permit a click or turn an error into a pass.
 
+## Mobile diagnostic results
+
+Two named instrumentation cases cover the private reply decoder and the
+foreground device card. They check exact response shapes, the 4096-event
+budget, expiry across device sleep, a replacement request, an explicit
+refresh, and an administrator change while reading. The controlled
+transport fixture also decodes the controller's actual IPC payload and
+checks request counts, permission denial, cancellation, and a fresh MFA
+challenge. A narrow, large-font UI fixture checks the seven counters,
+their accessible collection and the absence of private identifiers.
+
 ## Local route import in a fresh emulator install
 
 Each supported API runs two test-only driver calls after ordinary instrumentation.

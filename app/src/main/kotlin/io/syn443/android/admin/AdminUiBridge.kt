@@ -73,11 +73,15 @@ internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:
 }
 internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
     DEVICES("devices",32_768), CONFIGURATION("configuration",AdminWire.MAX_BODY), RUNTIME("runtime",4096),
-    PUBLICATION("publication",1024), USERS("users",4096), OWNER_DEVICES("user-devices",32_768);
+    PUBLICATION("publication",1024), USERS("users",4096), OWNER_DEVICES("user-devices",32_768),
+    DIAGNOSTIC_WINDOW("diagnostic-window",4096), DIAGNOSTIC_RESULT("diagnostic-result",4096);
 
     // A lost owner on the private IPC must never broaden a scoped read to the full device list.
-    fun accepts(target:String,prefix:String="",owner:String=""):Boolean {
-        if (target.length>64 || prefix.length>64 || owner.length>43) return false
+    fun accepts(target:String,prefix:String="",owner:String="",windowId:String=""):Boolean {
+        if (target.length>64 || prefix.length>64 || owner.length>43 || windowId.length>43) return false
+        if (this==DIAGNOSTIC_RESULT) {
+            if (!editorDigest(windowId)) return false
+        } else if (windowId.isNotEmpty()) return false
         if (this==OWNER_DEVICES) {
             if (!editorDigest(owner)) return false
         } else if (owner.isNotEmpty()) return false
@@ -115,6 +119,8 @@ internal interface AdminUiBridge {
     suspend fun devicesForOwner(generation:Long,owner:String,after:String="",prefix:String=""):AdminDevicesPage =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument
+    suspend fun diagnostics(generation:Long,device:String,windowId:String=""):AdminDiagnosticView =
+        throw AdminUiFailure("UNAVAILABLE")
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
         throw AdminUiFailure("UNAVAILABLE")
@@ -194,14 +200,15 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         rpc("admin-callback",raw)
     }
     private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null,
-        owner:String=""):ByteArray {
-        require(generation>=0 && action.accepts(target,prefix,owner))
+        owner:String="",windowId:String=""):ByteArray {
+        require(generation>=0 && action.accepts(target,prefix,owner,windowId))
         require(if(action==AdminReadAction.PUBLICATION)publication?.device==target else publication==null)
         val id=UUID.randomUUID().toString().replace("-","")
         val extras=Bundle().apply {
             putLong("generation",generation);putString("action",action.wire);putString("target",target)
             if(prefix.isNotEmpty())putString("prefix",prefix)
             if(action==AdminReadAction.OWNER_DEVICES)putString("owner",owner)
+            if(action==AdminReadAction.DIAGNOSTIC_RESULT)putString("windowId",windowId)
             publication?.let {putLong("publicationRevision",it.revision);putString("publicationHash",it.hash)}
         }
         val resultExtras=Bundle().apply {putLong("generation",generation)}
@@ -255,6 +262,12 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val started = SystemClock.elapsedRealtime()
         val raw = read(generation, action, target)
         try { AdminWire.document(raw, action, target, started) } finally { raw.fill(0) }
+    }
+    override suspend fun diagnostics(generation:Long,device:String,windowId:String)=withContext(Dispatchers.IO) {
+        val action=if(windowId.isEmpty())AdminReadAction.DIAGNOSTIC_WINDOW else AdminReadAction.DIAGNOSTIC_RESULT
+        val started=SystemClock.elapsedRealtime()
+        val raw=read(generation,action,device,windowId=windowId)
+        try { diagnosticView(raw,device,windowId,started,SystemClock.elapsedRealtime()) } finally { raw.fill(0) }
     }
     override suspend fun publication(generation:Long,reference:AdminPublicationRef)=withContext(Dispatchers.IO) {
         val raw=read(generation,AdminReadAction.PUBLICATION,reference.device,publication=reference)

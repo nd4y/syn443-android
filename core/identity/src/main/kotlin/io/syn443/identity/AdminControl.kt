@@ -60,11 +60,17 @@ internal object AdminControl {
         DEVICES("configuration.devices.list",32_768),
         CONFIGURATION("configuration.inventory.get",524_288),
         RUNTIME("configuration.runtime.get",4096),
-        USERS("configuration.users.list",4096)
+        USERS("configuration.users.list",4096),
+        DIAGNOSTIC_WINDOW("diagnostics.window.get",1024),
+        DIAGNOSTIC_RESULT("diagnostics.window.result.read",1024)
     }
     fun id(raw:String)=raw.matches(Regex("[A-Za-z0-9_-]{1,64}"))
     fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
-        includeSelectedRoute:Boolean=false):ByteArray {
+        includeSelectedRoute:Boolean=false,window:AdminDiagnosticWindow?=null):ByteArray {
+        if(read==Read.DIAGNOSTIC_RESULT) {
+            require(window!=null && window.device==target && window.state in setOf("requested","expired"))
+            require(AdminIdentity.digest(window.windowId))
+        } else require(window==null)
         require(!includeReportExpiry || read==Read.DEVICES || read==Read.CONFIGURATION)
         require(!includeSelectedRoute || read==Read.RUNTIME)
         require(owner.isEmpty() || read==Read.DEVICES && AdminIdentity.digest(owner))
@@ -78,6 +84,7 @@ internal object AdminControl {
             put("version",1);put("requestId",Identity.random());put("action",read.action)
             put("payload",buildJsonObject {
                 put(if(page)"after" else "id",target)
+                if(window!=null)put("windowId",window.windowId)
                 if(owner.isNotEmpty())put("owner",owner)
                 if(prefix.isNotEmpty())put("prefix",prefix)
                 if(includeReportExpiry)put("includeReportExpiry",true)

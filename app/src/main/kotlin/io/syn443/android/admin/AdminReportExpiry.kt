@@ -9,7 +9,7 @@ internal fun AdminDevicesPage.expireReports(nowMs: Long): AdminDevicesPage {
 
 internal fun AdminUiModel.nextReportDeadline(): Long? {
     var next = listOfNotNull(configuration?.validUntilElapsedMs, runtime?.validUntilElapsedMs,
-        runtime?.route?.validUntilElapsedMs).minOrNull()
+        runtime?.route?.validUntilElapsedMs, diagnostics?.windowDeadline, diagnostics?.resultDeadline).minOrNull()
     for (row in page?.devices.orEmpty()) {
         val deadline = row.validUntilElapsedMs ?: continue
         if (next == null || deadline < next) next = deadline
@@ -21,12 +21,14 @@ internal fun AdminUiModel.expireReports(nowMs: Long): AdminUiModel {
     val refreshed = page?.expireReports(nowMs)
     val document = configuration?.expire(nowMs)
     val service = runtime?.expire(nowMs)
-    if (page === refreshed && configuration === document && runtime === service) return this
+    val measured = diagnostics?.takeIf { it.device == selected && document != null && service != null }?.aged(nowMs)
+    if (page === refreshed && configuration === document && runtime === service && diagnostics === measured) return this
     if (issuesOnly && selected.isNotEmpty() &&
         page?.devices?.any { it.id == selected && it.hasPolicyIssue } == true &&
         refreshed?.devices?.none { it.id == selected && it.hasPolicyIssue } == true) {
         return copy(page = refreshed, selected = "", configuration = null, runtime = null,
-            showConfiguration = false, showRuntime = false, publication = null, cardFilteredOut = true)
+            showConfiguration = false, showRuntime = false, publication = null, cardFilteredOut = true,
+            diagnostics = null, diagnosticError = "")
     }
-    return copy(page = refreshed, configuration = document, runtime = service)
+    return copy(page = refreshed, configuration = document, runtime = service, diagnostics = measured)
 }

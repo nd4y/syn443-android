@@ -103,6 +103,13 @@ class AdminOperationRouteTest {
             rootPage?.let { return it }
             return AdminDevicesPage(listOf(AdminDeviceRow(device,4,5,"Последний отчёт; соединение неизвестно")),"",1000)
         }
+        val diagnosticReads = CopyOnWriteArrayList<String>()
+        @Volatile var readDiagnostic: (suspend (String) -> AdminDiagnosticView)? = null
+        override suspend fun diagnostics(generation: Long, device: String, windowId: String): AdminDiagnosticView {
+            check(generation == status.generation && device == this.device)
+            diagnosticReads += windowId
+            return checkNotNull(readDiagnostic).invoke(windowId)
+        }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
             check(generation==status.generation && target==device);reads+=action.name
             if (action == AdminReadAction.RUNTIME) beforeRuntime?.invoke()
@@ -220,6 +227,89 @@ class AdminOperationRouteTest {
         clickInventory("admin-issues-only")
         compose.onNodeWithTag("admin-issues-only").assertIsOn()
         clickInventory("admin-device-" + device)
+    }
+
+    @Test fun onlyExplicitReadsCanShowTheSameDiagnosticWindowToTheSameCardAndSession() {
+        val clock = AtomicLong(1000L)
+        val bridge = Bridge()
+        val key = bridge.operation
+        val window = AdminDiagnosticView(bridge.device, key, "requested", 2000, 62000, 61000, "window",
+            0, emptyList(), 2000L, null)
+        val report = window.copy(outcome = "available", receivedAtMs = 3000,
+            counters = listOf(1,2,3,4,5,6,7), resultDeadline = 3000L)
+        bridge.readDiagnostic = { expected -> if (expected.isEmpty()) window else report }
+        compose.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) { AdminRoute(bridge, elapsedMs = clock::get) }
+        }
+        val panel = "admin-content"
+        val load = "admin-diagnostics-window"
+        val result = "admin-diagnostics-result"
+        val counts = "admin-diagnostics-counters"
+        val outcome = "admin-diagnostics-outcome"
+        clickInventory("admin-device-" + bridge.device)
+        waitEnabled(panel, load)
+        assertTrue(bridge.diagnosticReads.isEmpty())
+        compose.onNodeWithTag(result).assertDoesNotExist()
+        clickInventory(load)
+        waitEnabled(panel, result)
+        assertEquals(listOf(""), bridge.diagnosticReads.toList())
+        compose.onNodeWithTag(counts).assertDoesNotExist()
+        clickInventory(result)
+        waitEnabled(panel, counts)
+        assertEquals(listOf("", key), bridge.diagnosticReads.toList())
+        val before = bridge.reads.toList()
+        compose.runOnIdle { clock.set(2000L) }
+        compose.mainClock.advanceTimeBy(1100L)
+        waitEnabled(panel, "admin-diagnostics-state")
+        compose.onNodeWithTag("admin-diagnostics-state").assertTextContains("Срок запроса истёк", substring = true)
+        waitEnabled(panel, counts)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        clock.set(3000L)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, outcome)
+        compose.onNodeWithTag(outcome).assertTextContains("Счётчики скрыты", substring = true)
+        compose.onNodeWithTag(counts).assertDoesNotExist()
+        assertEquals(before, bridge.reads.toList())
+        assertEquals(listOf("", key), bridge.diagnosticReads.toList())
+
+        // An answer to the same tap must not adopt a newer request's counters.
+        bridge.readDiagnostic = { report.copy(windowId = "A".repeat(43), resultDeadline = 5000L) }
+        clickInventory(result)
+        waitEnabled(panel, "admin-diagnostics-error")
+        compose.onNodeWithTag("admin-diagnostics-error").assertTextContains("Проверьте его заново", substring = true)
+        compose.onNodeWithTag(counts).assertDoesNotExist()
+        compose.onNodeWithTag(result).assertDoesNotExist()
+        bridge.readDiagnostic = { window.copy(state = "expired", windowDeadline = null) }
+        clickInventory(load)
+        waitEnabled(panel, result)
+        clickInventory("admin-card-refresh")
+        waitEnabled(panel, load)
+        compose.onNodeWithTag(result).assertDoesNotExist()
+        assertEquals(listOf("", key, key, ""), bridge.diagnosticReads.toList())
+
+        clickInventory(load)
+        waitEnabled(panel, result)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        bridge.readDiagnostic = {
+            started.complete(Unit)
+            release.await()
+            report.copy(resultDeadline = 6000L)
+        }
+        try {
+            clickInventory(result)
+            compose.waitUntil(5000L) { started.isCompleted }
+            bridge.status = bridge.status.copy(generation = 9)
+            release.complete(Unit)
+            waitEnabled(panel, "admin-refresh")
+            assertCardDataRetired()
+            assertNoInventoryNode(hasTestTag(counts) or hasTestTag(result) or hasTestTag(load))
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(listOf("", key, key, "", "", key), bridge.diagnosticReads.toList())
+        assertTrue(bridge.commands.isEmpty())
+        assertEquals(0, bridge.webCalls.get())
     }
 
     @Test fun resumeAndAlarmAgeTheCardAndEachFilteredRowWithoutNetworkReads() {

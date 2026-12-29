@@ -233,6 +233,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
     }
     private fun <T> controlRead(read:AdminControl.Read,target:String,current:AdminSession,scope:IdentityScope,prefix:String="",
         includeReportExpiry:Boolean=false,owner:String="",includeSelectedRoute:Boolean=false,
+        window:AdminDiagnosticWindow?=null,unavailable:(()->T)?=null,
         parse:(JsonObject,TimeWindow,String,Boolean)->T):T=checked {
         controlAccess(current)
         val guard=checkNotNull(admission)
@@ -247,7 +248,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         val extended=includeReportExpiry || includeSelectedRoute
         fun send(legacy:Boolean):Reply {
             val body=AdminControl.request(read,target,prefix,includeReportExpiry && !legacy,owner,
-                includeSelectedRoute && !legacy)
+                includeSelectedRoute && !legacy,window)
             val proof=scope.request {
                 controlAccess(current)
                 checkBudget()
@@ -271,7 +272,10 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         val legacy=owner.isEmpty() && extended && first.status==400 && first.headers.keys.none {it.equals("dpop-nonce",true)} &&
             catalogCode(first)=="catalog_invalid"
         val reply=if(legacy)send(legacy=true) else first
-        if(reply.status!=200)throw AdminException(when(reply.status) {
+        val missing=if(read==AdminControl.Read.DIAGNOSTIC_RESULT && reply.status==404 &&
+            reply.headers.keys.none {it.equals("dpop-nonce",true)} &&
+            catalogCode(reply)=="diagnostic_result_unavailable")unavailable else null
+        if(reply.status!=200 && missing==null)throw AdminException(when(reply.status) {
             401->AdminFailure.REAUTHENTICATE
             403->forbidden(reply)
             in 500..599->AdminFailure.TRANSPORT
@@ -279,6 +283,11 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         })
         val time=observed(reply,started,trusted)
         val result=scope.request {
+            if(missing!=null) {
+                // Even an unavailable result requires a current, uncanceled read and a trusted clock.
+                controlAccess(current,time)
+                return@request missing()
+            }
             require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
             require(reply.body.size in 1..read.maxReply)
             val wire=Policy.utf8(reply.body)
@@ -311,6 +320,16 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         includeSelectedRoute:Boolean=false):AdminDeviceRuntime =
         controlRead(AdminControl.Read.RUNTIME,id,session,scope,includeSelectedRoute=includeSelectedRoute) {document,time,wire,requested->
             AdminControl.runtime(document,id,time,wire,requested)
+        }
+    fun diagnosticWindow(id:String,session:AdminSession,scope:IdentityScope):AdminDiagnosticWindow =
+        controlRead(AdminControl.Read.DIAGNOSTIC_WINDOW,id,session,scope) {document,time,wire,_->
+            AdminDiagnostics.window(document,id,time,wire)
+        }
+    fun diagnosticResult(id:String,window:AdminDiagnosticWindow,session:AdminSession,
+        scope:IdentityScope):AdminDiagnosticResult? =
+        controlRead<AdminDiagnosticResult?>(AdminControl.Read.DIAGNOSTIC_RESULT,id,session,scope,
+            window=window,unavailable={null}) {document,time,wire,_->
+            AdminDiagnostics.result(document,window,time,wire)
         }
     /** Stable actor binding for private drafts. This value is not a role or MFA grant. */
     fun layerActor(current:AdminSession):String=checked {

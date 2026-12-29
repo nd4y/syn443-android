@@ -509,10 +509,34 @@ internal class AdminController private constructor(private val context:Applicati
         closeSession(retired.first);retired.second?.cancel()
         return if(schedule)enqueue {} else true
     }
+    // A counter read is tied to the exact window shown on the card. Even a missing
+    // result must not describe a replacement window or a canceled request.
+    private fun diagnosticRead(owned:Owner,session:AdminSession,scope:IdentityScope,target:String,windowId:String):String {
+        fun changed():Nothing=throw AdminException(AdminFailure.CONFLICT)
+        val first=owned.protocol.diagnosticWindow(target,session,scope)
+        if(windowId.isEmpty())return JSONObject().put("observedAtMs",first.observedAtMs)
+            .put("window",JSONObject(first.wireJson())).put("outcome","window").toString()
+        if(first.device!=target || first.windowId!=windowId ||
+            first.state!="requested" && first.state!="expired")changed()
+
+        val result=owned.protocol.diagnosticResult(target,first,session,scope)
+        val latest=owned.protocol.diagnosticWindow(target,session,scope)
+        if(latest.device!=target || latest.windowId!=windowId || latest.requestedAtMs!=first.requestedAtMs ||
+            latest.expiresAtMs!=first.expiresAtMs || latest.state!=first.state &&
+            !(first.state=="requested" && latest.state=="expired"))changed()
+
+        // A later clock sample cannot extend the server's 24-hour retention.
+        val observed=maxOf(first.observedAtMs,result?.observedAtMs ?: 0L,latest.observedAtMs)
+        val body=JSONObject().put("observedAtMs",observed).put("window",JSONObject(latest.wireJson()))
+        if(result==null)return body.put("outcome","unavailable").toString()
+        if(result.device!=target || result.windowId!=windowId || result.receivedAtMs>observed ||
+            observed-result.receivedAtMs>=86_400_000L)changed()
+        return body.put("outcome","available").put("result",JSONObject(result.wireJson())).toString()
+    }
     fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String="",publicationRevision:Long=0,
-        publicationHash:String="",userOwner:String=""):Boolean {
+        publicationHash:String="",userOwner:String="",windowId:String=""):Boolean {
         val action=AdminReadAction.entries.singleOrNull { it.wire==kind } ?: return false
-        if(!operationID.matches(id) || !action.accepts(target,prefix,userOwner))return false
+        if(!operationID.matches(id) || !action.accepts(target,prefix,userOwner,windowId))return false
         if(action==AdminReadAction.PUBLICATION) {
             if(publicationRevision !in 1..9_007_199_254_740_991L || !publicationHash.matches(Regex("[0-9a-f]{64}")))return false
         } else if(publicationRevision!=0L || publicationHash.isNotEmpty())return false
@@ -555,6 +579,8 @@ internal class AdminController private constructor(private val context:Applicati
                             .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
                     }
                     AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope,includeSelectedRoute=true).wireJson()
+                    AdminReadAction.DIAGNOSTIC_WINDOW,AdminReadAction.DIAGNOSTIC_RESULT->
+                        diagnosticRead(owned,session,scope,target,windowId)
                 }.toByteArray(Charsets.UTF_8)
                 try {
                     require(body.size in 1..action.maxBytes);context(admitted,owned.deviceBinding,owned.discoveryBinding)
