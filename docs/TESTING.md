@@ -1,5 +1,18 @@
 # Testing and release gates
 
+## Source usage and scheduling
+
+The local subscription inventory requires 40 journal, 12 scheduling and
+9 control outcomes on each emulator. Verify fresh and spent uint64 counters,
+independent quota ages, missing or contradictory evidence, separate readers,
+clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
+case uses 200% font scale. Confirm a single pending timer retires each source
+even with VPN off. The host TLS test sends one legacy panel reply, a gzip
+provider response and two panel receipts. It rejects a usage request header
+on a direct connection and verifies the accepted measurements after reopening
+the encrypted journal. The cold scheduling scenario checks an initial bounded
+delay and verifies that recorded attempts retain their exact next due time.
+
 ## Mobile invitations
 
 Actions requires 9 named JVM outcomes and 17 instrumentation outcomes

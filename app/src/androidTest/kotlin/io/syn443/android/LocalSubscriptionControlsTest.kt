@@ -6,10 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
@@ -295,6 +298,112 @@ class LocalSubscriptionControlsTest {
             node(0, "time").assertTextEquals("Последнее обновление " + date(success))
             node(0, "result").assertTextEquals("Не удалось обновить подписку")
         }
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
+    @Test fun providerUsageShowsOnlyFreshConsistentSubscriptionAmounts() {
+        val base = 1_800_000_000_000L
+        var now = base
+        val started = 5_000_000L
+        var tick = started
+        val observed = base - 180_000L
+        val date = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
+            .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(observed))
+        fun row(index: Int, result: String = "ok", used: String = "1250000000", total: String = "2000000000",
+                until: Long = base + 600_000L) = source(index, if (index == 1) "direct" else "panel", result, base)
+            .put("usage", JSONObject().put("used", used).put("total", total).put("observedAtMs", observed)
+                .put("receivedAtMs", base - 1_000L).put("validUntilMs", until)
+                .put("validUntilElapsedMs", started + (until - base)))
+        fun node(index: Int, field: String) = ui.onNodeWithTag("local-subscription-$index-$field")
+        fun hidden(index: Int) {
+            for (field in listOf("usage", "remaining", "usage-time")) node(index, field).assertDoesNotExist()
+        }
+        val panel = row(0, until = base + 4_000L).put("effectiveUntilSeconds", base / 1000 + 4)
+        val spent = row(1, "exhausted", "13", "10").put("quotaBlocked", true)
+        sources.value = JSONArray().put(panel).put(spent)
+        ui.setContent {
+            Syn443Theme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                        LocalSubscriptionControls(sources.value, digest, writable = true, showVpnAddresses = false,
+                            usageClock = { now }, usageElapsed = { tick }) { changes.add(it) }
+                    }
+                }
+            }
+        }
+        ui.onAllNodesWithText("Данные провайдера по всей подписке").assertCountEquals(2)
+        node(0, "usage").performScrollTo().assertIsDisplayed().assertTextEquals("Использовано 1,25 ГБ из 2 ГБ")
+            .assertContentDescriptionEquals("Использовано 1250000000 байт из 2000000000 байт")
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+        node(0, "usage-time").assertTextEquals("Показание от $date")
+        node(1, "usage").assertTextEquals("Использовано 13 Б из 10 Б")
+        node(1, "remaining").assertTextEquals("Осталось 0 Б")
+        node(1, "result").assertTextEquals("Лимит трафика исчерпан")
+        node(1, "quota").assertDoesNotExist()
+
+        // No snapshot change or VPN polling. Only the first item expires.
+        ui.runOnIdle { now = base + 4_000L }
+        ui.mainClock.advanceTimeBy(4_100L)
+        hidden(0)
+        node(1, "remaining").assertTextEquals("Осталось 0 Б")
+        val unlimited = row(1, "waiting", "0", "0")
+        val large = row(0, "panel_stale", "18446744073709551614", "18446744073709551615")
+            .put("effectiveUntilSeconds", 9_007_199_254_740_991L)
+        ui.runOnIdle { sources.value = JSONArray().put(unlimited).put(large) }
+        node(1, "usage").assertTextEquals("Использовано 0 Б")
+        node(1, "remaining").assertTextEquals("Лимит не указан")
+        node(0, "usage").assertContentDescriptionEquals(
+            "Использовано 18446744073709551614 байт из 18446744073709551615 байт")
+        node(0, "remaining").assertTextEquals("Осталось 1 Б")
+        val switching = row(0).apply { remove("result") }
+        ui.runOnIdle {
+            now-- // Still after receipt, but earlier than the previous display.
+            sources.value = JSONArray().put(switching)
+        }
+        hidden(0)
+        ui.runOnIdle {
+            now = base + 5_000L
+            sources.value = JSONArray().put(switching)
+        }
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+
+        fun malformed(field: String, value: Any) = row(0).apply { getJSONObject("usage").put(field, value) }
+        val invalid = listOf(
+            row(0, "denied"), row(0, "expired"), row(0, "failed"), row(0, "panel_unverified"),
+            row(0, "exhausted").put("quotaBlocked", true), row(0, "ok", "10", "10"),
+            row(0, "exhausted", "10", "10"), row(0).put("quotaBlocked", "false"),
+            row(0).put("effectiveUntilSeconds", base / 1000 + 6), row(0).put("effectiveUntilSeconds", Long.MAX_VALUE),
+            row(0).put("minutes", "60"), row(0, until = now),
+            malformed("used", 1), malformed("used", "01"), malformed("total", "+9"),
+            malformed("total", "18446744073709551616"), malformed("observedAtMs", base),
+            malformed("observedAtMs", 0), malformed("receivedAtMs", now + 1), malformed("receivedAtMs", "1"),
+            malformed("validUntilMs", observed + 3_600_001L), malformed("validUntilMs", now.toDouble()),
+            malformed("validUntilElapsedMs", 0), malformed("validUntilElapsedMs", "1"),
+            malformed("validUntilElapsedMs", started + 700_000L),
+            malformed("url", "private-source"),
+        )
+        for (batch in invalid.chunked(4)) {
+            ui.runOnIdle {
+                sources.value = JSONArray().apply {
+                    batch.forEachIndexed { index, item -> put(item.put("index", index)) }
+                }
+            }
+            node(0, "summary").assertExists()
+            ui.onAllNodesWithText("Данные провайдера по всей подписке").assertCountEquals(0)
+            ui.onAllNodesWithText("Использовано ", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        }
+        // The wall clock moved back during sleep, but still looks newer
+        // than the last visible timestamp. Elapsed time ends this receipt.
+        ui.runOnIdle {
+            now = base + 9_000L
+            tick = started + 595_000L
+            sources.value = JSONArray().put(row(0))
+        }
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+        ui.runOnIdle { tick = started + 600_000L }
+        ui.mainClock.advanceTimeBy(5_100L)
+        hidden(0)
         ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
         ui.runOnIdle { assertTrue(changes.isEmpty()) }
     }

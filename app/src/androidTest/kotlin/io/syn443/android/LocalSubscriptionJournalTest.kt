@@ -102,6 +102,133 @@ class LocalSubscriptionJournalTest {
                                               update: LocalSubscriptionRefresh.Observation) =
         record(base, source.index, update)
 
+    private fun Reply.withUsage(value: String) =
+        copy(headers = headers + ("SYN443-Feed-Usage" to listOf(value)))
+
+    @Test fun countersNeverAuthorizeAccessAndOnlyBelongToTheirMeasuredSource() {
+        val panel = twoSources(60, 1440)
+        val feed = panel.subscriptions[0]
+        val sibling = panel.subscriptions[1]
+        val at = 1_000_523L
+        val began = at - 400L
+        val seen = began - 123L
+        val base = accessReply("v1;quota=ok;expires=4000").withAge("123")
+        val numbers = "v1;used=18446744073709551614;total=18446744073709551615;ageMs=123"
+        val backup = panel.withAddresses(mapOf(0 to mapOf(key to address())))
+        fun read(r: Reply) = LocalSubscriptionRefresh.observe(panel, feed, r, at, 0, began)
+        val confirmed = read(base.withUsage(numbers))
+        assertEquals("ok", confirmed.result)
+        assertTrue(confirmed.quotaVerified)
+        assertEquals(seen, checkNotNull(confirmed.usage).observedAtMs)
+        for (r in listOf(
+            base, base.withUsage(numbers + ";other=1"), base.withUsage(numbers.replace("123", "124")),
+            base.withUsage("v1;used=10;total=9;ageMs=123"),
+            base.copy(headers = base.headers + ("SYN443-Feed-Usage" to listOf(numbers, numbers))),
+            base.withUsage(numbers).copy(headers = base.withUsage(numbers).headers - "SYN443-Feed-Age-Ms"),
+            accessReply("v1;quota=unknown;expires=4000").withAge("123").withUsage(numbers),
+        )) {
+            val result = read(r)
+            assertEquals("ok", result.result)
+            assertEquals(confirmed.patch, result.patch)
+            assertEquals(confirmed.expiry, result.expiry)
+            assertNull(result.usage)
+        }
+        // Untrusted optional numbers never clear a block or authorize an address.
+        val blocked = accessReply("v1;quota=spent;expires=0", 204).withAge("123")
+        val unchanged = read(blocked.withUsage(numbers))
+        assertEquals("exhausted", unchanged.result)
+        assertNull(unchanged.usage)
+        assertNull(unchanged.patch)
+        val siblingKey = sibling.expected.single()
+        journal().save(panel, feed, confirmed)
+        val switched = panel.subscription(0, LocalSubscription.DIRECT)
+        val row = journal().describeAt(switched, at).getJSONObject(0)
+        val sample = row.getJSONObject("usage")
+        assertEquals("18446744073709551614", sample.get("used"))
+        assertEquals("18446744073709551615", sample.get("total"))
+        assertEquals(seen, sample.getLong("observedAtMs"))
+        assertEquals(at, sample.getLong("receivedAtMs"))
+        assertEquals(4_000_000L, sample.getLong("validUntilMs"))
+        assertEquals(setOf("used", "total", "observedAtMs", "receivedAtMs", "validUntilMs", "validUntilElapsedMs"),
+            sample.keys().asSequence().toSet())
+        assertFalse(journal().describeAt(switched, at).getJSONObject(1).has("usage"))
+        assertEquals(backup.digest, journal().project(panel, 1001L).digest)
+        val prior = 1_001_000L
+        journal().record(panel, 1, "ok", prior, patch = mapOf(siblingKey to address()), evidenceTimeMs = prior)
+        // The expiry is older than the active subscription. The exhaustion
+        // is newer and belongs to the second source only.
+        val dual = accessReply("v1;quota=spent;expires=2000", 204, siblingKey).withAge("3000")
+            .withUsage("v1;used=11;total=10;ageMs=100")
+            .let { it.copy(headers = it.headers + ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=100;expires=3000"))) }
+        val update = LocalSubscriptionRefresh.observe(panel, sibling, dual, prior + 1000, 0)
+        journal().save(panel, sibling, update)
+        val result = journal().describeAt(panel, prior + 1001)
+        assertEquals(sample.getString("used"), result.getJSONObject(0).getJSONObject("usage").get("used"))
+        val second = result.getJSONObject(1)
+        assertTrue(second.getBoolean("quotaBlocked"))
+        assertFalse(second.has("effectiveUntilSeconds"))
+        assertEquals("11", second.getJSONObject("usage").getString("used"))
+        assertEquals(prior + 900, second.getJSONObject("usage").getLong("observedAtMs"))
+        assertEquals(backup.digest, journal().project(panel, 1003L).digest)
+        assertFalse(File(folder.root, "vpn-local-addresses.enc").readBytes().decodeToString().contains("18446744073709551614"))
+        assertFalse(panel.describe().toString().contains("18446744073709551614"))
+        journal().record(panel, 0, "denied", prior + 3000)
+        val denied = journal().describeAt(panel, prior + 3000)
+        assertFalse(denied.getJSONObject(0).has("usage"))
+        assertTrue(denied.getJSONObject(1).getBoolean("quotaBlocked"))
+        assertEquals(panel.digest, journal().project(panel, 1004L).digest)
+    }
+
+    @Test fun providerSamplesExpireOnEitherClockWithoutLosingAConfirmedAddress() {
+        val base = plan()
+        val feed = base.subscriptions.single()
+        val at = 1_000_123L
+        val measured = at - 20_000L
+        val until = measured + 3_600_000L
+        val cutoff = 7_000_000L + until - at
+        val reply = accessReply("v1;quota=ok;expires=0").withAge("20000")
+            .withUsage("v1;used=0;total=0;ageMs=20000")
+        val update = LocalSubscriptionRefresh.observe(base, feed, reply, at, 0)
+        val digest = base.withAddresses(mapOf(0 to mapOf(key to address()))).digest
+        var tick = 7_000_000L
+        var boot = 13
+        fun open(dir: File) = LocalSubscriptionJournal(dir, { boot }, { tick }) { secret }
+        fun fresh(): File {
+            tick = 7_000_000L
+            boot = 13
+            val dir = folder.newFolder()
+            open(dir).save(base, feed, update)
+            return dir
+        }
+        fun shown(dir: File, ms: Long) = open(dir).describeAt(base, ms).getJSONObject(0).has("usage")
+        for (case in 0..5) {
+            val dir = fresh()
+            val sample = open(dir).describeAt(base, at).getJSONObject(0).getJSONObject("usage")
+            assertEquals("0", sample.get("total"))
+            assertEquals(until, sample.getLong("validUntilMs"))
+            assertEquals(cutoff, sample.getLong("validUntilElapsedMs"))
+            assertTrue(shown(dir, until - 1L))
+            when (case) {
+                0 -> assertFalse(shown(dir, until))
+                1 -> assertFalse(shown(dir, at - 1L))
+                2 -> { tick = cutoff - 1L; assertTrue(shown(dir, at + 1000)); tick++; assertFalse(shown(dir, at + 1000)) }
+                3 -> { boot++; assertFalse(shown(dir, at + 1L)) }
+                4 -> { tick--; assertFalse(shown(dir, at + 1L)) }
+                5 -> { boot = -1; assertFalse(shown(dir, at + 1L)) }
+            }
+            boot = 13
+            tick = 7_000_000L
+            assertFalse(shown(dir, at))
+            assertEquals(digest, open(dir).project(base, 1001L).digest)
+        }
+        val dir = fresh()
+        val unknown = LocalSubscriptionRefresh.observe(base, feed,
+            accessReply("v1;quota=ok;expires=0").withAge("0"), at + 1L, 0)
+        open(dir).save(base, feed, unknown)
+        assertFalse(shown(dir, at + 1L))
+        assertEquals(digest, open(dir).project(base, 1001L).digest)
+    }
+
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
         val feed = base.subscriptions.single()

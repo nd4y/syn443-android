@@ -1,9 +1,11 @@
 package io.syn443.android.vpn
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
@@ -33,9 +35,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import io.syn443.identity.SubscriptionLimits
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.time.Instant
@@ -783,11 +787,140 @@ private fun subscriptionInstant(value: Any?, seconds: Boolean = false): Instant?
 private fun Instant.displaySubscriptionTime(zone: ZoneId): String? =
     atZone(zone).takeIf { it.year in 1..9999 }?.format(subscriptionTime)
 
+private class ProviderUsage(
+    val amount: SubscriptionLimits.Usage, val observed: Instant, val receivedMs: Long, val untilMs: Long,
+    val untilElapsedMs: Long,
+)
+
+private fun JSONObject.providerUsage(): ProviderUsage? {
+    val usage = optJSONObject("usage") ?: return null
+    if (usage.length() != 6) return null
+    fun counter(key: String): ULong? {
+        val raw = usage.opt(key) as? String ?: return null
+        if (raw.length !in 1..20) return null
+        return raw.toULongOrNull()?.takeIf { it.toString() == raw }
+    }
+    val amount = SubscriptionLimits.Usage(counter("used") ?: return null, counter("total") ?: return null)
+    val result = if (has("result")) opt("result") as? String ?: return null else "waiting"
+    val blocked = if (has("quotaBlocked")) opt("quotaBlocked") as? Boolean ?: return null else false
+    if (result !in setOf("ok", "exhausted", "panel_stale", "waiting") ||
+        blocked != amount.spent || (result == "exhausted") != blocked) return null
+
+    val minutes = opt("minutes") as? Int ?: return null
+    if (minutes !in 60..10080) return null
+    val observed = subscriptionInstant(usage.opt("observedAtMs")) ?: return null
+    val received = subscriptionInstant(usage.opt("receivedAtMs"))?.toEpochMilli() ?: return null
+    val until = subscriptionInstant(usage.opt("validUntilMs"))?.toEpochMilli() ?: return null
+    if (observed.toEpochMilli() > received || received >= until ||
+        until - observed.toEpochMilli() > minutes * 60_000L) return null
+    if (has("effectiveUntilSeconds")) {
+        val expiry = when (val value = opt("effectiveUntilSeconds")) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> return null
+        }
+        // The provider's seconds may be too large to multiply by 1,000.
+        if (expiry !in 1L..9_007_199_254_740_991L || (until + 999L) / 1000L > expiry) return null
+    }
+    val endElapsed = when (val end = usage.opt("validUntilElapsedMs")) {
+        is Long -> end
+        is Int -> end.toLong()
+        else -> return null
+    }
+    if (endElapsed < until - received) return null
+    return ProviderUsage(amount, observed, received, until, endElapsed)
+}
+
+// One wake-up for the nearest deadline across all sources, including when
+// the VPN is off. Neither a clock event nor expiry initiates a status read.
+@Composable
+private fun visibleProviderUsage(
+    sources: JSONArray, digest: String, clock: () -> Long, elapsed: () -> Long,
+): List<ProviderUsage?> {
+    val readings = List(sources.length()) { sources.optJSONObject(it)?.providerUsage() }
+    if (readings.all { it == null }) return readings
+    val context = LocalContext.current
+    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle
+    var revision by remember { mutableIntStateOf(0) }
+    var highWater by remember(digest) { mutableLongStateOf(0L) }
+    DisposableEffect(context, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) revision++
+        }
+        val events = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val changes = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { revision++ }
+        }
+        ContextCompat.registerReceiver(context, changes, events, ContextCompat.RECEIVER_NOT_EXPORTED)
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            context.unregisterReceiver(changes)
+        }
+    }
+    val (now, tick) = remember(sources, revision) { clock() to elapsed() }
+    if (now > highWater) SideEffect { highWater = now }
+    val visible = readings.map { reading ->
+        reading?.takeIf { now >= highWater && now in it.receivedMs until it.untilMs &&
+            tick in 0L until it.untilElapsedMs && it.untilElapsedMs - tick <= it.untilMs - it.receivedMs }
+    }
+    val deadline = visible.mapNotNull { it?.untilMs }.minOrNull()
+    val end = visible.mapNotNull { it?.untilElapsedMs }.minOrNull()
+    if (deadline != null && end != null) LaunchedEffect(deadline, end, revision) {
+        // A clock change can shorten the timer but cannot buy another interval.
+        delay(minOf(deadline - clock(), end - elapsed()).coerceAtLeast(0L))
+        revision++
+    }
+    return visible
+}
+
+private val subscriptionUnits = listOf("Б", "кБ", "МБ", "ГБ", "ТБ", "ПБ", "ЭБ")
+
+// Decimal units. Do not round a remaining allowance up or narrow uint64 to Long.
+private fun usageAmount(value: ULong): String {
+    val digits = value.toString()
+    val scale = (digits.length - 1) / 3
+    val split = digits.length - scale * 3
+    val fraction = digits.drop(split)
+    val decimals = fraction.take(2).trimEnd('0')
+    val prefix = if (fraction.drop(2).any { it != '0' }) "≈ " else ""
+    val number = digits.take(split) + if (decimals.isEmpty()) "" else ",$decimals"
+    return "$prefix$number ${subscriptionUnits[scale]}"
+}
+
+@Composable
+private fun ProviderUsageSummary(reading: ProviderUsage, zone: ZoneId, tag: String) {
+    val time = reading.observed.displaySubscriptionTime(zone) ?: return
+    val amount = reading.amount
+    val remaining = amount.remaining
+    val spent = "Использовано " + usageAmount(amount.used) +
+        if (remaining == null) "" else " из " + usageAmount(amount.total)
+    val exact = "Использовано ${amount.used} байт" +
+        if (remaining == null) "" else " из ${amount.total} байт"
+    Text("Данные провайдера по всей подписке", style = MaterialTheme.typography.labelLarge)
+    Text(spent, Modifier.testTag("$tag-usage").semantics { contentDescription = exact },
+        style = MaterialTheme.typography.bodyMedium)
+    if (remaining == null) {
+        Text("Лимит не указан", Modifier.testTag("$tag-remaining"), style = MaterialTheme.typography.bodyMedium)
+    } else {
+        Text("Осталось " + usageAmount(remaining), Modifier.testTag("$tag-remaining")
+            .semantics { contentDescription = "Осталось $remaining байт" }, style = MaterialTheme.typography.bodyMedium)
+    }
+    Text("Показание от $time", Modifier.testTag("$tag-usage-time"), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean,
                                       showVpnAddresses: Boolean, request: ((Bundle) -> Unit)? = null,
+                                      usageClock: () -> Long = System::currentTimeMillis,
+                                      usageElapsed: () -> Long = SystemClock::elapsedRealtime,
                                       save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
+    val usage = visibleProviderUsage(sources, digest, usageClock, usageElapsed)
     val zone = ZoneId.systemDefault()
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
     val revokedCount = (0 until sources.length()).count { sources.optJSONObject(it)?.opt("result") == "denied" }
@@ -870,6 +1003,7 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                         Text("Лимит трафика исчерпан", Modifier.testTag("$tag-quota"),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
+                    usage[position]?.let { ProviderUsageSummary(it, zone, tag) }
                 }
                 if (!writable && showVpnAddresses && source.has("vpnAddresses")) {
                     Text(when (source.opt("vpnAddresses")) {

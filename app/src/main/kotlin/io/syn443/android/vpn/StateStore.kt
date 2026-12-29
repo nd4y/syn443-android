@@ -109,7 +109,9 @@ class StateStore private constructor(private val application: Application) {
     private val policyStore = RuntimePolicies(application)
     private val state = AtomicFile(File(directory, "vpn-intent.json"))
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
-    private val localAddresses = LocalSubscriptionJournal(directory, ::key)
+    private val localAddresses = LocalSubscriptionJournal(directory, boot = {
+        android.provider.Settings.Global.getInt(application.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+    }, key = ::key)
     private val subscriptionReads = LocalSubscriptionReads()
     private val localSelectorState = LocalSelectorState(directory, ::key)
     @Synchronized fun read(): JSONObject = state.openRouteRecord()?.bufferedReader()?.use { JSONObject(it.readText()) }

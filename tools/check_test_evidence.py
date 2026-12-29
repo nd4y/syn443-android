@@ -3273,6 +3273,7 @@ if mode == 'emulator':
             'preservesOrdinaryProfilesAndRedactsImportedAliases',
         },
         'LocalSubscriptionControlsTest': {
+            'providerUsageShowsOnlyFreshConsistentSubscriptionAmounts',
             'manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan',
             'separatesLastAttemptFromSuccessAndShowsEffectiveLimits',
             'panelFreshnessMessagesDistinguishOlderAndUnverifiedCopies',
@@ -3283,6 +3284,8 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'countersNeverAuthorizeAccessAndOnlyBelongToTheirMeasuredSource',
+            'providerSamplesExpireOnEitherClockWithoutLosingAConfirmedAddress',
             'dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings',
             'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
             'movedSourceCannotOverlapByReaderOrProviderDuringRetirement',

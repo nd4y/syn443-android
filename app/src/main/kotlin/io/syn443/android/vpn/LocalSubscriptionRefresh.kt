@@ -35,10 +35,14 @@ internal object LocalSubscriptionRefresh {
     // Zero means that the panel cannot prove a comparable observation time.
     internal class Bounds(val quotaAt: Long, val expiryAt: Long)
 
+    // A provider measurement is independent of permission to replace a route.
+    // Keep counters out of public status, work metadata and the route document.
+    internal class Usage(val bytes: SubscriptionLimits.Usage, val observedAtMs: Long)
+
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
                                val evidenceTimeMs: Long? = null, val bounds: Bounds? = null,
-                               val reportedExpiry: Long = 0)
+                               val reportedExpiry: Long = 0, val usage: Usage? = null)
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
@@ -132,7 +136,8 @@ internal object LocalSubscriptionRefresh {
                     val response = try {
                         runInterruptible(Dispatchers.IO) {
                             SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
-                                .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = {
+                                .fetch(request, route, scope, deniedOrigins, strictOrigin = true,
+                                    requestPanelUsage = source.isPanel, onFirstWrite = {
                                     admit()
                                     committing.set(true)
                                     check(store.admitSubscription(target, source.index))
@@ -210,6 +215,22 @@ internal object LocalSubscriptionRefresh {
             reply.status != 200 && reply.status != 204 && reply.status != 503 -> null
             else -> observedAt(age)
         }
+        // Attach usage only when the independent decision and its exact
+        // clock agree. Optional metadata can never influence admission.
+        fun counters(direct: SubscriptionLimits.Usage?, spent: Boolean): Usage? {
+            if (requestStartedAt <= 0L || requestStartedAt > at) return null
+            if (!source.isPanel) {
+                if (direct == null || direct.spent != spent ||
+                    reply.headers.keys.any { it.equals("SYN443-Feed-Usage", true) }) return null
+                return Usage(direct, requestStartedAt)
+            }
+            if (claim == null || claim.quota != (if (spent) "spent" else "ok")) return null
+            val (bytes, ms) = SubscriptionLimits.panelUsage(reply) ?: return null
+            val seen = observedAt(ms)
+            val confirmed = if (spent && claim.expires > 0) bounds?.quotaAt else evidenceTime
+            if (bytes.spent != spent || seen <= 0L || seen != confirmed) return null
+            return Usage(bytes, seen)
+        }
         val access = try {
             inspect(reply, source.isPanel, at / 1000, previousSeconds, claim)
         } catch (e: SubscriptionLimits.Denied) {
@@ -219,7 +240,7 @@ internal object LocalSubscriptionRefresh {
                 else -> "denied"
             }
             return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds,
-                reportedExpiry = e.reportedExpiry)
+                reportedExpiry = e.reportedExpiry, usage = if (e.exhausted) counters(e.usage, true) else null)
         }
         val reported = access.reportedExpiry
         if (!access.usableBody) {
@@ -234,7 +255,7 @@ internal object LocalSubscriptionRefresh {
                 reportedExpiry = reported)
         }
         return Observation("ok", at, access.deadline, patch, access.quotaVerified, evidenceTime,
-            reportedExpiry = reported)
+            reportedExpiry = reported, usage = if (access.quotaVerified) counters(access.usage, false) else null)
     }
 
     private const val MAX_DEADLINE = 9_007_199_254_740_991L
@@ -243,7 +264,7 @@ internal object LocalSubscriptionRefresh {
     )
     private val feedAge = Regex("0|[1-9][0-9]{0,9}")
     private class Access(val deadline: Long, val quotaVerified: Boolean, val reportedExpiry: Long,
-                         val usableBody: Boolean = true)
+                         val usableBody: Boolean = true, val usage: SubscriptionLimits.Usage? = null)
 
     private class PanelClaim(val quota: String, val expires: Long, val ceiling: Long?)
 
@@ -311,7 +332,7 @@ internal object LocalSubscriptionRefresh {
         if (reply.status == 410) throw SubscriptionLimits.Denied()
         val access = if (claim == null) {
             val provider = SubscriptionLimits.inspect(reply, nowSeconds, previousSeconds)
-            Access(provider.deadline, provider.quotaVerified, provider.reportedExpiry)
+            Access(provider.deadline, provider.quotaVerified, provider.reportedExpiry, usage = provider.usage)
         } else {
             require(panel && nowSeconds >= 0 && previousSeconds in 0L..MAX_DEADLINE)
             val quota = claim.quota
