@@ -1,0 +1,420 @@
+package io.syn443.android
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import io.syn443.android.admin.*
+import io.syn443.identity.Identity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/** Real secure frame with an in-memory controller. No clipboard calls or external accounts. */
+class AdminInvitationUiTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun digest(n: Int) = Identity.encode(ByteArray(32) { (it + n).toByte() })
+    private val owner = digest(1)
+    private val grant = digest(2)
+    private val id = digest(3)
+    private val fingerprint = digest(4)
+    private val device = digest(5)
+    private val token = "1".repeat(32)
+    private val expires = 1_800_000_000L
+    private val deadline = 120_000L
+    private val now = AtomicLong(100L)
+    private val link = "syn443://enroll/v1?service=fixture&origin=https%3A%2F%2Fservice.example.invalid" +
+        "&code=" + digest(6) + "&bootstrap=a.b.c"
+    private val review = AdminInviteView("review", owner, expires, deadline, token, "fixture", 7)
+    private val issued = AdminInviteView("issued", owner, expires, deadline, id = id, version = 1, link = link)
+    private val approval = AdminInviteView("pending_approval", owner, expires, deadline, "2".repeat(32),
+        id = id, version = 2, thumbprint = fingerprint)
+    private val bridge = Bridge()
+    private val screenOwner = mutableStateOf(owner)
+    private val opened = mutableStateOf(true)
+    private val lost = AtomicInteger()
+
+    private class Bridge : AdminUiBridge {
+        val commands = CopyOnWriteArrayList<AdminInviteCommand>()
+        val screens = CopyOnWriteArrayList<String>()
+        val retired = CopyOnWriteArrayList<String>()
+        val checks = AtomicInteger()
+        var busyChecks: Set<Int> = emptySet()
+        @Volatile var generation = 9L
+        @Volatile var reply: suspend (AdminInviteCommand) -> AdminInviteView = { error("unexpected_command") }
+
+        override suspend fun status(): AdminUiStatus {
+            return AdminUiStatus(generation, AdminUiPhase.AUTHENTICATED, busy = checks.incrementAndGet() in busyChecks)
+        }
+
+        override suspend fun invitation(generation: Long, screen: String, command: AdminInviteCommand): AdminInviteView {
+            assertEquals(9L, generation)
+            assertTrue(screen.matches(Regex("[0-9a-f]{32}")))
+            AdminInvitationIpc.request(command)
+            commands.add(command)
+            screens.add(screen)
+            return reply(command).also { AdminInvitationIpc.encode(it).fill(0) }
+        }
+
+        override suspend fun discardInvitation(generation: Long, screen: String) {
+            if (generation == 9L) retired.add(screen)
+        }
+
+        override suspend fun login(generation: Long): Boolean = error("unexpected_login")
+        override suspend fun logout(generation: Long): Boolean = error("unexpected_logout")
+        override suspend fun browser(generation: Long): AdminBrowserLaunch = error("unexpected_browser")
+        override suspend fun callback(raw: String): Unit = error("unexpected_callback")
+        override suspend fun devices(generation: Long, after: String, prefix: String): AdminDevicesPage = error("unexpected_devices")
+        override suspend fun document(generation: Long, action: AdminReadAction, target: String): AdminDocument = error("unexpected_card")
+        override suspend fun webPanel(): String = error("unexpected_panel")
+    }
+
+    private fun open(narrow: Boolean = false) {
+        compose.setContent {
+            MaterialTheme {
+                if (opened.value) {
+                    val close = { opened.value = false }
+                    val expire = { lost.incrementAndGet(); opened.value = false }
+                    if (narrow) {
+                        AdminInvitationRoute(9, screenOwner.value, bridge, close, expire, now::get) { dismiss, content ->
+                            AdminAccessFrame(true, dismiss) {
+                                val density = LocalDensity.current.density
+                                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                                    Box(Modifier.width(280.dp)) { content() }
+                                }
+                            }
+                        }
+                    } else AdminInvitationDialog(9, screenOwner.value, bridge, close, expire, now::get)
+                }
+            }
+        }
+        waitFor("owner")
+    }
+
+    private fun node(tag: String) = compose.onNodeWithTag("admin-invite-$tag")
+    private fun waitFor(tag: String) = compose.waitUntil(10_000) {
+        compose.onAllNodesWithTag("admin-invite-$tag").fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+    }
+    private fun click(tag: String) = node(tag).performScrollTo().assertIsEnabled().performClick()
+    private fun type(tag: String, value: String) = node(tag).performScrollTo().performTextReplacement(value)
+    private fun text(tag: String, value: String) = node(tag).assertTextContains(value, substring = true)
+    private fun input(tag: String, value: String) = node(tag).assert(SemanticsMatcher.expectValue(
+        SemanticsProperties.EditableText, AnnotatedString(value)))
+    private fun actions() = bridge.commands.map { it.action }
+
+    private fun inspect() {
+        click("existing")
+        type("id", id)
+        click("inspect")
+        waitFor("status")
+    }
+
+    @Test fun inventoryOpensANewPrivateVisitAndRetiresItWhenTheLoginChanges() {
+        val pages = AtomicInteger()
+        val inventory = object : AdminUiBridge by bridge {
+            override suspend fun devices(generation: Long, after: String, prefix: String): AdminDevicesPage {
+                check(generation == 9L && after.isEmpty() && prefix.isEmpty())
+                pages.incrementAndGet()
+                return AdminDevicesPage(emptyList(), "", 1_000)
+            }
+        }
+        compose.setContent { MaterialTheme { AdminRoute(inventory, elapsedMs = now::get) } }
+        compose.waitUntil(10_000) { pages.get() == 1 }
+        fun enter() {
+            compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag("admin-invitations"))
+            compose.onNodeWithTag("admin-invitations").assertIsEnabled().performClick()
+            waitFor("owner")
+            input("owner", "")
+        }
+        enter()
+        type("owner", owner)
+        type("grant", grant)
+        click("close")
+        compose.waitUntil(10_000) { bridge.retired.size == 1 }
+        enter()
+        input("grant", "")
+        compose.runOnIdle { bridge.generation++ }
+        compose.mainClock.advanceTimeBy(1_100)
+        compose.waitUntil(10_000) { bridge.retired.size == 2 }
+        node("owner").assertDoesNotExist()
+        compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag("admin-login"))
+        compose.onNodeWithTag("admin-login").assertIsEnabled()
+        assertTrue(bridge.commands.isEmpty())
+        assertEquals(2, bridge.retired.distinct().size)
+        assertEquals(1, pages.get())
+    }
+
+    @Test fun firstIssueRequiresReviewAndManualRetryKeepsTheOriginalRequest() {
+        val first = CompletableDeferred<AdminInviteView>()
+        val errors = listOf("TRANSPORT", "INVALID_REPLY")
+        // A ready reply can precede finishWorker. Only the local preflight may wait.
+        bridge.busyChecks = setOf(2, 3)
+        var issues = 0
+        bridge.reply = { command ->
+            when (command.action) {
+                "prepare" -> review
+                "issue" -> {
+                    val error = errors.getOrNull(issues++)
+                    if (error == "TRANSPORT") first.await()
+                    else if (error != null) throw AdminUiFailure(error)
+                    else issued
+                }
+                else -> error("unexpected_invitation_action")
+            }
+        }
+        open(narrow = true)
+        input("owner", owner)
+        type("grant", grant.dropLast(1) + "B")
+        node("prepare").assertIsNotEnabled()
+        type("grant", grant)
+        for (invalid in listOf("0", "11")) {
+            type("minutes", invalid)
+            node("prepare").assertIsNotEnabled()
+        }
+        type("minutes", "1")
+        click("prepare")
+        waitFor("issue")
+        val prepared = bridge.commands.single()
+        assertTrue(prepared.action == "prepare" && prepared.owner == owner && prepared.grant == grant && prepared.minutes == 1)
+        text("hash", grant)
+        text("recipient", owner)
+        text("service", "fixture · версия 7")
+        text("expiry", "UTC")
+        node("copy").assertDoesNotExist()
+        val press = checkNotNull(node("issue").performScrollTo().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { press(); press() }
+        waitFor("busy")
+        compose.waitUntil(5_000) { bridge.commands.size == 2 }
+        node("issue").assertDoesNotExist()
+        first.completeExceptionally(AdminUiFailure("TRANSPORT"))
+        for (retry in 1..2) {
+            waitFor("issue")
+            assertEquals(1 + retry, bridge.commands.size)
+            text("issue", "Повторить тот же запрос")
+            text("hash", grant)
+            node("grant").assertDoesNotExist()
+            node("edit").assertDoesNotExist()
+            if (retry == 1) {
+                val retryAction = checkNotNull(node("issue").performScrollTo().fetchSemanticsNode()
+                    .config[SemanticsActions.OnClick].action)
+                // The second failure returns immediately, without suspending the fake bridge.
+                compose.runOnIdle { retryAction() }
+            } else {
+                click("issue")
+            }
+        }
+        waitFor("qr")
+        node("copy").assertExists()
+        text("reference", id)
+        assertEquals(listOf("prepare", "issue", "issue", "issue"), actions())
+        assertTrue(bridge.commands.drop(1).all { it.handle == token && it.grant.isEmpty() })
+        assertEquals(1, bridge.screens.distinct().size)
+        assertEquals(9, bridge.checks.get())
+        compose.onAllNodes(hasText(link, substring = true) or hasContentDescription(link, substring = true),
+            useUnmergedTree = true).assertCountEquals(0)
+        click("conceal")
+        input("id", id)
+        node("copy").assertDoesNotExist()
+        node("revoke").assertDoesNotExist()
+        assertEquals(4, bridge.commands.size)
+    }
+
+    @Test fun phoneApprovalAndWithdrawalRequireSeparateFreshLookups() {
+        val processing = AdminInviteView("provisioning", owner, expires, deadline, "3".repeat(32),
+            id = id, version = 3, thumbprint = fingerprint, problem = "authorization_changed")
+        val revoked = AdminInviteView("revoked", owner, expires, 0, id = id, version = 4, thumbprint = fingerprint)
+        var current = approval
+        bridge.reply = { command ->
+            when (command.action) {
+                "get" -> current
+                "approve" -> {
+                    if (current.id == id) {
+                        current = processing
+                        throw AdminUiFailure("TRANSPORT")
+                    }
+                    AdminInviteView("provisioning", owner, expires, deadline, id = current.id,
+                        version = 3, thumbprint = fingerprint).also { current = it }
+                }
+                "revoke" -> revoked.also { current = it }
+                else -> error("unexpected_invitation_action")
+            }
+        }
+        open(narrow = true)
+        inspect()
+        text("fingerprint", fingerprint)
+        type("pair", "00431")
+        node("approve").assertIsNotEnabled()
+        type("pair", "004319")
+        click("revoke")
+        text("warning", "не удаляется")
+        assertEquals(listOf("get"), actions())
+        click("cancel-revoke")
+        node("approve").assertIsNotEnabled()
+        type("pair", "004319")
+        click("approve")
+        waitFor("notice")
+        text("notice", "не подтверждён")
+        assertTrue(bridge.commands.last().let { it.handle == approval.handle && it.pairCode == "004319" })
+        node("pair").assertDoesNotExist()
+        node("approve").assertDoesNotExist()
+        node("revoke").assertDoesNotExist()
+        assertEquals(listOf("get", "approve"), actions())
+        click("inspect")
+        waitFor("revoke")
+        text("status", "Проверьте права получателя")
+        node("approve").assertDoesNotExist()
+        click("revoke")
+        assertEquals(listOf("get", "approve", "get"), actions())
+        click("confirm-revoke")
+        waitFor("notice")
+        input("id", id)
+        assertTrue(bridge.commands.last().handle == processing.handle)
+        node("confirm-revoke").assertDoesNotExist()
+        assertEquals(listOf("get", "approve", "get", "revoke"), actions())
+        click("inspect")
+        waitFor("status")
+        text("status", "Приглашение отозвано")
+        node("revoke").assertDoesNotExist()
+        assertEquals(listOf("get", "approve", "get", "revoke", "get"), actions())
+        assertTrue(bridge.commands.filter { it.action == "get" }.all { it.id == id })
+
+        val nextId = digest(9)
+        click("other")
+        compose.runOnIdle {
+            current = AdminInviteView("pending_approval", owner, expires, deadline, "5".repeat(32),
+                id = nextId, version = 2, thumbprint = fingerprint)
+        }
+        type("id", nextId)
+        click("inspect")
+        waitFor("pair")
+        type("pair", "000052")
+        click("approve")
+        waitFor("notice")
+        text("notice", "Код принят")
+        input("id", nextId)
+        node("revoke").assertDoesNotExist()
+        node("approve").assertDoesNotExist()
+        assertTrue(bridge.commands.last().let { it.handle == "5".repeat(32) && it.pairCode == "000052" })
+        compose.runOnIdle {
+            current = AdminInviteView("ready", owner, expires, deadline, "4".repeat(32),
+                id = nextId, version = 5, thumbprint = fingerprint, device = device)
+        }
+        click("inspect")
+        waitFor("device")
+        text("device", device)
+        text("status", "готова к получению")
+        node("approve").assertDoesNotExist()
+        node("revoke").assertIsEnabled()
+        compose.runOnIdle {
+            current = AdminInviteView("completed", owner, expires, 0,
+                id = nextId, version = 6, thumbprint = fingerprint, device = device)
+        }
+        click("inspect")
+        waitFor("device")
+        text("status", "Привязка завершена")
+        node("revoke").assertDoesNotExist()
+        node("approve").assertDoesNotExist()
+        assertTrue(bridge.commands.takeLast(2).all { it.action == "get" && it.id == nextId })
+    }
+
+    @Test fun expiredConfirmationAndChangedOwnerCannotReuseAReview() {
+        bridge.reply = { if (it.action == "prepare") review else approval }
+        open()
+        type("grant", grant)
+        click("prepare")
+        waitFor("issue")
+        click("edit")
+        type("owner", digest(7))
+        input("grant", "")
+        node("prepare").assertIsNotEnabled()
+        type("owner", owner)
+        type("grant", grant)
+        click("prepare")
+        waitFor("issue")
+        compose.runOnIdle { screenOwner.value = digest(8) }
+        waitFor("owner")
+        input("owner", digest(8))
+        input("grant", "")
+        node("issue").assertDoesNotExist()
+        compose.waitUntil(5_000) { bridge.retired.contains(bridge.screens.first()) }
+        inspect()
+        assertNotEquals(bridge.screens.first(), bridge.screens.last())
+        click("revoke")
+        val confirm = node("confirm-revoke").performScrollTo()
+        val approve = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle {
+            now.set(deadline)
+            approve()
+        }
+        text("notice", "Срок проверки истёк")
+        input("id", id)
+        node("confirm-revoke").assertDoesNotExist()
+        assertEquals(listOf("prepare", "prepare", "get"), actions())
+    }
+
+    @Test fun sessionChangeOrClosingDiscardsLateInvitationResults() {
+        val entered = CompletableDeferred<Unit>()
+        val delayed = CompletableDeferred<AdminInviteView>()
+        val returned = CompletableDeferred<Unit>()
+        bridge.reply = {
+            entered.complete(Unit)
+            withContext(NonCancellable) {
+                delayed.await().also { returned.complete(Unit) }
+            }
+        }
+        open()
+        click("existing")
+        type("id", id)
+        click("inspect")
+        try {
+            compose.waitUntil(5_000) { entered.isCompleted }
+            click("close")
+            compose.waitUntil(5_000) { bridge.retired.contains(bridge.screens.first()) }
+            node("title").assertDoesNotExist()
+        } finally {
+            delayed.complete(approval)
+        }
+        compose.waitUntil(5_000) { returned.isCompleted }
+        node("pair").assertDoesNotExist()
+        assertEquals(0, lost.get())
+        bridge.reply = {
+            bridge.generation = 10
+            approval
+        }
+        compose.runOnIdle { opened.value = true }
+        waitFor("owner")
+        click("existing")
+        type("id", id)
+        click("inspect")
+        compose.waitUntil(5_000) { lost.get() == 1 && bridge.retired.size == 2 }
+        node("title").assertDoesNotExist()
+        node("pair").assertDoesNotExist()
+        assertEquals(listOf("get", "get"), actions())
+        assertEquals(2, bridge.screens.distinct().size)
+        assertEquals(bridge.screens, bridge.retired)
+        compose.runOnIdle { opened.value = true }
+        waitFor("owner")
+        click("existing")
+        type("id", id)
+        click("inspect")
+        compose.waitUntil(5_000) { lost.get() == 2 }
+        assertEquals(listOf("get", "get"), actions())
+        node("pair").assertDoesNotExist()
+    }
+}

@@ -5,12 +5,14 @@ import java.util.concurrent.atomic.AtomicReference
 /** Verified current service metadata. No public construction, copying, serialization or device identity projection. */
 class AdminDiscovery internal constructor(metadata:AdminBootstrap,val binding:String,
     internal val issuedAtSeconds:Long,internal val notBeforeSeconds:Long,internal val expiresSeconds:Long,
-    internal val editorBinding:String=binding) {
+    internal val editorBinding:String=binding,
+    internal val invitationAnchor:TrustAnchor?=null, internal val invitationFloor:ServiceFloor?=null) {
     init {require(AdminIdentity.digest(binding) && AdminIdentity.digest(editorBinding))}
     val metadata:AdminBootstrap=metadata.copy()
     internal fun identity()=AdminIdentity(metadata,binding,editorBinding)
     internal fun same(other:AdminDiscovery)=binding==other.binding && metadata==other.metadata &&
-        issuedAtSeconds==other.issuedAtSeconds && notBeforeSeconds==other.notBeforeSeconds && expiresSeconds==other.expiresSeconds
+        issuedAtSeconds==other.issuedAtSeconds && notBeforeSeconds==other.notBeforeSeconds && expiresSeconds==other.expiresSeconds &&
+        invitationAnchor==other.invitationAnchor && invitationFloor==other.invitationFloor
     internal fun covers(window:TimeWindow) {
         require(Math.multiplyExact(issuedAtSeconds,1000)<=Math.addExact(window.lowerMs,30_000) &&
             Math.multiplyExact(notBeforeSeconds,1000)<=window.lowerMs &&
@@ -39,6 +41,12 @@ internal class AdminDiscoveryGuard(private val initial:AdminDiscovery,private va
             if(error is AdminException && error.reason==AdminFailure.CANCELLED)throw error
             throw AdminException(AdminFailure.REAUTHENTICATE)
         }
+    }
+    internal fun invitationService():AdminDiscovery {
+        check(requireDiscovered=true)
+        if(initial.invitationAnchor==null || initial.invitationFloor==null)
+            throw AdminException(AdminFailure.INVALID_CONFIGURATION)
+        return initial
     }
     /** A last-good same-BOOT clock is a floor, not disposable cache after an invalid reply. */
     fun priorTime():TrustedTime? {

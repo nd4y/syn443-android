@@ -397,6 +397,143 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         } finally {body.fill(0)}
     }
 
+    // Invitations use the ordinary administrative session and the exact device
+    // service that supplied its signed discovery. No authority comes from a QR.
+    private fun invitationDeadline(until: Long, now: Long, upper: Long, session: AdminSession): Long {
+        val remaining = Math.subtractExact(Math.multiplyExact(until, 1000L), upper)
+        if (remaining <= 0L) return 0L
+        // Subtract the same 200 ppm allowance as TrustedTime.window.
+        val delta = minOf(remaining, 600_000L)
+        return minOf(session.accessUntilElapsedMs, session.sessionUntilElapsedMs,
+            Math.addExact(now, delta - (delta + 4999L) / 5000L))
+    }
+
+    /** Local preview. No request, proof or server-side invitation is created. */
+    fun prepareInvitation(owner: String, grantHash: String, minutes: Int, session: AdminSession): AdminInvitationIssue = checked {
+        if (!AdminIdentity.digest(owner) || !AdminIdentity.digest(grantHash) || minutes !in 1..10)
+            throw AdminException(AdminFailure.INVALID_CONFIGURATION)
+        controlAccess(session)
+        val guard = checkNotNull(admission)
+        val service = guard.invitationService()
+        val signed = checkNotNull(service.invitationFloor)
+        val trusted = floor(session.time, checkNotNull(guard.priorTime()))
+        val started = start()
+        val window = trusted.window(started.boot, started.elapsed)
+        val expires = minOf(service.expiresSeconds, window.lowerMs / 1000L + minutes * 60L)
+        val until = invitationDeadline(expires, started.elapsed, window.upperMs, session)
+        if (until <= started.elapsed) throw AdminException(AdminFailure.REAUTHENTICATE)
+        AdminInvitationIssue(this, session, owner, grantHash, signed.serviceId, signed.revision,
+            expires, until, started.elapsed, Identity.random())
+    }
+
+    fun issueInvitation(draft: AdminInvitationIssue, session: AdminSession, scope: IdentityScope): AdminInvitationSnapshot = checked {
+        draft.begin(this, session)
+        var recoverable = false
+        try {
+            invitationExchange(session, scope, draft.createdElapsedMs, draft.untilElapsedMs, draft.expires, AdminInvitationWire.ISSUED_LIMIT,
+                body = { AdminInvitationWire.issue(draft.owner, draft.grantHash, draft.serviceId, draft.revision,
+                    draft.expires, draft.requestId) }) { bytes, service, time ->
+                AdminInvitationWire.issued(bytes, draft.owner, draft.expires) { link ->
+                    val signed = checkNotNull(service.invitationFloor)
+                    val verified = BootstrapTrust.authenticate(link, checkNotNull(service.invitationAnchor),
+                        signed, time.lowerMs / 1000L)
+                    require(verified.floor == signed && signed.serviceId == draft.serviceId &&
+                        signed.revision == draft.revision && verified.descriptor.expires >= draft.expires)
+                }
+            }
+        } catch (error: AdminException) {
+            recoverable = error.reason == AdminFailure.TRANSPORT || error.reason == AdminFailure.INVALID_REPLY
+            throw error
+        } finally { draft.finish(recoverable) }
+    }
+
+    fun inspectInvitation(id: String, session: AdminSession, scope: IdentityScope): AdminInvitationSnapshot =
+        invitationExchange(session, scope, 0, Long.MAX_VALUE, Long.MAX_VALUE, AdminInvitationWire.VIEW_LIMIT,
+            reviewed = true, body = { AdminInvitationWire.get(id, Identity.random()) }) { bytes, _, _ ->
+            AdminInvitationWire.view(bytes, id)
+        }
+
+    fun approveInvitation(snapshot: AdminInvitationSnapshot, pairCode: String, session: AdminSession,
+                          scope: IdentityScope): AdminInvitationSnapshot =
+        updateInvitation(snapshot, pairCode, session, scope)
+
+    fun revokeInvitation(snapshot: AdminInvitationSnapshot, session: AdminSession, scope: IdentityScope): AdminInvitationSnapshot =
+        updateInvitation(snapshot, null, session, scope)
+
+    private fun updateInvitation(snapshot: AdminInvitationSnapshot, pairCode: String?, session: AdminSession,
+                                 scope: IdentityScope): AdminInvitationSnapshot {
+        snapshot.take(this, session, pairCode != null)
+        val review = snapshot.result
+        return invitationExchange(session, scope, snapshot.receivedElapsedMs, snapshot.untilElapsedMs,
+            review.expires, AdminInvitationWire.VIEW_LIMIT, body = {
+                if (pairCode == null) AdminInvitationWire.revoke(review.id, review.version, Identity.random())
+                else AdminInvitationWire.approve(review.id, review.version, review.thumbprint, pairCode, Identity.random())
+            }) { bytes, _, _ ->
+            AdminInvitationWire.view(bytes, review.id).also { result ->
+                require(result.owner == review.owner && result.expires == review.expires && result.version > review.version)
+                if (pairCode == null) require(result.state == "revoked")
+                else require(result.state == "provisioning" && result.thumbprint == review.thumbprint)
+            }
+        }
+    }
+
+    // One dispatch at most per explicit action. Do not retry a write on a
+    // challenge, cancellation, timeout, malformed response or changed session.
+    private fun invitationExchange(session: AdminSession, scope: IdentityScope, earliest: Long, deadline: Long,
+                                   expires: Long, maxBytes: Int, reviewed: Boolean = false, body: () -> ByteArray,
+                                   decode: (ByteArray, AdminDiscovery, TimeWindow) -> AdminInvitationResult): AdminInvitationSnapshot = checked {
+        scope.ensureActive()
+        controlAccess(session)
+        val guard = checkNotNull(admission)
+        val service = guard.invitationService()
+        val trusted = floor(session.time, checkNotNull(guard.priorTime()))
+        val started = start()
+        val url = identity.metadata.apiOrigin + AdminControl.PATH
+        val upperLimit = minOf(Math.multiplyExact(minOf(expires, service.expiresSeconds), 1000L),
+            Math.addExact(session.time.upperMs, session.accessUntilElapsedMs - session.time.elapsedMs))
+        fun window(latest: TrustedTime = trusted): TimeWindow {
+            val now = elapsed()
+            if (started.boot != boot() || started.boot != session.bootCount || !session.available() ||
+                started.elapsed < earliest || now < started.elapsed || now - started.elapsed >= 20_000 ||
+                now >= session.accessUntilElapsedMs || now >= deadline) throw DeliveryException(DeliveryFailure.CANCELLED)
+            val bounds = latest.window(started.boot, now)
+            if (bounds.upperMs >= upperLimit) throw DeliveryException(DeliveryFailure.CANCELLED)
+            return bounds
+        }
+        window()
+        val raw = body()
+        try {
+            val proof = scope.request {
+                controlAccess(session)
+                window()
+                Identity.proof(key.publicKey, key::sign, "POST", url, trusted.proofSecond(started.boot, elapsed()),
+                    token = session.accessToken, body = raw, maxBody = 1024)
+            }
+            val reply = scope.request(checkDispatch = { window() }) {
+                controlAccess(session)
+                window()
+                exchange.request("POST", url, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                    "Authorization" to "DPoP " + session.accessToken, "DPoP" to proof), raw.copyOf(), it, maxBytes)
+                    .also { controlAccess(session) }
+            }
+            if (reply.status != 200) throw AdminException(actionFailure(reply))
+            require(reply.headers.keys.none { it.equals("dpop-nonce", true) } &&
+                reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
+            val time = observed(reply, started, trusted)
+            val result = scope.request {
+                controlAccess(session, time)
+                decode(reply.body, service, window(time)).also { controlAccess(session, time) }
+            }
+            val accepted = guard.record(time)
+            controlAccess(session, accepted, admit = false)
+            val received = elapsed()
+            val until = invitationDeadline(result.expires, received, window(accepted).upperMs, session)
+            if (result.link.isNotEmpty() && received >= until) throw AdminException(AdminFailure.CANCELLED)
+            scope.ensureActive()
+            AdminInvitationSnapshot(this, session, result, received, until, reviewed)
+        } finally { raw.fill(0) }
+    }
+
     private fun actionFailure(reply:Reply):AdminFailure {
         val code=catalogCode(reply)
         return when {

@@ -1,5 +1,27 @@
 # Testing and release gates
 
+## Mobile invitations
+
+Actions requires 9 named JVM outcomes and 17 instrumentation outcomes
+for the wire format, signed discovery, invitation lifetime, bounded Binder
+messages, controller, QR delivery and on-device admin screens. Missing,
+duplicated and foreign-class substitutions fail the evidence checks.
+Four new identity classes each retain the 90% line coverage requirement.
+
+The pinned Control Plane produces a fresh signed test enrollment link.
+The Android administrative protocol verifies that link and processes
+pending approval, provisioning, a temporary failure, readiness and
+withdrawal. Go checks the exact six request envelopes against the
+catalog schema, including the leading zeros in the approval code, the
+positive lookup version and the final observed version. A separate
+negative case sends version zero to the schema validator. The test
+fixtures use disposable keys and local synthetic endpoints only.
+
+Physical acceptance still requires scanning between two test phones,
+a scoped account, confirmation on the receiving phone, an independent
+status check, and inspection of the system clipboard preview. Never
+withdraw a real registration to test invitation withdrawal.
+
 ## Mobile administrative entry and card refresh
 
 Five mandatory AdminOperationRouteTest cases cover registration withdrawal.

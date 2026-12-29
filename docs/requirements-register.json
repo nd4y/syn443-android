@@ -2845,9 +2845,13 @@
         "app/src/main/kotlin/io/syn443/android/admin/AdminRevocationIpc.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt",
-        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt"
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt"
       ],
-      "implementationScope": "The operation-reconciliation source extends exact owned mutation bytes with a fixed authenticated current-origin lookup/seal route, DPoP outer request hash and receipt actor/action/body/target binding. Separate live discovery/session/root/BOOT guards remain strict; stable encrypted editor aV2 ownership is not administrative authority. Original review deadlines and current pending CAS fence actual dispatch. The46 new JVM and29 Android roots and seven unchanged90% core-class gates remain source-pending. The native administrator uses a separate audience, scoped token and DPoP proof. A typed registration read does not use a device credential and cannot change registration. A fresh administrator proof and device-specific command carry the exact confirmation and original review ID once. A changed session cannot reuse the approval.",
+      "implementationScope": "The operation-reconciliation source extends exact owned mutation bytes with a fixed authenticated current-origin lookup/seal route, DPoP outer request hash and receipt actor/action/body/target binding. Separate live discovery/session/root/BOOT guards remain strict; stable encrypted editor aV2 ownership is not administrative authority. Original review deadlines and current pending CAS fence actual dispatch. The46 new JVM and29 Android roots and seven unchanged90% core-class gates remain source-pending. The native administrator uses a separate audience, scoped token and DPoP proof. A typed registration read does not use a device credential and cannot change registration. A fresh administrator proof and device-specific command carry the exact confirmation and original review ID once. A changed session cannot reuse the approval. Invitation writes use the active administrator session, a single-use review and a fresh proof. A change of session or service invalidates the review and cannot automatically replay a write.",
       "remainingScope": "Live administrator login, server grants, MFA challenges, publication, reconciliation and physical withdrawal acceptance remain open. Controller death requires a new administrator login."
     },
     {
@@ -2937,10 +2941,14 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt"
       ],
       "remainingScope": "Live role and scope changes, renewed MFA and full capability refresh require acceptance.",
-      "implementationScope": "v88 source-pending layer operations recheck current signed metadata, owner/session/clock and server denial. Revocation or uncertain transport preserves the encrypted exact pending envelope but never schedules retries or reuses device VPN credentials. A changed session or missing device membership drops in-flight status and user-scoped documents. Permission denial cannot be interpreted as registration withdrawal. A session or scope change discards the approval and stale write results. A missing receipt can trigger only a new, explicit status check."
+      "implementationScope": "v88 source-pending layer operations recheck current signed metadata, owner/session/clock and server denial. Revocation or uncertain transport preserves the encrypted exact pending envelope but never schedules retries or reuses device VPN credentials. A changed session or missing device membership drops in-flight status and user-scoped documents. Permission denial cannot be interpreted as registration withdrawal. A session or scope change discards the approval and stale write results. A missing receipt can trigger only a new, explicit status check. Invitation writes use the active administrator session, a single-use review and a fresh proof. A change of session or service invalidates the review and cannot automatically replay a write."
     },
     {
       "id": "MOB-08",
@@ -2963,10 +2971,25 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/InvitationProtocol.kt"
       ],
-      "remainingScope": "Native invitation creation, approval, withdrawal and explicit copying remain open, along with physical acceptance on isolated test registrations.",
-      "implementationScope": "A read-only check shows the dated SYN443 registration state and managed NetBird outcome for an exact ID, even after the registration leaves the active inventory. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result."
+      "remainingScope": "Verify both phones with an isolated live invitation, QR scanning, system clipboard preview and registration withdrawal using a disposable registration.",
+      "implementationScope": "A read-only check shows the dated SYN443 registration state and managed NetBird outcome for an exact ID, even after the registration leaves the active inventory. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result. The administrator prepares and issues a time-limited invitation, reviews its current status, confirms a device key with six digits and can revoke the invitation independently of the registration. QR rendering is local. Copying is explicit and the app does not send the link to a third party."
     },
     {
       "id": "CHAT-01",
@@ -3375,22 +3398,79 @@
         "docs/manual-enrollment.md",
         "app/src/main/kotlin/io/syn443/android/InvitationScannerActivity.kt",
         "app/src/androidTest/kotlin/io/syn443/android/InvitationScannerTest.kt",
-        "tools/run_invitation_camera_permission.py"
+        "tools/run_invitation_camera_permission.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md"
       ],
-      "implementationScope": "Local QR decoding, URI and paste share the invitation preview. Camera access is requested on an explicit scan. Cancellation and denial preserve manual enrollment.",
+      "implementationScope": "Local QR decoding, URI and paste share the invitation preview. Camera access is requested on an explicit scan. Cancellation and denial preserve manual enrollment. The administrator can show the enrollment URI as a local QR or explicitly copy the identical URI. Oversized links have a copy option.",
       "remainingScope": "Verify an optical read of a newly issued invitation on a clean physical device and the full claim, pairing and policy delivery flow."
     },
     {
       "id": "BOOT-07",
       "text": "Приглашение выпускает администратор для конкретного существующего пользователя/профиля получателя, разрешённых назначений и одного нового устройства. Сервер не создаёт полномочия по переданному телефоном userId, role или URL произвольного конфига. Ручная привязка обходит Keycloak для конечного пользователя, но не проверку выданного доступа.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md"
+      ],
+      "remainingScope": "Verify the live grant and account limits with a test recipient and confirm one additional enrollment only.",
+      "implementationScope": "The administrator prepares and issues a time-limited invitation, reviews its current status, confirms a device key with six digits and can revoke the invitation independently of the registration."
     },
     {
       "id": "BOOT-08",
       "text": "Предлагаемая форма: `syn443://enroll?v=1&server=https%3A%2F%2Fvpn.example.com&code=EXAMPLE_NOT_A_TOKEN`. Реальный code - случайный непрозрачный секрет не менее 128 бит энтропии, одноразовый; начальный TTL 10 минут с настройкой серверной политики. В ссылке нет VLESS UUID, VPN-пароля, подписочного URL, персональных данных или токена администратора.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md"
+      ],
+      "remainingScope": "Confirm effective server TTL policy, expiry and single consumption on a separate physical recipient.",
+      "implementationScope": "The client accepts the signed versioned enrollment link and prepares a 1-10 minute issue request using trusted time. The server owns the single-use token and absolute expiry."
     },
     {
       "id": "BOOT-09",
@@ -3401,8 +3481,32 @@
     {
       "id": "BOOT-10",
       "text": "Телефон создаёт ключ устройства и предъявляет доказательство владения. Если приглашение заранее не связано с проверенным ключом устройства, по умолчанию требуется подтверждение привязки администратором со сверкой короткого кода/отпечатка, показанного на телефоне. Это защищает от завершения регистрации первым перехватившим ссылку. До подтверждения VPN-секреты не выдаются.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/InvitationProtocol.kt"
+      ],
+      "remainingScope": "Verify comparison, denial of a foreign claimant and completion in a live two-device test.",
+      "implementationScope": "The receiving phone proves possession of its key and shows a matching thumbprint and comparison code only on its private account screen. The administrator submits both against a reviewed invitation."
     },
     {
       "id": "BOOT-11",

@@ -24,6 +24,35 @@ owner-scoped reads must confirm that membership around the status
 query. A disappearance clears the scoped inventory. An administrator
 change discards any reply in flight. No read can revoke access.
 
+### Manage an invitation on a phone
+
+The authenticated administrator uses the same signed service floor as
+device onboarding. The device and control origins may differ. The app
+issues a local preview using an owner ID, an existing grant hash and a
+1-10 minute lifetime. A separate confirmation sends `invite.issue`.
+The response has a bounded URI. Android checks its signature, service ID,
+origin, revision and complete accepted floor before displaying the link.
+The signature authenticates the service. Only a server-side claim can bind
+the opaque enrollment code to a registration and its recipient.
+
+Each `invite.get` carries a positive schema version of 1 in the payload.
+A successful lookup can create one short-lived review for `invite.approve`
+or `invite.revoke`. The latter two requests use the actual observed version.
+Approval also binds the observed device key and the six-digit comparison code.
+The controller requires a fresh proof and current session for each request.
+A stale grant, missing MFA or expired review cannot trigger a new write.
+An ambiguous issue may be submitted again only by a user action with the
+original request ID, body, service, owner, grant and absolute expiry.
+No claim, approval or withdrawal is automatically replayed by this screen.
+
+The UI and controller exchange strictly typed, same-UID messages. Results
+are bounded at 16 KiB. References expire on session replacement or dismissal.
+The recipient's local account screen shows the key thumbprint and comparison
+code together while approval is pending. The ADB status path omits both.
+The administrator's secure window renders the QR locally. Copy requires an
+explicit action and marks the clip as sensitive. The system owns clipboard
+retention.
+
 ### Revoke one registration
 
 Only a reviewed, active registration opened from a card can start a write.

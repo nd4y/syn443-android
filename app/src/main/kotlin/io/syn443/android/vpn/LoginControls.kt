@@ -513,8 +513,13 @@ private fun AccountHeading(status: JSONObject, phase: String, cachedPermit: Bool
         style = MaterialTheme.typography.titleLargeEmphasized,
     )
     val pairCode = status.optString("pairCode")
-    if (phase == "INVITING" && pairCode.isNotEmpty()) {
-        Text("Код сверки с администратором: " + pairCode, Modifier.testTag("invite-pair-code"))
+    val thumbprint = status.optString("inviteThumbprint")
+    if (phase == "INVITING" && status.optString("inviteState") == "pending_approval" &&
+        pairCode.matches(Regex("[0-9]{6}")) && thumbprint.matches(Regex("[A-Za-z0-9_-]{43}"))) {
+        Text("Код сверки с администратором - " + pairCode, Modifier.testTag("invite-pair-code"))
+        Text("Отпечаток ключа этого устройства", style = MaterialTheme.typography.labelLarge)
+        Text(thumbprint, Modifier.fillMaxWidth().testTag("invite-key-fingerprint"),
+            style = MaterialTheme.typography.bodyMedium.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
     }
     Text(phaseMessage(status, phase, cachedPermit, updateOffline), Modifier.testTag("auth-phase"))
 }

@@ -136,6 +136,9 @@ internal interface AdminUiBridge {
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun promotionDraft(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand):AdminPromotionDraftResult =
         throw AdminUiFailure("UNAVAILABLE")
+    suspend fun invitation(generation: Long, screen: String, command: AdminInviteCommand): AdminInviteView =
+        throw AdminUiFailure("UNAVAILABLE")
+    suspend fun discardInvitation(generation: Long, screen: String) {}
     suspend fun webPanel():String
 }
 
@@ -269,6 +272,44 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val raw = read(generation, action, target)
         try { AdminWire.document(raw, action, target, started) } finally { raw.fill(0) }
     }
+    private fun invitationInput(generation: Long, screen: String) = Bundle().apply {
+        require(generation >= 0 && screen.matches(Regex("[a-f0-9]{32}")))
+        putLong("generation", generation)
+        putString("screen", screen)
+    }
+
+    override suspend fun discardInvitation(generation: Long, screen: String) {
+        rpc("admin-invitation-discard", extras = invitationInput(generation, screen))
+    }
+
+    override suspend fun invitation(generation: Long, screen: String, command: AdminInviteCommand): AdminInviteView {
+        val input = try { invitationInput(generation, screen).apply {
+            putBundle("command", AdminInvitationIpc.request(command))
+        } } catch (_: Exception) { throw AdminUiFailure("INVALID_CONFIGURATION") }
+        var transferring = false
+        try {
+            return operationReply(generation, "admin-invitation-start", input, AdminInvitationIpc.MAX_BYTES) { id, raw ->
+                val view = try { AdminInvitationIpc.decode(raw) }
+                    catch (_: Exception) { throw AdminUiFailure("INVALID_REPLY") }
+                    finally { raw.fill(0) }
+                if (view.handle.isNotEmpty()) {
+                    transferring = true
+                    val claim = invitationInput(generation, screen).apply { putString("handle", view.handle) }
+                    if (!rpc("admin-invitation-receive", id, claim).getBoolean("admitted"))
+                        throw AdminUiFailure("REVIEW_EXPIRED")
+                }
+                if ((view.link.isNotEmpty() || view.handle.isNotEmpty()) &&
+                    SystemClock.elapsedRealtime() >= view.untilElapsedMs) throw AdminUiFailure("REVIEW_EXPIRED")
+                view
+            }
+        } catch (error: Exception) {
+            if (transferring) withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { discardInvitation(generation, screen) }
+            }
+            throw error
+        } finally { input.clear() }
+    }
+
     private fun reviewInput(generation: Long, handle: String) = Bundle().apply {
         putLong("generation", generation)
         putString("reviewHandle", handle)
@@ -408,7 +449,7 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 val current=status()
                 throw AdminUiFailure(when {
                     current.generation!=generation || current.phase!=AdminUiPhase.AUTHENTICATED -> "REAUTHENTICATE"
-                    startMethod=="admin-revocation-apply" && !current.busy -> "REVIEW_EXPIRED"
+                    startMethod in setOf("admin-revocation-apply", "admin-invitation-start") && !current.busy -> "REVIEW_EXPIRED"
                     else -> "BUSY"
                 })
             }

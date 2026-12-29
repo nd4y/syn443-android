@@ -2118,6 +2118,42 @@ NATIVE_ADMIN_REQUIRED = {'identity': [('io.syn443.identity.AdminControlTest', 't
 if mode in NATIVE_ADMIN_REQUIRED:
     assert set(NATIVE_ADMIN_REQUIRED[mode]) <= set(identities), "Missing native administrative ownership, API, storage or UI outcomes"
 
+# Require both the controller and the phone UI. A host test cannot stand in for either.
+ADMIN_INVITATION_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AdminInvitationWireTest', 'requestsUseClosedVersionOneEnvelopesAndPreservePairingDigits'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'issueReplyAuthenticatesOnlyTheBoundClosedLink'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'viewsRetainDeviceHistoryAndExposeOnlyKnownProvisioningProblems'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'statusRejectsForeignMalformedOrContradictoryFields'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'signedServicePreviewAndExactIssueRecoveryUseFreshProofs'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'confirmationAndWithdrawalAreBoundToOneLiveResponse'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'mismatchedGrantKeyOrReceiptNeverPublishesAnInvitation'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'invitationAuthorityExpiresAtWriteAndIsNeverExtendedByAClockRollback'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'invitationScopeChangeAndMfaDenialCannotReuseAnExistingReview'),
+    ],
+    'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'invitationIssueRecoversOnlyOnExplicitRetryOfTheExactSignedRequest'),
+        ('io.syn443.android.AdminControllerTest', 'invitationApprovalAndRevocationRequireSeparateCurrentServerReads'),
+        ('io.syn443.android.AdminControllerTest', 'invitationMailboxBindsExactScreenReceiptGenerationAndReviewDeadline'),
+        ('io.syn443.android.AdminControllerTest', 'invitationDiscardCancelAndLeaseDropLateResultsWithoutReleasingBusyOwner'),
+        ('io.syn443.android.AdminControllerTest', 'invitationDenialConsumesReviewAndFreshLoginCannotInheritOldAuthority'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'commandsRoundTripOnlyTheirOwnTypedFields'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'commandsRejectInvalidValuesAndCrossActionFields'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'invitationViewsSeparateReviewDeliveryAndReadOnlyHistory'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'invitationViewsRejectMalformedOrContradictoryData'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'qrRoundTripsWithQuietZoneAndMarksOnlyTheExplicitClipSensitive'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'narrowLinkRequiresAnExplicitTapAndRejectsLateOrRepeatedCopies'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'oversizedQrKeepsManualCopyAndConcealRetiresTheLink'),
+        ('io.syn443.android.AdminInvitationUiTest', 'inventoryOpensANewPrivateVisitAndRetiresItWhenTheLoginChanges'),
+        ('io.syn443.android.AdminInvitationUiTest', 'firstIssueRequiresReviewAndManualRetryKeepsTheOriginalRequest'),
+        ('io.syn443.android.AdminInvitationUiTest', 'phoneApprovalAndWithdrawalRequireSeparateFreshLookups'),
+        ('io.syn443.android.AdminInvitationUiTest', 'expiredConfirmationAndChangedOwnerCannotReuseAReview'),
+        ('io.syn443.android.AdminInvitationUiTest', 'sessionChangeOrClosingDiscardsLateInvitationResults'),
+    ],
+}
+if mode in ADMIN_INVITATION_REQUIRED:
+    assert set(ADMIN_INVITATION_REQUIRED[mode]) <= set(identities), "Missing mobile invitation outcomes"
+
 # Explicit anonymous service refresh is not a token, role or device-authority update.
 ADMIN_SERVICE_REFRESH_REQUIRED = {
     'identity': [

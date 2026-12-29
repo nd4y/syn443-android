@@ -96,8 +96,16 @@ class LoginController private constructor(private val context:android.app.Applic
         override fun toString() = "InvitePreview([redacted])"
     }
     private var invitePreview:InvitePreview?=null
-    @Volatile private var invitePair=""
-    @Volatile private var inviteState=""
+    /** One atomic presentation. Neither the comparing code nor the key's
+     * thumbprint belongs in a public or ADB status response. */
+    private class InvitePresentation(val generation: Long, val key: String, reply: InvitationReply) {
+        val state = reply.state.state
+        val code = if (state == "pending_approval" && reply.state.error.isEmpty()) reply.state.pairCode else ""
+        val expiry = reply.state.expires
+        val time = reply.time
+        override fun toString() = "InvitePresentation([redacted])"
+    }
+    @Volatile private var invitePresentation: InvitePresentation? = null
     internal val assignedRuntime=AssignedPolicyRuntime(::boot,::elapsed,{bootstrapTrust.adaptiveAuthorityFingerprint()}){overlayMaterials[it]}
     private val commands=Any()
     @Volatile private var commandEpoch=0L
@@ -1333,9 +1341,9 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    fun status():JSONObject = status(includeUnlink=false)
-    internal fun accountStatus():JSONObject = status(includeUnlink=true)
-    private fun status(includeUnlink:Boolean):JSONObject = runCatching {
+    fun status():JSONObject = status(privateAccount=false)
+    internal fun accountStatus():JSONObject = status(privateAccount=true)
+    private fun status(privateAccount:Boolean):JSONObject = runCatching {
         val s=journal.snapshot()
         val observation=unlinkObservation?.takeIf { it.generation==s.generation }
         val unlink=when {
@@ -1359,7 +1367,7 @@ class LoginController private constructor(private val context:android.app.Applic
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation)
             .put("configured",configured && (selected==null || available!=null))
             .also {
-                if(includeUnlink && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
+                if(privateAccount && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
                     it.put("profileReady",true).put("profileTicket",available.ticket).put("profilePanel",available.panel)
                 }
             }
@@ -1374,13 +1382,24 @@ class LoginController private constructor(private val context:android.app.Applic
             .put("telemetryRouteAvailable", consent != null && telemetry != null &&
                 telemetry.selectionPolicy.isNotEmpty() && telemetry.selectionPolicy == s.policyHash)
             .put("telemetryRouteEnabled", consent?.routeSelection == true)
-            .also { if (includeUnlink && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
-            .put("inviteState",if(s.phase==LoginPhase.INVITING)inviteState else "").put("pairCode",if(s.phase==LoginPhase.INVITING)invitePair else "")
+            .also { if (privateAccount && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
+            .also { result ->
+                val claim = invitePresentation?.takeIf {
+                    s.phase == LoginPhase.INVITING && it.generation == s.generation && it.key == s.thumbprint
+                }
+                result.put("inviteState", claim?.state.orEmpty())
+                if (privateAccount && claim != null && claim.code.isNotEmpty() &&
+                    runCatching { claim.time.window(boot(), elapsed()).upperMs / 1000 < claim.expiry }.getOrDefault(false) &&
+                    journal.isCurrent(s) && invitePresentation === claim) {
+                    result.put("pairCode", claim.code)
+                    result.put("inviteThumbprint", claim.key)
+                }
+            }
             .put("assignedPolicy",assignedRuntime.status(s))
             .also { result ->
-                val current=(pending>0 || includeUnlink && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
+                val current=(pending>0 || privateAccount && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
                 result.put("cleanupPending",if(current)pending else 0)
-                if(current && includeUnlink && unlink!=null)result.put("unlinkResult",unlink.name)
+                if(current && privateAccount && unlink!=null)result.put("unlinkResult",unlink.name)
             }
     }.getOrElse {JSONObject().put("phase","BLOCKED").put("reason","LOGIN_STORE_UNAVAILABLE")
         .put("busy",pendingCommands.get()>0)}
@@ -2019,7 +2038,10 @@ class LoginController private constructor(private val context:android.app.Applic
                 save(pending.copy(reply=observed,time=observed.time))
             }
             val reply=checkNotNull(pending.reply)
-            synchronized(commands){current(state);invitePair=reply.state.pairCode;inviteState=reply.state.state}
+            synchronized(commands) {
+                current(state)
+                invitePresentation = InvitePresentation(state.generation, state.thumbprint, reply)
+            }
             if(reply.state.error in setOf("authorization_changed","reauthentication_required"))throw AuthException(AuthFailure.REAUTHENTICATE)
             if(reply.state.error=="unsupported_capabilities")throw AuthException(AuthFailure.ACCESS_DENIED)
             if(reply.state.state in setOf("expired","revoked"))throw AuthException(AuthFailure.ACCESS_DENIED)
@@ -2029,7 +2051,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val declared=Identity.objectJSON(pending.claim.body).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content}
             val session=LoginPayload(original.bootstrap,session=completed.session,advertisedCapabilities=CapabilityNegotiation.canonical(declared));val before=state
             val next=protect(before,session){hash->LoginRecovery.invited(before,before.generation,completed,hash)}
-            synchronized(commands){current(next);invitePair="";inviteState=""}
+            synchronized(commands){current(next);invitePresentation=null}
             registered=next to committedPayload(next)
         } finally {scope.cancel();synchronized(commands){if(activeScope===scope)activeScope=null}}
         registered.let {(next,payload)->withProtocol(next,payload.bootstrap){protocol,child->fetchAssignment(next,payload,protocol,child)}}
@@ -3549,7 +3571,7 @@ class LoginController private constructor(private val context:android.app.Applic
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
-        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
+        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePresentation=null;val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
         telemetryAuthority=null;selectionGrant=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
         // Even unreadable storage must not leave an in-memory operation/network request active.
         activeScope?.cancel()

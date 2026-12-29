@@ -1,0 +1,174 @@
+package io.syn443.android
+
+import android.graphics.Color
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.google.zxing.DecodeHintType
+import com.google.zxing.RGBLuminanceSource
+import io.syn443.android.admin.AdminAccessFrame
+import io.syn443.android.admin.AdminInvitationLink
+import io.syn443.android.admin.adminInvitationClip
+import io.syn443.android.admin.adminInvitationQr
+import io.syn443.identity.Identity
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+/** Only synthetic pixels and in-memory ClipData. No screen captures or system clipboard access. */
+class AdminInvitationLinkTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val code = Identity.encode(ByteArray(32) { it.toByte() })
+    private val link = "syn443://enroll/v1?service=fixture&origin=https%3A%2F%2Fservice.example.invalid" +
+        "&code=$code&bootstrap=a.b.c"
+
+    @Test fun qrRoundTripsWithQuietZoneAndMarksOnlyTheExplicitClipSensitive() {
+        val bitmap = checkNotNull(adminInvitationQr(link))
+        val side = bitmap.width
+        assertEquals(side, bitmap.height)
+        val pixels = IntArray(side * side)
+        bitmap.getPixels(pixels, 0, side, 0, 0, side, side)
+        for (i in pixels.indices) {
+            val x = i % side
+            val y = i / side
+            assertTrue(pixels[i] == Color.WHITE || pixels[i] == Color.BLACK)
+            if (x < 4 || x >= side - 4 || y < 4 || y >= side - 4) assertEquals(Color.WHITE, pixels[i])
+        }
+        assertEquals(Color.BLACK, pixels[4 * side + 4])
+        val width = side * 6
+        val frame = RGBLuminanceSource(width, width, IntArray(width * width) { i ->
+            pixels[(i / width / 6) * side + i % width / 6]
+        })
+        val decoder = invitationQrDecoder().createDecoder(emptyMap<DecodeHintType, Any>())
+        val result = decoder.decode(frame) ?: decoder.decode(frame)
+        assertTrue(scannedInvitation(result?.text) == link)
+
+        val clip = adminInvitationClip(link)
+        assertTrue(clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+        assertFalse(clip.description.label.toString().contains(code))
+        assertEquals(1, clip.itemCount)
+        val item = clip.getItemAt(0)
+        assertTrue(item.text == link)
+        assertNull(item.intent)
+        assertNull(item.uri)
+        assertNull(item.htmlText)
+    }
+
+    private fun waitFor(tag: String) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
+    }
+
+    // The dialog can be laid out before Android transfers input focus to it.
+    private fun awaitCopy() = compose.waitUntil(5_000) {
+        compose.onAllNodes(hasTestTag("admin-invite-copy") and isEnabled()).fetchSemanticsNodes().size == 1
+    }
+
+    private fun assertPrivate() {
+        compose.onAllNodes(hasText(code, substring = true) or hasContentDescription(code, substring = true),
+            useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test fun narrowLinkRequiresAnExplicitTapAndRejectsLateOrRepeatedCopies() {
+        var clock = 10L
+        val enabled = mutableStateOf(false)
+        val writes = mutableListOf<String>()
+        var hidden = 0
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+                MaterialTheme {
+                    Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                        AdminInvitationLink(link, 120_000L, enabled.value, { hidden++ }, { clock }) {
+                            writes.add(it)
+                        }
+                    }
+                }
+            }
+        }
+        waitFor("admin-invite-qr")
+        compose.onNodeWithTag("admin-invite-qr").assertContentDescriptionEquals("QR-код для привязки нового устройства")
+        assertPrivate()
+        val copy = compose.onNodeWithTag("admin-invite-copy")
+        copy.performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle {
+            assertTrue(writes.isEmpty())
+            enabled.value = true
+        }
+        awaitCopy()
+        copy.assertIsEnabled().assertIsDisplayed()
+        val press = checkNotNull(copy.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { press(); press() }
+        compose.onNodeWithTag("admin-invite-copy-status").assertTextEquals("Ссылка скопирована.")
+        assertPrivate()
+        val late = checkNotNull(copy.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle {
+            assertTrue(writes.single() == link)
+            assertEquals(0, hidden)
+            clock = 120_000L
+            late()
+        }
+        compose.onNodeWithTag("admin-invite-qr").assertDoesNotExist()
+        copy.assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(1, hidden)
+            assertEquals(1, writes.size)
+        }
+    }
+
+    @Test fun oversizedQrKeepsManualCopyAndConcealRetiresTheLink() {
+        val longLink = link + "a".repeat(3_000)
+        val current = mutableStateOf(longLink)
+        val writes = mutableListOf<String>()
+        var hidden = 0
+        compose.setContent {
+            MaterialTheme {
+                AdminAccessFrame(true, { hidden++ }) {
+                    AdminInvitationLink(current.value, 120_000L, true, { hidden++ }, { 10L }) {
+                        writes.add(it)
+                        false
+                    }
+                }
+            }
+        }
+        waitFor("admin-invite-qr-unavailable")
+        compose.onNodeWithTag("admin-invite-qr").assertDoesNotExist()
+        assertPrivate()
+        val copy = compose.onNodeWithTag("admin-invite-copy")
+        awaitCopy()
+        copy.performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithTag("admin-invite-copy-status").assertTextContains("Не удалось скопировать", substring = true)
+        compose.runOnIdle {
+            assertTrue(writes.single() == longLink)
+            current.value = link
+        }
+        waitFor("admin-invite-qr")
+        compose.onNodeWithTag("admin-invite-qr-unavailable").assertDoesNotExist()
+        compose.onNodeWithTag("admin-invite-copy-status").assertDoesNotExist()
+        assertPrivate()
+        val close = compose.onNodeWithTag("admin-invite-conceal").performScrollTo()
+        val dismiss = checkNotNull(close.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val late = checkNotNull(copy.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { dismiss(); late() }
+        compose.onNodeWithTag("admin-invite-qr").assertDoesNotExist()
+        copy.assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(1, hidden)
+            assertEquals(1, writes.size)
+        }
+    }
+}

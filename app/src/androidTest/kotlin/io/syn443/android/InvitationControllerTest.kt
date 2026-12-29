@@ -181,7 +181,7 @@ class InvitationControllerTest {
         assertTrue(controller.previewInvitation(id,server.link));until{!controller.status().getBoolean("busy")}
         assertEquals("verified",controller.invitationPreview(id).getString("state"));assertTrue(server.paths.isEmpty())
         controller.startInvitation(id);until{!controller.status().getBoolean("busy")}
-        val pending=journal.snapshot();assertEquals(LoginPhase.INVITING,pending.phase);assertTrue(server.state.pairCode==controller.status().optString("pairCode"));assertFalse(server.completed)
+        val pending=journal.snapshot();assertEquals(LoginPhase.INVITING,pending.phase);assertTrue(server.state.pairCode==controller.accountStatus().optString("pairCode"));assertFalse(server.completed)
         server.approved=true;controller.retry(pending.generation);until{!controller.status().getBoolean("busy")}
         val registered=journal.snapshot();assertEquals(LoginPhase.PROVISIONING,registered.phase);assertEquals(server.device,registered.deviceId);assertTrue(server.completed)
         assertTrue("/v1/device/policy" in server.paths);assertTrue(server.paths.none{it.contains("openid")});assertFalse(controller.allowsConnect())
@@ -263,7 +263,7 @@ class InvitationControllerTest {
             override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int=error("unused")
             override fun call(method:String,arg:String?,extras:Bundle?)=Bundle().apply {
                 when(method) {
-                    "auth-status"->putString("json",controller.status().toString())
+                    "auth-status"->putString("json",controller.accountStatus().toString())
                     // Keep automatic retries in backoff so only each tap can advance the claim.
                     "auth-poll"->putBoolean("admitted",false)
                     "auth-retry"->{
@@ -323,6 +323,9 @@ class InvitationControllerTest {
             onNodeWithTag("auth-retry").assertTextEquals("Повторить").assertIsDisplayed().performClick()
             screen("Ожидается подтверждение администратора")
             onNodeWithTag("invite-pair-code").assertTextContains(server.state.pairCode,substring=true)
+            onNodeWithTag("invite-key-fingerprint").assertTextContains(claim.first, substring = false)
+            assertFalse(controller.status().has("inviteThumbprint"))
+            assertFalse(controller.status().has("pairCode"))
         }
         assertTrue("Each observed state needs an account read", observations.get() >= 3)
         assertEquals(listOf(first.generation,first.generation),retries.toList())
@@ -426,8 +429,11 @@ class InvitationControllerTest {
             controller.startInvitation(id);idle()
             val pending=journal.snapshot()
             assertEquals(LoginPhase.INVITING,pending.phase)
-            assertTrue(server.state.pairCode==controller.status().optString("pairCode"))
+            assertTrue(server.state.pairCode==controller.accountStatus().optString("pairCode"))
             assertEquals(server.state.ownerTag,pending.ownerTag)
+            assertTrue(controller.accountStatus().optString("inviteThumbprint") == pending.thumbprint)
+            assertFalse(controller.status().has("pairCode"))
+            assertFalse(controller.status().has("inviteThumbprint"))
             assertEquals(Identity.thumbprint(DeviceKey.open(pending.keyAlias).publicKey),pending.thumbprint)
             assertEquals(pending.thumbprint,server.claimRequests.last().first)
             assertTrue(server.claimCodeHashes.last()==codeHash)
@@ -445,6 +451,8 @@ class InvitationControllerTest {
         } finally {server.release.countDown()}
         idle()
         assertEquals(LoginPhase.SIGNED_OUT,journal.snapshot().phase)
+        assertFalse(controller.accountStatus().has("inviteThumbprint"))
+        assertFalse(controller.accountStatus().has("pairCode"))
         assertEquals(listOf(Triple("status",first.thumbprint,stale.id),Triple("abandon",first.thumbprint,stale.id)),server.mutations.toList())
         assertFalse(server.completed)
         assertFalse("/v1/device/policy" in server.paths)
@@ -470,7 +478,7 @@ class InvitationControllerTest {
             server.statusOverride=reply
             controller.retry(second.generation);idle()
             assertEquals("INVALID_REPLY",controller.status().getString("reason"))
-            assertTrue(server.state.pairCode==controller.status().optString("pairCode"))
+            assertTrue(server.state.pairCode==controller.accountStatus().optString("pairCode"))
             assertEquals(second,journal.snapshot())
             assertFalse("/v1/invitations/complete" in server.paths)
             assertFalse("/v1/device/policy" in server.paths)

@@ -100,6 +100,29 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
 
 /** The review capability stays separate from the public, read-only status document. */
 @Suppress("DEPRECATION")
+internal fun AdminController.invitationIpc(method: String, id: String?, input: Bundle): Boolean {
+    val generation = (input.get("generation") as? Long)?.takeIf { it >= 0L } ?: return false
+    val token = Regex("[a-f0-9]{32}")
+    val screen = (input.get("screen") as? String)?.takeIf(token::matches) ?: return false
+    val fields = input.keySet()
+    if (method == "admin-invitation-discard")
+        return id == null && fields == setOf("generation", "screen") && discardInvitation(generation, screen)
+    if (id == null || !token.matches(id)) return false
+    return when (method) {
+        "admin-invitation-receive" -> fields == setOf("generation", "screen", "handle") &&
+            receiveInvitation(id, generation, screen, (input.get("handle") as? String)?.takeIf(token::matches) ?: return false)
+        "admin-invitation-start" -> {
+            if (fields != setOf("generation", "screen", "command")) return false
+            val sub = input.get("command") as? Bundle ?: return false
+            val command = try { io.syn443.android.admin.AdminInvitationIpc.parse(sub) }
+                catch (_: Exception) { return false }
+            startInvitation(id, generation, screen, command)
+        }
+        else -> false
+    }
+}
+
+@Suppress("DEPRECATION")
 internal fun AdminController.revocationIpc(method: String, id: String?, input: Bundle): Boolean {
     val generation = (input.get("generation") as? Long)?.takeIf { it >= 0 } ?: return false
     if (method == "admin-revocation-discard" && id != null) return false
@@ -526,6 +549,11 @@ class ControlProvider : ContentProvider() {
                         putBoolean("ok",true)
                         putBoolean("admitted",AdminController.get(context).promotionDraftStart(id,generation,command))
                     }
+                }
+                "admin-invitation-start", "admin-invitation-receive", "admin-invitation-discard" -> {
+                    require(caller == Process.myUid())
+                    val admitted = AdminController.get(context).invitationIpc(method, arg, requireNotNull(extras))
+                    return Bundle().apply { putBoolean("ok", true); putBoolean("admitted", admitted) }
                 }
                 "admin-revocation-review", "admin-revocation-receive", "admin-revocation-discard", "admin-revocation-apply" -> {
                     require(caller == Process.myUid())

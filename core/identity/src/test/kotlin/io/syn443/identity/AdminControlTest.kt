@@ -1088,23 +1088,26 @@ class AdminControlTest {
 }
 
 /** Generated signed discovery/JWTs and injected transport. No live browser, server ACL or device evidence. */
-internal class AdminControlFixture(lifetime:Long=3600) {
+internal class AdminControlFixture(lifetime:Long=3600, server:Pair<TrustAnchor,String>?=null) {
     data class Call(val method:String,val url:String,val headers:Map<String,String>,val body:ByteArray?,val max:Int)
     val oauth=AdminAuthFixture()
     val device="synthetic-device"
     private val offline=ec()
-    private val anchor=TrustAnchor("synthetic-control-root",Base64.getEncoder().encodeToString(offline.public.encoded),1)
+    private val anchor=server?.first ?: TrustAnchor("synthetic-control-root",Base64.getEncoder().encodeToString(offline.public.encoded),1)
     private val online=Base64.getEncoder().encodeToString(ec().public.encoded)
-    private val descriptor=ServiceDescriptor(1,"syn443-client-bootstrap",1,1,"synthetic-service",
+    private val descriptor=server?.let { BootstrapTrust.descriptor(it.second,it.first,ServiceFloor(),oauth.wall/1000).first }
+        ?: ServiceDescriptor(1,"syn443-client-bootstrap",1,1,"synthetic-service",
         "https://device-id.example.invalid/realms/device","syn443-android","https://device-api.example.invalid",
         mapOf("synthetic-online" to online),oauth.wall/1000,oauth.wall/1000,oauth.wall/1000+lifetime,adminBootstrap=oauth.metadata)
-    private val raw=run {
+    private val raw=server?.second ?: run {
         val header="""{"alg":"ES256","kid":"${anchor.id}","typ":"syn443-bootstrap+jws"}"""
         val payload=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(descriptor)))
         val input=Identity.encode(header.toByteArray())+"."+Identity.encode(payload.toByteArray())
         val signature=Signature.getInstance("SHA256withECDSA").run {initSign(offline.private);update(input.toByteArray(Charsets.US_ASCII));sign()}
         input+"."+Identity.encode(Identity.derToRaw(signature))
     }
+    fun signedInvitation(code:String=Identity.random())="syn443://enroll/v1?"+Identity.form(linkedMapOf(
+        "service" to descriptor.serviceId, "origin" to descriptor.apiOrigin, "code" to code, "bootstrap" to raw))
     private val floor=BootstrapTrust.descriptor(raw,anchor,ServiceFloor(),oauth.wall/1000).second
     private val expected=Bootstrap(descriptor.serviceId,descriptor.issuer,descriptor.clientId,descriptor.apiOrigin,descriptor.roots)
     var enabled=true

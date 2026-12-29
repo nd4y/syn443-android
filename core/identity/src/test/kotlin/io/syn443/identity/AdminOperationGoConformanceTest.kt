@@ -22,7 +22,7 @@ import java.util.HexFormat
  * No specimen resources, live roots or signed wire values enter diagnostics. */
 class AdminOperationGoConformanceTest {
     companion object {
-        private const val SOURCE="abc4d0121e0a778b2c116ad94c6150f0834b0447"
+        private const val SOURCE="d42365d6a86c37b8d6f4408c750f740911c2cb58"
         private val names=listOf("draft-put","draft-discard","preview","publish")
         private val actions=listOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH)
         private fun must(value:Boolean,code:String) {if(!value)throw AssertionError(code)}
@@ -198,6 +198,73 @@ class AdminOperationGoConformanceTest {
         }catch(_:Exception) {throw AssertionError("go_mobile_revocation_interop_failed")}
     }
 
+    /** The Go producer signs the device descriptor including the administrative
+     * issuer. Send the actual Kotlin wire bytes back to the catalog validator. */
+    private fun verifyMobileInvitation(now: Long) {
+        try {
+            val owned = Path.of(checkNotNull(System.getenv("SYN443_OPERATION_OWNED"))).toRealPath()
+            val path = owned.resolve("mobile-invitation-go.json")
+            val permissions = PosixFilePermissions.fromString("rw-------")
+            require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+            require(Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS) == permissions)
+            val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(32_769) }
+            require(bytes.size in 1..32_768 && now == AdminAuthFixture.NOW)
+            val vector = AdminLayerJson.parse(Policy.utf8(bytes)).jsonObject
+            require(vector.keys == setOf("anchor", "manifest", "issue", "pending", "approve", "failed", "ready", "revoke"))
+            val root = vector.getValue("anchor").jsonObject
+            require(root.keys == setOf("id", "spki", "epoch", "lastTransition"))
+            val anchor = TrustAnchor(text(root.getValue("id")), text(root.getValue("spki")),
+                root.getValue("epoch").jsonPrimitive.long, text(root.getValue("lastTransition")))
+            val manifest = text(vector.getValue("manifest"))
+            val f = AdminControlFixture(server = anchor to manifest)
+            val session = f.login()
+            fun label(name: String) = Identity.hash(("syn443-test-invite-" + name).toByteArray())
+            fun serve(key: String) {
+                val value = vector.getValue(key).jsonObject
+                f.handler = { f.reply(value.toString()) }
+            }
+            val draft = f.client.prepareInvitation(label("owner"), label("grant"), 5, session)
+            require(draft.serviceId == "mobile-interop" && draft.revision == 5L && draft.expires == now / 1000 + 300L)
+            serve("issue")
+            val issued = f.client.issueInvitation(draft, session, IdentityScope())
+            val id = issued.result.id
+            require(id == label("id") && issued.result.owner == label("owner"))
+            val link = BootstrapTrust.authenticate(issued.result.link, anchor, ServiceFloor(), now / 1000)
+            require(link.code == label("code") && link.descriptor.adminBootstrap == f.oauth.metadata &&
+                link.descriptor.issuer == f.oauth.metadata.issuer && link.descriptor.apiOrigin != f.oauth.metadata.apiOrigin)
+            fun load(name: String): AdminInvitationSnapshot {
+                serve(name)
+                return f.client.inspectInvitation(id, session, IdentityScope())
+            }
+            val pending = load("pending")
+            require(pending.result.thumbprint == label("thumbprint") && pending.result.state == "pending_approval")
+            serve("approve")
+            val approved = f.client.approveInvitation(pending, "000012", session, IdentityScope())
+            require(approved.result.state == "provisioning" && approved.result.version == 3L)
+            require(load("failed").result.problem == "temporarily_unavailable")
+            val ready = load("ready")
+            require(ready.result.state == "ready" && ready.result.device == label("device"))
+            serve("revoke")
+            val revoked = f.client.revokeInvitation(ready, session, IdentityScope())
+            require(revoked.result.state == "revoked" && revoked.result.device == ready.result.device)
+            require(f.calls.size == 6)
+            val requests = f.calls.map { call ->
+                val body = checkNotNull(call.body)
+                require(call.method == "POST" && call.url == "https://admin-api.example.invalid/v1/control/action" &&
+                    call.headers["Authorization"] == "DPoP " + session.accessToken &&
+                    f.claims(call)["req_hash"] == JsonPrimitive(Identity.hash(body)))
+                Policy.utf8(body)
+            }.joinToString(separator = ",", prefix = "[", postfix = "]").toByteArray()
+            require(requests.size in 1..8192)
+            val flags = setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW)
+            Files.newByteChannel(owned.resolve("mobile-invitation-kotlin.json"), flags,
+                PosixFilePermissions.asFileAttribute(permissions)).use { channel ->
+                val buffer = ByteBuffer.wrap(requests)
+                while (buffer.hasRemaining()) check(channel.write(buffer) > 0)
+            }
+        } catch (_: Exception) { throw AssertionError("go_mobile_invitation_interop_failed") }
+    }
+
     @Test fun generatedGoCorpusIsRequiredBoundedOwnedAndPinnedToAcceptedSource() {
         val f=Corpus()
         must(f.bytes.size in 1..65536 && f.samples.size==8 && f.samples.sumOf {it.outcomes.size}==36,"go_corpus_bounds")
@@ -207,6 +274,7 @@ class AdminOperationGoConformanceTest {
         must(hash(f.bytes).matches(Regex("[a-f0-9]{64}")),"go_fixture_digest")
         verifyRuntimeSelector(f.now)
         verifyMobileRevocation(f.now)
+        verifyMobileInvitation(f.now)
     }
 
     @Test fun allEightGoOriginalsRetainExactBytesHashesVersionsAndDerivedJobIds() {

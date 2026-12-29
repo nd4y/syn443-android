@@ -93,7 +93,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions(),
     val restoreDevice:(String)->Unit={}, val loadDiagnostics:(String)->Unit={},
     val checkAccess:(String,Boolean)->Unit={_,_->}, val clearAccess:()->Unit={},
-    val blockAccess:(String)->Unit={}, val verifyBlock:()->Unit={}, val clearBlock:()->Unit={})
+    val blockAccess:(String)->Unit={}, val verifyBlock:()->Unit={}, val clearBlock:()->Unit={},
+    val invitations:()->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
@@ -106,6 +107,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     var model by remember {mutableStateOf(AdminUiModel())}
     var visible by remember(lifecycle, bridge) { mutableStateOf(false) }
     var foregroundSession by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
+    var invitationVisit by remember(lifecycle, bridge) { mutableStateOf<Any?>(null) }
     var operation by remember {mutableStateOf<Job?>(null)}
     var sequence by remember {mutableStateOf(0L)}
     var resumedVisit by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
@@ -142,7 +144,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     fun current(ticket:Long,generation:Long?=null)=visible && sequence==ticket &&
         (generation==null || model.status.generation==generation)
     fun execute(cancelExisting:Boolean=false,block:suspend (Long)->Unit) {
-        if (!visible || (operation?.isActive == true && !cancelExisting)) return
+        if (!visible || invitationVisit != null || (operation?.isActive == true && !cancelExisting)) return
         if(cancelExisting)operation?.cancel()
         sequence++
         val ticket=sequence
@@ -213,6 +215,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         fun retireVisibleSession() {
             discardReview(model.access?.view, model.status.generation)
             visible = false
+            invitationVisit = null
             sequence++
             operation?.cancel()
             operation = null
@@ -330,7 +333,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     // foreground restart, even if an old composable callback is still queued.
     val favoriteOwner = model.status.generation
     val favoriteVisit = foregroundSession
-    fun inventoryActionAllowed() = visible && favoriteVisit == foregroundSession &&
+    fun inventoryActionAllowed() = visible && invitationVisit == null && favoriteVisit == foregroundSession &&
         favoriteOwner == model.status.generation && model.status.phase == AdminUiPhase.AUTHENTICATED &&
         !model.status.busy && !model.working && model.editor == null && model.access == null && model.blockNotice == null
 
@@ -661,6 +664,14 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     }
 
     val actions=AdminUiActions(
+        invitations = {
+            if (cardActionAllowed() && selectedDevice.isEmpty() && displayedFilter === model.userFilter &&
+                operation?.isActive != true) {
+                focusManager.clearFocus()
+                sequence++
+                invitationVisit = Any()
+            }
+        },
         blockAccess = ::blockDevice,
         verifyBlock = ::verifyBlock,
         clearBlock = {
@@ -853,6 +864,36 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     if (editor == null) key(foregroundSession) {
         // A retained search field or lazy-list position belongs to the previous visit.
         AdminScreen(model, actions, advisory)
+        val visit = invitationVisit
+        if (visit != null) key(visit, favoriteOwner) {
+            fun isCurrent() = invitationVisit === visit && visible && foregroundSession == favoriteVisit &&
+                sequence == cardTicket && model.status.generation == favoriteOwner
+            fun endVisit(expired: Boolean) {
+                if (!isCurrent()) return
+                invitationVisit = null
+                sequence++
+                if (expired) model = AdminUiModel(
+                    status = model.status.copy(phase = AdminUiPhase.REAUTHENTICATE, busy = false, reason = "REAUTHENTICATE"),
+                    message = adminErrorText("REAUTHENTICATE"),
+                )
+            }
+            // Local controller status only. A retired or replaced login must
+            // also hide a visible QR while the operator is not interacting.
+            LaunchedEffect(visit) {
+                while (isCurrent()) {
+                    val observed = try { bridge.status() }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { null }
+                    if (observed == null || observed.generation != favoriteOwner || observed.phase != AdminUiPhase.AUTHENTICATED) {
+                        endVisit(true)
+                        break
+                    }
+                    delay(1_000)
+                }
+            }
+            AdminInvitationDialog(favoriteOwner, model.userFilter.owner, bridge,
+                close = { endVisit(false) }, sessionLost = { endVisit(true) }, elapsedMs = elapsedMs)
+        }
     }
     else if(comparison!=null)AdminComparisonScreen(comparison,AdminComparisonActions(
         page={section,offset->comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.PAGE,section,offset)},
@@ -957,6 +998,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         if(model.message.isNotEmpty())item {Text(model.message,Modifier.testTag("admin-error"),color=MaterialTheme.colorScheme.error)}
         else if(status.reason.isNotEmpty())item {Text(adminErrorText(status.reason),Modifier.testTag("admin-reason"))}
         if(authenticated) {
+            if (!selected) item(key = "invitations") {
+                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = actions.invitations, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("admin-invitations")) { Text("Приглашения устройств") }
+            }
             if (model.cardFilteredOut && model.issuesOnly && model.selected.isEmpty()) item {
                 Text("Карточка закрыта. У устройства больше нет текущего отчёта об откате или ограничениях. Снимите фильтр, чтобы увидеть его в списке.",
                     Modifier.testTag("admin-card-filtered"))

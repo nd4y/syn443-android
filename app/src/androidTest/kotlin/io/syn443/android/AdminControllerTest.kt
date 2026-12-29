@@ -5,6 +5,9 @@ import android.os.Bundle
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.admin.AdminAccessView
+import io.syn443.android.admin.AdminInvitationIpc
+import io.syn443.android.admin.AdminInviteCommand
+import io.syn443.android.admin.AdminInviteView
 import io.syn443.android.admin.AdminRevocationIpc
 import io.syn443.android.admin.AdminInitialDraft
 import io.syn443.android.admin.AdminPublicationRef
@@ -105,6 +108,8 @@ class AdminControllerTest {
             mapOf("online" to Base64.getEncoder().encodeToString(online.public.encoded)),NOW/1000,NOW/1000,NOW/1000+86_400,
             adminBootstrap=metadata)
         private val manifest=signManifest(descriptor,anchor,offline)
+        fun invitationLink(service: String = descriptor.serviceId) = "syn443://enroll/v1?" + Identity.form(linkedMapOf(
+            "service" to service, "origin" to descriptor.apiOrigin, "code" to Identity.random(), "bootstrap" to manifest))
         private val floor=BootstrapTrust.descriptor(manifest,anchor,ServiceFloor(),NOW/1000).second
         private val projected=Bootstrap(descriptor.serviceId,descriptor.issuer,descriptor.clientId,descriptor.apiOrigin,
             descriptor.roots.toMap(),controlPanelOrigin=descriptor.controlPanelOrigin)
@@ -615,6 +620,310 @@ class AdminControllerTest {
             f.signedOutKeyAbsent(owned.alias)
         }
     }
+    private class InviteScreen(val f: Fixture) {
+        val generation = f.gen()
+        val screen = id()
+        val owner = Identity.random()
+        val grant = Identity.random()
+        val invitation = Identity.random()
+        val thumb = Identity.random()
+        val prepare = AdminInviteCommand("prepare", owner, grant, minutes = 3)
+        val get = AdminInviteCommand("get", id = invitation)
+        val controller = f.controller
+
+        fun input(onScreen: String = screen) = Bundle().apply {
+            putLong("generation", generation)
+            putString("screen", onScreen)
+        }
+
+        fun start(command: AdminInviteCommand, operation: String = id(), onScreen: String = screen) =
+            controller.invitationIpc("admin-invitation-start", operation, input(onScreen).apply {
+                putBundle("command", AdminInvitationIpc.request(command))
+            })
+
+        fun discard(onScreen: String = screen) =
+            controller.invitationIpc("admin-invitation-discard", null, input(onScreen))
+
+        fun receive(operation: String, handle: String, onScreen: String = screen) =
+            controller.invitationIpc("admin-invitation-receive", operation, input(onScreen).apply {
+                putString("handle", handle)
+            })
+
+        fun submit(command: AdminInviteCommand): String = id().also { assertTrue(start(command, it)) }
+
+        fun read(operation: String): AdminInviteView {
+            f.phase("AUTHENTICATED")
+            val reply = controller.readResult(operation, generation)
+            assertEquals("done", reply.state)
+            val bytes = reply.bodyBytes()
+            return try {
+                assertFalse(Policy.utf8(bytes).contains(grant))
+                AdminInvitationIpc.decode(bytes).also { assertTrue(it.owner == owner) }
+            } finally { bytes.fill(0) }
+        }
+
+        fun complete(command: AdminInviteCommand): AdminInviteView {
+            val operation = submit(command)
+            val view = read(operation)
+            if (view.handle.isNotEmpty()) {
+                assertTrue(view.handle.matches(Regex("[0-9a-f]{32}")) && view.untilElapsedMs > f.elapsed)
+                assertTrue(receive(operation, view.handle))
+                assertFalse(controller.readCancel(operation, generation))
+                assertFalse(receive(operation, view.handle))
+            } else assertTrue(controller.readCancel(operation, generation))
+            assertEquals("gone", controller.readResult(operation, generation).state)
+            return view
+        }
+
+        fun failure(command: AdminInviteCommand, reason: String) {
+            val operation = submit(command)
+            f.phase("AUTHENTICATED")
+            val reply = controller.readResult(operation, generation)
+            assertEquals("failed", reply.state)
+            assertEquals(reason, reply.reason)
+            assertTrue(reply.bodyBytes().isEmpty())
+            assertTrue(controller.readCancel(operation, generation))
+        }
+
+        fun verify(call: Call, action: String, payload: JsonObject) {
+            val envelope = Identity.objectJSON(Policy.utf8(checkNotNull(call.body)))
+            assertTrue(envelope.keys == setOf("version", "requestId", "action", "payload"))
+            assertTrue(envelope["version"] == JsonPrimitive(1))
+            assertTrue(envelope["action"] == JsonPrimitive("invite." + action))
+            assertTrue(envelope["payload"] == payload)
+            assertTrue(envelope.getValue("requestId").jsonPrimitive.content.length == 43)
+        }
+    }
+
+    @Test fun invitationIssueRecoversOnlyOnExplicitRetryOfTheExactSignedRequest() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val review = ui.complete(ui.prepare)
+            assertEquals("review", review.state)
+            assertEquals("controller-service", review.serviceId)
+            assertEquals(1L, review.revision)
+            assertEquals(f.wall / 1000 + 180L, review.expires)
+            assertTrue(review.link.isEmpty() && review.handle.isNotEmpty())
+            val issue = AdminInviteCommand("issue", handle = review.handle)
+            val link = f.invitationLink()
+            val wrongService = f.invitationLink("different-service")
+            assertEquals(0, f.controlCalls())
+            val attempts = AtomicInteger()
+            var original: ByteArray? = null
+            f.onExchange = { call ->
+                ui.verify(call, "issue", buildJsonObject {
+                    put("owner", ui.owner); put("grantHash", ui.grant); put("serviceId", review.serviceId)
+                    put("bootstrapRevision", review.revision); put("expires", review.expires)
+                })
+                val bytes = checkNotNull(call.body)
+                if (original == null) original = bytes.copyOf()
+                // Fixture.verifyProof also rejects a repeated DPoP proof on identical bytes.
+                assertTrue(bytes.contentEquals(checkNotNull(original)))
+                val attempt = attempts.incrementAndGet()
+                if (attempt == 1) throw DeliveryException(DeliveryFailure.EOF)
+                f.reply(Canonical.encode(buildJsonObject {
+                    put("id", ui.invitation); put("version", 1); put("expires", review.expires)
+                    put("link", if (attempt == 2) wrongService else link)
+                }))
+            }
+            try {
+                ui.failure(issue, "TRANSPORT")
+                assertEquals(1, f.controlCalls())
+                f.elapsed += 1_000L
+                ui.failure(issue, "INVALID_REPLY")
+                assertEquals(2, f.controlCalls())
+                f.elapsed += 1_000L
+                val issued = ui.complete(issue)
+                assertEquals("issued", issued.state)
+                assertTrue(issued.id == ui.invitation && issued.version == 1L && issued.link == link)
+                assertTrue(issued.handle.isEmpty() && issued.untilElapsedMs > f.elapsed)
+                assertTrue(issued.expires == review.expires && !f.snapshot().toString().contains(link))
+                assertFalse(ui.start(issue))
+                assertEquals(3, f.controlCalls())
+                assertEquals(0, f.refreshCalls())
+            } finally { original?.fill(0) }
+        }
+    }
+
+    @Test fun invitationApprovalAndRevocationRequireSeparateCurrentServerReads() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val expires = f.wall / 1000 + 180L
+            val code = "000012"
+            fun approve(handle: String) = AdminInviteCommand("approve", handle = handle, pairCode = code)
+            fun revoke(handle: String) = AdminInviteCommand("revoke", handle = handle)
+            fun status(state: String, version: Long) = f.reply(Canonical.encode(buildJsonObject {
+                put("id", ui.invitation); put("owner", ui.owner); put("expires", expires)
+                put("state", state); put("version", version); put("thumbprint", ui.thumb); put("device", "")
+            }))
+            var step = 0
+            f.onExchange = { call ->
+                when (++step) {
+                    1, 3, 5 -> {
+                        ui.verify(call, "get", buildJsonObject { put("id", ui.invitation); put("version", 1) })
+                        when (step) {
+                            1 -> status("pending_approval", 2)
+                            3 -> status("provisioning", 3)
+                            else -> status("revoked", 4)
+                        }
+                    }
+                    2 -> {
+                        ui.verify(call, "approve", buildJsonObject {
+                            put("id", ui.invitation); put("version", 2); put("thumbprint", ui.thumb); put("pairCode", code)
+                        })
+                        status("provisioning", 3)
+                    }
+                    4 -> {
+                        ui.verify(call, "revoke", buildJsonObject { put("id", ui.invitation); put("version", 3) })
+                        status("revoked", 4)
+                    }
+                    else -> throw AssertionError("unexpected invitation dispatch")
+                }
+            }
+            assertFalse(ui.start(approve(id())))
+            assertFalse(ui.start(revoke(id())))
+            val pending = ui.complete(ui.get)
+            assertTrue(pending.state == "pending_approval" && pending.version == 2L && pending.thumbprint == ui.thumb)
+            assertTrue(pending.handle.isNotEmpty() && pending.id == ui.invitation)
+            val approved = ui.complete(approve(pending.handle))
+            assertTrue(approved.state == "provisioning" && approved.version == 3L)
+            assertTrue(approved.handle.isEmpty() && approved.link.isEmpty())
+            assertFalse(ui.start(approve(pending.handle)))
+            assertFalse(ui.start(revoke(pending.handle)))
+            val current = ui.complete(ui.get)
+            assertTrue(current.handle.isNotEmpty() && current.handle != pending.handle)
+            val revoked = ui.complete(revoke(current.handle))
+            assertTrue(revoked.state == "revoked" && revoked.version == 4L)
+            assertTrue(revoked.handle.isEmpty() && revoked.link.isEmpty())
+            assertFalse(ui.start(revoke(current.handle)))
+            val terminal = ui.complete(ui.get)
+            assertTrue(terminal.state == "revoked" && terminal.handle.isEmpty())
+            assertEquals(5, f.controlCalls())
+        }
+    }
+
+    @Test fun invitationMailboxBindsExactScreenReceiptGenerationAndReviewDeadline() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val controller = f.controller
+            val command = AdminInvitationIpc.request(ui.prepare)
+            val input = ui.input().apply { putBundle("command", command) }
+            fun admit(bundle: Bundle) = controller.invitationIpc("admin-invitation-start", id(), bundle)
+            assertFalse(admit(Bundle(input).apply { putLong("generation", -1L) }))
+            assertFalse(admit(Bundle(input).apply { putLong("generation", ui.generation + 1) }))
+            assertFalse(admit(Bundle(input).apply { putInt("generation", ui.generation.toInt()) }))
+            assertFalse(admit(Bundle(input).apply { putString("screen", "short") }))
+            assertFalse(admit(Bundle(input).apply { putString("handle", id()) }))
+            assertFalse(admit(Bundle(input).apply {
+                putBundle("command", Bundle(command).apply { putLong("minutes", 3L) })
+            }))
+            val operation = ui.submit(ui.prepare)
+            val review = ui.read(operation)
+            val foreign = id()
+            // Decoding the mailbox alone does not grant authority to issue.
+            assertFalse(ui.start(AdminInviteCommand("issue", handle = review.handle)))
+            assertFalse(controller.invitationIpc("admin-invitation-receive", operation, ui.input().apply {
+                putLong("generation", ui.generation + 1)
+                putString("handle", review.handle)
+            }))
+            assertFalse(ui.receive(id(), review.handle))
+            assertFalse(ui.receive(operation, id()))
+            assertFalse(ui.receive(operation, review.handle, foreign))
+            assertFalse(ui.discard(foreign))
+            assertTrue(controller.readCancel(operation, ui.generation))
+            assertFalse(ui.receive(operation, review.handle))
+            assertFalse(ui.start(AdminInviteCommand("issue", handle = review.handle)))
+
+            val active = ui.complete(ui.prepare)
+            val issue = AdminInviteCommand("issue", handle = active.handle)
+            assertFalse(ui.discard(foreign))
+            assertFalse(ui.start(issue, onScreen = foreign))
+            assertFalse(controller.invitationIpc("admin-invitation-discard", id(), ui.input()))
+            assertTrue(ui.discard())
+            assertFalse(ui.start(issue))
+            val expiring = ui.complete(ui.prepare)
+            f.elapsed = expiring.untilElapsedMs
+            assertFalse(ui.start(AdminInviteCommand("issue", handle = expiring.handle)))
+            assertEquals(0, f.controlCalls())
+        }
+    }
+
+    @Test fun invitationDiscardCancelAndLeaseDropLateResultsWithoutReleasingBusyOwner() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val original = f.record()
+            for (mode in listOf("discard", "cancel", "lease")) {
+                val gate = f.gate()
+                val before = f.controlCalls()
+                f.onExchange = { call ->
+                    ui.verify(call, "get", buildJsonObject { put("id", ui.invitation); put("version", 1) })
+                    gate.hold()
+                    f.reply(Canonical.encode(buildJsonObject {
+                        put("id", ui.invitation); put("owner", ui.owner); put("expires", f.wall / 1000 + 180L)
+                        put("state", "pending_approval"); put("version", 2); put("thumbprint", ui.thumb); put("device", "")
+                    }))
+                }
+                val operation = ui.submit(ui.get)
+                gate.reached()
+                try {
+                    assertFalse(ui.discard(id()))
+                    assertEquals("pending", f.controller.readResult(operation, ui.generation).state)
+                    when (mode) {
+                        "discard" -> assertTrue(ui.discard())
+                        "cancel" -> assertTrue(f.controller.readCancel(operation, ui.generation))
+                        "lease" -> f.elapsed += 60_001L
+                    }
+                    assertEquals("gone", f.controller.readResult(operation, ui.generation).state)
+                    assertTrue(f.snapshot().getBoolean("busy"))
+                    assertFalse(ui.start(ui.get))
+                } finally { gate.release.countDown() }
+                f.phase("AUTHENTICATED")
+                assertEquals("gone", f.controller.readResult(operation, ui.generation).state)
+                assertEquals(before + 1, f.controlCalls())
+            }
+            f.onExchange = null
+            assertEquals(original, f.record())
+            val review = ui.complete(ui.prepare)
+            assertTrue(review.handle.isNotEmpty())
+            assertTrue(ui.discard())
+        }
+    }
+
+    @Test fun invitationDenialConsumesReviewAndFreshLoginCannotInheritOldAuthority() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val original = f.record()
+            val denied = AdminInviteCommand("issue", handle = ui.complete(ui.prepare).handle)
+            f.onExchange = { f.reply("""{"code":"catalog_denied"}""", 403) }
+            ui.failure(denied, "ACCESS_DENIED")
+            assertFalse(ui.start(denied))
+            assertEquals(original, f.record())
+            assertEquals(1, f.controlCalls())
+            val stale = AdminInviteCommand("issue", handle = ui.complete(ui.prepare).handle)
+            f.onExchange = { f.reply("""{"code":"catalog_reauthentication_required"}""", 403) }
+            val operation = ui.submit(stale)
+            f.phase("REAUTHENTICATE")
+            f.signedOutKeyAbsent(original.alias)
+            assertEquals("gone", f.controller.readResult(operation, ui.generation).state)
+            assertFalse(ui.start(stale))
+            f.onExchange = null
+            f.login()
+            assertFalse(f.controller.invitationIpc("admin-invitation-start", id(), ui.input().apply {
+                putLong("generation", f.gen())
+                putBundle("command", AdminInvitationIpc.request(stale))
+            }))
+            assertEquals(2, f.controlCalls())
+            assertEquals(0, f.refreshCalls())
+            f.assertVpnPreserved()
+        }
+    }
+
+
     private fun reviewedRegistration(f: Fixture, active: Boolean = true, cancel: Boolean = false):
         Pair<AdminAccessView, String> {
         val generation = f.gen()

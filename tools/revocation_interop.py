@@ -1,4 +1,4 @@
-"""Verify the synthetic mobile revocation exchange in the Actions-owned Go tree."""
+"""Verify synthetic mobile administrative exchanges in the Actions-owned Go tree."""
 
 import json
 import os
@@ -9,9 +9,13 @@ import subprocess
 import sys
 
 
-PACKAGE = "github.com/nd4y/syn443-control-plane/internal/chatweb"
-TEST = "TestMobileRevocationInterop"
-FIXTURE = "mobile_revocation_interop_test.go"
+PACKAGES = {
+    "revocation": ("chatweb", "TestMobileRevocationInterop", 4096, 1024,
+                   ["generate"], ["accept", "reject_other_confirmation"]),
+    "invitation": ("catalog", "TestMobileInvitationInterop", 32768, 8192,
+                   ["signed_link_and_states"],
+                   ["issue", "pending", "approve", "failed", "ready", "revoke", "reject_zero_read_version"]),
+}
 
 
 def require(condition, reason):
@@ -31,23 +35,26 @@ def specimen(path, limit):
     return raw
 
 
-def run_fixture(source, phase):
+def run_fixture(source, phase, name):
+    folder, test, _, _, generate, validate = PACKAGES[name]
+    package = "github.com/nd4y/syn443-control-plane/internal/" + folder
     env = os.environ.copy()
     env.update(GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOPROXY="off",
-               GONOPROXY="none", SYN443_MOBILE_REVOCATION_PHASE=phase)
+               GONOPROXY="none")
+    env["SYN443_MOBILE_" + name.upper() + "_PHASE"] = phase
     result = subprocess.run(
-        ["go", "test", "-mod=readonly", "-count=1", "-json", "-run", "^" + TEST + "$",
-         "./internal/chatweb"],
+        ["go", "test", "-mod=readonly", "-count=1", "-json", "-run", "^" + test + "$",
+         "./internal/" + folder],
         cwd=source, env=env, capture_output=True, timeout=180, check=False)
     require(result.returncode == 0, "go_failed")
     # Successful go test exit alone also allows an absent or skipped case.
     cases = {}
     for line in result.stdout.splitlines():
         event = json.loads(line)
-        if event.get("Package") == PACKAGE and event.get("Test") and event["Action"] != "output":
+        if event.get("Package") == package and event.get("Test") and event["Action"] != "output":
             cases.setdefault(event["Test"], []).append(event["Action"])
-    children = ["generate"] if phase == "generate" else ["accept", "reject_other_confirmation"]
-    expected = [TEST] + [TEST + "/" + name for name in children]
+    children = generate if phase == "generate" else validate
+    expected = [test] + [test + "/" + child for child in children]
     require(cases == {name: ["run", "pass"] for name in expected}, "missing_case_outcome")
 
 
@@ -58,7 +65,14 @@ def main():
     runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     owned = Path(os.environ["SYN443_OPERATION_OWNED"])
     source = owned / "source"
-    package = source / "internal" / "chatweb"
+    for name in PACKAGES:
+        exchange(phase, runner, owned, source, name)
+
+
+def exchange(phase, runner, owned, source, name):
+    module, _, input_limit, output_limit, _, _ = PACKAGES[name]
+    package = source / "internal" / module
+    fixture = "mobile_" + name + "_interop_test.go"
     require(owned.parent == runner and re.fullmatch(r"syn443-operation-wire\.[A-Za-z0-9]{8}", owned.name)
             and package.resolve(strict=True) == package, "foreign_tree")
     for folder in (owned, source, source / "internal", package):
@@ -66,12 +80,12 @@ def main():
         require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
                 and info.st_uid == os.getuid(), "foreign_directory")
 
-    template = Path(__file__).resolve().parent / "fixtures" / (FIXTURE + ".txt")
+    template = Path(__file__).resolve().parent / "fixtures" / (fixture + ".txt")
     require(stat.S_ISREG(template.lstat().st_mode) and 0 < template.stat().st_size <= 16384, "template")
     content = template.read_bytes()
-    installed = package / FIXTURE
-    vector = owned / "mobile-revocation-go.json"
-    request = owned / "mobile-revocation-kotlin.json"
+    installed = package / fixture
+    vector = owned / ("mobile-" + name + "-go.json")
+    request = owned / ("mobile-" + name + "-kotlin.json")
     if phase == "generate":
         require(not os.path.lexists(vector) and not os.path.lexists(request), "stale_specimen")
         # No replacement of any upstream file. The wrapper owns cleanup of the whole scratch tree.
@@ -79,13 +93,15 @@ def main():
             os.fchmod(stream.fileno(), 0o600)
             stream.write(content)
     else:
-        specimen(vector, 4096)
-        specimen(request, 1024)
+        specimen(vector, input_limit)
+        specimen(request, output_limit)
     require(specimen(installed, 16384) == content, "fixture_mismatch")
-    run_fixture(source, phase)
+    run_fixture(source, phase, name)
     if phase == "generate":
-        specimen(vector, 4096)
+        specimen(vector, input_limit)
         require(not os.path.lexists(request), "premature_reply")
+    elif name == "invitation":
+        print("Mobile invitation v1 verified in both directions, including signed link and rejected zero version")
     else:
         print("Mobile revocation v1 verified in both directions, including rejected confirmation")
 
