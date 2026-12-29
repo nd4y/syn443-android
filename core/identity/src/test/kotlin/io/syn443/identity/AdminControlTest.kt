@@ -1065,8 +1065,12 @@ class AdminControlTest {
             return """$prefix,"layers":[$base,$layer],"effective":{"document":$result,"fields":$fields,"restrictions":[{"permission":$permission,"origin":$template}]}}"""
         }
         val raw = inventory()
+        val document = AdminLayerJson.document(raw, inventory = true)
+        val effective = document.root.jsonObject.getValue("effective").jsonObject
+        val encoded = document.raw(effective.getValue("document")).toByteArray(Charsets.UTF_8).size
+        fun padded(bytes: Int) = raw.replaceFirst("\"document\":{", "\"document\":{" + " ".repeat(bytes - encoded))
         val longest = "1." + "0".repeat(62)
-        for (wire in listOf(raw, inventory("1", "30", "1e-308"), inventory(longest, "30", "60"), inventory("1", "30", longest))) {
+        for (wire in listOf(raw, padded(262_144), inventory("1", "30", "1e-308"), inventory(longest, "30", "60"), inventory("1", "30", longest))) {
             f.handler = { f.reply(wire) }
             val card = f.client.deviceConfiguration(device, session, IdentityScope(), includeReportExpiry = true)
             assertEquals(wire, card.wireJson())
@@ -1080,7 +1084,7 @@ class AdminControlTest {
         }
         val timing = f.oauth.wall + 60_000
         val invalid = listOf(
-            inventory(finalVersion = "1e0"), inventory("1e309"), inventory("1e-309"), inventory(longest + "0"),
+            padded(262_145), inventory(finalVersion = "1e0"), inventory("1e309"), inventory("1e-309"), inventory(longest + "0"),
             inventory("9007199254740992.0"), inventory("1."), inventory("1e"), inventory("1e0,\"schemaVersion\":1"),
             raw.replace("\"currentRevision\":2", "\"currentRevision\":2.0"),
             raw.replace("\"validUntilMs\":$timing", "\"validUntilMs\":$timing.0"),

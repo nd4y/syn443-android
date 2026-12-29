@@ -10,12 +10,24 @@ service file or QR code. Check the displayed service and issuer. Choose
 **Войти через Keycloak** to authenticate in the browser. Account eligibility is
 checked by the server. An individual invitation is only needed for manual pairing.
 
-For an administrator phone, choose **Сохранить сервис** on the verified review,
-then **Панель администратора** on the home screen. Sign in to the full web console
-in the browser with the administrator account and its required MFA. The portal
-is independent of the VPN session and does not enroll the administrator phone.
-A service profile grants no access. A deployment without a signed panel origin
-does not display this entry.
+## Вход администратора
+
+На телефоне без привязки откройте подписанный файл сервиса. Сверьте название
+и адрес сервиса и нажмите **Сохранить сервис**. На главном экране в разделе
+**Управление** доступны варианты, разрешённые настройками сервиса.
+
+- **Панель администратора** открывает полную веб-панель в браузере.
+- **Войти как администратор в приложении** открывает список устройств и
+  быстрые действия после входа через Keycloak. Для этой кнопки в подписанном
+  профиле нужны и адрес панели, и настройки мобильного входа администратора.
+
+На уже привязанном телефоне с доступом к панели выберите **Администрирование**.
+Для входа подтвердите свою учётную запись в браузере. Сервер проверяет права
+на каждое действие. Вход администратора не регистрирует телефон как VPN-клиент.
+
+[Как открыть карточку, сравнить версии и проверить доступ](docs/mobile-admin-native-ui.md)
+
+## Distribute a signed service profile
 
 Operators distribute a UTF-8 file ending in `.syn443` containing exactly
 `syn443://service/v1#<compact-JWS>` without whitespace. Use the signed service

@@ -102,7 +102,9 @@ internal object AdminControlJson {
             if (key != "layers" && key != "effective") requireIntegers(value)
         }
         val effective = root.getValue("effective").jsonObject
-        requireIntegers(effective.getValue("document"))
+        val settings = effective.getValue("document")
+        require(settings is JsonObject && document.raw(settings).toByteArray(Charsets.UTF_8).size <= 262_144)
+        requireIntegers(settings)
         val device = AdminLayerValues.text(root.getValue("device"))
         require(AdminControl.id(device))
         // project checks all layer metadata, including revision, priority and

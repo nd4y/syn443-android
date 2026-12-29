@@ -125,6 +125,11 @@ class AdminNativeUiTest {
     }
     @Test fun documentDecoderBoundsUtf8AndSplitsFullTextOffMainWithoutBreakingSurrogates():Unit=runBlocking(Dispatchers.IO) {
         val prefix="{\"device\":\"device-a\",\"data\":\"";val suffix="\"}"
+        val owner = io.syn443.identity.Identity.hash("inventory-test".toByteArray())
+        val wire = """{"device":"device-a","owner":"$owner","layers":[{"changes":[{"value":1e0},{"value":30.125}],"permissions":[{"choices":[1e-308]}]}]}"""
+        val layered = AdminWire.document(wire.toByteArray(), AdminReadAction.CONFIGURATION, "device-a")
+        assertEquals(owner, layered.owner)
+        assertEquals(wire, layered.chunks.joinToString(""))
         val nearBoundary=prefix+"x".repeat(2047-prefix.length)+"\uD83D\uDE00"+"tail"+suffix
         val unicode=AdminWire.document(nearBoundary.toByteArray(),AdminReadAction.CONFIGURATION,"device-a")
         assertEquals(nearBoundary,unicode.chunks.joinToString(""))

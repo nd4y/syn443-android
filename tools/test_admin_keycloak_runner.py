@@ -386,16 +386,25 @@ class AdminKeycloakGatewayTest(unittest.TestCase):
         server = MagicMock(port=self.public)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         credentials = ("synthetic", "example", "p" * 30, "t" * 32)
+        binary = Path("/tmp/synthetic-admin")
+        database = {"PGPASSWORD": "test_database_only"}
         with patch.object(runner, "ready") as ready, \
+                patch.object(runner.control, "serve") as control, \
                 patch.object(runner, "configure", return_value=credentials) as setup, \
                 patch.object(runner.subprocess, "run", return_value=Mock(returncode=0, stdout=runner.OK)) as run:
-            runner.verify(self.backend, context, b"ca", "fixture", server)
+            control.return_value.__enter__.return_value = (runner.origin(37733), b"control-root")
+            runner.verify(self.backend, context, b"ca", "fixture", server, binary, database)
+            control.assert_called_once_with(binary, database, runner.origin(self.public) + ingress.REALM,
+                                            self.backend, credentials[1], b"ca")
+            self.assertNotIn("PGPASSWORD", run.call_args.kwargs["env"])
+            self.assertNotIn(database["PGPASSWORD"].encode(), run.call_args.kwargs["input"])
             ready.assert_called_once_with(self.backend, context, self.public)
             setup.assert_called_once_with(runner.origin(self.backend) + ingress.REALM, context, "fixture")
             server.serving.assert_called_once_with(self.backend)
             fields = run.call_args.kwargs["input"].splitlines()
             self.assertEqual((runner.origin(self.public) + ingress.REALM).encode(), fields[0])
             self.assertEqual(base64.b64encode(b"ca"), fields[1])
+            self.assertEqual([runner.origin(37733).encode(), base64.b64encode(b"control-root")], fields[6:])
 
     def test_gateway_does_not_log_or_retry_negative_tls_or_upstream_failure(self):
         server = MagicMock(port=self.public, backend=self.backend, failure=None)
