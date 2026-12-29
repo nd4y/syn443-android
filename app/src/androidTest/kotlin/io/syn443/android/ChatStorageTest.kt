@@ -153,11 +153,23 @@ class ChatStorageTest {
     @Test fun chatSqlChunksPreserveTwentyFiveMiBAndRejectOversize()=fixture {name->
         val file=File(context.cacheDir,"chat-test-${ChatLimits.id()}")
         try {
-            val part=ByteArray(ChatLimits.chunk) {(it%251).toByte()};file.outputStream().use {out->repeat(100) {out.write(part)}}
+            val part = ByteArray(ChatLimits.chunk) { (it % 251).toByte() }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.outputStream().use { out ->
+                repeat(100) { index ->
+                    part[0] = index.toByte()
+                    out.write(part)
+                    digest.update(part)
+                }
+            }
             ChatOutbox(context,1,name).use {store->
                 val info=store.importFile(file,"synthetic.bin","application/octet-stream","file")
                 assertEquals(ChatLimits.file.toLong(),info.getLong("size"))
-                repeat(100) {assertArrayEquals(part,store.chunk(info.getString("localId"),it))}
+                assertEquals(digest.digest().joinToString("") { "%02x".format(it) }, info.getString("sha256"))
+                repeat(100) { index ->
+                    part[0] = index.toByte()
+                    assertArrayEquals(part, store.chunk(info.getString("localId"), index))
+                }
                 store.removeFile(info.getString("localId"));assertTrue(runCatching {store.chunk(info.getString("localId"),0)}.isFailure)
                 RandomAccessFile(file,"rw").use {it.setLength(ChatLimits.file.toLong()+1)}
                 assertTrue(runCatching {store.importFile(file,"large.bin","application/octet-stream","file")}.isFailure)
@@ -381,14 +393,74 @@ class ChatStorageTest {
     @Test fun chatCancelledImportRollsBackPartialSqlAndCanBeRetried()=fixture {name->
         val file=File(context.cacheDir,"chat-test-${ChatLimits.id()}").apply {writeBytes(ByteArray(ChatLimits.chunk*3){37})}
         try {ChatOutbox(context,1,name).use {store->
-            var checks=0
-            assertThrows(CancellationException::class.java) {store.importFile(file,"cancelled.bin","application/octet-stream","file") {if(++checks==3)throw CancellationException()}}
-            val snapshot=File(context.noBackupFilesDir,"$name.db")
-            android.database.sqlite.SQLiteDatabase.openDatabase(snapshot.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use {db->
-                for(table in listOf("files","chunks"))db.rawQuery("SELECT count(*) FROM $table",null).use {c->c.moveToFirst();assertEquals(0,c.getInt(0))}
+            fun assertRolledBack() {
+                val snapshot = File(context.noBackupFilesDir, "$name.db")
+                android.database.sqlite.SQLiteDatabase.openDatabase(snapshot.path, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+                    for (table in listOf("files", "chunks")) {
+                        db.rawQuery("SELECT count(*) FROM $table", null).use { c ->
+                            assertTrue(c.moveToFirst())
+                            assertEquals(0, c.getInt(0))
+                        }
+                    }
+                }
             }
+            // The third check occurs after the first encrypted chunk is in the transaction.
+            var checks = 0
+            assertThrows(CancellationException::class.java) {
+                store.importFile(file, "cancelled.bin", "application/octet-stream", "file") {
+                    if (++checks == 3) throw CancellationException()
+                }
+            }
+            assertRolledBack()
             val info=store.importFile(file,"retry.bin","application/octet-stream","file")
             assertEquals(file.length(),info.getLong("size"));assertEquals(37,store.chunk(info.getString("localId"),2)[0].toInt())
+            store.removeFile(info.getString("localId"))
+
+            val original = ByteArray(ChatLimits.chunk + 1) { 37 }
+            fun resizeAfterFirstChunk(delta: Int, bytes: ByteArray = original) {
+                file.writeBytes(bytes)
+                var calls = 0
+                store.importFile(file, "resized.bin", "application/octet-stream", "file") {
+                    if (++calls == 3) RandomAccessFile(file, "rw").use { it.setLength(bytes.size.toLong() + delta) }
+                }
+            }
+            assertThrows(IllegalArgumentException::class.java) { resizeAfterFirstChunk(1) }
+            assertRolledBack()
+            assertThrows(java.io.EOFException::class.java) { resizeAfterFirstChunk(-1) }
+            assertRolledBack()
+
+            // A shorter file can also reach EOF after the entire original block was read.
+            assertThrows(IllegalArgumentException::class.java) {
+                resizeAfterFirstChunk(-1, byteArrayOf(1, 2))
+            }
+            assertRolledBack()
+            file.writeBytes(byteArrayOf(17))
+            checks = 0
+            assertThrows(CancellationException::class.java) {
+                store.importFile(file, "cancel-at-commit.bin", "application/octet-stream", "file") {
+                    if (++checks == 4) throw CancellationException()
+                }
+            }
+            assertRolledBack()
+
+            // The first byte is already stored. The final byte still belongs to the next read.
+            file.writeBytes(original)
+            checks = 0
+            val changed = store.importFile(file, "changed.bin", "application/octet-stream", "file") {
+                if (++checks == 3) RandomAccessFile(file, "rw").use {
+                    it.write(99)
+                    it.seek(ChatLimits.chunk.toLong())
+                    it.write(42)
+                }
+            }
+            val expected = original.copyOf().apply { this[lastIndex] = 42 }
+            val id = changed.getString("localId")
+            val restored = store.chunk(id, 0) + store.chunk(id, 1)
+            assertArrayEquals(expected, restored)
+            assertEquals(restored.size.toLong(), changed.getLong("size"))
+            assertEquals(ChatLimits.hash(restored), changed.getString("sha256"))
+            assertNotEquals(ChatLimits.hash(file.readBytes()), changed.getString("sha256"))
         }} finally {file.delete()}
     }
     private fun videoFixture(asset: String = "chat-fixture.mp4") = chatVideoFixture(context, asset)

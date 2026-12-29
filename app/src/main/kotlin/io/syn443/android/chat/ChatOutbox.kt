@@ -8,6 +8,7 @@ import androidx.core.database.sqlite.transaction
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONObject
+import java.io.DataInputStream
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -298,28 +299,57 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
         require(!saved.has(LOCAL) && saved.getJSONArray("files").length() == 0)
         deleteSaved(id, saved)
     }
-    fun importFile(file:File,name:String,mime:String,kind:String,checkActive:()->Unit={}):JSONObject {
+    fun importFile(file: File, name: String, mime: String, kind: String, checkActive: () -> Unit = {}): JSONObject {
         checkActive()
-        require(file.length() in 1..ChatLimits.file.toLong())
-        val used=db.rawQuery("SELECT COALESCE(sum(size),0) FROM files",null).use {it.moveToFirst();it.getLong(0)}
-        require(used+file.length()<=100L*1024*1024)
-        val id=ChatLimits.id();val hash=java.security.MessageDigest.getInstance("SHA-256")
-        file.inputStream().use {input->val buffer=ByteArray(ChatLimits.chunk);while(true) {val n=input.read(buffer);if(n<0)break;hash.update(buffer,0,n)}}
-        val info=JSONObject().put("localId",id).put("clientId",id).put("name",name).put("mime",mime).put("kind",kind).put("size",file.length())
-            .put("sha256",hash.digest().joinToString("") {"%02x".format(it)})
-        checkActive()
-        db.transaction {
-            check(db.insertOrThrow("files",null,ContentValues().apply {put("id",id);put("generation",generation);put("size",file.length());put("body",crypt("file/$id",info.toString().toByteArray()))})!=-1L)
-            file.inputStream().buffered().use {input->var part=0;while(true) {
-                val data=ByteArray(ChatLimits.chunk);var n=0
-                while(n<data.size) {val count=input.read(data,n,data.size-n);if(count<0)break;n+=count}
-                if(n==0)break
-                db.insertOrThrow("chunks",null,ContentValues().apply {put("file",id);put("part",part);put("data",crypt("$id/$part",data.copyOf(n)))})
-                checkActive()
-                part++
-            }}
+        val size = file.length()
+        require(size in 1..ChatLimits.file.toLong())
+        val id = ChatLimits.id()
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        return db.transaction {
+            val used = rawQuery("SELECT COALESCE(sum(size),0) FROM files", null).use {
+                check(it.moveToFirst())
+                it.getLong(0)
+            }
+            require(used in 0L..(100L * 1024 * 1024 - size))
+            checkActive()
+            // Reserve the foreign key inside this transaction. No metadata is visible
+            // until the encrypted body and all its chunks can be committed together.
+            execSQL("INSERT INTO files(id,generation,size,body) VALUES(?,?,?,zeroblob(0))",
+                arrayOf(id, generation, size))
+            file.inputStream().use { source ->
+                val input = DataInputStream(source)
+                var remaining = size
+                var part = 0
+                val buffer = ByteArray(minOf(size, ChatLimits.chunk.toLong()).toInt())
+                while (remaining > 0) {
+                    val data = if (remaining < buffer.size) ByteArray(remaining.toInt()) else buffer
+                    try {
+                        input.readFully(data)
+                        hash.update(data)
+                        check(insertOrThrow("chunks", null, ContentValues().apply {
+                            put("file", id)
+                            put("part", part)
+                            put("data", crypt("$id/$part", data))
+                        }) != -1L)
+                    } finally {
+                        data.fill(0)
+                    }
+                    checkActive()
+                    remaining -= data.size
+                    part++
+                }
+                // Refuse growth and truncation, including a change after the last block.
+                require(input.read() == -1 && source.channel.size() == size)
+            }
+            val info = JSONObject().put("localId", id).put("clientId", id).put("name", name)
+                .put("mime", mime).put("kind", kind).put("size", size)
+                .put("sha256", hash.digest().joinToString("") { "%02x".format(it) })
+            check(update("files", ContentValues().apply {
+                put("body", crypt("file/$id", info.toString().toByteArray()))
+            }, "id=? AND generation=?", arrayOf(id, generation.toString())) == 1)
+            checkActive()
+            info
         }
-        return info
     }
     fun chunk(id:String,part:Int):ByteArray=db.rawQuery("SELECT c.data FROM chunks c JOIN files f ON f.id=c.file WHERE f.id=? AND f.generation=? AND c.part=?",arrayOf(id,generation.toString(),part.toString())).use {
         check(it.moveToFirst());crypt("$id/$part",it.getBlob(0),true)
