@@ -4,6 +4,7 @@ package netbird
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -161,6 +162,84 @@ func TestLocalServiceRequiresUniqueCurrentPeer(t *testing.T) {
 			}
 			if p.dials.Load() != 0 || r.PeerService != want || r.Coverage.Checked != 2 {
 				t.Fatal("service dialed without a unique current assignment or took an echo slot")
+			}
+		})
+	}
+}
+
+func TestLocalServiceHonorsOriginalRosterLimit(t *testing.T) {
+	for _, kind := range []string{"target-retained", "target-removed", "oversized-tail"} {
+		t.Run(kind, func(t *testing.T) {
+			o, p := serviceOwner(t)
+			const limit = ReportRetainedLimit
+			large := reportRoster(limit + 1)
+			large.Peers[0] = p.snapshot.Peers[0]
+			// Fixed-width decimal octets keep the synthetic IPv4 addresses in
+			// the SDK's lexical order, with the service peer first.
+			for i := 1; i < len(large.Peers); i++ {
+				large.Peers[i].IP = fmt.Sprintf("198.18.%d.%d", 100+i/100, 100+i%100)
+			}
+			reduced := large
+			reduced.Peers = append([]embed.PeerSnapshot{large.Peers[0]}, large.Peers[2:]...)
+			p.snapshotFn = func() embed.ConnectionSnapshot {
+				// The roster shrinks during the first batch, or during its
+				// one-peer continuation. Both jobs must retain their own totals.
+				calls := p.probeCalls.Load()
+				if calls == 0 || kind == "oversized-tail" && calls <= limit {
+					return large
+				}
+				if kind == "target-removed" {
+					missing := large
+					missing.Peers = large.Peers[1:]
+					return missing
+				}
+				return reduced
+			}
+			p.dial = func(context.Context) (net.Conn, error) {
+				c, other := net.Pipe()
+				_ = other.Close()
+				return c, nil
+			}
+			StartDiagnostics()
+			first := serviceFinish(t, o)
+			if first.State != "partial" || first.PeerService != "unavailable" || !first.HasMore || !first.validFor(o) ||
+				first.Coverage != (reportCoverage{limit + 1, limit, limit, 1, 1}) || first.View.Start != 0 ||
+				p.probeCalls.Load() != limit || p.snapshotCalls.Load() != 1 || p.dials.Load() != 0 {
+				t.Fatal("oversized job lost its echo results or attempted a service check")
+			}
+			for _, claim := range []string{"connected", "unconfirmed", "not_assigned"} {
+				forged := first
+				forged.PeerService = claim
+				if forged.validFor(o) {
+					t.Fatal("oversized report accepted a service verdict")
+				}
+			}
+
+			StartDiagnostics()
+			tail := serviceFinish(t, o)
+			offset, service, dials := limit-1, "connected", int32(1)
+			switch kind {
+			case "target-removed":
+				service, dials = "not_assigned", 0
+			case "oversized-tail":
+				offset, service, dials = limit, "unavailable", 0
+			}
+			if tail.State != "partial" || tail.PeerService != service || tail.HasMore || !tail.validFor(o) ||
+				tail.Coverage != (reportCoverage{offset + 1, 1, 1, offset, offset}) || tail.View.Start != offset ||
+				len(tail.Results) != 1 || tail.Results[0].IP != large.Peers[limit].IP ||
+				p.probeCalls.Load() != limit+1 || p.dials.Load() != dials {
+				t.Fatal("explicit continuation lost the last peer or used the wrong roster limit")
+			}
+
+			// A fresh full job at the exact limit must regain the TCP check.
+			p.snapshotFn = nil
+			p.snapshot = reduced
+			StartDiagnostics()
+			full := serviceFinish(t, o)
+			if full.State != "completed" || full.PeerService != "connected" || full.HasMore || !full.validFor(o) ||
+				full.Coverage != (reportCoverage{limit, limit, limit, 0, 0}) || full.View.Start != 0 ||
+				p.probeCalls.Load() != 2*limit+1 || p.dials.Load() != dials+1 || p.wrong.Load() {
+				t.Fatal("fresh bounded roster did not restore exactly one service check")
 			}
 		})
 	}

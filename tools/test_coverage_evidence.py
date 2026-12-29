@@ -1554,6 +1554,36 @@ class CoverageEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 exec(gate, {'mode':'emulator', 'identities':outcomes - {case} | {('other', case[1])}})
 
+    def test_local_subscription_journal_requires_each_actual_outcome_and_exact_sources(self):
+        from unittest.mock import patch
+        from run_packaged_instrumentation import source_inventory
+
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(child, ast.Name) and child.id == 'local_route_tests' for child in ast.walk(node))]
+        gate = compile(ast.Module(body=[guard], type_ignores=[]), '<local-subscription-journal-gate>', 'exec')
+        observed = source_inventory(root)
+        owner = 'io.syn443.android.LocalSubscriptionJournalTest'
+        methods = {name for classname, name in observed if classname == owner}
+        self.assertEqual(29, len(methods))
+        self.assertTrue({'panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts',
+                         'stalePanelSuccessCannotClearNewerSpentQuota'} <= methods)
+
+        def verify(sources, outcomes):
+            with patch('run_packaged_instrumentation.source_inventory', return_value=sources):
+                exec(gate, {'mode': 'emulator', 'root': root, 'identities': outcomes, 'print': lambda *_: None})
+
+        verify(observed, observed)
+        for method in methods:
+            missing = observed - {(owner, method)}
+            with self.assertRaises(AssertionError):
+                verify(observed, missing)
+            with self.assertRaises(AssertionError):
+                verify(observed, missing | {('foreign.' + owner, method)})
+            with self.assertRaises(AssertionError):
+                verify(missing, observed)
+
     def test_netbird_report_roots_require_each_actual_outcome_and_exact_sources(self):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
@@ -1562,11 +1592,13 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(36, len(expected))
+        self.assertEqual(38, len(expected))
+        self.assertTrue({'newNetworkReplacesOnlyRetiredPeerPage', 'newNetworkReplacesOnlyRetiredDiagnosticPage'}
+                        <= required['io.syn443.android.NetBirdViewBridgeTest'])
         self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
                           'io.syn443.android.NetBirdReportTest': 13, 'io.syn443.android.NetBirdPagingUiTest': 8,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
-                          'io.syn443.android.NetBirdViewBridgeTest': 3}, {owner: len(names) for owner, names in required.items()})
+                          'io.syn443.android.NetBirdViewBridgeTest': 5}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and
                   any(isinstance(child, ast.Name) and child.id == 'OVERLAY_REPORT_REQUIRED' for child in ast.walk(node))]
         compiled = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<overlay-report-source-gate>', 'exec')

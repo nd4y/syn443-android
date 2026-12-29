@@ -125,6 +125,10 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         return plan.withAddresses(patches)
     }
 
+    private fun JSONObject.noteRestriction(at: Long) {
+        if (at > optLong("restrictionAt", 0)) put("restrictionAt", at)
+    }
+
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
                expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
                evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null) {
@@ -145,35 +149,46 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         require(row.optString("result") != "denied")
         val previous = row.optLong("until", 0)
         val shortens = expiry > 0 && (previous == 0L || expiry < previous)
-        // A mode change keeps the same scope. Preserve the latest direct observation
-        // across retries and process death until a demonstrably newer projection wins.
+        // Keep the accepted address projection and any newer restrictions separate.
+        // Restrictions can arrive out of order. Neither a spent quota nor an
+        // earlier deadline can renew the other or permit an older body.
         val directAt = row.optLong("directAt", 0)
-        if (source.isPanel && directAt > 0 && result != "denied" &&
-            (evidenceTimeMs != null || result == "ok" || result == "changed") &&
-            (evidenceTimeMs == null || evidenceTimeMs <= directAt || evidenceTimeMs > now)) {
-            // Only a comparable timestamp can identify an older or equal copy.
-            // Missing age and clock rollback leave freshness unknown.
-            val clockValid = directAt <= now && row.optLong("attempt", 0) <= now
-            val comparable = clockValid && evidenceTimeMs != null && evidenceTimeMs in 1L..directAt
+        val projectionAt = maxOf(directAt, row.optLong("panelAt", 0))
+        val renewAfter = maxOf(projectionAt, row.optLong("restrictionAt", 0))
+        val observed = evidenceTimeMs ?: 0L
+        val floor = if (patch != null) renewAfter else projectionAt
+        val clockValid = renewAfter <= now && row.optLong("attempt", 0) <= now
+        // After handback, an older panel without age metadata can still
+        // restrict access, never extend it. Preserve the stronger direct fence.
+        val undatedLimit = directAt == 0L && bounds == null && observed == 0L &&
+            (result == "exhausted" || result == "expired" || result == "failed")
+        if (source.isPanel && floor > 0 && result != "denied" && !undatedLimit &&
+            (evidenceTimeMs != null || patch != null || result == "changed") &&
+            (!clockValid || observed <= floor || observed > now)) {
             if (bounds != null && clockValid) {
                 // Both claims arrived without a body. Independently honor only
                 // the demonstrably newer restrictions; never renew from a denial.
-                if (bounds.quotaAt > directAt) {
+                if (bounds.quotaAt > projectionAt) {
                     row.put("quotaBlocked", true)
                     row.remove("addresses")
+                    row.noteRestriction(bounds.quotaAt)
                 }
-                if (bounds.expiryAt > directAt && shortens) {
+                if (bounds.expiryAt > projectionAt && shortens) {
                     row.put("until", expiry)
                     if (expiry <= now / 1000) row.remove("addresses")
+                    row.noteRestriction(bounds.expiryAt)
                 }
             }
+            val comparable = clockValid && observed in 1L..floor
             row.put("attempt", now).put("mode", source.mode)
                 .put("result", if (comparable) "panel_stale" else "panel_unverified")
             return write(clean)
         }
         if (!source.isPanel && (patch != null || result == "exhausted" || result == "expired" || shortens)) {
-            val latest = maxOf(directAt, now, evidenceTimeMs ?: now)
+            val latest = maxOf(renewAfter, now, observed)
             row.put("directAt", maxOf(latest, row.optLong("attempt", 0), row.optLong("updatedAt", 0)))
+            row.remove("panelAt")
+            row.remove("restrictionAt")
         }
         if (result == "exhausted") row.put("quotaBlocked", true)
         if (result == "denied" || result == "expired" || result == "exhausted") row.remove("addresses")
@@ -181,13 +196,24 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         if (patch != null && verified) {
             require(expiry > now / 1000 || expiry == 0L && previous == 0L)
             plan.withAddresses(mapOf(index to patch))
-            if (source.isPanel) row.remove("directAt")
+            if (source.isPanel) {
+                // Receipt time includes transport delay. Compare cache observations
+                // using request start minus age, including after process death.
+                row.put("panelAt", observed)
+                row.remove("directAt")
+                row.remove("restrictionAt")
+            }
             row.remove("quotaBlocked")
             row.put("addresses", JSONObject(patch)).put("updatedAt", now)
             row.put("until", expiry)
-        } else if (shortens) {
+        } else {
             // An unaccepted replacement can shorten, but never extend, the old lease.
-            row.put("until", expiry)
+            if (shortens) row.put("until", expiry)
+            if (source.isPanel) {
+                val limitAt = if (observed == 0L && renewAfter > 0L) now else observed
+                if (result == "exhausted") row.noteRestriction(bounds?.quotaAt ?: limitAt)
+                if (shortens) row.noteRestriction(bounds?.expiryAt ?: limitAt)
+            }
         }
         val status = if (patch != null && !verified) "exhausted" else result
         row.put("attempt", now).put("mode", source.mode).put("result", status)

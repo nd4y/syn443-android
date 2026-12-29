@@ -110,7 +110,10 @@ func (o *Outbound) checkLocalPeerService(parent context.Context, epoch uint64, j
 	current := func() bool {
 		o.diagMu.Lock()
 		defer o.diagMu.Unlock()
+		// Reports describe the original roster, even on a short continuation
+		// page. A smaller live roster cannot authorize TCP for an oversized job.
 		return o.job.id == job && o.job.State == "running" && !o.job.Stale && ctx.Err() == nil &&
+			o.job.total > 0 && o.job.total <= ReportRetainedLimit &&
 			time.Now().Before(deadline) && o.diagnosticCurrentLocked(epoch)
 	}
 	if !current() {

@@ -2,7 +2,6 @@ package io.syn443.android.vpn
 
 import android.os.SystemClock
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One read-only request per section, on the host's existing serial worker.
@@ -13,15 +12,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class OverlayViewDelivery(
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) {
-    private val peers = AtomicBoolean()
-    private val diagnostics = AtomicBoolean()
+    private abstract class Delivery(val hasOwner: () -> Boolean) : Runnable
+    private class Slot {
+        var active: Delivery? = null // guarded by this slot
+    }
+    private val peers = Slot()
+    private val diagnostics = Slot()
 
     fun enqueue(
         view: OverlayViewRequest,
-        current: () -> Boolean,
+        owns: () -> Boolean,
+        ready: () -> Boolean,
         select: () -> Boolean,
         read: () -> String,
         publish: (String) -> Unit,
+        remove: (Runnable) -> Unit,
         post: (Runnable, Long) -> Boolean,
     ): Boolean {
         val slot = when (view.section) {
@@ -30,11 +35,12 @@ internal class OverlayViewDelivery(
             else -> return false
         }
         val started = now()
-        if (!slot.compareAndSet(false, true)) return false
-        val task = object : Runnable {
+        val task = object : Delivery(owns) {
             var step = 0
 
-            fun admitted() = current() && now() - started in 0L..7_000L
+            fun admitted() = synchronized(slot) {
+                slot.active === this && hasOwner() && ready() && now() - started in 0L..7_000L
+            }
 
             override fun run() {
                 var queued = false
@@ -59,18 +65,35 @@ internal class OverlayViewDelivery(
                         3 -> 1_750L
                         else -> return
                     }
-                    queued = post(this, delayMs)
+                    // Replacement and posting must not race a callback that
+                    // the worker had already dequeued. Keep native IO outside.
+                    queued = synchronized(slot) {
+                        slot.active === this && hasOwner() && post(this, delayMs)
+                    }
                 } catch (_: Exception) {
                     // A retiring runtime cannot publish a receipt. A page
                     // failure must not stop the native engine or its heartbeat.
                 } finally {
-                    if (!queued) slot.set(false)
+                    if (!queued) synchronized(slot) {
+                        if (slot.active === this) slot.active = null
+                    }
                 }
             }
         }
-        val queued = runCatching { post(task, 0L) }.getOrDefault(false)
-        if (!queued) slot.set(false)
-        return queued
+        return synchronized(slot) {
+            // A network update can own the next page while its apply task
+            // is still ahead of us on the worker. Only run() requires ready.
+            if (!owns()) return false
+            val previous = slot.active
+            if (previous != null) {
+                if (previous.hasOwner()) return false
+                remove(previous)
+            }
+            slot.active = task
+            val queued = runCatching { post(task, 0L) }.getOrDefault(false)
+            if (!queued && slot.active === task) slot.active = null
+            queued
+        }
     }
 
     private fun matches(view: OverlayViewRequest, raw: String): Boolean {

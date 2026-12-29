@@ -615,6 +615,174 @@ class LocalSubscriptionJournalTest {
         assertEquals(panel.digest, store.project(panel, 9800).digest)
     }
 
+    private fun Reply.withPanelServer(server: String): Reply {
+        val payload = JSONObject(body.decodeToString())
+        payload.getJSONArray("exits").getJSONObject(0).put("server", server)
+        return copy(body = payload.toString().toByteArray())
+    }
+
+    private fun scheduledObservation(plan: LocalRoutePlan, at: Long, reply: Reply,
+                                     index: Int = 0, expected: String = "ok") {
+        val feed = plan.subscriptions[index]
+        val previous = checkNotNull(journal().due(feed, at))
+        val update = LocalSubscriptionRefresh.observe(plan, feed, reply, at, previous)
+        assertEquals(expected, update.result)
+        journal().save(plan, feed, update)
+    }
+
+    @Test fun panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts() {
+        val hour = 3_600_000L
+        val start = 900_000L
+        val directAt = 1_000_000L
+        val acceptedAt = 1_060_000L
+        val observedAt = acceptedAt - 10_000L
+        val expires = (acceptedAt + 4 * hour) / 1000
+        fun link(host: String) = "vless://" + UUID(2, 2) + "@" + host + ":443?security=tls#hop2"
+        val firstKey = LocalRoutePlan.sha256(link("_"))
+        val document = JSONObject(twoSources(60, 1440).raw)
+        document.getJSONObject("local_routes").getJSONArray("subscriptions").getJSONObject(0)
+            .getJSONArray("slots").getJSONObject(0).put("key", firstKey)
+        val initial = LocalRoutePlan.parse(document.toString())
+        val direct = initial.subscription(0, LocalSubscription.DIRECT)
+        val panel = direct.subscription(0, LocalSubscription.PANEL)
+        val hourly = panel.subscriptions[0]
+        val daily = panel.subscriptions[1]
+        val dailyKey = daily.expected.single()
+        val alternate = listOf(8, 8, 8, 8).joinToString(".")
+        val sibling = mapOf(dailyKey to address())
+
+        // An old panel can still initialize each independent source without an age.
+        scheduledObservation(initial, start, panelReply(firstKey))
+        scheduledObservation(initial, start, panelReply(dailyKey), index = 1)
+        scheduledObservation(direct, directAt, Reply(200, mapOf(
+            "subscription-userinfo" to listOf("upload=0;download=1;total=10;expire=90000")
+        ), link(alternate).toByteArray()))
+        val both = panel.withAddresses(mapOf(0 to mapOf(firstKey to alternate), 1 to sibling)).digest
+        assertEquals(both, journal().project(panel, directAt / 1000).digest)
+        scheduledObservation(panel, acceptedAt, accessReply("v1;quota=ok;expires=$expires", slot = firstKey)
+            .withAge((acceptedAt - observedAt).toString()))
+        val confirmed = panel.withAddresses(mapOf(0 to mapOf(firstKey to address()), 1 to sibling)).digest
+        val dailyOnly = panel.withAddresses(mapOf(1 to sibling)).digest
+        assertNotEquals(both, confirmed)
+        assertEquals(confirmed, journal().project(panel, acceptedAt / 1000).digest)
+
+        // A valid update for this exact slot, with a different server and a longer lease.
+        val candidate = accessReply("v1;quota=ok;expires=90000", slot = firstKey).withPanelServer(alternate)
+        fun rejected(period: Int, observed: Long?, status: String) {
+            val at = acceptedAt + period * hour
+            assertNull(journal().due(hourly, at - 1))
+            assertEquals(expires, journal().due(hourly, at))
+            val response = if (observed == null) candidate else candidate.withAge((at - observed).toString())
+            scheduledObservation(panel, at, response)
+            val reopened = journal()
+            val rows = reopened.describe(panel, at / 1000)
+            val row = rows.getJSONObject(0)
+            assertEquals(status, row.getString("result"))
+            assertEquals(acceptedAt, row.getLong("updatedAt"))
+            val active = at / 1000 < expires
+            assertEquals(active, row.optBoolean("hasConfirmedCopy"))
+            assertEquals(if (active) confirmed else dailyOnly, reopened.project(panel, at / 1000).digest)
+            assertEquals(expires, reopened.due(hourly, at + hour))
+            assertEquals("ok", rows.getJSONObject(1).getString("result"))
+            assertEquals(start, rows.getJSONObject(1).getLong("updatedAt"))
+            assertEquals(listOf(LocalSubscriptionTiming(0, 60, hour, false),
+                LocalSubscriptionTiming(1, 1440, start + 24 * hour - at, false)), reopened.schedule(panel, at))
+        }
+        rejected(1, directAt - 1, "panel_stale")
+        rejected(2, observedAt - 1, "panel_stale")
+        rejected(3, null, "panel_unverified")
+        assertEquals(confirmed, journal().project(panel, expires - 1).digest)
+        rejected(4, directAt - 1, "expired")
+        rejected(5, observedAt - 1, "expired")
+
+        val renewedAt = acceptedAt + 6 * hour
+        scheduledObservation(panel, renewedAt, candidate.withAge("0"))
+        val restored = journal().describe(panel, renewedAt / 1000).getJSONObject(0)
+        assertEquals("ok", restored.getString("result"))
+        assertEquals(renewedAt, restored.getLong("updatedAt"))
+        assertEquals(90_000L, journal().due(hourly, renewedAt + hour))
+        assertEquals(both, journal().project(panel, renewedAt / 1000).digest)
+        val dailyAt = start + 24 * hour
+        assertNull(journal().due(daily, dailyAt - 1))
+        assertEquals(0L, journal().due(daily, dailyAt))
+        val prior = journal().schedule(panel, dailyAt).first()
+        val rotated = listOf(9, 9, 9, 9).joinToString(".")
+        scheduledObservation(panel, dailyAt, panelReply(dailyKey).withPanelServer(rotated), index = 1)
+        assertEquals(listOf(prior, LocalSubscriptionTiming(1, 1440, 24 * hour, false)),
+            journal().schedule(panel, dailyAt))
+        assertEquals(renewedAt, journal().describe(panel, dailyAt / 1000).getJSONObject(0).getLong("updatedAt"))
+        val independent = panel.withAddresses(mapOf(0 to mapOf(firstKey to alternate), 1 to mapOf(dailyKey to rotated)))
+        assertEquals(independent.digest, journal().project(panel, dailyAt / 1000).digest)
+    }
+
+    @Test fun stalePanelSuccessCannotClearNewerSpentQuota() {
+        val panel = plan()
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val feed = panel.subscriptions.single()
+        val hour = feed.minutes * 60_000L
+        val acceptedAt = 1_100_000L
+        val deniedAt = acceptedAt + hour
+        val spentAt = deniedAt - 10_000L
+        journal().record(direct, 0, "ok", 1_000_000, 90_000, mapOf(key to address()), quotaVerified = true)
+        val ok = accessReply("v1;quota=ok;expires=90000")
+        scheduledObservation(panel, acceptedAt, ok.withAge("0"))
+        val good = journal().project(panel, acceptedAt / 1000).digest
+        assertNotEquals(panel.digest, good)
+        scheduledObservation(panel, deniedAt, accessReply("v1;quota=spent;expires=0", 204).withAge("10000"),
+            expected = "exhausted")
+        fun blocked(at: Long) {
+            val reopened = journal()
+            for (mode in listOf(panel, direct)) {
+                val row = reopened.describe(mode, at / 1000).getJSONObject(0)
+                assertEquals("exhausted", row.getString("result"))
+                assertEquals(acceptedAt, row.getLong("updatedAt"))
+                assertEquals(mode.digest, reopened.project(mode, at / 1000).digest)
+            }
+            assertNull(reopened.due(feed, at + hour - 1))
+            assertEquals(90_000L, reopened.due(feed, at + hour))
+        }
+        blocked(deniedAt)
+        for ((period, observed) in listOf(spentAt - 1, spentAt, null).withIndex()) {
+            val at = deniedAt + (period + 1) * hour
+            scheduledObservation(panel, at, if (observed == null) ok else ok.withAge((at - observed).toString()))
+            blocked(at)
+        }
+        val renewedAt = deniedAt + 4 * hour
+        scheduledObservation(panel, renewedAt, ok.withAge((renewedAt - (spentAt + 1)).toString()))
+        val row = journal().describe(panel, renewedAt / 1000).getJSONObject(0)
+        assertEquals("ok", row.getString("result"))
+        assertEquals(renewedAt, row.getLong("updatedAt"))
+        assertEquals(good, journal().project(panel, renewedAt / 1000).digest)
+
+        // A combined denial can carry older evidence for one limit. The
+        // independently newer half must also survive the next positive cache read.
+        val header = "SYN443-Feed-Bounds-Ms"
+        val shorterAt = renewedAt + hour
+        val old = (shorterAt - spentAt).toString()
+        val limit = accessReply("v1;quota=spent;expires=50000", 204).withAge(old)
+        scheduledObservation(panel, shorterAt, limit.copy(headers = limit.headers +
+            (header to listOf("v1;quota=$old;expires=5"))), expected = "exhausted")
+        assertEquals(good, journal().project(panel, shorterAt / 1000).digest)
+        val later = shorterAt + hour
+        scheduledObservation(panel, later, ok.withAge((hour + 6).toString()))
+        assertEquals(50_000L, journal().due(feed, Long.MAX_VALUE))
+        assertEquals("panel_stale", journal().describe(panel, later / 1000).getJSONObject(0).getString("result"))
+        assertEquals(good, journal().project(panel, 49_999).digest)
+        assertEquals(panel.digest, journal().project(panel, 50_000).digest)
+
+        val quotaAt = later + hour
+        val spent = accessReply("v1;quota=spent;expires=1", 204)
+        scheduledObservation(panel, quotaAt, spent.copy(headers = spent.headers +
+            (header to listOf("v1;quota=0;expires=unknown"))), expected = "exhausted")
+        scheduledObservation(panel, quotaAt + hour, ok.withAge(hour.toString()))
+        val denied = journal().describe(panel, (quotaAt + hour) / 1000).getJSONObject(0)
+        assertEquals("exhausted", denied.getString("result"))
+        assertEquals(renewedAt, denied.getLong("updatedAt"))
+        assertEquals(50_000L, journal().due(feed, Long.MAX_VALUE))
+        scheduledObservation(panel, quotaAt + 2 * hour, ok.withAge((2 * hour - 1).toString()))
+        assertEquals(good, journal().project(panel, 50_000).digest)
+    }
+
     @Test fun independentPeriodsSurviveModeChangeAndColdStart() {
         val minute = 60_000L
         val start = 1_000L

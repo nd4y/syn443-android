@@ -33,10 +33,12 @@ class NetBirdViewBridgeTest {
         }
         fun enqueue(section: String, request: String, onRead: () -> Unit = {}) =
             delivery.enqueue(OverlayViewRequest(section, 1, request),
-                current = { owner },
+                owns = { owner },
+                ready = { true },
                 select = { requests += request; true },
                 read = { reads++; onRead(); raw },
                 publish = { sent += request },
+                remove = { task -> queue.removeAll { it.second === task } },
                 post = { task, delay -> queue.add((clock + delay) to task) })
 
         assertTrue(enqueue("peers", "roster"))
@@ -88,6 +90,81 @@ class NetBirdViewBridgeTest {
         assertTrue(queue.isEmpty())
     }
 
+    @Test fun newNetworkReplacesOnlyRetiredPeerPage() = verifyPageHandover("peers", "peer_state")
+
+    @Test fun newNetworkReplacesOnlyRetiredDiagnosticPage() = verifyPageHandover("diagnostics", "diagnostics")
+
+    private fun verifyPageHandover(section: String, key: String) {
+        var clock = 0L
+        val delivery = OverlayViewDelivery { clock }
+        val queue = mutableListOf<Pair<Long, Runnable>>()
+        val selected = mutableListOf<String>()
+        val reads = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        var network = 0
+        var ready = true
+        fun receipt(id: String) =
+            """{"$key":{"view":{"request":"$id","page":1},"metadata_unknown":false}}"""
+        fun enqueue(id: String, owner: Int = network, onRead: () -> Unit = {}) =
+            delivery.enqueue(OverlayViewRequest(section, 1, id),
+                owns = { owner == network },
+                ready = { ready },
+                select = { selected += id; true },
+                read = { reads += id; onRead(); receipt(id) },
+                publish = { sent += it },
+                remove = { task -> queue.removeAll { it.second === task } },
+                post = { task, delay -> queue.add(delay to task) })
+        fun next(expectedDelay: Long) {
+            val (delay, callback) = queue.single()
+            assertEquals(expectedDelay, delay)
+            queue.clear()
+            clock += delay
+            callback.run()
+        }
+
+        assertTrue(enqueue("page-a"))
+        next(0L)
+        val lateA = queue.single().second
+        network++
+        ready = false // Applying the new network precedes B on the serial worker.
+        assertTrue(enqueue("page-b"))
+        assertFalse(enqueue("page-c"))
+        ready = true
+        next(0L)
+        lateA.run() // removeCallbacks cannot recall a callback already dispatched.
+        assertTrue(reads.isEmpty())
+        assertTrue(sent.isEmpty())
+        assertFalse(enqueue("page-c"))
+        next(500L)
+        assertEquals(listOf("page-a", "page-b"), selected)
+        assertEquals(listOf("page-b"), reads)
+        assertEquals(listOf(receipt("page-b")), sent)
+        assertTrue(queue.isEmpty())
+        assertFalse(enqueue("page-a", owner = 0))
+
+        // Even an exact late result cannot publish or release its successor.
+        assertTrue(enqueue("reading") {
+            network++
+            assertTrue(enqueue("successor"))
+        })
+        next(0L)
+        next(500L)
+        assertFalse(enqueue("duplicate"))
+        assertEquals(listOf(receipt("page-b")), sent)
+        next(0L)
+        // Repeated rotations must replace the worker callback, not just
+        // prevent publication while an unbounded queue of old reads grows.
+        repeat(32) {
+            network++
+            assertTrue(enqueue("rotation-$it"))
+            next(0L)
+        }
+        next(500L)
+        assertEquals(listOf("page-b", "reading", "rotation-31"), reads)
+        assertEquals(listOf(receipt("page-b"), receipt("rotation-31")), sent)
+        assertTrue(queue.isEmpty())
+    }
+
     @Test fun viewSlotsReleaseAfterRejectedDispatchOrReadFailure() {
         val delivery = OverlayViewDelivery { 1L }
         val request = OverlayViewRequest("peers", 0, "test")
@@ -96,7 +173,8 @@ class NetBirdViewBridgeTest {
         var reads = 0
         var published = 0
         fun enqueue(failure: String) = delivery.enqueue(request,
-            current = { failure != "retired" },
+            owns = { true },
+            ready = { failure != "retired" },
             select = { selected++; failure != "select" },
             read = {
                 reads++
@@ -104,6 +182,7 @@ class NetBirdViewBridgeTest {
                 """{"peer_state":{"view":{"request":"test"},"metadata_unknown":false}}"""
             },
             publish = { if (failure == "publish") error("controller retired"); published++ },
+            remove = { task -> queue.remove(task) },
             post = { task, delay ->
                 when {
                     failure == "post" -> false

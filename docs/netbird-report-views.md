@@ -89,7 +89,10 @@ the diagnostic results can advance independently on the same worker. Each tap
 selects a page once. The host can read the existing bounded cache up to four
 times over 5.5 seconds and publish a matching receipt before the next heartbeat.
 It abandons this follow-up after seven seconds or on a change of network or
-runtime. Ordinary sampling continues at its existing cadence.
+runtime. A request on the new network immediately replaces the old
+callback for that section. Even a callback that was already reading the
+cache cannot release the new request. Ordinary sampling continues at
+its existing cadence.
 
 The UI waits eight seconds for its own request ID, then enables a manual retry.
 A late receipt clears the warning only while it still matches the last request

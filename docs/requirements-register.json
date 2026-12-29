@@ -472,6 +472,7 @@
         "docs/device-subscriptions.md",
         "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionProjection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionWork.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
@@ -483,7 +484,7 @@
         "tools/run_local_route_import.py",
         "tools/test_local_route_import.py"
       ],
-      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller."
+      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart."
     },
     {
       "id": "SUB-05",
@@ -1024,7 +1025,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt",
         "docs/local-route-migration.md"
       ],
-      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Page requests are independent for peer and result lists. Late confirmation is scoped to the most recent request and owner. Paging never starts a probe. An isolated SDK test requires a live ICMP response and a separate empty TCP connection to the entire single-peer roster via VLESS. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. Assigned resource checks expire independently after 120 seconds. Repeated snapshots of the same observation keep their original deadline. Neither timer issues a probe. Local plans may opt into one manual TCP connection to a uniquely assigned peer. The SDK job fences observations by owner, network and current roster. Android reports this separately from ICMP and expires it on screen.",
+      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Page requests are independent for peer and result lists. Late confirmation is scoped to the most recent request and owner. Paging never starts a probe. An isolated SDK test requires a live ICMP response and a separate empty TCP connection to the entire single-peer roster via VLESS. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. Assigned resource checks expire independently after 120 seconds. Repeated snapshots of the same observation keep their original deadline. Neither timer issues a probe. Local plans may opt into one manual TCP connection to a uniquely assigned peer. A new network can replace queued page reads immediately. The SDK job checks the roster limit both at admission and before a service check. A shrinking oversized roster retains partial ICMP results and the continuation cursor. Android reports this separately from ICMP and expires it on screen.",
       "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Live ICE, handshake, counters and assigned-resource availability under real handover, large-roster checks, plus exact Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
     },
     {
@@ -2600,9 +2601,10 @@
         "tools/run_local_route_import.py",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt",
         "tools/run_local_route_traffic.py",
-        "tools/test_run_local_route_traffic.py"
+        "tools/test_run_local_route_traffic.py",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts"
       ],
-      "implementationScope": "An active local group switch must reject a stale choice and receive a separate UID datagram through the new member."
+      "implementationScope": "An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. Returning to the panel preserves newer addresses and the lease of each imported subscription."
     },
     {
       "id": "MOB-01",

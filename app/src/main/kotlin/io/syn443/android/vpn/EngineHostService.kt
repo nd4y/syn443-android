@@ -633,10 +633,12 @@ class EngineHostService : Service() {
             val view = OverlayViewRequest.parse(request) ?: return
             val network = latestNetwork
             overlayViews.enqueue(view,
-                current = { session == token && engine === runtime && latestNetwork === network && !assignedNetworkPending },
+                owns = { session == token && engine === runtime && latestNetwork === network },
+                ready = { !assignedNetworkPending },
                 select = { runtime.netBirdView(request) },
                 read = { runtime.netBirdStatus() },
                 publish = { raw -> callback?.overlayState(session, raw) },
+                remove = { task -> worker.removeCallbacks(task) },
                 post = { task, delay -> worker.postDelayed(task, delay) })
         }
         override fun checkRoutes(session:String,request:String) {

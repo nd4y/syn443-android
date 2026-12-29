@@ -3,10 +3,15 @@ import json
 from pathlib import Path
 import sys
 
-from check_native_protocol_evidence import _tokens, _function, _unique_object, _invalid_constant
+from check_native_protocol_evidence import (
+    _closing, _function, _invalid_constant, _literal_loop, _positions, _tokens, _unique_object,
+)
 
 MODULE = 'io.syn443/engine-netbird'
 BRIDGE = 'io.syn443/bridge'
+ROSTER_ROOT = 'TestLocalServiceHonorsOriginalRosterLimit'
+ROSTER_CASES = ('target-retained', 'target-removed', 'oversized-tail')
+ROSTER_LEAVES = frozenset(f'{ROSTER_ROOT}/{case}' for case in ROSTER_CASES)
 MODULE_ROOTS = frozenset({
     'TestRegistrationAttemptLifecycle',
     'TestRegistrationAttemptCompatibility',
@@ -17,6 +22,7 @@ MODULE_ROOTS = frozenset({
     'TestLocalServiceRequiresOptionalOwnerAndLiteral',
     'TestLocalServiceSingleTCPIndependentOfEcho',
     'TestLocalServiceRequiresUniqueCurrentPeer',
+    ROSTER_ROOT,
     'TestLocalServiceIndeterminateDialDoesNotPublishSuccess',
     'TestLocalServiceRetiresLateDialWithJob',
     'TestLocalServiceBlocksRetiredSnapshotAndForgedResults',
@@ -63,6 +69,17 @@ def report_sources(root):
     return module, bridge
 
 
+def _roster_bindings(body):
+    start, end = _literal_loop(body, 'kind', ROSTER_CASES)
+    run = ['t', '.', 'Run', '(']
+    calls = _positions(body, run)
+    assert len(calls) == 1 and start < calls[0] < end, 'Roster cases must run inside their table'
+    call = run + ['kind', ',', 'func', '(', 't', '*', 'testing', '.', 'T', ')', '{']
+    opening = calls[0] + len(call) - 1
+    assert body[calls[0]:opening + 1] == call, 'Roster subtest name binding drift'
+    assert opening + 1 < _closing(body, opening) < end, 'Missing roster subtest body'
+
+
 def source_bindings(module_source, bridge_source):
     for source, required in ((module_source, MODULE_ROOTS), (bridge_source, BRIDGE_ROOTS)):
         tokens = _tokens(source)
@@ -70,7 +87,10 @@ def source_bindings(module_source, bridge_source):
                   if tokens[i] == 'func' and tokens[i + 1].startswith('Test') and tokens[i + 2] == '(']
         assert len(actual) == len(set(actual)) == len(required) and set(actual) == required, 'Report source inventory drift'
         for name in required:
-            assert _function(tokens, name), 'Empty report test root'
+            body = _function(tokens, name)
+            assert body, 'Empty report test root'
+            if name == ROSTER_ROOT:
+                _roster_bindings(body)
     return {MODULE: MODULE_ROOTS, BRIDGE: BRIDGE_ROOTS}
 
 
@@ -96,6 +116,8 @@ def verify(lines, module_source, bridge_source):
         if root in all_roots:
             expected = MODULE if root in MODULE_ROOTS else BRIDGE
             assert package == expected and imported in (None, expected), 'Foreign report outcome'
+            if root == ROSTER_ROOT and test != root:
+                assert test in ROSTER_LEAVES, 'Unknown roster subtest'
         target = package if package in required else imported if imported in required else None
         if target is None:
             continue
@@ -125,6 +147,8 @@ def verify(lines, module_source, bridge_source):
             state[test] = 'running'
         elif action == 'pass':
             assert state.get(test) == 'running', 'Report pass without one start'
+            if test == ROSTER_ROOT:
+                assert ROSTER_LEAVES <= state.keys(), 'Missing roster subtest'
             if root == test and root in all_roots:
                 assert all(value == 'passed' for name, value in state.items() if name.startswith(root + '/')), 'Report root passed before its leaves'
             state[test] = 'passed'
@@ -145,7 +169,8 @@ def main():
     sources = report_sources(root)
     with path.open(encoding='utf-8') as stream:
         result = verify(stream, *sources)
-    print(f'Native report evidence for {len(MODULE_ROOTS)} module and {len(BRIDGE_ROOTS)} bridge roots, ordered passes and both package completions')
+    print(f'Native report evidence for {len(MODULE_ROOTS)} module and {len(BRIDGE_ROOTS)} bridge roots, '
+          f'{len(ROSTER_LEAVES)} roster leaves, ordered passes and both package completions')
     return result
 
 

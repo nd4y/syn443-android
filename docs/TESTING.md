@@ -525,19 +525,22 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) require 36 named
+[Bounded NetBird report views](netbird-report-views.md) require 38 named
 Android outcomes plus the separate path checks. Three model cases and two
 profile cases verify that the selection for future dials can differ from the
 leaf serving open TCP connections. They exercise stale and contradictory
 evidence, display changes and byte limits. Both native streams must include
-35 source-bound module roots and five bridge roots plus both package
+36 source-bound module roots and five bridge roots plus both package
 completions. The hosted VLESS peer also requires at least one tracked TCP
 connection through its expected exit. The direct peer must report no VLESS
 socket observation. Physical carrier checks remain separate.
-The optional local peer service has six named native tests in both Go
+The optional local peer service has seven named native tests in both Go
 streams. They require a single dial on the captured SDK, a uniquely assigned
 peer, no application writes and no success after cancellation or a network,
 authorization or peer change. A synthetic peer supplies the socket here.
+Both streams must include the three cases where a 1,025-peer job shrinks
+during its initial scan or its continuation. The original job keeps the
+ICMP results and cursor. Only a new bounded job can check a TCP service.
 The direct bridge runs one manual diagnostic while its local sender uses
 VLESS. Its only assigned peer must answer ICMP and independently accept
 exactly one empty TCP connection on a dedicated SDK listener. The original
@@ -545,8 +548,18 @@ five application transfers and direct recovery still have to complete.
 The emergency SDK fixture also delivers payloads through two real listeners.
 Both Android page sections must be able to request fresh views concurrently.
 The test delays one receipt past the UI wait, changes the request and owner,
-and independently rejects expired native callbacks. Instrumentation covers
-consent, direct and detoured rendering, fresh status and expiry on screen.
+and independently rejects expired native callbacks. Each section must
+replace callbacks from a retired network, including one already reading
+the cache. A burst of 32 network changes leaves just one callback queued.
+Instrumentation covers consent, direct and detoured rendering, fresh
+status and expiry on screen.
+
+The local subscription tests reopen the encrypted journal across a direct
+read and scheduled panel reads. On independent hourly and daily schedules
+they check rollback of addresses, expiry and quota restrictions. An equal
+timestamp cannot release a restriction. The tests also require successful
+renewal one millisecond beyond the last applicable observation, including
+when quota and expiry have independent ages.
 
 The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs four bounded instrumentation phases on the
