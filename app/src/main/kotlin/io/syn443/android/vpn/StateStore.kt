@@ -290,6 +290,9 @@ class StateStore private constructor(private val application: Application) {
         return localAddresses.poll(source, now)
     }
 
+    @Synchronized internal fun finishSubscription(target: LocalSubscriptionTarget) =
+        subscriptionReads.finish(target)
+
     @Synchronized internal fun ownsSubscription(target: LocalSubscriptionTarget): Boolean {
         val state = read()
         return !policyStore.managed() && subscriptionReads.owns(

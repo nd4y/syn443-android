@@ -533,9 +533,16 @@
         "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
         "core/identity/src/main/kotlin/io/syn443/identity/DeviceSubscription.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionDownload.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionDownloadTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionDownloadTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGate.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionReads.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
+        "docs/device-subscriptions.md"
       ],
-      "implementationScope": "The device bounds conditional HTTPS retrieval, redirect credentials and the set of eligible destination addresses.",
+      "implementationScope": "The device bounds conditional HTTPS retrieval, redirect credentials and the set of eligible destination addresses. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result.",
       "remainingScope": "Full source import, catalogue isolation, retrieval scheduling and parser limits belong to the control plane."
     },
     {
@@ -562,10 +569,14 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
         "docs/device-subscriptions.md",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionWork.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGate.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionReads.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt"
       ],
       "remainingScope": "Provider-specific scheduling jitter, permitted webhooks, explicit manual provider refresh and full catalog scheduling remain open. Refreshing the status view only rereads the local journal.",
-      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings."
+      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result."
     },
     {
       "id": "SUB-11",

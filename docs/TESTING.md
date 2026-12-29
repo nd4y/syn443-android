@@ -666,6 +666,15 @@ count unchanged. A retired semantics node is never used to dispatch it.
 Instrumentation covers consent, direct and detoured rendering, fresh
 status and expiry on screen.
 
+The local refresh tests suspend an in-flight read, queue a duplicate and
+admit a sibling. They cover cancellation at both queues, two active reads
+at most, cross-slot collisions on an imported reader or provider, reversed
+completion order and a reopened journal. Changing one mode invalidates its
+own work. A replaced profile or VPN generation invalidates both results.
+An executor refusal before the first write preserves the original schedule.
+A late HTTP 410 must reach the next schedule review even while an earlier
+pass awaits a Binder reply. No stale cancellation may target a replacement.
+
 Local source cards distinguish the last successful address update from a
 later attempt. The journal and narrow Compose tests require separate expiry
 and quota evidence for each source. Only an attempt in the displayed

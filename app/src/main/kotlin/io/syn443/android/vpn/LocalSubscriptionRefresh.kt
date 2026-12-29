@@ -26,7 +26,10 @@ internal class LocalSubscriptionTarget(
 }
 
 internal object LocalSubscriptionRefresh {
-    private val lock = Mutex()
+    private val gate = LocalSubscriptionGate()
+    // Direct subscriptions can be large. Keep at most one expanded parser
+    // working at a time without holding this lock across DNS, TLS or HTTP.
+    private val decoding = Mutex()
     // Keep the worker pool bounded even if an old platform DNS call ignores cancellation.
     private val http = BoundedHttp()
     // Zero means that the panel cannot prove a comparable observation time.
@@ -39,7 +42,7 @@ internal object LocalSubscriptionRefresh {
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
-    private class PhysicalRouteDeferred : Exception()
+    private class RefreshDeferred : Exception()
 
     /** The interval belongs to an attempted refresh. Missing physical connectivity
      * is not a request. The HTTP thread can outlive a timeout, so race its first
@@ -48,7 +51,7 @@ internal object LocalSubscriptionRefresh {
         select: () -> HttpRoute, request: suspend (HttpRoute, () -> Unit) -> T,
     ): T {
         val route = try { select() } catch (e: DeliveryException) {
-            if (e.reason == DeliveryFailure.TRANSPORT) throw PhysicalRouteDeferred()
+            if (e.reason == DeliveryFailure.TRANSPORT) throw RefreshDeferred()
             throw e
         }
         val closed = AtomicBoolean(false)
@@ -58,10 +61,14 @@ internal object LocalSubscriptionRefresh {
             throw cancelled
         } catch (failure: Exception) {
             if (closed.compareAndSet(false, true)) {
-                // A failed DNS/TLS exchange on a stable connection is still an
-                // attempt. Only a lost route before dispatch can defer the poll.
+                // A saturated executor did not start a request. WorkManager
+                // can retry without consuming an entire source interval.
+                if (failure is DeliveryException && failure.reason == DeliveryFailure.CAPACITY) {
+                    throw RefreshDeferred()
+                }
+                // DNS/TLS failure on a stable route is still an attempt.
                 try { route.check() } catch (lost: DeliveryException) {
-                    if (lost.reason == DeliveryFailure.TRANSPORT) throw PhysicalRouteDeferred()
+                    if (lost.reason == DeliveryFailure.TRANSPORT) throw RefreshDeferred()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -73,12 +80,23 @@ internal object LocalSubscriptionRefresh {
     }
 
     /** WorkManager is allowed to deliver replacements concurrently while an old worker retires. */
-    suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = lock.withLock {
+    suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = gate.withSlot(slot) {
         val store = StateStore.get(context)
-        val target = store.subscriptionTarget(slot) ?: return@withLock null
-        val selected = target.plan.subscriptions.getOrNull(slot) ?: return@withLock null
+        val target = store.subscriptionTarget(slot) ?: return@withSlot null
+        try {
+            val selected = target.plan.subscriptions[slot]
+            gate.withSource(selected) { refreshSelected(context, store, target, selected, early) }
+        } finally {
+            store.finishSubscription(target)
+        }
+    }
+
+    private suspend fun refreshSelected(
+        context: Context, store: StateStore, target: LocalSubscriptionTarget,
+        selected: LocalSubscription, early: () -> Unit,
+    ): Boolean? {
         val job = currentCoroutineContext()
-        refreshDue(selected, { store.ownsSubscription(target) },
+        return refreshDue(selected, { store.ownsSubscription(target) },
             { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
             { source, update ->
                 store.storeSubscription(target, source.index, update)
@@ -105,9 +123,11 @@ internal object LocalSubscriptionRefresh {
                             .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = admit)
                     }
                     try {
-                        route.check()
-                        observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
-                            .also { route.check() }
+                        decoding.withLock {
+                            route.check()
+                            observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
+                                .also { route.check() }
+                        }
                     } finally { response.body.fill(0) }
                 } finally { scope.cancel() }
             }
@@ -137,7 +157,7 @@ internal object LocalSubscriptionRefresh {
             download(source, next.previousSeconds, blocked)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: PhysicalRouteDeferred) {
+        } catch (_: RefreshDeferred) {
             job.ensureActive()
             return false
         } catch (_: Exception) {

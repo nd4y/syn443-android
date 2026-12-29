@@ -56,20 +56,28 @@ internal class LocalSubscriptionCommands {
         }
     }
 
-    fun submit(observed: Any? = null, start: (() -> Unit) -> Unit) {
+    fun submit(start: (() -> Unit) -> Unit) {
+        enqueue(null, start)
+    }
+
+    private fun enqueue(observed: Any?, start: (() -> Unit) -> Unit): Boolean {
         val change = Change(start)
         synchronized(this) {
-            if (observed != null && (observed !== revision || pending != null)) return
+            // A queued pass will read the journal after this result. A pass
+            // already in flight may have read it before a sibling returned 410.
+            if (observed != null && pending != null) return true
+            if (observed != null && observed !== revision) return false
             // Concurrent retirements belong to the same revision. A second
             // denial may arrive after the first pass has read the journal.
             if (observed == null) revision = Any()
             if (running != null) {
                 pending = change
-                return
+                return true
             }
             running = change
         }
         dispatch(change)
+        return true
     }
 
     // Maintenance has lower priority than an explicit change. In particular a
@@ -104,7 +112,7 @@ internal class LocalSubscriptionCommands {
 
     suspend fun execute(
         controller: Boolean, unlocked: () -> Boolean,
-        refresh: suspend () -> Boolean?, retire: (() -> Unit) -> Unit,
+        refresh: suspend () -> Boolean?, refreshCurrent: () -> Unit = {}, retire: (() -> Unit) -> Unit,
     ): ListenableWorker.Result {
         if (!controller) return ListenableWorker.Result.failure()
         val observed = synchronized(this) { revision }
@@ -112,7 +120,9 @@ internal class LocalSubscriptionCommands {
             if (!unlocked()) return ListenableWorker.Result.retry()
             when (refresh()) {
                 null -> {
-                    submit(observed, retire)
+                    // Never replay an obsolete retirement. Schedule a new
+                    // reconciliation against the installed profile instead.
+                    if (!enqueue(observed, retire)) refreshCurrent()
                     ListenableWorker.Result.success()
                 }
                 true -> ListenableWorker.Result.success()
@@ -332,6 +342,7 @@ internal object LocalSubscriptionWork {
                 }
             }
         },
+        refreshCurrent = { schedule(app) },
     ) { done ->
         // Re-evaluate the journal, including other revocations. Only obsolete
         // jobs are retired by UUID, never a successor with the same slot name.

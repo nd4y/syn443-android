@@ -819,6 +819,54 @@ class LocalSubscriptionJournalTest {
         journal().save(plan, feed, update)
     }
 
+    @Test fun movedSourceCannotOverlapByReaderOrProviderDuringRetirement(): Unit = runBlocking {
+        val gate = io.syn443.android.vpn.LocalSubscriptionGate()
+        val previous = twoSources()
+        val source = previous.subscriptions[0]
+        fun replacement(keepReader: Boolean): LocalSubscription {
+            val root = JSONObject(previous.raw)
+            val rows = root.getJSONObject("local_routes").getJSONArray("subscriptions")
+            val next = rows.getJSONObject(1)
+            rows.getJSONObject(0).getJSONObject("direct").put("url", "$path/replaced")
+            rows.getJSONObject(0).getJSONObject("panel").put("token", Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(ByteArray(32) { (it + 3).toByte() }))
+            if (keepReader) next.getJSONObject("panel").put("token", token)
+            else next.getJSONObject("direct").put("url", path)
+            return LocalRoutePlan.parse(root.toString()).subscription(1, LocalSubscription.DIRECT).subscriptions[1]
+        }
+        val release = CompletableDeferred<Unit>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.withSource(source) { release.await(); true }
+        }
+        try {
+            val byProvider = replacement(false)
+            val byReader = replacement(true)
+            assertNotEquals(source.id, byProvider.id)
+            assertNotEquals(source.id, byReader.id)
+            for (conflict in listOf(byProvider, byReader, source)) {
+                assertEquals(false, gate.withSource(conflict) { error("overlapping refresh") })
+            }
+            // Failed reservations must not hold either half of the sibling's pair.
+            assertEquals(true, gate.withSource(previous.subscriptions[1]) { true })
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(true, pending.await())
+        val stopped = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.withSource(source) { CompletableDeferred<Unit>().await(); true }
+        }
+        stopped.cancel()
+        stopped.join()
+        assertNull(gate.withSource(replacement(true)) { null })
+        try {
+            gate.withSource(replacement(false)) { error("fixture interrupted") }
+            throw AssertionError("exception missing")
+        } catch (_: IllegalStateException) {
+            // The reservation ends even when the response cannot be processed.
+        }
+        assertEquals(true, gate.withSource(source) { true })
+    }
+
     @Test fun timingAndLimitEvidenceStaysWithTheCorrectSource() {
         val panel = twoSources(60, 1440)
         val direct = panel.subscription(0, LocalSubscription.DIRECT)
@@ -1200,6 +1248,116 @@ class LocalSubscriptionJournalTest {
         }
     }
 
+    @Test fun overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired() = runBlocking {
+        val reads = LocalSubscriptionReads()
+        var live = twoSources(60, 1440)
+        var generation = 7L
+        val writes = mutableListOf<Int>()
+        val start = 100_000L
+        val day = 86_400_000L
+        val denied = Reply(410, emptyMap(), byteArrayOf())
+        val dailyKey = live.subscriptions[1].expected.single()
+        val alternate = listOf(8, 8, 8, 8).joinToString(".")
+
+        fun paused(slot: Int, at: Long) = run {
+            val target = checkNotNull(reads.capture(live, generation, slot))
+            val source = target.plan.subscriptions[slot]
+            val reply = CompletableDeferred<Reply?>()
+            var downloading = false
+            val result = async(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    LocalSubscriptionRefresh.refreshDue(source,
+                        { reads.owns(target, generation, live.digest) },
+                        { journal().poll(source, at) },
+                        { current, update ->
+                            val owner = reads.forRecord(target, current.index, generation, live.raw)
+                            assertEquals(live.digest, owner.digest)
+                            journal().save(owner, current, update)
+                            writes += current.index
+                        }, { throw AssertionError("Unexpected early poll") }, { emptySet() },
+                    ) { current, previous, _ ->
+                        downloading = true
+                        val received = reply.await() ?: throw DeliveryException(DeliveryFailure.TRANSPORT)
+                        LocalSubscriptionRefresh.observe(target.plan, current, received, at, previous)
+                    }
+                } finally { reads.finish(target) }
+            }
+            assertTrue(downloading)
+            assertFalse(result.isCompleted)
+            Triple(target, reply, result)
+        }
+        fun retired(target: LocalSubscriptionTarget, slot: Int) {
+            assertFalse(reads.owns(target, generation, live.digest))
+            assertThrows(IllegalArgumentException::class.java) {
+                reads.forRecord(target, slot, generation, live.raw)
+            }
+        }
+
+        // Retiring a superseded request cannot remove either live reader.
+        val (obsolete, oldReply, oldResult) = paused(1, start)
+        val (hourly, firstReply, firstResult) = paused(0, start + 2)
+        val (daily, secondReply, secondResult) = paused(1, start + 1)
+        retired(obsolete, 1)
+        oldReply.complete(denied)
+        assertEquals(false, oldResult.await())
+        assertTrue(writes.isEmpty())
+        assertTrue(reads.owns(hourly, generation, live.digest))
+        assertTrue(reads.owns(daily, generation, live.digest))
+        assertThrows(IllegalArgumentException::class.java) { reads.forRecord(hourly, 1, generation, live.raw) }
+
+        // Complete the second capture first. Each commit reopens the same encrypted journal.
+        secondReply.complete(accessReply("v1;quota=ok;expires=300000", slot = dailyKey)
+            .withPanelServer(alternate).withAge("0"))
+        assertEquals(true, secondResult.await())
+        retired(daily, 1)
+        assertTrue(reads.owns(hourly, generation, live.digest))
+        assertFalse(firstResult.isCompleted)
+        firstReply.complete(accessReply("v1;quota=ok;expires=400000").withAge("0"))
+        assertEquals(true, firstResult.await())
+        retired(hourly, 0)
+        assertEquals(listOf(1, 0), writes)
+        val patches = mapOf(0 to mapOf(key to address()), 1 to mapOf(dailyKey to alternate))
+        val reopened = journal()
+        assertEquals(live.withAddresses(patches).digest, reopened.project(live, start / 1000).digest)
+        val rows = reopened.describe(live, start / 1000)
+        assertEquals(start + 2, rows.getJSONObject(0).getLong("updatedAt"))
+        assertEquals(start + 1, rows.getJSONObject(1).getLong("updatedAt"))
+
+        val next = start + day + 2
+        val (edited, editReply, editResult) = paused(0, next)
+        val (unchanged, otherReply, otherResult) = paused(1, next)
+        val previous = live
+        live = live.subscription(0, LocalSubscription.DIRECT)
+        reads.saved(previous.digest, live, 0)
+        retired(edited, 0)
+        editReply.complete(denied)
+        assertEquals(false, editResult.await())
+        assertTrue(reads.owns(unchanged, generation, live.digest))
+        otherReply.complete(accessReply("v1;quota=unknown;expires=250000", 503, dailyKey).withAge("0"))
+        assertEquals(true, otherResult.await())
+        retired(unchanged, 1)
+        val failed = journal().describe(live, next / 1000).getJSONObject(1)
+        assertEquals("failed", failed.getString("result"))
+        assertEquals(next, failed.getLong("attemptedAtMs"))
+        assertEquals(start + 1, failed.getLong("updatedAt"))
+        assertEquals(250_000L, failed.getLong("effectiveUntilSeconds"))
+
+        // Identical replacement bytes and a retired generation both invalidate every slot.
+        for (replace in listOf(true, false)) {
+            val (a, aReply, aResult) = paused(0, next + day)
+            val (b, bReply, bResult) = paused(1, next + day)
+            if (replace) reads.saved(live.digest, LocalRoutePlan.parse(live.raw), null) else generation++
+            retired(a, 0)
+            retired(b, 1)
+            aReply.complete(denied)
+            bReply.complete(null)
+            assertEquals(false, aResult.await())
+            assertEquals(false, bResult.await())
+            assertEquals(listOf(1, 0, 1), writes)
+            assertEquals(live.withAddresses(patches).digest, journal().project(live, (next + day) / 1000).digest)
+        }
+    }
+
     @Test fun activeReadRejectsOwnModeRoundTripAndReplacedOwner() {
         val reads = LocalSubscriptionReads()
         val generation = 7L
@@ -1312,6 +1470,27 @@ class LocalSubscriptionJournalTest {
         assertNotEquals(direct.digest, confirmed)
         val before = listOf(LocalSubscriptionTiming(0, 60, minute, false), LocalSubscriptionTiming(1, 1440, 0, true))
         assertEquals(before, journal().schedule(direct, at))
+
+        // An executor refusal before dispatch leaves the last success and
+        // both schedules alone, even though the route is still healthy.
+        var lateAdmission: (() -> Unit)? = null
+        assertEquals(false to null, refreshOnNetwork(direct, 1, at, { TestNetwork() }) { _, admit ->
+            lateAdmission = admit
+            throw DeliveryException(DeliveryFailure.CAPACITY)
+        })
+        assertThrows(IllegalStateException::class.java) { checkNotNull(lateAdmission).invoke() }
+        assertEquals(before, journal().schedule(direct, at))
+        assertEquals(confirmed, journal().project(direct, at / 1000).digest)
+        val deferred = journal().describe(direct, at / 1000).getJSONObject(1)
+        assertEquals(start, deferred.getLong("updatedAt"))
+        assertFalse(deferred.has("attemptedAtMs"))
+        val afterAdmission = DeliveryException(DeliveryFailure.CAPACITY)
+        assertSame(afterAdmission, runCatching {
+            LocalSubscriptionRefresh.onPhysicalNetwork<Unit>({ TestNetwork() }) { _, admit ->
+                admit()
+                throw afterAdmission
+            }
+        }.exceptionOrNull())
 
         val noRoute = refreshOnNetwork(direct, 1, at, {
             throw DeliveryException(DeliveryFailure.TRANSPORT)

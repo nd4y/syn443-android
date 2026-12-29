@@ -1566,12 +1566,18 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(35, len(methods))
+        self.assertEqual(37, len(methods))
+        workers = 'io.syn443.android.LocalSubscriptionWorkTest'
+        work_methods = {name for classname, name in observed if classname == workers}
+        self.assertEqual(11, len(work_methods))
+        self.assertIn('delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots', work_methods)
         controls = 'io.syn443.android.LocalSubscriptionControlsTest'
         ui_methods = {name for classname, name in observed if classname == controls}
         self.assertEqual(7, len(ui_methods))
         self.assertIn('separatesLastAttemptFromSuccessAndShowsEffectiveLimits', ui_methods)
-        self.assertTrue({'timingAndLimitEvidenceStaysWithTheCorrectSource',
+        self.assertTrue({'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
+                         'movedSourceCannotOverlapByReaderOrProviderDuringRetirement',
+                         'timingAndLimitEvidenceStaysWithTheCorrectSource',
                          'activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers',
                          'siblingAndLegacyAttemptsRetireOnlyElapsedCopies',
                          'changedModeFollowsRenewalWithoutClearingActiveRestrictions',
@@ -1585,7 +1591,8 @@ class CoverageEvidenceTest(unittest.TestCase):
                 exec(gate, {'mode': 'emulator', 'root': root, 'identities': outcomes, 'print': lambda *_: None})
 
         verify(observed, observed)
-        for target, method in sorted({(owner, m) for m in methods} | {(controls, m) for m in ui_methods}):
+        checked = {(owner, m) for m in methods} | {(controls, m) for m in ui_methods}
+        for target, method in sorted(checked | {(workers, m) for m in work_methods}):
             missing = observed - {(target, method)}
             with self.assertRaises(AssertionError):
                 verify(observed, missing)

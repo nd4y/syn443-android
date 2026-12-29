@@ -3246,6 +3246,8 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
+            'movedSourceCannotOverlapByReaderOrProviderDuringRetirement',
             'timingAndLimitEvidenceStaysWithTheCorrectSource',
             'siblingModeSwitchPreservesCompletedAddressAndRevocation',
             'activeReadRejectsOwnModeRoundTripAndReplacedOwner',
@@ -3283,6 +3285,7 @@ if mode == 'emulator':
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {
+            'delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots',
             'passiveRecoverySkipsOnlyUncommittedProfilesAndNeverSkipsRetirement',
             'slotTagsAndMigrationContainOnlyOrdinals',
             'reconcilesOnlyChangedSlotsAndPreservesConcurrentEdits',
