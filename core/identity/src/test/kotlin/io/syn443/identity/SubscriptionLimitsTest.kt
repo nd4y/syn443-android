@@ -34,12 +34,28 @@ class SubscriptionLimitsTest {
                 val current = reply(raw, status)
                 assertEquals(0L, SubscriptionLimits.expires(current, 100, 0))
                 assertEquals(200L, SubscriptionLimits.expires(current, 100, 200))
+                val retained = SubscriptionLimits.inspect(current, 100, 200)
+                assertEquals(0L, retained.reportedExpiry)
+                assertEquals(!raw.isNullOrEmpty(), retained.quotaVerified)
+                assertEquals(0L, assertThrows(SubscriptionLimits.Denied::class.java) {
+                    SubscriptionLimits.inspect(current, 100, 100)
+                }.reportedExpiry)
                 denied(current, 100)
                 denied(current, 99)
             }
             val renewed = reply("expire=300; total=10;\tdownload=2; upload=1", status)
             assertEquals(300L, SubscriptionLimits.expires(renewed, 100, 99))
             assertEquals(300L, SubscriptionLimits.expires(renewed, 100, 400))
+            val same = SubscriptionLimits.inspect(renewed, 100, 300)
+            assertEquals(300L, same.reportedExpiry)
+            assertEquals(true, same.quotaVerified)
+            for (limit in listOf("$quota;expire=100", "upload=1;download=2;total=3;expire=100")) {
+                val denied = assertThrows(SubscriptionLimits.Denied::class.java) {
+                    SubscriptionLimits.inspect(reply(limit, status), 100, 100)
+                }
+                assertEquals(100L, denied.reportedExpiry)
+                assertEquals(100L, denied.deadline)
+            }
             denied(reply("$quota;expire=100", status), 400)
             denied(reply("$quota;expire=99", status), 400)
         }

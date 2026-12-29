@@ -551,7 +551,7 @@ class LocalSubscriptionJournalTest {
         store.record(direct, 0, "exhausted", 18_000, 20)
         cached(19_000, 19_100, fresh.withAge("1500"))
         assertEquals("exhausted", store.describe(panel, 19).getJSONObject(0).getString("result"))
-        store.record(direct, 0, "expired", 21_000, 20)
+        store.record(direct, 0, "expired", 21_000, 20, reportedExpiry = 20)
         cached(22_000, 22_100, fresh.withAge("2000"))
         assertEquals(panel.digest, store.project(panel, 22).digest)
         cached(23_000, 23_100, fresh.withAge("0"))
@@ -605,7 +605,7 @@ class LocalSubscriptionJournalTest {
         assertNotEquals(saved, store.project(panel, next / 1000).digest)
 
         // Moving the clock behind a confirmed expiry cannot restore the removed copy.
-        store.record(direct, 0, "expired", 9_901_000, 9900)
+        store.record(direct, 0, "expired", 9_901_000, 9900, reportedExpiry = 9900)
         attempt(9_800_000, reply.withAge("0"))
         val rolledBack = journal().describe(panel, 9800).getJSONObject(0)
         assertEquals("panel_unverified", rolledBack.getString("result"))
@@ -1225,6 +1225,83 @@ class LocalSubscriptionJournalTest {
             noContent.copy(headers = headers + ("SYN443-Feed-Access" to listOf("v1;quota=ok;expires=999"))))) {
             assertThrows(IllegalArgumentException::class.java) { observe(bad) }
         }
+
+        // Reopen the journal after two unsuccessful direct polls. Only an explicit
+        // confirmation of the effective deadline should move the renewal boundary.
+        val hour = 3_600_000L
+        val initialAt = 1_000_000L
+        val lastDirect = initialAt + 2 * hour
+        val replacement = listOf(8, 8, 8, 8).joinToString(".")
+        val renewal = accessReply("v1;quota=ok;expires=24000", slot = slot).withPanelServer(replacement)
+        fun partial(expires: Long?): Reply {
+            val value = info.substringBefore(";expire") + (expires?.let { ";expire=$it" } ?: "")
+            return Reply(204, mapOf("subscription-userinfo" to listOf(value)), byteArrayOf())
+        }
+        fun roundTrip(name: String, reply: Reply, result: String, reported: Long, known: Long = 12_000L) {
+            val initial = LocalRoutePlan.parse(document {
+                it.getJSONObject("direct").put("url", "$path/$name")
+                it.getJSONArray("slots").getJSONObject(0).put("key", slot)
+            }.toString())
+            val device = initial.subscription(0, LocalSubscription.DIRECT)
+            val restored = device.subscription(0, LocalSubscription.PANEL)
+            val upstream = device.subscriptions.single()
+            val cache = restored.subscriptions.single()
+            scheduledObservation(initial, initialAt, accessReply("v1;quota=ok;expires=$known", slot = slot).withAge("0"))
+            for (at in listOf(initialAt + hour, lastDirect)) {
+                val previous = checkNotNull(journal().due(upstream, at))
+                assertEquals(known, previous)
+                val update = LocalSubscriptionRefresh.observe(device, upstream, reply, at, previous)
+                assertEquals(name, result, update.result)
+                assertEquals(name, reported, update.reportedExpiry)
+                assertNull(update.patch)
+                if (result == "failed") assertEquals(known, update.expiry)
+                journal().save(device, upstream, update)
+                val reopened = journal()
+                assertNull(reopened.due(upstream, at + hour - 1))
+                assertEquals(known, reopened.due(upstream, at + hour))
+                val row = reopened.describe(device, at / 1000).getJSONObject(0)
+                assertEquals(name, result, row.getString("result"))
+                assertEquals(initialAt, row.getLong("updatedAt"))
+                val expected = if (result == "expired") device else device.withAddresses(mapOf(0 to mapOf(slot to address())))
+                assertEquals(name, expected.digest, reopened.project(device, at / 1000).digest)
+            }
+
+            val offsets = if (reported == known) listOf(-1L, 0L, 1L) else listOf(-1L)
+            for ((period, offset) in offsets.withIndex()) {
+                val at = lastDirect + 1000 + period * hour
+                assertEquals(known, journal().due(cache, at))
+                scheduledObservation(restored, at, renewal.withAge((at - (lastDirect + offset)).toString()))
+                val reopened = journal()
+                val row = reopened.describe(restored, at / 1000).getJSONObject(0)
+                assertNull(reopened.due(cache, at + hour - 1))
+                if (reported == known && offset <= 0) {
+                    val expired = known <= at / 1000
+                    assertEquals(name, if (expired) "expired" else "panel_stale", row.getString("result"))
+                    assertEquals(initialAt, row.getLong("updatedAt"))
+                    assertEquals(known, reopened.due(cache, at + hour))
+                    val expected = if (expired) restored else restored.withAddresses(mapOf(0 to mapOf(slot to address())))
+                    assertEquals(name, expected.digest, reopened.project(restored, at / 1000).digest)
+                } else {
+                    assertEquals(name, "ok", row.getString("result"))
+                    assertEquals(at, row.getLong("updatedAt"))
+                    assertEquals(24_000L, reopened.due(cache, at + hour))
+                    val expected = restored.withAddresses(mapOf(0 to mapOf(slot to replacement)))
+                    assertEquals(name, expected.digest, reopened.project(restored, at / 1000).digest)
+                    assertEquals(restored.digest, reopened.project(restored, 24_000).digest)
+                }
+            }
+        }
+        val html = "<html></html>".toByteArray()
+        val changed = link(address()).replace("#hop2", "#other").toByteArray()
+        roundTrip("empty", partial(12_000), "failed", 12_000)
+        roundTrip("html", partial(12_000).copy(status = 200, body = html), "failed", 12_000)
+        roundTrip("changed", partial(12_000).copy(status = 200, body = changed), "changed", 12_000)
+        roundTrip("omitted", partial(null), "failed", 0)
+        roundTrip("zero", partial(0).copy(status = 200, body = html), "failed", 0)
+        roundTrip("longer", partial(18_000), "failed", 18_000)
+        roundTrip("expired", partial(4600), "expired", 4600, known = 4600)
+        roundTrip("inherited", noContent.copy(headers = emptyMap()), "expired", 0, known = 4600)
+        roundTrip("inherited-zero", partial(0), "expired", 0, known = 4600)
     }
 
     @Test fun transientFailuresPreserveAddressesAndDoNotDelayOtherSources() = runBlocking {

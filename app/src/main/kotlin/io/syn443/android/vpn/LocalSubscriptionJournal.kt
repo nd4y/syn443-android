@@ -193,7 +193,10 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                 .put("result", if (comparable) "panel_stale" else "panel_unverified")
             return write(clean)
         }
-        if (!source.isPanel && (patch != null || result == "exhausted" || result == "expired" || shortens)) {
+        // A direct response may also inherit an expired deadline or cap a
+        // longer offer. Remove expired addresses below, but only date an
+        // actual restriction, exhausted quota or accepted projection.
+        if (!source.isPanel && (patch != null || result == "exhausted" || confirmsLimit)) {
             val latest = maxOf(renewAfter, now, observed)
             row.put("directAt", maxOf(latest, row.optLong("attempt", 0), row.optLong("updatedAt", 0)))
             row.remove("panelAt")

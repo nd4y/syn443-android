@@ -152,7 +152,6 @@ internal object LocalSubscriptionRefresh {
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
                          at: Long, previousSeconds: Long, requestStartedAt: Long = at): Observation {
         val claim = panelClaim(reply, source.isPanel)
-        val reported = claim?.expires ?: 0L
         val age = cacheAge(reply, source.isPanel)
         fun observedAt(ms: Long?): Long =
             if (ms == null || requestStartedAt <= ms || requestStartedAt > at) 0L else requestStartedAt - ms
@@ -175,8 +174,9 @@ internal object LocalSubscriptionRefresh {
                 else -> "denied"
             }
             return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds,
-                reportedExpiry = reported)
+                reportedExpiry = e.reportedExpiry)
         }
+        val reported = access.reportedExpiry
         if (!access.usableBody) {
             return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime,
                 reportedExpiry = reported)
@@ -197,7 +197,8 @@ internal object LocalSubscriptionRefresh {
         "v1;quota=(ok|spent|unknown);expires=(0|[1-9][0-9]{0,15})(?:;ceiling=([1-9][0-9]{0,15}))?"
     )
     private val feedAge = Regex("0|[1-9][0-9]{0,9}")
-    private class Access(val deadline: Long, val quotaVerified: Boolean, val usableBody: Boolean = true)
+    private class Access(val deadline: Long, val quotaVerified: Boolean, val reportedExpiry: Long,
+                         val usableBody: Boolean = true)
 
     private class PanelClaim(val quota: String, val expires: Long, val ceiling: Long?)
 
@@ -217,8 +218,9 @@ internal object LocalSubscriptionRefresh {
         return PanelClaim(match.groupValues[1], explicit, ceiling)
     }
 
-    private fun deadlineOnly(previous: Long, reported: Long): Access =
-        Access(if (previous == 0L) reported else minOf(previous, reported), quotaVerified = false, usableBody = false)
+    private fun deadlineOnly(previous: Long, deadline: Long, reported: Long): Access =
+        Access(if (previous == 0L) deadline else minOf(previous, deadline),
+            quotaVerified = false, reportedExpiry = reported, usableBody = false)
 
     private fun cacheAge(reply: Reply, panel: Boolean): Long? {
         if (reply.status == 410) return null
@@ -263,9 +265,8 @@ internal object LocalSubscriptionRefresh {
                         claim: PanelClaim?): Access {
         if (reply.status == 410) throw SubscriptionLimits.Denied()
         val access = if (claim == null) {
-            val deadline = SubscriptionLimits.expires(reply, nowSeconds, previousSeconds)
-            val providerInfo = reply.headers.filterKeys { it.equals("Subscription-Userinfo", true) }.values
-            Access(deadline, !providerInfo.singleOrNull()?.singleOrNull().isNullOrEmpty())
+            val provider = SubscriptionLimits.inspect(reply, nowSeconds, previousSeconds)
+            Access(provider.deadline, provider.quotaVerified, provider.reportedExpiry)
         } else {
             require(panel && nowSeconds >= 0 && previousSeconds in 0L..MAX_DEADLINE)
             val quota = claim.quota
@@ -276,7 +277,7 @@ internal object LocalSubscriptionRefresh {
                 // A failed projection, or a deadline just ahead of the phone's clock,
                 // can shorten a lease, never authorize addresses or renew access.
                 require(reply.body.isEmpty() && (reply.status == 204 || quota == "unknown") && explicit > 0)
-                return deadlineOnly(previousSeconds, explicit)
+                return deadlineOnly(previousSeconds, explicit, explicit)
             }
             val deadline = when {
                 explicit > 0L -> explicit
@@ -288,8 +289,8 @@ internal object LocalSubscriptionRefresh {
             if (reply.status == 204) {
                 require(reply.body.isEmpty() && (spent || explicit in 1L..nowSeconds))
             } else require(reply.status == 200 && !spent)
-            if (spent || deadline in 1L..nowSeconds) throw SubscriptionLimits.Denied(deadline, spent)
-            Access(deadline, quota == "ok")
+            if (spent || deadline in 1L..nowSeconds) throw SubscriptionLimits.Denied(deadline, spent, explicit)
+            Access(deadline, quota == "ok", explicit)
         }
         require(reply.status == 200 || !panel && reply.status == 204 && reply.body.isEmpty())
         require(reply.body.size <= maxBytes(panel))
@@ -302,7 +303,7 @@ internal object LocalSubscriptionRefresh {
             val first = reply.body.firstOrNull { it.toInt() !in 9..13 && it.toInt() != 32 }
             if (first == null || first.toInt() == '<'.code || mime == "text/html") {
                 require(access.quotaVerified && access.deadline > 0L)
-                return deadlineOnly(previousSeconds, access.deadline)
+                return deadlineOnly(previousSeconds, access.deadline, access.reportedExpiry)
             }
         }
         return access

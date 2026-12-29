@@ -571,8 +571,11 @@ they check rollback of addresses, expiry and quota restrictions. An equal
 timestamp cannot release a restriction. The tests also require successful
 renewal one millisecond beyond the last applicable observation, including
 when quota and expiry have independent ages. A repeated explicit deadline
-can establish newer evidence even when its value is unchanged. An omitted
-deadline inherited by a new response cannot establish that evidence.
+can establish newer evidence even when its value is unchanged. Both the
+panel and a direct provider can reconfirm the deadline. The direct cases
+include an empty response, an HTML page and an incompatible set of exits.
+An omitted or zero expiry inherited by a new response cannot establish
+that evidence, including when the client has already removed expired data.
 
 The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs four bounded instrumentation phases on the
