@@ -791,6 +791,14 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                     else -> "Время обновления неизвестно"
                 }, Modifier.testTag("$tag-time"), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!writable && source.has("vpnAddresses")) {
+                    Text(when (source.opt("vpnAddresses")) {
+                        "current" -> "Адреса совпадают с настройками работающего VPN."
+                        "pending" -> "Сейчас в VPN настроены другие адреса. Изменения вступят в силу при переподключении."
+                        else -> "Не удалось сверить адреса с работающим VPN."
+                    }, Modifier.testTag("$tag-vpn").semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium)
+                }
                 Column(Modifier.fillMaxWidth().selectableGroup()) {
                     for (option in listOf("panel", "direct")) {
                         val selected = mode == option
@@ -942,6 +950,8 @@ internal fun LocalRouteGroups(groups: JSONArray, enabled: Boolean, choose: (Int,
                     val udp = group.optInt("udp", -1)
                     fun member(at: Int) = (members.opt(at) as? String) ?: "не определён"
                     if (i > 0) HorizontalDivider()
+                    Text("Группа №${index + 1}", Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(group.optString("name"), style = MaterialTheme.typography.titleMediumEmphasized)
                     if (manual) Text("Выбран маршрут · ${member(current)}")
                     else Text("Автоматический выбор\nTCP · ${member(current)}\nUDP · ${member(udp)}")

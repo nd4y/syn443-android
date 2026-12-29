@@ -44,6 +44,14 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(pm.getComponentEnabledSetting(bootReceiver) == next)
     }
 
+    /** No reader may schedule an empty slot during the initial journal seed. */
+    fun beforeFirstControllerRead(seed: () -> Unit) {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        bootState(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+        try { seed() }
+        finally { bootState(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) }
+    }
+
     fun beforeColdRead() {
         // Do not credit OS restoration of jobs that predate the cold read.
         check(active().isEmpty())
@@ -52,18 +60,22 @@ internal class LocalScheduleFixture(private val context: Context) {
 
     fun document(base: LocalRoutePlan): LocalRoutePlan {
         val root = JSONObject(base.raw)
+        root.getJSONObject("local_routes").put("subscriptions", sources(listOf(2, 3, 0)))
+        return LocalRoutePlan.parse(root.toString())
+    }
+
+    fun sources(positions: List<Int>): JSONArray {
         val rows = JSONArray()
-        (periods + 120).forEachIndexed { index, minutes ->
+        positions.forEachIndexed { index, position ->
+            val minutes = (periods + 120)[index]
             val proof = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + index).toByte() })
             val panel = JSONObject().put("url", "https://panel.example.invalid/v1/local/addresses").put("token", proof)
             val direct = JSONObject().put("url", "https://origin.example.invalid/source/$index")
-            val position = if (index == 2) 0 else index + 2
             val slot = JSONObject().put("index", position).put("key", LocalRoutePlan.sha256("schedule-$index"))
             rows.put(JSONObject().put("minutes", minutes).put("panel", panel).put("direct", direct)
                 .put("slots", JSONArray().put(slot)))
         }
-        root.getJSONObject("local_routes").put("subscriptions", rows)
-        return LocalRoutePlan.parse(root.toString())
+        return rows
     }
 
     /** Reproduce death after durable profile and journal writes, before any

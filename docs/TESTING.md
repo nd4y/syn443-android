@@ -37,6 +37,19 @@ five-node paths per row. Only this readback has a 96 KiB wire limit. The
 intercepted DNS requests do not count as ordinary flows. The test does not
 exercise IPv6 forwarding or any public resolver.
 
+The same UDP run holds two synthetic subscriptions. Its seed temporarily
+disables the disposable app's own boot receiver. Both periodic downloads
+are scheduled outside the test window. The imported profile includes two
+unused VLESS entries. Their addresses are compared with the launch plan
+before and after the live selector change. Only the debug AVD has a
+non-exported, same-UID fixture in the controller process. It rejects a
+stopped VPN and a different base. For the two fixed test sources it
+confirms the first address again and changes only the second. The host
+requires the ordered comparison receipt before the UDP exchange. The test
+must still see current/pending afterwards. It does not dial either VLESS
+entry or prove a provider refresh. The separate HTTPS trial checks the
+delivery modes, stale data and a projected new launch.
+
 A separate fresh install exercises cold subscription scheduling with VPN off.
 The first driver persists two synthetic records and their attempt times before
 a scheduling request can be sent. The fixture temporarily disables its own
@@ -671,6 +684,18 @@ single-leaf versioned reports, additional required routes, mixed errors,
 multiple targets, stale reports and a subsequent independent failure.
 These comparisons do not identify a common DNS resolver or demonstrate
 that any particular proxy caused a failure on a physical network.
+
+### NetBird page ownership
+
+The page request includes the displayed VPN generation and network epoch
+on the private Android call. Lifecycle tests check that a missing or stale
+owner cannot dispatch a page and that the current network can. The debug
+CLI retains its separate empty-extras contract. Compose tests retire a
+cancel callback across a close and reopen of the same job. A cancellation
+already submitted keeps its own acknowledgement and timeout. The test
+waits for the fake IO reply before advancing the UI clock. On failure,
+only predefined paging or cancellation stages, categories and sites can
+appear in the host evidence.
 
 ### Device subscription HTML quarantine
 

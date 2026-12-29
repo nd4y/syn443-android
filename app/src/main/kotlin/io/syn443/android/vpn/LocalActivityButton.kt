@@ -140,7 +140,8 @@ private fun LocalReplyPath(flow: JSONObject, protocol: String, rule: Int, labels
 @Composable
 private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?) {
     val rule = flow.getInt("rule")
-    val kind = when (flow.getString("kind")) {
+    val type = flow.getString("kind")
+    val kind = when (type) {
         "direct" -> "напрямую"
         "vless" -> "VLESS"
         "netbird" -> "NetBird"
@@ -161,7 +162,8 @@ private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?) {
     val title = if (rule < 0) "По умолчанию" else "Правило №${rule + 1}" + (match?.let { " · $it" } ?: "")
     Column(Modifier.fillMaxWidth().testTag("local-activity-row-$rule"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        Text("Выход №${flow.getInt("outbound") + 1} · $kind", style = MaterialTheme.typography.bodyMedium)
+        val destination = if (type == "selector" || type == "urltest") "Группа" else "Выход"
+        Text("$destination №${flow.getInt("outbound") + 1} · $kind", style = MaterialTheme.typography.bodyMedium)
         Text("TCP ${flow.getInt("tcp")} · UDP ${flow.getInt("udp")}", style = MaterialTheme.typography.labelLarge)
         LocalReplyPath(flow, "TCP", rule, labels)
         LocalReplyPath(flow, "UDP", rule, labels)

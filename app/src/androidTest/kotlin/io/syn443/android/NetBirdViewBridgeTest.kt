@@ -1,13 +1,16 @@
 package io.syn443.android
 
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import bridge.Bridge
 import bridge.Protector
+import io.syn443.android.vpn.NetBirdCommandOwner
 import io.syn443.android.vpn.OverlayViewRequest
 import io.syn443.android.vpn.OverlayViewDelivery
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.Description
@@ -215,6 +218,35 @@ class NetBirdViewBridgeTest {
             valid.replace("\"request\":\"view-test\"", "\"request\":true"), " ".repeat(1025), "{}")
         for (raw in invalid) assertNull("malformed local view accepted", OverlayViewRequest.parse(raw))
         assertNull(OverlayViewRequest.parse(null))
+
+        fun status() = JSONObject().put("desiredOn", true).put("generation", 0).put("networkEpoch", 0L)
+        val frame = status()
+        val displayed = checkNotNull(NetBirdCommandOwner.read(frame))
+        frame.put("networkEpoch", 1L)
+        val extras = displayed.viewExtras()
+        assertFalse(checkNotNull(NetBirdCommandOwner.read(frame)).acceptsView(extras, shell = false))
+        assertTrue(displayed.acceptsView(extras, shell = false))
+        assertFalse(displayed.acceptsView(null, shell = false))
+        assertFalse(displayed.acceptsView(Bundle(), shell = false))
+        assertTrue(displayed.acceptsView(null, shell = true))
+        assertTrue(displayed.acceptsView(Bundle(), shell = true))
+        assertFalse(displayed.acceptsView(extras, shell = true))
+        assertFalse(displayed.acceptsView(Bundle(extras).apply { putLong("page", 0) }, shell = false))
+        for (field in listOf("generation", "networkEpoch")) {
+            assertFalse(displayed.acceptsView(Bundle(extras).apply { remove(field) }, shell = false))
+            assertFalse(displayed.acceptsView(Bundle(extras).apply { putInt(field, 0) }, shell = false))
+            assertFalse(displayed.acceptsView(Bundle(extras).apply { putString(field, "0") }, shell = false))
+            assertNull(NetBirdCommandOwner.read(status().apply { remove(field) }))
+            for (bad in listOf(-1L, 0.0, "0", true, JSONObject.NULL)) {
+                assertNull(NetBirdCommandOwner.read(status().put(field, bad)))
+            }
+            val changed = checkNotNull(NetBirdCommandOwner.read(status().put(field, Long.MAX_VALUE)))
+            assertFalse(changed.acceptsView(extras, shell = false))
+            assertTrue(changed.acceptsView(changed.viewExtras(), shell = false))
+        }
+        assertNull(NetBirdCommandOwner.read(status().put("desiredOn", false)))
+        assertNull(NetBirdCommandOwner.read(status().put("desiredOn", "true")))
+
         // Construct through the packaged public API, without starting an engine,
         // opening a TUN, acquiring a managed owner or using a managed lease.
         val protects = AtomicInteger()

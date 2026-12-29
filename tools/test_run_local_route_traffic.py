@@ -15,6 +15,7 @@ RESPONSE = b"SYN443 response " + NONCE.encode() + b"\n"
 RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_ok}]\n"
 DATAGRAM_RECEIPT = b"Result: Bundle[{result=" + NONCE.encode() + b"_v6_blocked_ok}]\n"
 READY = fixture.STATUS + b"traffic_ready\r\nINSTRUMENTATION_STATUS_CODE: 2\r\n"
+ADDRESSES = fixture.STATUS + b"traffic_addresses\nINSTRUMENTATION_STATUS_CODE: 2\n"
 SWITCHED = fixture.STATUS + b"traffic_switched\nINSTRUMENTATION_STATUS_CODE: 2\n"
 ARMED = fixture.STATUS + b"traffic_armed\nINSTRUMENTATION_STATUS_CODE: 2\n"
 RESULT_OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
@@ -122,7 +123,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
 
     def datagram_case(self):
         self.datagram = True
-        self.frames = READY + SWITCHED + ARMED + UDP_REPLY + RESULT_OK
+        self.frames = READY + SWITCHED + ADDRESSES + ARMED + UDP_REPLY + RESULT_OK
         self.echo = DATAGRAM_RECEIPT
         self.fallback = MagicMock()
         self.fallback.getsockname.return_value = ("127.0.0.1", PORT + 1)
@@ -152,6 +153,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.assertEqual(2, self.socket.call_count)
         self.assertEqual(1, self.console.getvalue().count("blocked IPv6 route"))
         self.assertEqual(1, self.console.getvalue().count("Local active selector switch and stale selection refusal passed"))
+        self.assertEqual(1, self.console.getvalue().count("distinguished current and pending addresses"))
         self.assertTrue(all(c.args == (fixture.socket.AF_INET, fixture.socket.SOCK_DGRAM)
                             for c in self.socket.call_args_list))
         for listener in (self.server, self.fallback):
@@ -348,14 +350,16 @@ class LocalRouteTrafficTest(unittest.TestCase):
             self.datagram = fallback is not None
             for missing in (b"", other, expected + expected, expected + other, expected.replace(b"_counted", b"")):
                 with self.subTest(fallback=fallback, missing=missing):
-                    self.frames = READY + (SWITCHED if self.datagram else b"") + ARMED + missing + RESULT_OK
+                    self.frames = READY + (SWITCHED + ADDRESSES if self.datagram else b"") + ARMED + missing + RESULT_OK
                     observed = []
                     with self.assertRaisesRegex(fixture.FixtureError, "unexpected instrumentation receipt"):
                         fixture.instrument(PORT, observed.append, fallback)
                     self.assertEqual([0, 1], observed)
 
     def test_udp_requires_one_live_switch_before_exchange_and_tcp_forbids_it(self):
-        for datagram, progress in ((True, b""), (True, SWITCHED * 2), (True, UDP_REPLY), (False, SWITCHED)):
+        for datagram, progress in ((True, b""), (True, SWITCHED * 2), (True, UDP_REPLY), (False, SWITCHED),
+                                   (True, SWITCHED), (True, ADDRESSES), (True, ADDRESSES + SWITCHED),
+                                   (True, SWITCHED + ADDRESSES * 2), (False, ADDRESSES)):
             with self.subTest(datagram=datagram, progress=progress):
                 self.datagram = datagram
                 reply = UDP_REPLY if datagram else TCP_REPLY

@@ -3230,6 +3230,7 @@ if mode == 'emulator':
             'panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts',
             'stalePanelSuccessCannotClearNewerSpentQuota',
             'repeatedExplicitDeadlineRejectsOlderRenewals',
+            'activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers',
             'addressRotationIsSealedAndOnlyAffectsNextEngine',
             'failureKeepsKnownAddressesAndDenialNeverFallsBack',
             'onlyScopedEgressAndSingleVlessAssignmentsAreAdmitted',

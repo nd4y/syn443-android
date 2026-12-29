@@ -36,6 +36,35 @@ internal fun reconcileForegroundVpn(
     return true
 }
 
+/** Freeze the displayed owner before a tap. The controller reads its own
+ * current owner independently and never retargets a page to a newer network. */
+internal class NetBirdCommandOwner private constructor(val generation: Long, val epoch: Long) {
+    companion object {
+        fun read(status: JSONObject): NetBirdCommandOwner? {
+            if (status.opt("desiredOn") != true) return null
+            val generation = status.vpnIntentGeneration() ?: return null
+            val epoch = when (val value = status.opt("networkEpoch")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> return null
+            }
+            return if (epoch >= 0) NetBirdCommandOwner(generation, epoch) else null
+        }
+    }
+
+    fun viewExtras() = Bundle().apply {
+        putLong("generation", generation)
+        putLong("networkEpoch", epoch)
+    }
+
+    fun acceptsView(extras: Bundle?, shell: Boolean): Boolean {
+        // Only the already authenticated debug shell has no displayed frame.
+        if (shell) return extras == null || extras.isEmpty
+        return extras != null && extras.keySet() == setOf("generation", "networkEpoch") &&
+            extras.getLong("generation", -1L) == generation && extras.getLong("networkEpoch", -1L) == epoch
+    }
+}
+
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
 class ControlProvider : ContentProvider() {
     private class ForegroundPolicyRenewalRequired : IllegalStateException()
@@ -828,11 +857,9 @@ class ControlProvider : ContentProvider() {
                 }
                 "netbird-diagnose" -> {
                     require(extras == null || extras.isEmpty)
-                    val state = store.read()
-                    val intent = store.checkpoint(state)
-                    val epoch = state.optLong("networkEpoch", -1)
-                    require(intent.desiredOn && PeerStartGate.acceptsOwner(arg, caller == 2000, intent.generation, epoch))
-                    require(LifecycleAccess.requestPeerStart(intent.generation, epoch, requestedAt))
+                    val owner = requireNotNull(NetBirdCommandOwner.read(store.read()))
+                    require(PeerStartGate.acceptsOwner(arg, caller == 2000, owner.generation, owner.epoch))
+                    require(LifecycleAccess.requestPeerStart(owner.generation, owner.epoch, requestedAt))
                     return Bundle().apply {
                         putBoolean("ok", true)
                         putString("json", org.json.JSONObject().put("pending", true).toString())
@@ -849,14 +876,13 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "netbird-view" -> {
-                    val state = store.read()
-                    val checkpoint = store.checkpoint(state)
-                    val epoch = state.optLong("networkEpoch", -1)
-                    require(epoch >= 0 && checkpoint.desiredOn && LifecycleAccess.ownsOverlayNetwork(checkpoint.generation, epoch))
+                    val owner = requireNotNull(NetBirdCommandOwner.read(store.read()))
+                    require(owner.acceptsView(extras, caller == 2000))
+                    require(LifecycleAccess.ownsOverlayNetwork(owner.generation, owner.epoch))
                     val view = requireNotNull(OverlayViewRequest.parse(arg))
                     context.startService(Intent(context, TunnelService::class.java).setAction(method)
-                        .putExtra("viewRequest", arg).putExtra("viewGeneration", checkpoint.generation)
-                        .putExtra("viewEpoch", epoch))
+                        .putExtra("viewRequest", arg).putExtra("viewGeneration", owner.generation)
+                        .putExtra("viewEpoch", owner.epoch))
                     return Bundle().apply {
                         putBoolean("ok", true)
                         putString("json", org.json.JSONObject().put("pending", true).put("section", view.section)

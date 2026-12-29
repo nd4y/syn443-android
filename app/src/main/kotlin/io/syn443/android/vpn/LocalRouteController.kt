@@ -72,7 +72,7 @@ internal class LocalRouteController(private val context: Context) {
                 description.put("meshEnrolled", store.localMeshEnrolled())
             }
             if (plan != null && !pending && plan.subscriptions.isNotEmpty()) {
-                description.put("subscriptions", store.subscriptionStatus(plan))
+                description.put("subscriptions", readback?.subscriptions ?: store.subscriptionStatus(plan, running))
                 LocalSubscriptionWork.completedEditPasses()?.let { description.put("scheduleEditsApplied", it) }
             }
             return description.put("available", true).put("ok", true)

@@ -469,6 +469,9 @@
       "text": "Способы загрузки: сервером; самим устройством для подписок с привязкой к устройству/IP; ручной импорт администратором. Выбор фиксируется на источнике. Нельзя обходить лимит устройств подменой HWID или выдавать серверную загрузку за работу пользовательского устройства. Собственные ссылки пользователя, если добавление разрешено, по умолчанию доступны только ему.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
+        "tools/run_local_route_traffic.py",
         "docs/device-subscriptions.md",
         "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionProjection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
@@ -802,6 +805,7 @@
       "text": "Кандидаты маршрутов формируются из ориентированного графа разрешённых подключений. Конкретная цепочка - простой путь без циклов, с ограничением глубины, первоначально четыре proxy-перехода. Разрешённые комбинации задаются политикой и capabilities; каталог не обязан заранее перечислять каждую цепочку. UI показывает порядок входов и фактический конечный выход. Запрещены ссылки на себя, обход через защищённый служебный сокет и DNS-зависимость от ещё не поднятого пути.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#distinguishesManualGroupsAndAutomaticSelections",
         "docs/managed-adaptive-runtime.md",
         "native/bridge/private_tcp_reply.go",
         "native/bridge/private_tcp_reply_test.go",
@@ -1020,6 +1024,8 @@
       "text": "Отдельно показываются management, signal, relay, peers, выбранный upstream, ICE/P2P состояние, последнее рукопожатие, объём трафика и доступность назначенных ресурсов. Все разрешённые peers можно проверить ограниченным заданием; отсутствие ICMP не равно «peer выключен».",
       "status": "partial",
       "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdCancellation.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests",
         "native/engine-netbird/deferred.go",
         "native/engine-netbird/report_epoch_test.go",
         "docs/implementation-status.md#evidence-index-and-register-semantics",

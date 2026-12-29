@@ -170,6 +170,58 @@ class LocalSubscriptionJournalTest {
         assertEquals(fresh.digest, store.project(fresh).digest)
     }
 
+    @Test fun activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers() {
+        val panel = twoSources()
+        val switched = panel.subscription(1, LocalSubscription.DIRECT).select(6, 1)
+        val first = mapOf(key to address())
+        val secondKey = panel.subscriptions[1].expected.single()
+        val original = mapOf(secondKey to List(4) { 8 }.joinToString("."))
+        val rotated = mapOf(secondKey to List(4) { 9 }.joinToString("."))
+        fun compare(active: LocalRoutePlan?, now: Long, a: String, b: String) {
+            val rows = journal().describe(switched, now, running = true, activePlan = active)
+            assertEquals(2, rows.length())
+            for ((index, expected) in listOf(a, b).withIndex()) {
+                val row = rows.getJSONObject(index)
+                assertEquals(index, row.getInt("index"))
+                assertTrue(row.getString("vpnAddresses") == expected)
+            }
+            val text = rows.toString()
+            for (privateValue in listOf(token, key, secondKey, hostname, address(), original.getValue(secondKey),
+                rotated.getValue(secondKey), switched.digest) + switched.subscriptions.map { it.id }) {
+                assertFalse(text.contains(privateValue))
+            }
+        }
+        journal().record(panel, 0, "ok", 99_000L, patch = first, evidenceTimeMs = 98_000L)
+        journal().record(panel, 1, "ok", 100_000L, patch = original, evidenceTimeMs = 99_000L)
+        val running = journal().project(panel, 100L)
+        val stopped = journal().describe(switched, 100L, running = false, activePlan = running)
+        for (index in 0..1) assertFalse(stopped.getJSONObject(index).has("vpnAddresses"))
+        compare(null, 100L, "unknown", "unknown")
+        // A mode change, selector edit and a new receipt for identical servers
+        // all leave the active addresses unchanged.
+        compare(running, 100L, "current", "current")
+        journal().record(switched, 1, "ok", 101_000L, patch = original)
+        compare(running, 101L, "current", "current")
+        journal().record(switched, 1, "ok", 102_000L, expiry = 150L, patch = rotated)
+        compare(running, 102L, "current", "pending")
+        val next = journal().project(switched, 102L)
+        compare(next, 102L, "current", "current")
+        val otherScope = twoSources(secondMinutes = 180).withAddresses(mapOf(0 to first, 1 to rotated))
+        compare(otherScope, 102L, "current", "unknown")
+
+        // At the deadline and on revocation the next launch uses the approved
+        // original server, independently for each slot.
+        compare(next, 149L, "current", "current")
+        compare(next, 150L, "current", "pending")
+        compare(panel, 150L, "pending", "current")
+        journal().record(switched, 0, "denied", 151_000L)
+        compare(next, 151L, "pending", "pending")
+        compare(panel, 151L, "current", "current")
+        val unreadable = LocalSubscriptionJournal(folder.root) { SecretKeySpec(ByteArray(32) { 3 }, "AES") }
+        val rows = unreadable.describe(switched, 151L, running = true, activePlan = panel)
+        for (index in 0..1) assertTrue(rows.getJSONObject(index).getString("vpnAddresses") == "unknown")
+    }
+
     @Test fun failureKeepsKnownAddressesAndDenialNeverFallsBack() {
         val base = plan()
         val store = journal()

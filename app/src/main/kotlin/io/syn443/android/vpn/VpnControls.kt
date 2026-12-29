@@ -155,8 +155,13 @@ fun VpnControls(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val displayedCheckContext=status.optJSONObject("routeHealth")?.optString("checkContext").orEmpty()
+    val displayedNetBird = if (detailsOpen && statusAvailable == true) NetBirdCommandOwner.read(status) else null
     fun command(method: String, arg: String? = null): Bundle? {
-        val extras=if(method=="routes-check" && arg!=null) Bundle().apply {putString("checkContext",displayedCheckContext)} else null
+        val extras = when {
+            method == "netbird-view" -> displayedNetBird?.viewExtras() ?: return null
+            method == "routes-check" && arg != null -> Bundle().apply { putString("checkContext", displayedCheckContext) }
+            else -> null
+        }
         val result = runCatching { context.contentResolver.call(controlUri, method, arg, extras) }.getOrNull()
         val accepted = result?.takeIf { it.getBoolean("ok") }
         message = when {

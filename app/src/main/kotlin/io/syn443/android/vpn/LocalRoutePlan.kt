@@ -356,6 +356,14 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     fun activity(origins: IntArray, wire: String): JSONArray? =
         LocalRouteActivity.decode(wire, origins, rules, branches, route.optString("final", outputs.getJSONObject(0).getString("tag")))
 
+    // Defaults can change live, and a mode edit need not change any server.
+    // Compare the reviewed source binding, not the digest of the entire file.
+    fun compareServers(index: Int, active: LocalRoutePlan): String {
+        val source = subscriptions.getOrNull(index) ?: return "unknown"
+        if (active.subscriptions.getOrNull(index)?.id != source.id) return "unknown"
+        return if (source.sameServers(outputs, active.outputs)) "current" else "pending"
+    }
+
     fun withAddresses(addresses: Map<Int, Map<String, String>>): LocalRoutePlan {
         if (addresses.isEmpty()) return this
         val copy = JSONObject(raw)

@@ -265,7 +265,8 @@ class StateStore private constructor(private val application: Application) {
         return try { localAddresses.project(plan) } catch (_: Exception) { plan }
     }
 
-    @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan) = localAddresses.describe(plan)
+    @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan, running: Boolean, active: LocalRoutePlan? = null) =
+        localAddresses.describe(plan, running = running, activePlan = active)
 
     @Synchronized internal fun hasStoredConfig(): Boolean = config.hasRouteRecord()
 

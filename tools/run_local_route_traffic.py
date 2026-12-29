@@ -18,7 +18,7 @@ RECEIVED = "cache/local-route-traffic-received"
 FAILURES = frozenset({
     b"unsupported", b"package_failed", b"document_failed", b"import_failed",
     b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed", b"local_permission_failed",
-    b"traffic_reply_failed", b"traffic_selection_failed",
+    b"traffic_reply_failed", b"traffic_selection_failed", b"traffic_seed_failed", b"traffic_addresses_failed",
 })
 STATUS = b"INSTRUMENTATION_STATUS: localRoutePhase="
 RESULT = b"INSTRUMENTATION_RESULT: localRoutePhase="
@@ -229,7 +229,7 @@ def instrument(port, step, fallback=None):
     ready, armed = STATUS + b"traffic_ready", STATUS + b"traffic_armed"
     expected = [ready]
     if fallback is not None:
-        expected.append(STATUS + b"traffic_switched")
+        expected.extend((STATUS + b"traffic_switched", STATUS + b"traffic_addresses"))
     expected += [armed, STATUS + (b"traffic_udp_reply_counted" if fallback is not None else b"traffic_tcp_reply_counted"),
                  RESULT + b"traffic_ok", b"INSTRUMENTATION_CODE: -1"]
     position = 0
@@ -357,6 +357,7 @@ def run(datagram=False):
                     await_condition(vpn_stopped, timeout=30)
     if datagram:
         print("Local active selector switch and stale selection refusal passed", flush=True)
+        print("Local TUN distinguished current and pending addresses for two subscriptions", flush=True)
         print("Local TUN counted one UDP session with a confirmed response path", flush=True)
         print("Local TUN test UID UDP reply through the selected group member passed", flush=True)
         print("Local TUN test UID blocked IPv6 route before and after IPv4 UDP delivery", flush=True)

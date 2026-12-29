@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import androidx.core.net.toUri
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Process as AndroidProcess
@@ -1403,7 +1404,25 @@ class VpnLifecycleTest {
         // Only dispatch is under test. The loopback fixture has no NetBird
         // peers and requesting a cached page never launches a diagnostic.
         val command = """{"kind":"overlay-view","section":"peers","page":0,"request":"same-window"}"""
-        val response = checkNotNull(context.contentResolver.call(uri, "netbird-view", command, null))
+        val shown = status()
+        fun request(owner: Bundle?) =
+            checkNotNull(context.contentResolver.call(uri, "netbird-view", command, owner))
+        val generation = shown.getLong("generation")
+        val epoch = shown.getLong("networkEpoch")
+        fun owner(g: Long, e: Long) = Bundle().apply {
+            putLong("generation", g)
+            putLong("networkEpoch", e)
+        }
+        if (applied) {
+            // Same-UID UI calls must identify the actual displayed owner. A
+            // previously shown page cannot be forwarded on a replacement link.
+            for (stale in listOf(null, Bundle(), owner(generation + 1, epoch), owner(generation, epoch + 1))) {
+                val denied = request(stale)
+                assertFalse(denied.getBoolean("ok"))
+                assertEquals("command_rejected", denied.getString("error"))
+            }
+        }
+        val response = request(owner(generation, epoch))
         assertEquals(applied, response.getBoolean("ok"))
         if (applied) {
             val receipt = JSONObject(checkNotNull(response.getString("json")))

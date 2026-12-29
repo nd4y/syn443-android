@@ -1001,10 +1001,16 @@ class PackagedInstrumentationTest(unittest.TestCase):
         account = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
         picker = ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner')
         tag = 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: SYN443_OWNER_STAGE '
+        paging = ('io.syn443.android.NetBirdPagingUiTest', 'peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests')
         held = 'HELD_READ assertion app'
         cancelled = 'CURRENT_PICK compose_timeout semantics'
         for identity, caption, status, inventory, accepted in (
             (account, held, -2, True, True), (picker, cancelled, -2, True, True),
+            (paging, 'CANCEL_QUEUE assertion app', -2, True, True),
+            (paging, 'PEERS_ACK compose_timeout semantics', -2, True, True),
+            (paging, 'CANCEL_QUEUE assertion app', 0, True, False),
+            (paging, held, -2, True, False), (picker, 'PEERS_ACK state slots', -2, True, False),
+            (paging, 'PAGES_OPEN layout_thread app', -2, True, False),
             (account, 'RECREATE layout_thread app', -2, True, True),
             (account, 'RECREATE layout_thread app', 0, True, False),
             (account, 'RECREATE layout_thread private', -2, True, False),

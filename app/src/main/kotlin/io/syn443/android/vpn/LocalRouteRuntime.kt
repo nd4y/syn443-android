@@ -10,6 +10,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.RouteScope
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Main-thread projection. A proof is bound to the exact Wi-Fi, source and physical path. */
@@ -31,10 +32,22 @@ internal class LocalRouteRuntime(
     private var transport: PhysicalTransport? = null
     private var sample: String? = null
     private var usedProof = false
-    // Published once per rendering. The service checks session ownership on both sides of the IPC.
-    @Volatile private var order: IntArray? = null
+    // Publish the launch plan and rule order together. Do not retain a credential
+    // or an address in the readback. TunnelService also brackets the entire read
+    // (including the local journal) with session, host and network checks.
+    private class Projection(val plan: LocalRoutePlan, val order: IntArray)
+    @Volatile private var rendered: Projection? = null
 
-    fun activity(plan: LocalRoutePlan, wire: String) = order?.let { plan.activity(it, wire) }
+    fun readback(plan: LocalRoutePlan, groups: JSONArray, wire: String,
+                 describe: (LocalRoutePlan) -> JSONArray): LocalRouteReadback? {
+        val launch = rendered ?: return null
+        val flows = plan.activity(launch.order, wire)
+        val rows = if (plan.subscriptions.isNotEmpty() && (flows != null || groups.length() > 0)) {
+            describe(launch.plan)
+        } else null
+        return if (rendered === launch) LocalRouteReadback(groups, flows, rows) else null
+    }
+
     @Volatile private var expiresAt = Long.MAX_VALUE
 
     private val updates = object : BroadcastReceiver() {
@@ -73,9 +86,9 @@ internal class LocalRouteRuntime(
         // The retiring direct projection was fenced. Its replacement has no
         // Wi-Fi exceptions until a fresh proof and may dial its tunnel now.
         if (!usedProof) expiresAt = Long.MAX_VALUE
-        order = null
+        rendered = null
         return plan.render(context.noBackupFilesDir, type == PhysicalTransport.CELLULAR, usedProof, packages) {
-            order = it
+            rendered = Projection(plan, it)
         }
     }
 
@@ -123,7 +136,7 @@ internal class LocalRouteRuntime(
     fun allowsNewSocket() = SystemClock.elapsedRealtime() < expiresAt
 
     fun reset() {
-        order = null
+        rendered = null
         current = null
         home.observe(null)
         handler.removeCallbacks(refresh)

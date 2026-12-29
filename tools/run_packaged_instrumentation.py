@@ -559,6 +559,9 @@ def _report_vpn_snapshot(snapshot):
 
 _ACCOUNT_OWNER = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
 _OWNER_STAGES = {
+    ('io.syn443.android.NetBirdPagingUiTest', 'peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests'):
+        {'START', 'PAGES_OPEN', 'PAGES_REQUEST', 'PEERS_ACK', 'RESULTS_ACK', 'START_PROBE', 'REFRESH_PROBE',
+         'CANCEL_REOPEN', 'CANCEL_WAIT', 'CANCEL_REPLACE', 'CANCEL_REJECT', 'CANCEL_QUEUE', 'CANCEL_CLOSED', 'DISPOSE'},
     _ACCOUNT_OWNER: {'START', 'FIRST_GRANT', 'REVOKED', 'HELD_READ', 'RECREATE', 'REPLACEMENT', 'LATE_READ',
                      'NEW_GRANT', 'DISPOSE'},
     ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner'):

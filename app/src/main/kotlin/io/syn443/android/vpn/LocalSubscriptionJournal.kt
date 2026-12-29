@@ -16,7 +16,7 @@ internal data class LocalSubscriptionTiming(
 internal class LocalSubscriptionPoll(val timing: LocalSubscriptionTiming, val previousSeconds: Long)
 
 /** Called while holding StateStore. This journal cannot change the approved route
- * definition or its revision. It is read only when constructing a new engine. */
+ * definition or its revision. Only a new engine can apply a changed address. */
 internal class LocalSubscriptionJournal(directory: File, private val key: () -> SecretKey) {
     private val file = AtomicFile(File(directory, "vpn-local-addresses.enc"))
     private val aad = "syn443/approved-addresses/v1".toByteArray()
@@ -67,16 +67,28 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         }
     }
 
-    fun describe(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000): JSONArray {
+    fun describe(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000,
+                 running: Boolean = false, activePlan: LocalRoutePlan? = null): JSONArray {
         val result = JSONArray()
         if (plan.subscriptions.isEmpty()) return result
         val state = try { read() } catch (_: Exception) {
-            plan.subscriptions.forEach { result.put(it.describe().put("result", "failed")) }
+            for (s in plan.subscriptions) {
+                val item = s.describe().put("result", "failed")
+                if (running) item.put("vpnAddresses", "unknown")
+                result.put(item)
+            }
             return result
         }
+        // Use the very same encrypted snapshot and time as the status rows.
+        // Never start work, change the journal or expose a server identifier.
+        val next = if (running && activePlan != null) {
+            try { project(plan, nowSeconds, state) } catch (_: Exception) { null }
+        } else null
         for (s in plan.subscriptions) {
             val row = state.entry(s)
             val item = s.describe().put("updatedAt", row.optLong("updatedAt", 0))
+            if (running) item.put("vpnAddresses",
+                if (next != null && activePlan != null) next.compareServers(s.index, activePlan) else "unknown")
             val status = row.blocked(nowSeconds)
                 ?: row.optString("result", "waiting").takeIf { row.optString("mode") == s.mode }
             if (status != null) item.put("result", status)
@@ -114,7 +126,10 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
 
     fun project(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000): LocalRoutePlan {
         if (plan.subscriptions.isEmpty()) return plan
-        val state = read()
+        return project(plan, nowSeconds, read())
+    }
+
+    private fun project(plan: LocalRoutePlan, nowSeconds: Long, state: JSONObject): LocalRoutePlan {
         val patches = linkedMapOf<Int, Map<String, String>>()
         for (s in plan.subscriptions) {
             val row = state.entry(s)

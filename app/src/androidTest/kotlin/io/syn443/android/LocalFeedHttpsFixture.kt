@@ -60,7 +60,8 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                     // Simulate the scheduling clock only. The actual TLS clock, network
                     // ownership, parsing, encrypted writes and reads are unchanged.
                     val base = System.currentTimeMillis()
-                    suspend fun fetch(plan: LocalRoutePlan, offset: Long, expected: Int, status: String = "ok") {
+                    suspend fun fetch(plan: LocalRoutePlan, offset: Long, expected: Int,
+                                      active: LocalRoutePlan, comparison: String, status: String = "ok"): LocalRoutePlan {
                         stage = "transport"
                         val now = base + offset
                         val source = plan.subscriptions.single()
@@ -91,15 +92,26 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                         stage = "restore"
                         val snapshot = journal().describe(plan, now / 1000).getJSONObject(0)
                         check(snapshot.getString("result") == status)
-                        val restored = journal().project(plan, now / 1000).raw
-                        check(JSONObject(restored).getJSONArray("outbounds").getJSONObject(2).getString("server") == host)
-                        check(restored == approved.toString())
+                        check(!snapshot.has("vpnAddresses"))
+                        val restored = journal().project(plan, now / 1000)
+                        check(JSONObject(restored.raw).getJSONArray("outbounds").getJSONObject(2).getString("server") == host)
+                        check(restored.raw == approved.toString())
+                        // Compare a retained launch plan with the accepted projection,
+                        // then simulate a new launch. This fixture never starts a VPN.
+                        fun verify(running: LocalRoutePlan, expectedState: String) {
+                            val row = journal().describe(plan, now / 1000, running = true,
+                                activePlan = running).getJSONObject(0)
+                            check(row.getString("result") == status && row.getString("vpnAddresses") == expectedState)
+                        }
+                        verify(active, comparison)
+                        verify(restored, "current")
                         check(journal().due(source, now + 1) == null)
+                        return restored
                     }
-                    fetch(initial, 0, 1)
-                    fetch(direct, 1_000, 8)
-                    fetch(reverted, 2_000, 8, "panel_stale")
-                    fetch(reverted, 3_602_000, 9)
+                    val panelLaunch = fetch(initial, 0, 1, initial, "pending")
+                    val directLaunch = fetch(direct, 1_000, 8, panelLaunch, "pending")
+                    fetch(reverted, 2_000, 8, directLaunch, "current", "panel_stale")
+                    fetch(reverted, 3_602_000, 9, directLaunch, "pending")
                 }
             }
         } finally {

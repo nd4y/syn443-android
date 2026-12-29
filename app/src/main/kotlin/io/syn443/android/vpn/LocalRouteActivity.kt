@@ -9,7 +9,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Same-UID, in-memory readback, unrelated to health checks, diagnostics or cloud telemetry. */
-internal class LocalRouteReadback(val groups: JSONArray, val flows: JSONArray?) {
+internal class LocalRouteReadback(
+    val groups: JSONArray,
+    val flows: JSONArray?,
+    val subscriptions: JSONArray? = null,
+) {
     // A valid active session can have neither groups nor traffic.
     val active: Boolean get() = flows != null || groups.length() > 0
     override fun toString() = "LocalRouteReadback([redacted])"

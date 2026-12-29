@@ -123,7 +123,44 @@ class LocalSubscriptionControlsTest {
         ui.onNodeWithTag("local-subscription-0-direct").performScrollTo().assertIsSelected().assertIsNotEnabled()
         ui.onNodeWithText("запрос провайдеру", substring = true, useUnmergedTree = true).assertExists()
         ui.onNodeWithTag("local-subscription-0-panel").performScrollTo().assertIsNotEnabled()
+        val first = ui.onNodeWithTag("local-subscription-0-vpn")
+        val second = ui.onNodeWithTag("local-subscription-1-vpn")
+        first.assertDoesNotExist()
+        val current = "Адреса совпадают с настройками работающего VPN."
+        val pending = "Сейчас в VPN настроены другие адреса. Изменения вступят в силу при переподключении."
+        val unknown = "Не удалось сверить адреса с работающим VPN."
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(1, result = "failed").put("vpnAddresses", "current"))
+                .put(source(0, "direct", result = "ok").put("vpnAddresses", "pending"))
+        }
+        first.performScrollTo().assertTextEquals(pending)
+        second.performScrollTo().assertTextEquals(current)
+        ui.onNodeWithTag("local-subscription-0-result").assertTextEquals("Подписка обновлена")
+        ui.onNodeWithTag("local-subscription-1-result").assertTextEquals("Не удалось обновить подписку")
+        ui.onNodeWithTag("local-subscription-0-direct").assertIsSelected().assertIsNotEnabled()
+        ui.onNodeWithTag("local-subscription-1-panel").assertIsSelected().assertIsNotEnabled()
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(0, "direct").put("vpnAddresses", "current"))
+                .put(source(1).put("vpnAddresses", "unknown"))
+        }
+        first.assertTextEquals(current)
+        second.assertTextEquals(unknown)
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(0, "direct").put("vpnAddresses", "private-unknown"))
+                .put(source(1))
+        }
+        first.assertTextEquals(unknown)
+        second.assertDoesNotExist()
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(0, "direct").put("vpnAddresses", "current"))
+                .put(source(1).put("vpnAddresses", JSONObject.NULL))
+        }
+        first.assertTextEquals(current)
+        second.assertTextEquals(unknown)
         ui.runOnIdle { writable.value = true }
+        first.assertDoesNotExist()
+        second.assertDoesNotExist()
         ui.onNodeWithTag("local-subscriptions-locked").assertDoesNotExist()
         ui.onNodeWithTag("local-subscription-0-panel").assertIsEnabled()
         ui.runOnIdle { assertTrue(changes.isEmpty()) }

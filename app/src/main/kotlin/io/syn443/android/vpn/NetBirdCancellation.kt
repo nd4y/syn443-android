@@ -9,6 +9,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
@@ -48,7 +49,7 @@ internal class NetBirdCancellation(
     internal class Action(val job: String, val enabled: Boolean, val notice: Notice?, val submit: () -> Unit)
     private var latest by mutableStateOf<Attempt?>(null)
 
-    private var displayed: Owner? = null
+    private var displayed: Any? = null
 
     private fun owner(status: JSONObject): Owner? {
         if (status.opt("netbirdDiagnosticCancellation") != true || status.opt("desiredOn") != true ||
@@ -71,9 +72,12 @@ internal class NetBirdCancellation(
     fun action(status: JSONObject): Action? {
         val owner = owner(status)
         val observed = latest
-        DisposableEffect(owner) {
-            displayed = owner
-            onDispose { if (displayed == owner) displayed = null }
+        // A fresh panel may show the same job. A click captured by the
+        // previous panel must not be able to cancel it after reopening.
+        val display = remember(owner) { Any() }
+        DisposableEffect(display) {
+            displayed = display
+            onDispose { if (displayed === display) displayed = null }
         }
         SideEffect {
             if (observed != null && observed.owner != owner) observed.obsolete = true
@@ -88,7 +92,7 @@ internal class NetBirdCancellation(
         val enabled = observed?.running != true && notice != Notice.QUEUED
         return Action(owner.job, enabled, notice) {
             // A second tap can arrive before Compose disables the old button.
-            if (enabled && displayed == owner && latest === observed) begin(owner)
+            if (enabled && displayed === display && latest === observed) begin(owner)
         }
     }
 
