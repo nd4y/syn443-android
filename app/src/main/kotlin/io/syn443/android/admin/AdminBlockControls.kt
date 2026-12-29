@@ -26,7 +26,7 @@ import java.text.DateFormat
 import java.util.Date
 
 private val blockInsets = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-private fun blockAction(tag: String) = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin-block-$tag")
+private fun Modifier.blockAction(tag: String) = fillMaxWidth().heightIn(min = 48.dp).testTag("admin-block-$tag")
 
 @Composable
 private fun BlockTarget(device: String) {
@@ -66,7 +66,7 @@ internal fun AdminBlockControls(view: AdminAccessView, enabled: Boolean, elapsed
             shapes = ButtonDefaults.shapes(), enabled = enabled,
             onClick = { if (enabled && !submitted) { if (fresh()) editing = true else expired = true } },
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            modifier = blockAction("start"), contentPadding = blockInsets,
+            modifier = Modifier.blockAction("start"), contentPadding = blockInsets,
         ) { Text("Заблокировать потерянное устройство", textAlign = TextAlign.Center) }
         else -> {
             // Never save the input in a Bundle or reuse it for another review.
@@ -117,12 +117,12 @@ internal fun AdminBlockControls(view: AdminAccessView, enabled: Boolean, elapsed
                 onClick = { if (enabled && input == view.device) confirm() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError),
-                modifier = blockAction("apply"), contentPadding = blockInsets,
+                modifier = Modifier.blockAction("apply"), contentPadding = blockInsets,
             ) { Text("Отозвать регистрацию", textAlign = TextAlign.Center) }
             OutlinedButton(
                 shapes = ButtonDefaults.shapes(), enabled = enabled,
                 onClick = { if (enabled && !submitted) { input = ""; editing = false; focus.clearFocus() } },
-                modifier = blockAction("cancel"), contentPadding = blockInsets,
+                modifier = Modifier.blockAction("cancel"), contentPadding = blockInsets,
             ) { Text("Отмена", textAlign = TextAlign.Center) }
         }
     }
@@ -165,11 +165,11 @@ internal fun AdminBlockResult(notice: AdminBlockNotice, enabled: Boolean, verify
                 "SYN443 не отзывает доступ к внешним прокси.", style = MaterialTheme.typography.bodyMedium)
             FilledTonalButton(
                 shapes = ButtonDefaults.shapes(), enabled = enabled, onClick = { if (enabled) read() },
-                modifier = blockAction("verify"), contentPadding = blockInsets,
+                modifier = Modifier.blockAction("verify"), contentPadding = blockInsets,
             ) { Text("Проверить доступ", textAlign = TextAlign.Center) }
             OutlinedButton(
                 shapes = ButtonDefaults.shapes(), enabled = enabled, onClick = { if (enabled) clear() },
-                modifier = blockAction("clear"), contentPadding = blockInsets,
+                modifier = Modifier.blockAction("clear"), contentPadding = blockInsets,
             ) { Text("Закрыть", textAlign = TextAlign.Center) }
         }
     }
