@@ -79,6 +79,12 @@ capture an epoch before reading and recheck it when publishing. Reports
 collected across a change or during overlapping updates are discarded. No
 report lock is held while reading the SDK or cancelling the job.
 
+The interface notification also clears both page numbers, their request
+receipts and the continuation cursor. This reset applies even if the old
+and new rosters both fit in the first window. After resampling, the first
+16 peers and the first 16 results of a new job must be visible without any
+selection from the old network.
+
 The next scheduled poll may show the previous job as stale history. Its job ID
 cannot cancel work in the new network. Only a fresh connection sample can
 start the new 30-second control stability interval, even if the entire change

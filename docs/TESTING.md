@@ -1892,7 +1892,7 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 240 Go run/pass pairs in each of the
+The native transport matrix requires 241 Go run/pass pairs in each of the
 ordinary and race streams. Thirty-one cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
@@ -1907,6 +1907,15 @@ then initiates independent flows back to the same ports on the client.
 Both must reach the real guard after decryption without reaching the local
 listeners. The original sockets must still exchange new payloads afterwards.
 Neither a failed peer dial nor a handshake alone satisfies these assertions.
+
+A fifth case uses an IPv6 DNS server inside the remote WireGuard
+network stack. An independent resolver handles a control outside the
+private suffix. The same private AAAA question must arrive three times
+from the encrypted peer, producing an address, NXDOMAIN and a new address.
+Each response must carry the original transaction ID. Every exchange
+checks the URLTest UDP selection and the VLESS source on the outer socket.
+The physical resolver count must remain at one. This is native loopback
+coverage. It does not exercise Android TUN or a radio handover.
 
 Six of the local results bind observed replies to the flow that selected
 the path. Loopback VLESS servers delay their first echo across a live group

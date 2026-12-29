@@ -8,6 +8,7 @@ TRANSPORT_REQUIRED = {
     'TestWireGuardProbeRequiresUDPOnEveryCarrierAndKeepsExistingIDs',
     'TestWireGuardEndpointUsesVerifiedURLTestDatagramPath',
     'TestWireGuardLocalRepliesSurviveRejectedPeerFlows',
+    'TestWireGuardLocalIPv6DNSViaURLTest',
     'TestLocalActivityBounds',
     'TestLocalActivityConcurrentAccountingAndRetirement',
     'TestLocalActivityOnlyForLiveLocalRuntime',
