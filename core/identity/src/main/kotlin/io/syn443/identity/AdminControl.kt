@@ -207,7 +207,7 @@ internal object AdminControl {
         val proxy=value.getValue("proxyRevocation").text()
         require(proxy=="unsupported")
         val observed=value.number("observedAtMs",1)
-        require(observed<=time.upperMs)
+        require(time.lowerMs<=observed+30_000 && observed<=time.upperMs)
         return AdminRevocationStatus(device,access,peer,proxy,observed,wire)
     }
     private fun selectedRoute(route:JsonObject,sample:RuntimeObservation.Report,received:Long,

@@ -693,6 +693,9 @@ class AdminControlTest {
         }
         val raw=f.revocation()
         val document=Identity.objectJSON(raw)
+        val stamp=f.oauth.wall
+        assertEquals(stamp,AdminControl.revocationStatus(document,f.device,TimeWindow(stamp+30_000,stamp+31_000),raw).observedAtMs)
+        assertTrue(runCatching {AdminControl.revocationStatus(document,f.device,TimeWindow(stamp+30_001,stamp+31_000),raw)}.isFailure)
         fun change(field:String,value:JsonElement)=f.changed(raw,mapOf(field to value))
         val bad=document.keys.map {Canonical.encode(JsonObject(document-it))}+listOf(
             raw.padEnd(1025),raw.replaceFirst("{","{\"proxyRevocation\":\"unsupported\","),
@@ -702,6 +705,7 @@ class AdminControlTest {
             change("netBirdPeer",JsonPrimitive("confirmed")),change("proxyRevocation",JsonPrimitive("confirmed")),
             change("proxyRevocation",JsonNull),f.revocation("revoked","managed"),
             change("observedAtMs",JsonPrimitive(f.oauth.wall.toString())),change("observedAtMs",JsonPrimitive(false)),
+            f.revocation("revoked","pending",at=1L),f.revocation(at=f.oauth.wall-60_000),
             f.revocation(at=0),f.revocation(at=-1),f.revocation(at=f.oauth.wall+1_001),f.revocation(at=maximum+1),
             raw.replace(f.oauth.wall.toString(),"1.0"),raw.replace(f.oauth.wall.toString(),"1e3")
         )
