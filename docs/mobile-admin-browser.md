@@ -18,6 +18,8 @@ Ordinary
 accounts without a grant have neither shortcut. The service portal displayed
 before device login has its own signed profile and independent browser login.
 Collapsed account settings retain a separate native administrator sign-in.
+Returning from the background disables that action until the current visit
+has a fresh account snapshot. An ordinary web grant is unnecessary.
 Neither action substitutes for the browser's own authorization.
 
 The home continuation belongs to the current resumed screen and login generation.

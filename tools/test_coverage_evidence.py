@@ -1578,7 +1578,8 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(45, len(methods))
+        self.assertEqual(46, len(methods))
+        self.assertIn('currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts', methods)
         self.assertIn('sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts', methods)
         self.assertIn('interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines', methods)
         self.assertIn('legacyAndRebootedAttemptsUseWallWhileNewFailuresUseElapsed', methods)

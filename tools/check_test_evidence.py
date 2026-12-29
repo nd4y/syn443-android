@@ -3306,6 +3306,7 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts',
             'sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts',
             'interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines',
             'legacyAndRebootedAttemptsUseWallWhileNewFailuresUseElapsed',

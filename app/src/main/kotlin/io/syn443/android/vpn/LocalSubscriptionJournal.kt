@@ -213,8 +213,8 @@ internal class LocalSubscriptionJournal(
                 // granting a second direct call to the upstream provider.
                 if (!sameMode && !s.isPanel) {
                     val direct = row.optLong("directAttempt", 0L)
-                    if (row.clock("directAttempt") != null) {
-                        val delay = row.remaining("directAttempt", period, nowMs, tick) ?: 0L
+                    if (row.clock("directAttempt") != null || row.clock(s.dispatchKey) != null) {
+                        val delay = row.timing(s, nowMs, tick)?.delayMs ?: 0L
                         if (delay > 0 && nowMs in 1L..(253_402_300_799_999L - delay))
                             item.put("directAllowedAtMs", nowMs + delay)
                     } else if (direct in 1L..(253_402_300_799_999L - period) && (direct + period - 1L) / 1000L >= nowSeconds) {
@@ -290,10 +290,15 @@ internal class LocalSubscriptionJournal(
     private fun JSONObject.timing(source: LocalSubscription, now: Long, tick: Long = elapsed()): LocalSubscriptionTiming? {
         if (optString("result") == "denied") return null
         val period = source.minutes * 60_000L
+        val pending = remaining(source.dispatchKey, period, now, tick)
+        // Admission already satisfied every older fence for this mode, even
+        // one written by an older client or on the previous boot. A backward
+        // date correction cannot turn that superseded wall date into a new
+        // restriction after the process dies awaiting the current reply.
+        if (pending != null && clock(source.dispatchKey) != null)
+            return LocalSubscriptionTiming(source.index, source.minutes.toLong(), pending, false)
         val completed = if (optString("mode") == source.mode) remaining("attempt", period, now, tick) else null
         val direct = if (source.isPanel) null else remaining("directAttempt", period, now, tick)
-        val pending = remaining(source.dispatchKey, period, now, tick)
-        // A wall date can move across an earlier dispatch. Compare delays only.
         val delay = maxOf(completed ?: 0L, pending ?: 0L, direct ?: 0L)
         return LocalSubscriptionTiming(source.index, source.minutes.toLong(), delay,
             completed == null && pending == null && direct == null)

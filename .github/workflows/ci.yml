@@ -453,6 +453,7 @@ jobs:
             options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics -show-kernel
     env:
       SYN443_CI_AVD: syn443-ci
+      SYN443_SSH_MATRIX_API: ${{ matrix.api }}
       SYN443_CI_EMULATOR_OPTIONS: ${{ matrix.options || '-no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics -feature -Vulkan -show-kernel' }}
     permissions:
       contents: read
@@ -495,12 +496,10 @@ jobs:
       - name: Verify exact upgrade inputs before using the emulator
         run: python3 tools/verify_upgrade_fixture.py verify app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/upgrade-fixture/new-debug.apk" "$RUNNER_TEMP/build-manifest.json" "$RUNNER_TEMP/upgrade-fixture/upgrade.json"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
-        if: matrix.api == 35
         with:
           go-version: '1.27.5'
           cache: false
       - name: Build the loopback SSH peer for the packaged client
-        if: matrix.api == 35
         run: python3 tools/run_packaged_ssh.py prepare
       - name: Prepare the pinned AC26 and AC27 server fixtures
         if: matrix.api == 35

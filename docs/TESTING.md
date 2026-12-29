@@ -2,7 +2,7 @@
 
 ## Source usage and scheduling
 
-The local subscription inventory requires 45 journal, 12 scheduling and
+The local subscription inventory requires 46 journal, 12 scheduling and
 9 control outcomes on each emulator. Verify fresh and spent uint64 counters,
 independent quota ages, missing or contradictory evidence, separate readers,
 clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
@@ -20,6 +20,11 @@ precede the wait. Cancelling a waiting reader must clear the response body.
 Jump the wall clock in both directions. Reopen the encrypted journal between
 admission, completion and the next possible dispatch. Check the last millisecond
 of both periods, mode changes, a failed read, the reboot path and older records.
+Reopen the journal after the first dispatch on a simulated new boot, without
+recording a reply. A previous date must never restart the wait on rollback.
+For an independent administrator login, pause the activity with account
+settings expanded. The button must remain disabled until a fresh account
+frame is available, even when the generation has not changed.
 
 ## Mobile invitations
 
@@ -1491,8 +1496,10 @@ All endpoints are local fixtures.
 
 ### Packaged VLESS and SSH
 
-On API 35 the Actions runner prepares a separate loopback SSH peer using
-the same pinned SSH module as the engine. A fresh instrumentation install
+On APIs 29, 35 and 37 the Actions runner prepares a separate loopback SSH peer using
+the same pinned SSH module as the engine. The device SDK must match the specific
+job before and after the exchange. A missing matrix value or a different
+supported image fails the check. A fresh instrumentation install
 runs two independent JNI checks through a VLESS entry in the emulator.
 The peer creates a temporary Ed25519 host key and a second unrelated public
 pin. Only public test values and the loopback port cross ADB.

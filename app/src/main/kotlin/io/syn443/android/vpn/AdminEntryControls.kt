@@ -22,7 +22,7 @@ import androidx.compose.ui.window.DialogProperties
 /** The ordinary web grant controls its home shortcut. Explicit separate-account
  * authentication remains available in collapsed account settings and grants no role. */
 @Composable internal fun AdminEntryControls(provisioned:Boolean,mainAccess:Boolean,busy:Boolean,
-    onOpenPanel:()->Unit,onSeparateLogin:()->Unit) {
+    onOpenPanel:()->Unit,separateLogin:AdminPanelShortcut) {
     if(mainAccess)TextButton(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=onOpenPanel,modifier=Modifier.testTag("auth-admin-panel")) {
         Text("Администрирование")
     }
@@ -31,7 +31,8 @@ import androidx.compose.ui.window.DialogProperties
         TextButton(shapes = ButtonDefaults.shapes(), onClick={expanded=!expanded},modifier=Modifier.testTag("auth-additional-options")) {
             Text("Дополнительные настройки аккаунта")
         }
-        if(expanded)TextButton(shapes = ButtonDefaults.shapes(), onClick=onSeparateLogin,modifier=Modifier.testTag("auth-separate-admin-login")) {
+        if(expanded)TextButton(shapes = ButtonDefaults.shapes(), enabled = separateLogin.enabled,
+            onClick = separateLogin.open, modifier = Modifier.testTag("auth-separate-admin-login")) {
             Text("Войти как администратор")
         }
     }

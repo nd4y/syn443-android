@@ -17,12 +17,12 @@ internal class AdminPanelActions(
     val choice: AdminPanelChoice?,
     private val generation: Long,
     private val provisioned: Boolean,
-    private val separateLogin: () -> Unit,
+    val separateLogin: AdminPanelShortcut,
 ) {
     @Composable fun AccountLinks() {
         key(generation) {
             AdminEntryControls(provisioned, shortcut != null, shortcut?.enabled != true,
-                onOpenPanel = { shortcut?.open?.invoke() }, onSeparateLogin = separateLogin)
+                onOpenPanel = { shortcut?.open?.invoke() }, separateLogin = separateLogin)
         }
         if (choice != null) key(choice) { AdminPanelChoiceDialog(choice) }
     }
@@ -90,12 +90,14 @@ internal class AdminPanelActions(
             cancel = { if (ownsFrame()) requested = null },
         )
     } else null
-    return AdminPanelActions(shortcut, choice, generation, provisioned) {
-        // A separate account can sign in without a discovery grant. An explicit
-        // switch also retires a web lookup that has not returned yet.
-        if (foreground && provisioned && generation >= 0 && captured?.choosing != true && ownsFrame()) {
+    // The separate sign-in needs a current foreground snapshot, even without
+    // a web grant. It may also replace a pending browser lookup.
+    val separateEnabled = foreground && provisioned && generation >= 0 && captured?.choosing != true
+    val separateLogin = AdminPanelShortcut(separateEnabled) {
+        if (separateEnabled && ownsFrame()) {
             requested = null
             separate()
         }
     }
+    return AdminPanelActions(shortcut, choice, generation, provisioned, separateLogin)
 }

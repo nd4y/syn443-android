@@ -1618,6 +1618,58 @@ class LocalSubscriptionJournalTest {
         assertTrue(open().admit(panel, 1, forward + day, dispatchElapsedMs = tick))
     }
 
+    @Test fun currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts() {
+        val panel = plan()
+        val hour = 3_600_000L
+        val old = 1_800_000_000_123L
+        val sent = old + hour
+        for (legacy in listOf(true, false)) for (direct in listOf(false, true)) {
+            val directory = folder.newFolder()
+            val active = if (direct) panel.subscription(0, LocalSubscription.DIRECT) else panel
+            val source = active.subscriptions.single()
+            var boot = 21
+            var tick = 2 * hour
+            fun open() = LocalSubscriptionJournal(directory, { boot }, { tick }) { secret }
+
+            open().record(active, 0, "failed", old, attemptElapsedMs = if (legacy) null else tick)
+            if (direct) {
+                // A panel result hides the previous direct attempt but keeps its provider interval.
+                tick += 10L
+                open().record(panel, 0, "failed", old + 10L, attemptElapsedMs = if (legacy) null else tick)
+            }
+            if (!legacy) boot++
+            val dispatchedTick = if (legacy) 3 * hour else 60_000L
+            tick = dispatchedTick - 1
+            assertEquals(1L, checkNotNull(open().poll(source, sent - 1)).timing.delayMs)
+            assertFalse(open().admit(active, 0, sent - 1, dispatchElapsedMs = tick))
+            tick++
+            assertTrue(open().admit(active, 0, sent, dispatchElapsedMs = tick))
+
+            // No response survived the process. The older wall-only attempt was
+            // already due at dispatch, even if the date now precedes that attempt.
+            val rewound = old - 2 * hour
+            fun verify(age: Long, remaining: Long) {
+                tick = dispatchedTick + age
+                val wall = rewound + age
+                val expected = LocalSubscriptionTiming(0, 60L, remaining, false)
+                assertEquals(expected, checkNotNull(open().poll(source, wall)).timing)
+                assertEquals(expected, open().schedule(active, wall).single())
+                val row = open().describeAt(active, wall).getJSONObject(0)
+                assertEquals(sent, row.getLong("unconfirmedAtMs"))
+                assertEquals(if (remaining > 0) wall + remaining else 0L, row.getLong("nextAttemptAtMs"))
+                if (direct && remaining > 0) {
+                    assertEquals(row.getLong("nextAttemptAtMs"), row.getLong("directAllowedAtMs"))
+                } else assertFalse(row.has("directAllowedAtMs"))
+            }
+            verify(0L, hour)
+            verify(hour - 1, 1L)
+            assertFalse(open().admit(active, 0, rewound + hour - 1, dispatchElapsedMs = tick))
+            verify(hour, 0L)
+            verify(hour + 1, 0L)
+            assertTrue(open().admit(active, 0, rewound + hour + 1, dispatchElapsedMs = tick))
+        }
+    }
+
     @Test fun dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings() {
         val panel = twoSources(60, 1440)
         val direct = panel.subscription(0, LocalSubscription.DIRECT)

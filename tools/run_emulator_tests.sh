@@ -190,9 +190,9 @@ install_fresh_vpn_fixture
 python3 tools/run_local_route_import.py --schedule || local_failed=1
 if [ "$local_failed" != 0 ]; then exit 1; fi
 install_fresh_vpn_fixture
+python3 tools/run_packaged_ssh.py run || result=1
+install_fresh_vpn_fixture
 if [ "$emulator_sdk" = 35 ]; then
-  python3 tools/run_packaged_ssh.py run || result=1
-  install_fresh_vpn_fixture
   # Each fixture must remove only its owned mappings and leave no state for the next.
   editor_fixture_reverses="$(adb -e reverse --list)"
   python3 tools/run_ac27_conflict_fixture.py run || result=1
