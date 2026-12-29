@@ -75,6 +75,15 @@ func localReplyNodes(nodes []probeOutbound, rendered []option.Outbound) *localRe
 	return graph
 }
 
+// One atomic word per rule and transport holds the most recent path
+// (up to four VLESS hops plus direct) and a saturating window-wide count.
+const (
+	localReplyHopBits     = 7
+	localReplyPathBits    = 5 * localReplyHopBits
+	localReplyPathMask    = 1<<localReplyPathBits - 1
+	localReplyMaxAnswered = 1<<(64-localReplyPathBits) - 1
+)
+
 // A trace lives in one dial context. A group can delegate through another
 // group, or the chosen exit can itself dial through a group. Follow exactly
 // those edges, once each. No lookups of mutable selector state are involved.
@@ -132,7 +141,7 @@ func (t *localReplyTrace) advance(id int32) {
 		}
 		// Traverse exit to entry. The least significant field is the
 		// entry, so the reader emits the application-facing path in order.
-		t.path = t.path<<7 | uint64(id)
+		t.path = t.path<<localReplyHopBits | uint64(id)
 		id = node.via
 		if id == 0 {
 			t.next = 0
@@ -171,19 +180,39 @@ func (t *localReplyTrace) Reply(bytes int64) {
 		return
 	}
 	t.done.Store(true)
-	if t.next != 0 {
-		t.path = 0 // An ambiguous new reply must not reaffirm an earlier path.
+	if t.next != 0 || t.path > localReplyPathMask {
+		t.path = 0 // An ambiguous new reply hides the path but preserves the total.
 	}
-	t.target.Store(t.path)
+	for {
+		old := t.target.Load()
+		answered := old >> localReplyPathBits
+		if t.path != 0 && answered < localReplyMaxAnswered {
+			answered++
+		}
+		if t.target.CompareAndSwap(old, answered<<localReplyPathBits|t.path) {
+			break
+		}
+	}
 	// Long-lived or pooled carriers need only the atomic fast path now.
 	t.nodes, t.ids, t.target = nil, nil, nil
 }
 
-func localReplyIndices(path uint64) []int {
-	var result []int
-	for path != 0 {
-		result = append(result, int(path&127)-1)
-		path >>= 7
+func localReplySummary(value uint64, decisions int32) ([]int, int32) {
+	path := value & localReplyPathMask
+	answered := int32(value >> localReplyPathBits)
+	if path == 0 || answered == 0 || answered > decisions {
+		return nil, 0
 	}
-	return result
+	result := make([]int, 0, 5)
+	var seen uint64
+	for path != 0 {
+		id := path & (1<<localReplyHopBits - 1)
+		if id == 0 || id > 64 || seen&(1<<(id-1)) != 0 {
+			return nil, 0
+		}
+		seen |= 1 << (id - 1)
+		result = append(result, int(id-1))
+		path >>= localReplyHopBits
+	}
+	return result, answered
 }

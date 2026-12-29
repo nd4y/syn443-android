@@ -171,16 +171,18 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                     check(row.opt("kind") == if (datagram) "selector" else "direct")
                     counts = Counts(row.getInt("tcp"), row.getInt("udp"))
                     val field = if (datagram) "udpReply" else "tcpReply"
+                    val answered = if (datagram) "udpAnswered" else "tcpAnswered"
                     if (starting) {
-                        check(!row.has(field))
+                        check(!row.has(field) && !row.has(answered))
                     } else {
                         failure = "traffic_reply_failed"
+                        check(row.opt(answered) == 1)
                         val path = row.getJSONArray(field)
                         check(path.length() == 1 && path.opt(0) == if (datagram) 2 else 0)
                         val labels = state.getJSONObject("activityLabels")
                         check(labels.opt(path.getInt(0).toString()) == if (datagram) "selected" else "application")
                         check(!row.has("activityLabels") && !row.has("tag"))
-                        if (datagram) check(!row.has("tcpReply") && labels.length() == 1)
+                        if (datagram) check(!row.has("tcpReply") && !row.has("tcpAnswered") && labels.length() == 1)
                         failure = "traffic_match_failed"
                     }
                 }
@@ -222,7 +224,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val after = checkNotNull(decisions(selected))
         if (datagram) check(after == before.copy(udp = before.udp + 1))
         else check(after.tcp == before.tcp + 1)
-        progress(if (datagram) "traffic_udp_reply" else "traffic_tcp_reply")
+        progress(if (datagram) "traffic_udp_reply_counted" else "traffic_tcp_reply_counted")
         "traffic_ok"
     } catch (_: Throwable) {
         failure

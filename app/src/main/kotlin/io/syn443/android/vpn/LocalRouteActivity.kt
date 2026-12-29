@@ -17,6 +17,9 @@ internal class LocalRouteReadback(val groups: JSONArray, val flows: JSONArray?) 
 
 internal object LocalRouteActivity {
     private const val MAX_RULES = 512
+    // 513 rows with two five-node paths, decisions and confirmed-session counts.
+    private const val MAX_WIRE_BYTES = 96 * 1024
+    const val MAX_ANSWERED = 536_870_911
 
     // Resolve each node once per snapshot, even for many groups sharing the same branches.
     // A group can select a concrete member, never a member's transport prefix.
@@ -85,7 +88,7 @@ internal object LocalRouteActivity {
      */
     fun decode(raw: String, positions: IntArray, rules: JSONArray,
                exits: Map<String, JSONObject>, fallback: String): JSONArray? {
-        if (raw.isEmpty() || raw.length > 65_536) return null
+        if (raw.isEmpty() || raw.length > MAX_WIRE_BYTES || raw.toByteArray().size > MAX_WIRE_BYTES) return null
         return try {
             val root = LocalRouteDocument.counters(raw)
             root.fields("rules", "flows")
@@ -101,7 +104,7 @@ internal object LocalRouteActivity {
             val result = JSONArray()
             for (i in 0 until flows.length()) {
                 val row = flows.getJSONObject(i)
-                row.fields("rule", "outbound", "tcp", "udp", "tcpReply", "udpReply")
+                row.fields("rule", "outbound", "tcp", "udp", "tcpReply", "udpReply", "tcpAnswered", "udpAnswered")
                 val slot = row.number("rule", -1 until positions.size)
                 require(!encountered[slot + 1])
                 encountered[slot + 1] = true
@@ -127,8 +130,16 @@ internal object LocalRouteActivity {
                 require(kind in setOf("direct", "vless", "urltest", "selector", "netbird", "wireguard"))
                 val view = JSONObject().put("rule", origin).put("match", match).put("outbound", out)
                     .put("kind", kind).put("tcp", tcp).put("udp", udp)
-                if (row.has("tcpReply")) view.put("tcpReply", replies.read(row, "tcpReply", out, tcp))
-                if (row.has("udpReply")) view.put("udpReply", replies.read(row, "udpReply", out, udp))
+                fun copyReply(path: String, answered: String, decisions: Int) {
+                    if (row.has(path)) view.put(path, replies.read(row, path, out, decisions))
+                    // A legacy path has no count. Never derive one from route decisions.
+                    if (row.has(answered)) {
+                        require(view.has(path))
+                        view.put(answered, row.number(answered, 1..minOf(MAX_ANSWERED, decisions)))
+                    }
+                }
+                copyReply("tcpReply", "tcpAnswered", tcp)
+                copyReply("udpReply", "udpAnswered", udp)
                 result.put(view)
             }
             result

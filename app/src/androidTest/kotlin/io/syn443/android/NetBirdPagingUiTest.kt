@@ -18,6 +18,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import io.syn443.android.vpn.NetBirdCancellation
 import io.syn443.android.vpn.NetBirdControls
+import io.syn443.android.vpn.NetBirdPageButtons
 import io.syn443.android.vpn.NetBirdStart
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -354,10 +355,14 @@ class NetBirdPagingUiTest {
         val owner = mutableStateOf(1)
         val report = mutableStateOf(NetBirdReportFixture.overlay())
         val commands = mutableListOf<JSONObject>()
+        var nextPeer: (() -> Unit)? = null
         compose.setContent {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 key(owner.value) {
-                    NetBirdControls(report.value) { method, raw ->
+                    NetBirdControls(report.value, pager = { page ->
+                        if (page.section == "peers") SideEffect { nextPeer = page.next }
+                        NetBirdPageButtons(page)
+                    }) { method, raw ->
                         assertEquals("netbird-view", method)
                         commands += JSONObject(checkNotNull(raw))
                     }
@@ -392,6 +397,7 @@ class NetBirdPagingUiTest {
             advanceRendering()
         }
 
+        val originalAction = compose.runOnIdle { checkNotNull(nextPeer) }
         val peer = request("peers")
         val result = request("diagnostics")
         expire()
@@ -402,6 +408,11 @@ class NetBirdPagingUiTest {
         show(NetBirdReportFixture.overlay(total = 3, peerRequest = peer))
         warning("peers").assertDoesNotExist()
         warning("diagnostics").assertExists()
+        compose.runOnIdle {
+            assertNull(nextPeer)
+            originalAction()
+            assertEquals(2, commands.size)
+        }
         show(NetBirdReportFixture.overlay(diagnosticPage = 1, diagnosticRequest = result))
         warning("diagnostics").assertDoesNotExist()
 
@@ -420,15 +431,21 @@ class NetBirdPagingUiTest {
         val oldPeer = request("peers")
         expire()
         warning("peers").assertExists()
-        lateinit var oldTap: () -> Boolean
-        next("peers").performSemanticsAction(SemanticsActions.OnClick) { oldTap = it }
+        // Preserve the actual submit function, independent of the semantics
+        // wrapper which becomes detached when the owner is replaced.
+        next("peers").assertIsEnabled()
+        val oldTap = compose.runOnIdle { checkNotNull(nextPeer) }
         show(NetBirdReportFixture.overlay())
         request("diagnostics")
         compose.runOnIdle { owner.value++ }
         advanceRendering()
         warning("peers").assertDoesNotExist()
         waiting("diagnostics").assertDoesNotExist()
-        compose.runOnIdle { oldTap() }
+        compose.runOnIdle {
+            assertNotSame(oldTap, checkNotNull(nextPeer))
+            oldTap()
+            assertEquals(6, commands.size)
+        }
         val newPeer = request("peers")
         show(NetBirdReportFixture.overlay(peerPage = 1, peerRequest = oldPeer))
         waiting("peers").assertExists()

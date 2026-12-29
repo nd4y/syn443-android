@@ -61,6 +61,7 @@ func localReplyWireRuntime(t *testing.T, nodes []map[string]any) *Runtime {
 type localReplyWireRow struct {
 	Rule, Outbound, TCP, UDP int
 	TCPReply, UDPReply       []int
+	TCPAnswered, UDPAnswered int
 }
 
 func localReplyWireMatches(r *Runtime, want ...localReplyWireRow) bool {
@@ -203,6 +204,7 @@ func TestLocalReplyTCPKeepsSelectedChainAcrossSwitch(t *testing.T) {
 	pending := localReplyWireRow{Rule: 0, Outbound: 1, TCP: 1}
 	original := pending
 	original.TCPReply = []int{3, 0}
+	original.TCPAnswered = 1
 	next := localReplyWireRow{Rule: -1, Outbound: 1, TCP: 1}
 	echo := func(deadline time.Time, payload []byte, beforeReply func()) {
 		t.Helper()
@@ -234,6 +236,7 @@ func TestLocalReplyTCPKeepsSelectedChainAcrossSwitch(t *testing.T) {
 	}, original)
 	switched := next
 	switched.TCPReply = []int{5}
+	switched.TCPAnswered = 1
 	localReplyWireExchange(t, r, target.Addr(), 20231, echo, func() {
 		if entry.calls.Load() != start+1 || exit.calls.Load() != 1 || alternate.calls.Load() != 1 ||
 			!localReplyWireMatches(r, next, original) {
@@ -259,6 +262,7 @@ func TestLocalReplyUDPKeepsSelectedVLESSAcrossSwitch(t *testing.T) {
 	pending := localReplyWireRow{Rule: 0, Outbound: 1, UDP: 1}
 	original := pending
 	original.UDPReply = []int{0}
+	original.UDPAnswered = 1
 	next := localReplyWireRow{Rule: -1, Outbound: 1, UDP: 1}
 	echo := func(deadline time.Time, payload []byte, beforeReply func()) {
 		t.Helper()
@@ -283,6 +287,7 @@ func TestLocalReplyUDPKeepsSelectedVLESSAcrossSwitch(t *testing.T) {
 	}, original)
 	switched := next
 	switched.UDPReply = []int{2}
+	switched.UDPAnswered = 1
 	localReplyWireExchange(t, r, target.LocalAddr(), 20231, echo, func() {
 		if entry.calls.Load() != 1 || alternate.calls.Load() != 1 || !localReplyWireMatches(r, next, original) {
 			t.Fatal("the new UDP flow did not isolate the earlier reply")

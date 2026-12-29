@@ -62,8 +62,23 @@ class LocalRouteActivityTest {
         for (tag in listOf("pick", "pool", "hop1", "hop2", "hop3", "lan", "home")) {
             assertFalse(rows.toString().contains(tag))
         }
+        val counted = wire.replace("[3,0]", """[3,0],"tcpAnswered":2,"udpAnswered":4""")
+            .replace("[5]", """[5],"tcpAnswered":1""")
+        val latest = requireNotNull(plan.activity(origins, counted))
+        val both = latest.getJSONObject(0)
+        assertEquals(expected + setOf("tcpAnswered", "udpAnswered"), both.keys().asSequence().toSet())
+        assertEquals(2, both.getInt("tcpAnswered"))
+        assertEquals(4, both.getInt("udpAnswered"))
+        assertEquals("[2,0]", both.getJSONArray("tcpReply").toString())
+        assertEquals("[3,0]", both.getJSONArray("udpReply").toString())
+        val mixed = latest.getJSONObject(2)
+        assertEquals(expected + "tcpAnswered", mixed.keys().asSequence().toSet())
+        assertEquals(1, mixed.getInt("tcpAnswered"))
+        assertEquals("[5]", mixed.getJSONArray("udpReply").toString())
         // A bad last row invalidates even the earlier valid rows.
         assertNull(plan.activity(origins, wire.replace("[5]", "[7]")))
+        assertNull(plan.activity(origins, counted.replace("[3]", "[7]")))
+        assertNull(plan.activity(origins, counted.replace("\"tcpAnswered\":1", "\"tcpAnswered\":2")))
     }
 
     @Test fun replyPathsRejectMalformedOrUncountedMetadata() {
@@ -83,6 +98,19 @@ class LocalRouteActivityTest {
             for (bad in malformed) assertNull(snapshot(exits, "only", "\"$name\":$bad"))
             assertNull(snapshot(exits, "only", "$field,$field"))
             assertNull(snapshot(exits, "only", "$field,\"label\":\"extra\""))
+            val answered = name.removeSuffix("Reply") + "Answered"
+            val other = if (tcp == 1) "udpAnswered" else "tcpAnswered"
+            val first = "\"$answered\":1"
+            val confirmed = requireNotNull(snapshot(exits, "only", "$field,$first", tcp, 1 - tcp))
+            assertEquals(1, confirmed.getJSONObject(0).getInt(answered))
+            assertNull(snapshot(exits, "only", first))
+            assertNull(snapshot(exits, "only", "$field,\"$other\":1"))
+            assertNull(snapshot(exits, "only", "$field,$first,$first"))
+            assertNull(snapshot(exits, "only", "$field,$first", 1 - tcp, tcp))
+            assertNull(snapshot(exits, "only", "$field,\"$answered\":2", 2 - tcp, 1 + tcp))
+            for (bad in listOf("null", "true", "[]", "{}", "\"1\"", "1.0", "1e0", "-1", "0", "536870912", "2147483648")) {
+                assertNull(snapshot(exits, "only", "$field,\"$answered\":$bad", Int.MAX_VALUE, Int.MAX_VALUE))
+            }
         }
         assertNull(snapshot(exits, "only", "\"tcpreply\":[0]"))
         assertNull(snapshot(exits, "only", "\"tcpReply\":[0],\"udpReply\":[1]"))
@@ -161,6 +189,18 @@ class LocalRouteActivityTest {
                 assertEquals(path, row.getJSONArray(name + "Reply").toString())
             }
         }
+        val counted = wire.replace(counts, """$counts,"tcpAnswered":536870911,"udpAnswered":536870911""")
+        assertTrue(counted.length in 65_537..98_304)
+        val largest = requireNotNull(LocalRouteActivity.decode(counted.padEnd(98_304), origins, rules, exits, "n63"))
+        assertEquals(513, largest.length())
+        for (i in 0 until largest.length()) {
+            val row = largest.getJSONObject(i)
+            for (name in listOf("tcp", "udp")) {
+                assertEquals(536_870_911, row.getInt(name + "Answered"))
+                assertEquals(path, row.getJSONArray(name + "Reply").toString())
+            }
+        }
+        assertNull(LocalRouteActivity.decode(counted.padEnd(98_305), origins, rules, exits, "n63"))
         // Five actual proxies are invalid even though a five-index path fits on the wire.
         exits["n59"] = node("vless")
         assertNull(snapshot(exits, "n63", "\"tcpReply\":$path"))

@@ -65,7 +65,7 @@ internal fun LocalActivityButton(flows: JSONArray, labels: JSONObject? = null, r
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("local-activity-list"),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
-                    Text("Счётчики показывают выбор выхода для новых TCP-соединений и UDP-сеансов. " +
+                    Text("Счётчики TCP и UDP показывают выбор выхода для новых соединений и сеансов. " +
                         "Они не подтверждают доставку и не учитывают перехват DNS и блокировки.",
                         style = MaterialTheme.typography.bodyMedium)
                 }
@@ -74,6 +74,7 @@ internal fun LocalActivityButton(flows: JSONArray, labels: JSONObject? = null, r
                 }
                 if (hasReplies) item {
                     Text("Путь от входа до выхода фиксируется по первому непустому ответу сеанса. " +
+                        "Сеансы с ответом учитываются по всем однозначно установленным путям правила. " +
                         "Показано последнее наблюдение. Путь мог измениться. " +
                         "По нему нельзя подтвердить внешний IP или доступность сайта по HTTPS.",
                         Modifier.testTag("local-activity-reply-note"), style = MaterialTheme.typography.bodySmall)
@@ -111,15 +112,25 @@ private fun JSONObject.replyPath(field: String): JSONArray? = when (getString("k
 }
 
 @Composable
-private fun LocalReplyPath(path: JSONArray?, protocol: String, rule: Int, labels: JSONObject?) {
-    if (path == null) return
+private fun LocalReplyPath(flow: JSONObject, protocol: String, rule: Int, labels: JSONObject?) {
+    val key = protocol.lowercase()
+    val path = flow.replyPath(key + "Reply") ?: return
     val numbers = List(path.length()) { path.getInt(it) + 1 }
     val route = numbers.joinToString(" → ") { "№$it" }
     val spoken = numbers.joinToString(", затем ") { "узел $it" }
     Text("Путь $protocol · $route",
-        Modifier.fillMaxWidth().testTag("local-activity-reply-${protocol.lowercase()}-$rule")
+        Modifier.fillMaxWidth().testTag("local-activity-reply-$key-$rule")
             .semantics { contentDescription = "Последний путь $protocol по ответу, $spoken" },
         style = MaterialTheme.typography.bodyMedium)
+    val answered = flow.opt(key + "Answered") as? Int
+    if (answered != null && answered in 1..minOf(LocalRouteActivity.MAX_ANSWERED, flow.getInt(key))) {
+        val saturated = answered == LocalRouteActivity.MAX_ANSWERED
+        val amount = if (saturated) "не менее $answered" else answered.toString()
+        Text("Сеансы $protocol с ответом · $answered${if (saturated) "+" else ""}",
+            Modifier.fillMaxWidth().testTag("local-activity-answered-$key-$rule")
+                .semantics { contentDescription = "Сеансы $protocol с подтверждённым путём ответа по этому правилу, $amount" },
+            style = MaterialTheme.typography.bodySmall)
+    }
     if (labels != null) for (number in numbers) {
         val name = labels.opt((number - 1).toString()) as? String ?: continue
         Text("№$number · $name", Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall)
@@ -152,7 +163,7 @@ private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?) {
         Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text("Выход №${flow.getInt("outbound") + 1} · $kind", style = MaterialTheme.typography.bodyMedium)
         Text("TCP ${flow.getInt("tcp")} · UDP ${flow.getInt("udp")}", style = MaterialTheme.typography.labelLarge)
-        LocalReplyPath(flow.replyPath("tcpReply"), "TCP", rule, labels)
-        LocalReplyPath(flow.replyPath("udpReply"), "UDP", rule, labels)
+        LocalReplyPath(flow, "TCP", rule, labels)
+        LocalReplyPath(flow, "UDP", rule, labels)
     }
 }

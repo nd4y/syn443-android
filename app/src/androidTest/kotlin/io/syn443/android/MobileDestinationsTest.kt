@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -23,6 +24,7 @@ import io.syn443.android.admin.*
 import io.syn443.android.chat.*
 import io.syn443.android.support.DiagnosticsRoute
 import io.syn443.android.support.LocalOperatorReadControls
+import io.syn443.android.support.OperatorReadButton
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -223,16 +225,20 @@ class MobileDestinationsTest {
         val calls = CopyOnWriteArrayList<String>()
         val revoke = CompletableDeferred<Unit>()
         val unexpected = CompletableDeferred<Unit>()
+        var renderedRevoke: (() -> Unit)? = null
         compose.setContent {
             Syn443Theme {
                 Column {
-                    LocalOperatorReadControls { action ->
+                    LocalOperatorReadControls(operatorRead = { action ->
                         calls.add(action)
                         when (action) {
                             "inspect" -> 900_000L
                             "revoke" -> { revoke.await(); 0L }
                             else -> { unexpected.await(); 0L }
                         }
+                    }) { label, enabled, submit ->
+                        SideEffect { renderedRevoke = submit.takeIf { enabled && label == "Отозвать доступ" } }
+                        OperatorReadButton(label, enabled, submit)
                     }
                 }
             }
@@ -241,10 +247,11 @@ class MobileDestinationsTest {
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText("Отозвать доступ").fetchSemanticsNodes().size == 1
             }
-            lateinit var oldTap: () -> Boolean
+            // Exercise the attached button, then the exact app callback that
+            // was bound to it. A retired semantics node has no live UI owner.
+            val oldTap = compose.runOnIdle { checkNotNull(renderedRevoke) }
             val button = compose.onNodeWithText("Отозвать доступ")
             button.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { tap ->
-                oldTap = tap
                 tap()
                 tap()
             }
@@ -257,7 +264,10 @@ class MobileDestinationsTest {
             }
             val grant = compose.onNodeWithText("Разрешить на 15 минут")
             grant.assertIsEnabled()
-            compose.runOnIdle { oldTap() }
+            compose.runOnIdle {
+                check(renderedRevoke == null)
+                oldTap()
+            }
             grant.assertIsEnabled()
             compose.runOnIdle { assertEquals(listOf("inspect", "revoke"), calls) }
         } finally {

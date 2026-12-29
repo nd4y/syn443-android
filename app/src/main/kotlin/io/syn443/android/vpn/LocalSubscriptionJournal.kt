@@ -129,9 +129,14 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         if (at > optLong("restrictionAt", 0)) put("restrictionAt", at)
     }
 
+    fun record(plan: LocalRoutePlan, index: Int, update: LocalSubscriptionRefresh.Observation) =
+        record(plan, index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
+            update.evidenceTimeMs, update.bounds, update.reportedExpiry)
+
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
                expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
-               evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null) {
+               evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null,
+               reportedExpiry: Long = 0) {
         val source = plan.subscriptions[index]
         require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
@@ -149,6 +154,10 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         require(row.optString("result") != "denied")
         val previous = row.optLong("until", 0)
         val shortens = expiry > 0 && (previous == 0L || expiry < previous)
+        // Reconfirming the same limit can invalidate older renewal evidence.
+        // Never date an inherited limit using a response that omitted it or
+        // offered a different, longer deadline on an unusable body.
+        val confirmsLimit = shortens || expiry > 0 && expiry == previous && reportedExpiry == expiry
         // Keep the accepted address projection and any newer restrictions separate.
         // Restrictions can arrive out of order. Neither a spent quota nor an
         // earlier deadline can renew the other or permit an older body.
@@ -173,7 +182,7 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                     row.remove("addresses")
                     row.noteRestriction(bounds.quotaAt)
                 }
-                if (bounds.expiryAt > projectionAt && shortens) {
+                if (bounds.expiryAt > projectionAt && confirmsLimit) {
                     row.put("until", expiry)
                     if (expiry <= now / 1000) row.remove("addresses")
                     row.noteRestriction(bounds.expiryAt)
@@ -212,7 +221,7 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             if (source.isPanel) {
                 val limitAt = if (observed == 0L && renewAfter > 0L) now else observed
                 if (result == "exhausted") row.noteRestriction(bounds?.quotaAt ?: limitAt)
-                if (shortens) row.noteRestriction(bounds?.expiryAt ?: limitAt)
+                if (confirmsLimit) row.noteRestriction(bounds?.expiryAt ?: limitAt)
             }
         }
         val status = if (patch != null && !verified) "exhausted" else result

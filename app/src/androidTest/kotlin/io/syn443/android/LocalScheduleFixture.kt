@@ -13,6 +13,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import io.syn443.android.vpn.BootReceiver
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalSubscriptionRefresh.Observation
 import io.syn443.android.vpn.LocalSubscriptionWork
 import io.syn443.android.vpn.LocalSubscriptionWorker
 import io.syn443.android.vpn.StateStore
@@ -93,15 +94,15 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(next.raw == switched.raw && !store.ownsSubscription(schedule))
         check(store.ownsSubscription(downloading))
         val now = System.currentTimeMillis()
-        store.storeSubscription(downloading, 0, "failed", now - elapsedMinutes[0] * 60_000L)
+        store.storeSubscription(downloading, 0, Observation("failed", now - elapsedMinutes[0] * 60_000L))
         // Restore the exact input expected by the cold phase. The import must
         // retire the request even though the document is back at its first digest.
         check(store.saveLocalRoutes(candidate, next.digest, 0L).raw == saved.raw)
         check(!store.ownsSubscription(downloading))
         val target = checkNotNull(store.subscriptionTarget())
         check(target.plan.digest == saved.digest)
-        store.storeSubscription(target, 1, "failed", now - elapsedMinutes[1] * 60_000L)
-        store.storeSubscription(target, 2, "denied", now)
+        store.storeSubscription(target, 1, Observation("failed", now - elapsedMinutes[1] * 60_000L))
+        store.storeSubscription(target, 2, Observation("denied", now))
         check(store.subscriptionSchedule(target, now).map { it.slot } == listOf(0, 1))
         check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
         check(active().isEmpty())

@@ -76,8 +76,7 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                             { entry, update ->
                                 check(update.result == "ok" && update.patch != null)
                                 stage = "journal"
-                                journal().record(plan, entry.index, update.result, update.at, update.expiry,
-                                    update.patch, update.quotaVerified, update.evidenceTimeMs)
+                                journal().record(plan, entry.index, update)
                             }, { error("early") }, { emptySet() }) { entry, previous, _ ->
                             try {
                                 exchange(http, entry, plan, port, pem, now, previous)

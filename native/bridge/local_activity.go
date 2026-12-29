@@ -151,17 +151,20 @@ func (a *localActivity) RoutedPacketConnection(_ context.Context, conn N.PacketC
 }
 
 type localActivityFlow struct {
-	Rule     int   `json:"rule"`
-	Outbound int32 `json:"outbound"`
-	TCP      int32 `json:"tcp"`
-	UDP      int32 `json:"udp"`
-	TCPReply []int `json:"tcpReply,omitempty"`
-	UDPReply []int `json:"udpReply,omitempty"`
+	Rule        int   `json:"rule"`
+	Outbound    int32 `json:"outbound"`
+	TCP         int32 `json:"tcp"`
+	UDP         int32 `json:"udp"`
+	TCPReply    []int `json:"tcpReply,omitempty"`
+	UDPReply    []int `json:"udpReply,omitempty"`
+	TCPAnswered int32 `json:"tcpAnswered,omitempty"`
+	UDPAnswered int32 `json:"udpAnswered,omitempty"`
 }
 
 // LocalActivity reports TUN decisions in Android's rendered rule order. A
 // group index identifies a decision. Optional paths identify the first
 // nonempty replies observed most recently for that rule and transport.
+// Answered counts cover all confirmed paths since the window opened.
 func (e *Runtime) LocalActivity() string {
 	if e == nil {
 		return ""
@@ -177,15 +180,15 @@ func (e *Runtime) LocalActivity() string {
 	}{len(window.rows) - 1, []localActivityFlow{}}
 	for i := range window.rows {
 		row := &window.rows[i]
-		// Read paths first. A concurrent first reply must never be paired
-		// with a zero decision count in this snapshot.
+		// Each first reply follows its decision. Read the packed pairs
+		// first so the observed totals cannot exceed the decision counts.
 		tcpReply, udpReply := row.tcpReply.Load(), row.udpReply.Load()
 		tcp, udp := row.tcp.Load(), row.udp.Load()
 		if tcp != 0 || udp != 0 {
-			report.Flows = append(report.Flows, localActivityFlow{
-				Rule: i - 1, Outbound: row.exit.Load() - 1, TCP: tcp, UDP: udp,
-				TCPReply: localReplyIndices(tcpReply), UDPReply: localReplyIndices(udpReply),
-			})
+			flow := localActivityFlow{Rule: i - 1, Outbound: row.exit.Load() - 1, TCP: tcp, UDP: udp}
+			flow.TCPReply, flow.TCPAnswered = localReplySummary(tcpReply, tcp)
+			flow.UDPReply, flow.UDPAnswered = localReplySummary(udpReply, udp)
+			report.Flows = append(report.Flows, flow)
 		}
 	}
 	data, err := json.Marshal(report)

@@ -134,6 +134,7 @@ internal fun NetBirdControls(
     routeHealth: JSONObject? = null,
     resourceClock: () -> Long = android.os.SystemClock::elapsedRealtime,
     wallClock: () -> Long = System::currentTimeMillis,
+    pager: @Composable (NetBirdPager) -> Unit = { NetBirdPageButtons(it) },
     command: (String, String?) -> Unit,
 ) {
     if (overlay.opt("configuredInRunningProfile") == false && overlay.opt("active") != true) {
@@ -188,7 +189,7 @@ internal fun NetBirdControls(
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
             Text("Обновить статус NetBird")
         }
-        NetBirdSection("peers", "Пиры", model.peers, command)
+        NetBirdSection("peers", "Пиры", model.peers, pager, command)
         Text("Путь пира показан отдельно от способа подключения NetBird. Для ICE указаны локальный и удалённый типы кандидатов.")
         for ((index, row) in model.peers.rows.withIndex()) {
             val state = when (row.state) {
@@ -259,7 +260,7 @@ internal fun NetBirdControls(
             Text("$scope\nОтветили ${page.replies} · без ответа ICMP ${page.noReply} · без результата ${page.withoutResult}",
                 Modifier.testTag("netbird-probe-counts"))
         }
-        NetBirdSection("diagnostics", "Результаты", model.diagnostics, command)
+        NetBirdSection("diagnostics", "Результаты", model.diagnostics, pager, command)
         for ((index, row) in model.diagnostics.rows.withIndex()) {
             val name = (row.fqdn ?: "н/д") + if (row.truncated) " (имя сокращено)" else ""
             val label = if (model.diagnosticWarning != null && row.state in setOf("checking", "queued"))
@@ -317,9 +318,21 @@ private fun AssignedResources(target: OverlayTarget, resources: NetBirdPresentat
     }
 }
 
+internal class NetBirdPager(val section: String, val previous: (() -> Unit)?, val next: (() -> Unit)?)
+
+@Composable
+internal fun NetBirdPageButtons(pager: NetBirdPager) {
+    FlowRow {
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = pager.previous ?: {},
+            enabled = pager.previous != null, modifier = Modifier.testTag("netbird-${pager.section}-prev")) { Text("Назад") }
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = pager.next ?: {},
+            enabled = pager.next != null, modifier = Modifier.testTag("netbird-${pager.section}-next")) { Text("Далее") }
+    }
+}
+
 @Composable
 private fun NetBirdSection(section: String, title: String, value: NetBirdPresentation.Section,
-    command: (String, String?) -> Unit) {
+    pager: @Composable (NetBirdPager) -> Unit, command: (String, String?) -> Unit) {
     val view = value.view
     val owner = rememberCoroutineScope()
     var latest by remember(section) { mutableStateOf<NetBirdViewRequest?>(null) }
@@ -337,8 +350,11 @@ private fun NetBirdSection(section: String, title: String, value: NetBirdPresent
         delay(8_000)
         if (latest === current) latest = current.copy(timedOut = true)
     }
+    // A queued click also belongs to one displayed page within this owner.
+    val frame = remember(section, view?.page, view?.pages, view?.request, current) { Any() }
+    val shown by rememberUpdatedState(frame)
     fun request(page: Int) {
-        if (!owner.isActive || page !in 0..63 || latest?.timedOut == false) return
+        if (!owner.isActive || frame !== shown || page !in 0..63 || latest?.timedOut == false) return
         val next = NetBirdViewRequest(UUID.randomUUID().toString(), page)
         latest = next
         command("netbird-view", JSONObject().put("kind", "overlay-view").put("section", section)
@@ -353,12 +369,10 @@ private fun NetBirdSection(section: String, title: String, value: NetBirdPresent
             Modifier.testTag("netbird-$section-window"))
     }
     if (view != null) Text("Страница ${if (view.pages == 0) 0 else view.page + 1} из ${view.pages}")
-    FlowRow {
-        TextButton(shapes = ButtonDefaults.shapes(), onClick = { request(checkNotNull(view).page - 1) },
-            enabled = !pending && view != null && view.page > 0, modifier = Modifier.testTag("netbird-$section-prev")) { Text("Назад") }
-        TextButton(shapes = ButtonDefaults.shapes(), onClick = { request(checkNotNull(view).page + 1) },
-            enabled = !pending && view != null && view.page + 1 < view.pages, modifier = Modifier.testTag("netbird-$section-next")) { Text("Далее") }
-    }
+    pager(NetBirdPager(section,
+        previous = if (!pending && view != null && view.page > 0) ({ request(view.page - 1) }) else null,
+        next = if (!pending && view != null && view.page + 1 < view.pages) ({ request(view.page + 1) }) else null,
+    ))
     if (pending) Text("Ожидание страницы", Modifier.testTag("netbird-$section-pending"))
     if (timedOut) Text("Страница пока не подтверждена. Запрос можно повторить вручную.",
         Modifier.testTag("netbird-$section-timeout").semantics { liveRegion = LiveRegionMode.Polite })

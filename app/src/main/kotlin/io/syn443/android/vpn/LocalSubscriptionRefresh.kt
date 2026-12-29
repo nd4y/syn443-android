@@ -34,7 +34,8 @@ internal object LocalSubscriptionRefresh {
 
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
-                               val evidenceTimeMs: Long? = null, val bounds: Bounds? = null)
+                               val evidenceTimeMs: Long? = null, val bounds: Bounds? = null,
+                               val reportedExpiry: Long = 0)
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
@@ -80,8 +81,7 @@ internal object LocalSubscriptionRefresh {
         refreshDue(selected, { store.ownsSubscription(target) },
             { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
             { source, update ->
-                store.storeSubscription(target, source.index, update.result, update.at, update.expiry,
-                    update.patch, update.quotaVerified, update.evidenceTimeMs, update.bounds)
+                store.storeSubscription(target, source.index, update)
             }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
             onPhysicalNetwork({ PhysicalIdentityRoute.capture(context) }) { physical, admit ->
                 val route = object : HttpRoute by physical {
@@ -151,10 +151,12 @@ internal object LocalSubscriptionRefresh {
 
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
                          at: Long, previousSeconds: Long, requestStartedAt: Long = at): Observation {
+        val claim = panelClaim(reply, source.isPanel)
+        val reported = claim?.expires ?: 0L
         val age = cacheAge(reply, source.isPanel)
         fun observedAt(ms: Long?): Long =
             if (ms == null || requestStartedAt <= ms || requestStartedAt > at) 0L else requestStartedAt - ms
-        val bounds = boundAges(reply, source.isPanel, age)?.let { (quota, expiry) ->
+        val bounds = boundAges(reply, claim, age)?.let { (quota, expiry) ->
             Bounds(observedAt(quota), observedAt(expiry))
         }
         // Use the upper bound for direct evidence and a conservative lower
@@ -165,25 +167,29 @@ internal object LocalSubscriptionRefresh {
             else -> observedAt(age)
         }
         val access = try {
-            inspect(reply, source.isPanel, at / 1000, previousSeconds)
+            inspect(reply, source.isPanel, at / 1000, previousSeconds, claim)
         } catch (e: SubscriptionLimits.Denied) {
             val reason = when {
                 e.exhausted -> "exhausted"
                 e.deadline > 0 -> "expired"
                 else -> "denied"
             }
-            return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds)
+            return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds,
+                reportedExpiry = reported)
         }
         if (!access.usableBody) {
-            return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime)
+            return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime,
+                reportedExpiry = reported)
         }
         val patch = try {
             // Validate both network projections and DNS dependencies before committing.
             source.project(reply.body).also { plan.withAddresses(mapOf(source.index to it)) }
         } catch (_: IllegalArgumentException) {
-            return Observation("changed", at, access.deadline, evidenceTimeMs = evidenceTime)
+            return Observation("changed", at, access.deadline, evidenceTimeMs = evidenceTime,
+                reportedExpiry = reported)
         }
-        return Observation("ok", at, access.deadline, patch, access.quotaVerified, evidenceTime)
+        return Observation("ok", at, access.deadline, patch, access.quotaVerified, evidenceTime,
+            reportedExpiry = reported)
     }
 
     private const val MAX_DEADLINE = 9_007_199_254_740_991L
@@ -192,6 +198,24 @@ internal object LocalSubscriptionRefresh {
     )
     private val feedAge = Regex("0|[1-9][0-9]{0,9}")
     private class Access(val deadline: Long, val quotaVerified: Boolean, val usableBody: Boolean = true)
+
+    private class PanelClaim(val quota: String, val expires: Long, val ceiling: Long?)
+
+    // Decode once. The effective deadline may be inherited, so it alone
+    // cannot tell the journal when a limit was explicitly reconfirmed.
+    private fun panelClaim(reply: Reply, panel: Boolean): PanelClaim? {
+        if (reply.status == 410) return null
+        val claims = reply.headers.filterKeys { it.equals("SYN443-Feed-Access", true) }.values
+        if (claims.isEmpty()) return null
+        require(panel && reply.headers.keys.none { it.equals("Subscription-Userinfo", true) })
+        val value = requireNotNull(claims.singleOrNull()?.singleOrNull())
+        val match = requireNotNull(feedAccess.matchEntire(value))
+        val explicit = match.groupValues[2].toLong()
+        require(explicit <= MAX_DEADLINE)
+        val ceiling = match.groups[3]?.value?.toLong()
+        if (ceiling != null) require(reply.status == 200 && explicit == 0L && ceiling <= MAX_DEADLINE)
+        return PanelClaim(match.groupValues[1], explicit, ceiling)
+    }
 
     private fun deadlineOnly(previous: Long, reported: Long): Access =
         Access(if (previous == 0L) reported else minOf(previous, reported), quotaVerified = false, usableBody = false)
@@ -212,14 +236,12 @@ internal object LocalSubscriptionRefresh {
 
     // Only the panel can report a combined denial. The two ages must agree
     // with the conservative summary understood by older clients.
-    private fun boundAges(reply: Reply, panel: Boolean, age: Long?): Pair<Long?, Long?>? {
+    private fun boundAges(reply: Reply, claim: PanelClaim?, age: Long?): Pair<Long?, Long?>? {
         if (reply.status == 410) return null
         val fields = reply.headers.filterKeys { it.equals("SYN443-Feed-Bounds-Ms", true) }.values
         if (fields.isEmpty()) return null
-        require(panel && reply.status == 204 && reply.body.isEmpty())
-        val access = reply.headers.filterKeys { it.equals("SYN443-Feed-Access", true) }.values
-        val claim = requireNotNull(feedAccess.matchEntire(requireNotNull(access.singleOrNull()?.singleOrNull())))
-        require(claim.groupValues[1] == "spent" && claim.groupValues[2] != "0" && claim.groups[3] == null)
+        require(claim != null && reply.status == 204 && reply.body.isEmpty())
+        require(claim.quota == "spent" && claim.expires > 0 && claim.ceiling == null)
         val match = requireNotNull(feedBounds.matchEntire(requireNotNull(fields.singleOrNull()?.singleOrNull())))
         fun read(index: Int): Long? = match.groupValues[index].takeUnless { it == "unknown" }?.toLong()?.also {
             require(it <= 7L * 24 * 60 * 60 * 1000)
@@ -232,29 +254,24 @@ internal object LocalSubscriptionRefresh {
     }
 
     internal fun validate(reply: Reply, panel: Boolean, nowSeconds: Long, previousSeconds: Long): Long {
-        boundAges(reply, panel, cacheAge(reply, panel))
-        return inspect(reply, panel, nowSeconds, previousSeconds).deadline
+        val claim = panelClaim(reply, panel)
+        boundAges(reply, claim, cacheAge(reply, panel))
+        return inspect(reply, panel, nowSeconds, previousSeconds, claim).deadline
     }
 
-    private fun inspect(reply: Reply, panel: Boolean, nowSeconds: Long, previousSeconds: Long): Access {
+    private fun inspect(reply: Reply, panel: Boolean, nowSeconds: Long, previousSeconds: Long,
+                        claim: PanelClaim?): Access {
         if (reply.status == 410) throw SubscriptionLimits.Denied()
-        val claims = reply.headers.filterKeys { it.equals("SYN443-Feed-Access", ignoreCase = true) }.values
-        val providerInfo = reply.headers.filterKeys { it.equals("Subscription-Userinfo", ignoreCase = true) }.values
-        val access = if (claims.isEmpty()) {
+        val access = if (claim == null) {
             val deadline = SubscriptionLimits.expires(reply, nowSeconds, previousSeconds)
+            val providerInfo = reply.headers.filterKeys { it.equals("Subscription-Userinfo", true) }.values
             Access(deadline, !providerInfo.singleOrNull()?.singleOrNull().isNullOrEmpty())
         } else {
-            // Never mix authorities. Repeated names with different casing are also ambiguous.
-            require(panel && providerInfo.isEmpty() && nowSeconds >= 0 && previousSeconds in 0L..MAX_DEADLINE)
-            val value = requireNotNull(claims.singleOrNull()?.singleOrNull())
-            val match = requireNotNull(feedAccess.matchEntire(value))
-            val quota = match.groupValues[1]
-            val explicit = match.groupValues[2].toLong()
-            require(explicit <= MAX_DEADLINE)
-            // A deadline inherited from a previous upstream response can bind a new
-            // reader, but is never evidence of renewal for an existing reader.
-            val ceiling = match.groups[3]?.value?.toLong()
-            if (ceiling != null) require(reply.status == 200 && explicit == 0L && ceiling <= MAX_DEADLINE)
+            require(panel && nowSeconds >= 0 && previousSeconds in 0L..MAX_DEADLINE)
+            val quota = claim.quota
+            val explicit = claim.expires
+            // A ceiling limits a new reader, but is never evidence of renewal.
+            val ceiling = claim.ceiling
             if (reply.status == 503 || (reply.status == 204 && quota != "spent" && explicit > nowSeconds)) {
                 // A failed projection, or a deadline just ahead of the phone's clock,
                 // can shorten a lease, never authorize addresses or renew access.

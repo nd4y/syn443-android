@@ -622,10 +622,22 @@ class LocalRouteControlsTest {
                     if (tcp != null) put("tcpReply", tcp)
                     if (udp != null) put("udpReply", udp)
                 })
+        fun answered(tcp: Int?, decisions: Int = 7) = row(JSONArray().put(0).put(62), JSONArray().put(3)).apply {
+            getJSONObject(0).apply {
+                put("tcp", decisions)
+                if (tcp != null) put("tcpAnswered", tcp)
+                put("udpAnswered", 4)
+            }
+        }
         val snapshots = listOf(
             JSONArray(),
             row(JSONArray().put(0).put(2).put(8).put(17).put(62), JSONArray().put(3)),
             row(udp = JSONArray().put(7).put(12)),
+            row(),
+            answered(1),
+            answered(2),
+            answered(null),
+            answered(536_870_911, Int.MAX_VALUE),
             row(),
         )
         val step = mutableStateOf(0)
@@ -637,6 +649,8 @@ class LocalRouteControlsTest {
         val note = "local-activity-reply-note"
         val tcp = "local-activity-reply-tcp-2"
         val udp = "local-activity-reply-udp-2"
+        val tcpAnswered = "local-activity-answered-tcp-2"
+        val udpAnswered = "local-activity-answered-udp-2"
         fun show(tag: String): SemanticsNodeInteraction {
             list.performScrollToNode(hasTestTag(tag))
             return ui.onNodeWithTag(tag)
@@ -651,6 +665,8 @@ class LocalRouteControlsTest {
         show(tcp).assertTextEquals("Путь TCP · №1 → №3 → №9 → №18 → №63")
             .assertContentDescriptionEquals("Последний путь TCP по ответу, узел 1, затем узел 3, затем узел 9, затем узел 18, затем узел 63")
         show(udp).assertTextEquals("Путь UDP · №4")
+        ui.onNodeWithTag(tcpAnswered).assertDoesNotExist()
+        ui.onNodeWithTag(udpAnswered).assertDoesNotExist()
         ui.onNodeWithText("Выход №6 · автовыбор").assertExists()
         ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
         val toggle = "local-activity-labels"
@@ -683,6 +699,33 @@ class LocalRouteControlsTest {
         list.performScrollToIndex(0)
         ui.onNodeWithTag(note).assertDoesNotExist()
         ui.onNodeWithText("Записей - 1 · TCP 7 · UDP 4").assertExists()
+
+        // A second session can answer through the very same chain while the
+        // number of decisions and the independent UDP evidence stay unchanged.
+        for (n in 1..2) {
+            refresh.performClick()
+            show(note).assertTextContains("по всем однозначно установленным путям правила", substring = true)
+            show(tcp).assertTextEquals("Путь TCP · №1 → №63")
+                .assertContentDescriptionEquals("Последний путь TCP по ответу, узел 1, затем узел 63")
+            show(tcpAnswered).assertTextEquals("Сеансы TCP с ответом · $n")
+                .assertContentDescriptionEquals("Сеансы TCP с подтверждённым путём ответа по этому правилу, $n")
+            show(udpAnswered).assertTextEquals("Сеансы UDP с ответом · 4")
+            ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
+            ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        }
+        refresh.performClick()
+        show(tcp).assertTextEquals("Путь TCP · №1 → №63")
+        ui.onNodeWithTag(tcpAnswered).assertDoesNotExist()
+        show(udpAnswered).assertTextEquals("Сеансы UDP с ответом · 4")
+        refresh.performClick()
+        show(tcpAnswered).assertTextEquals("Сеансы TCP с ответом · 536870911+")
+            .assertContentDescriptionEquals("Сеансы TCP с подтверждённым путём ответа по этому правилу, не менее 536870911")
+        refresh.performClick()
+        show("local-activity-row-2").assertExists()
+        ui.onNodeWithTag(tcpAnswered).assertDoesNotExist()
+        ui.onNodeWithTag(udpAnswered).assertDoesNotExist()
+        ui.onNodeWithTag(tcp).assertDoesNotExist()
+        ui.onNodeWithTag(udp).assertDoesNotExist()
     }
 
     @Test fun distinguishesManualGroupsAndAutomaticSelections() {

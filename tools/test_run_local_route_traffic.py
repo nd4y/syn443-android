@@ -18,8 +18,8 @@ READY = fixture.STATUS + b"traffic_ready\r\nINSTRUMENTATION_STATUS_CODE: 2\r\n"
 SWITCHED = fixture.STATUS + b"traffic_switched\nINSTRUMENTATION_STATUS_CODE: 2\n"
 ARMED = fixture.STATUS + b"traffic_armed\nINSTRUMENTATION_STATUS_CODE: 2\n"
 RESULT_OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
-TCP_REPLY = fixture.STATUS + b"traffic_tcp_reply\nINSTRUMENTATION_STATUS_CODE: 2\n"
-UDP_REPLY = fixture.STATUS + b"traffic_udp_reply\nINSTRUMENTATION_STATUS_CODE: 2\n"
+TCP_REPLY = fixture.STATUS + b"traffic_tcp_reply_counted\nINSTRUMENTATION_STATUS_CODE: 2\n"
+UDP_REPLY = fixture.STATUS + b"traffic_udp_reply_counted\nINSTRUMENTATION_STATUS_CODE: 2\n"
 OK = TCP_REPLY + RESULT_OK
 
 
@@ -346,7 +346,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
     def test_required_reply_is_specific_to_the_current_exchange(self):
         for fallback, expected, other in ((None, TCP_REPLY, UDP_REPLY), (PORT + 1, UDP_REPLY, TCP_REPLY)):
             self.datagram = fallback is not None
-            for missing in (b"", other, expected + expected, expected + other):
+            for missing in (b"", other, expected + expected, expected + other, expected.replace(b"_counted", b"")):
                 with self.subTest(fallback=fallback, missing=missing):
                     self.frames = READY + (SWITCHED if self.datagram else b"") + ARMED + missing + RESULT_OK
                     observed = []

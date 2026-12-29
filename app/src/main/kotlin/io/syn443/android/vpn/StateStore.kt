@@ -296,13 +296,12 @@ class StateStore private constructor(private val application: Application) {
         )
     }
 
-    @Synchronized internal fun storeSubscription(target: LocalSubscriptionTarget, index: Int, result: String, now: Long,
-                                                expiry: Long = 0, patch: Map<String, String>? = null,
-                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null,
-                                                bounds: LocalSubscriptionRefresh.Bounds? = null) {
+    @Synchronized internal fun storeSubscription(
+        target: LocalSubscriptionTarget, index: Int, update: LocalSubscriptionRefresh.Observation,
+    ) {
         require(ownsSubscription(target))
         val current = subscriptionReads.forRecord(target, index, checkpoint().generation, checkNotNull(originalConfig()))
-        localAddresses.record(current, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs, bounds)
+        localAddresses.record(current, index, update)
     }
 
     @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =

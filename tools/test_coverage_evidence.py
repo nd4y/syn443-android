@@ -1566,9 +1566,10 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(29, len(methods))
+        self.assertEqual(30, len(methods))
         self.assertTrue({'panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts',
-                         'stalePanelSuccessCannotClearNewerSpentQuota'} <= methods)
+                         'stalePanelSuccessCannotClearNewerSpentQuota',
+                         'repeatedExplicitDeadlineRejectsOlderRenewals'} <= methods)
 
         def verify(sources, outcomes):
             with patch('run_packaged_instrumentation.source_inventory', return_value=sources):

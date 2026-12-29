@@ -87,8 +87,7 @@ class LocalSubscriptionJournalTest {
 
     private fun LocalSubscriptionJournal.save(base: LocalRoutePlan, source: LocalSubscription,
                                               update: LocalSubscriptionRefresh.Observation) =
-        record(base, source.index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
-            update.evidenceTimeMs, update.bounds)
+        record(base, source.index, update)
 
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
@@ -781,6 +780,71 @@ class LocalSubscriptionJournalTest {
         assertEquals(50_000L, journal().due(feed, Long.MAX_VALUE))
         scheduledObservation(panel, quotaAt + 2 * hour, ok.withAge((2 * hour - 1).toString()))
         assertEquals(good, journal().project(panel, 50_000).digest)
+    }
+
+    @Test fun repeatedExplicitDeadlineRejectsOlderRenewals() {
+        val hour = 3_600_000L
+        val start = 1_000_000L
+        val checkedAt = start + hour
+        val expired = checkedAt / 1000
+        val future = (checkedAt + 5 * hour) / 1000
+        val replacement = listOf(8, 8, 8, 8).joinToString(".")
+        val renewal = accessReply("v1;quota=ok;expires=90000").withPanelServer(replacement)
+
+        fun scenario(name: String, deadline: Long, confirmation: Reply, result: String, retained: String,
+                     expiryAgeMs: Long = 0, inherited: Boolean = false) {
+            // Different source scopes keep the five histories independent in the same encrypted journal.
+            val panel = LocalRoutePlan.parse(document { it.getJSONObject("direct").put("url", "$path/$name") }.toString())
+            val feed = panel.subscriptions.single()
+            scheduledObservation(panel, start, accessReply("v1;quota=ok;expires=$deadline").withAge("0"))
+            val original = journal().project(panel, start / 1000).digest
+            assertNotEquals(panel.digest, original)
+            assertEquals(deadline, journal().due(feed, checkedAt))
+            scheduledObservation(panel, checkedAt, confirmation, expected = result)
+            val allowed = if (retained == "panel_stale") original else panel.digest
+            assertEquals(name, allowed, journal().project(panel, checkedAt / 1000).digest)
+            val evidenceAt = checkedAt - expiryAgeMs
+            val offsets = if (inherited) listOf(-1L) else listOf(-1L, 0L, 1L)
+            for ((period, offset) in offsets.withIndex()) {
+                val at = checkedAt + (period + 1) * hour
+                assertNull(journal().due(feed, at - 1))
+                assertEquals(deadline, journal().due(feed, at))
+                scheduledObservation(panel, at, renewal.withAge((at - (evidenceAt + offset)).toString()))
+                val reopened = journal()
+                val row = reopened.describe(panel, at / 1000).getJSONObject(0)
+                assertNull(reopened.due(feed, at + hour - 1))
+                if (offset > 0 || inherited) {
+                    assertEquals(name, "ok", row.getString("result"))
+                    assertEquals(at, row.getLong("updatedAt"))
+                    assertEquals(90_000L, reopened.due(feed, at + hour))
+                    assertEquals(panel.withAddresses(mapOf(0 to mapOf(key to replacement))).digest,
+                        reopened.project(panel, at / 1000).digest)
+                } else {
+                    assertEquals(name, retained, row.getString("result"))
+                    assertEquals(start, row.getLong("updatedAt"))
+                    assertEquals(deadline, reopened.due(feed, at + hour))
+                    assertEquals(name, allowed, reopened.project(panel, at / 1000).digest)
+                }
+            }
+        }
+
+        scenario("expired", expired, accessReply("v1;quota=unknown;expires=$expired", 204).withAge("0"),
+            "expired", "expired")
+        scenario("outage", future, accessReply("v1;quota=unknown;expires=$future", 503).withAge("37"),
+            "failed", "panel_stale", expiryAgeMs = 37)
+        // The quota may predate the original addresses or independently block them.
+        // In both cases the later expiry observation sets the renewal boundary.
+        fun combined(quotaAge: Long): Reply {
+            val reply = accessReply("v1;quota=spent;expires=$future", 204).withAge(quotaAge.toString())
+            return reply.copy(headers = reply.headers +
+                ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=$quotaAge;expires=11")))
+        }
+        scenario("stale-quota", future, combined(hour + 1), "exhausted", "panel_stale", expiryAgeMs = 11)
+        scenario("fresh-quota", future, combined(100), "exhausted", "exhausted", expiryAgeMs = 11)
+        // No explicit deadline or ceiling. The previous deadline still blocks the old
+        // addresses, but the reply supplies no new evidence against an earlier renewal.
+        scenario("inherited", expired, accessReply("v1;quota=ok;expires=0").withAge("0"),
+            "expired", "expired", inherited = true)
     }
 
     @Test fun independentPeriodsSurviveModeChangeAndColdStart() {

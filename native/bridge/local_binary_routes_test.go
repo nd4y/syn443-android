@@ -227,12 +227,12 @@ func TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements(t *testing.T
 			miss = oldName
 		}
 		localBinaryTraffic(t, r, domain, matched, entry, exit, false)
-		if r.LocalActivity() != `{"rules":2,"flows":[{"rule":0,"outbound":5,"tcp":1,"udp":0,"tcpReply":[2]}]}` {
+		if r.LocalActivity() != `{"rules":2,"flows":[{"rule":0,"outbound":5,"tcp":1,"udp":0,"tcpReply":[2],"tcpAnswered":1}]}` {
 			t.Fatal("active binary domain set did not take precedence over the address set")
 		}
 		localBinaryTraffic(t, r, miss, matched, entry, exit, false)
 		localBinaryTraffic(t, r, "", other, entry, exit, true)
-		if r.LocalActivity() != `{"rules":2,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":0,"tcpReply":[2,0]},{"rule":0,"outbound":5,"tcp":1,"udp":0,"tcpReply":[2]},{"rule":1,"outbound":5,"tcp":1,"udp":0,"tcpReply":[2]}]}` {
+		if r.LocalActivity() != `{"rules":2,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":0,"tcpReply":[2,0],"tcpAnswered":1},{"rule":0,"outbound":5,"tcp":1,"udp":0,"tcpReply":[2],"tcpAnswered":1},{"rule":1,"outbound":5,"tcp":1,"udp":0,"tcpReply":[2],"tcpAnswered":1}]}` {
 			t.Fatal("domain, address and fallback decisions did not match their TUN counters")
 		}
 	}

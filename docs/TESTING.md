@@ -26,7 +26,14 @@ distinguish the primary from the broader rule and the final resolver. Only
 the primary can answer the challenge. Any test name at the fallback fails
 the scenario. The test application checks the A response and the empty
 NOERROR response to AAAA. It requires the same IPv4-only VPN on both sides.
-The UID rule must gain exactly one UDP decision and no TCP decision. The
+The UID rule must gain exactly one UDP decision and no TCP decision.
+In the TCP and UDP trials the same rule must go from no corresponding
+reply to one session with an attributed reply and the expected path.
+A receipt without the session count cannot satisfy the host. Native tests
+cover an unchanged path, a late reply after selector change, multiple
+writes per flow, ambiguous choices, concurrent delivery and saturation.
+The maximum local readback includes 513 rows with both counts and two
+five-node paths per row. Only this readback has a 96 KiB wire limit. The
 intercepted DNS requests do not count as ordinary flows. The test does not
 exercise IPv6 forwarding or any public resolver.
 
@@ -551,6 +558,10 @@ The test delays one receipt past the UI wait, changes the request and owner,
 and independently rejects expired native callbacks. Each section must
 replace callbacks from a retired network, including one already reading
 the cache. A burst of 32 network changes leaves just one callback queued.
+The paging and local operator tests press attached controls twice and
+capture the exact submitted action. After the page, owner or permission
+changes, invoking that action must leave the new controls and command
+count unchanged. A retired semantics node is never used to dispatch it.
 Instrumentation covers consent, direct and detoured rendering, fresh
 status and expiry on screen.
 
@@ -559,7 +570,9 @@ read and scheduled panel reads. On independent hourly and daily schedules
 they check rollback of addresses, expiry and quota restrictions. An equal
 timestamp cannot release a restriction. The tests also require successful
 renewal one millisecond beyond the last applicable observation, including
-when quota and expiry have independent ages.
+when quota and expiry have independent ages. A repeated explicit deadline
+can establish newer evidence even when its value is unchanged. An omitted
+deadline inherited by a new response cannot establish that evidence.
 
 The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs four bounded instrumentation phases on the

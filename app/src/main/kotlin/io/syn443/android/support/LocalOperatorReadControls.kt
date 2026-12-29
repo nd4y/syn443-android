@@ -55,7 +55,17 @@ private class OperatorVisit {
 private val operatorTransactions = Mutex()
 
 @Composable
-internal fun LocalOperatorReadControls(operatorRead: (suspend (String) -> Long)? = null) {
+internal fun OperatorReadButton(label: String, enabled: Boolean, submit: () -> Unit) {
+    OutlinedButton(shapes = ButtonDefaults.shapes(), enabled = enabled, onClick = submit) { Text(label) }
+}
+
+@Composable
+internal fun LocalOperatorReadControls(
+    operatorRead: (suspend (String) -> Long)? = null,
+    button: @Composable (String, Boolean, () -> Unit) -> Unit = { label, enabled, submit ->
+        OperatorReadButton(label, enabled, submit)
+    },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycle = (context as? LifecycleOwner)?.lifecycle
@@ -133,8 +143,8 @@ internal fun LocalOperatorReadControls(operatorRead: (suspend (String) -> Long)?
     // Keep the action in a fixed position in the composition. Retire the
     // clickable node when its purpose changes, including during a press.
     key(shown.action) {
-        OutlinedButton(shapes = ButtonDefaults.shapes(), enabled = !shown.busy, onClick = {
+        button(shown.action.label, !shown.busy) {
             if (!shown.busy && frame === shown) refresh(shown.action)
-        }) { Text(shown.action.label) }
+        }
     }
 }

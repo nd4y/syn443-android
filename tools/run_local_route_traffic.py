@@ -230,7 +230,7 @@ def instrument(port, step, fallback=None):
     expected = [ready]
     if fallback is not None:
         expected.append(STATUS + b"traffic_switched")
-    expected += [armed, STATUS + (b"traffic_udp_reply" if fallback is not None else b"traffic_tcp_reply"),
+    expected += [armed, STATUS + (b"traffic_udp_reply_counted" if fallback is not None else b"traffic_tcp_reply_counted"),
                  RESULT + b"traffic_ok", b"INSTRUMENTATION_CODE: -1"]
     position = 0
 
@@ -357,10 +357,12 @@ def run(datagram=False):
                     await_condition(vpn_stopped, timeout=30)
     if datagram:
         print("Local active selector switch and stale selection refusal passed", flush=True)
+        print("Local TUN counted one UDP session with a confirmed response path", flush=True)
         print("Local TUN test UID UDP reply through the selected group member passed", flush=True)
         print("Local TUN test UID blocked IPv6 route before and after IPv4 UDP delivery", flush=True)
         print("Local TUN test UID UDP, ordered DNS A/UDP and AAAA/TCP and shutdown passed", flush=True)
     else:
+        print("Local TUN counted one TCP session with a confirmed response path", flush=True)
         print("Local TUN test UID TCP reply through the observed direct exit passed", flush=True)
         print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
 

@@ -3228,6 +3228,7 @@ if mode == 'emulator':
             'panelFreshnessStatusesPreserveCopyDeadlineAndSchedule',
             'panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts',
             'stalePanelSuccessCannotClearNewerSpentQuota',
+            'repeatedExplicitDeadlineRejectsOlderRenewals',
             'addressRotationIsSealedAndOnlyAffectsNextEngine',
             'failureKeepsKnownAddressesAndDenialNeverFallsBack',
             'onlyScopedEgressAndSingleVlessAssignmentsAreAdmitted',
