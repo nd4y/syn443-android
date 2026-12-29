@@ -358,9 +358,12 @@ internal fun LoginControls(
         visit = panelVisit,
         liveVisit = {
             val live = published
+            val livePhase = live.status.optString("phase")
+            val sameEntry = if (provisioned) livePhase == "POLICY_CACHED" || livePhase == "REFRESHING"
+                else livePhase == "PROVISIONING"
             panelForeground && !nativeOpening && panelVisit == foregroundVisit && live.visit == panelVisit &&
                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                live.status.optString("phase") in setOf("POLICY_CACHED", "REFRESHING", "PROVISIONING") &&
+                sameEntry &&
                 live.status.optLong("generation", -1) == generation && live.status.optBoolean("controlPanelAvailable") &&
                 !live.status.optBoolean("busy", true)
         })

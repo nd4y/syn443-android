@@ -43,7 +43,8 @@ internal object LocalSubscriptionRefresh {
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
                                val evidenceTimeMs: Long? = null, val bounds: Bounds? = null,
-                               val reportedExpiry: Long = 0, val usage: Usage? = null)
+                               val reportedExpiry: Long = 0, val usage: Usage? = null,
+                               val attemptElapsedMs: Long? = null)
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
@@ -189,6 +190,7 @@ internal object LocalSubscriptionRefresh {
         record: (LocalSubscription, Observation) -> Unit, early: () -> Unit,
         blockedOrigins: () -> Set<String>,
         failureTimeMs: () -> Long = System::currentTimeMillis,
+        failureElapsedMs: () -> Long? = { android.os.SystemClock.elapsedRealtime() },
         download: suspend (LocalSubscription, Long, Set<String>) -> Observation,
     ): Boolean? {
         val job = currentCoroutineContext()
@@ -210,7 +212,8 @@ internal object LocalSubscriptionRefresh {
             job.ensureActive()
             return false
         } catch (_: Exception) {
-            Observation("failed", failureTimeMs())
+            val elapsed = failureElapsedMs()
+            Observation("failed", failureTimeMs(), attemptElapsedMs = elapsed)
         }
         job.ensureActive()
         if (!owns()) return false
@@ -260,22 +263,24 @@ internal object LocalSubscriptionRefresh {
                 else -> "denied"
             }
             return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds,
-                reportedExpiry = e.reportedExpiry, usage = if (e.exhausted) counters(e.usage, true) else null)
+                reportedExpiry = e.reportedExpiry, usage = if (e.exhausted) counters(e.usage, true) else null,
+                attemptElapsedMs = receivedElapsedMs)
         }
         val reported = access.reportedExpiry
         if (!access.usableBody) {
             return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime,
-                reportedExpiry = reported)
+                reportedExpiry = reported, attemptElapsedMs = receivedElapsedMs)
         }
         val patch = try {
             // Validate both network projections and DNS dependencies before committing.
             source.project(reply.body).also { plan.withAddresses(mapOf(source.index to it)) }
         } catch (_: IllegalArgumentException) {
             return Observation("changed", at, access.deadline, evidenceTimeMs = evidenceTime,
-                reportedExpiry = reported)
+                reportedExpiry = reported, attemptElapsedMs = receivedElapsedMs)
         }
         return Observation("ok", at, access.deadline, patch, access.quotaVerified, evidenceTime,
-            reportedExpiry = reported, usage = if (access.quotaVerified) counters(access.usage, false) else null)
+            reportedExpiry = reported, usage = if (access.quotaVerified) counters(access.usage, false) else null,
+            attemptElapsedMs = receivedElapsedMs)
     }
 
     private const val MAX_DEADLINE = 9_007_199_254_740_991L

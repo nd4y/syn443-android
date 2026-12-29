@@ -296,7 +296,8 @@ class StateStore private constructor(private val application: Application) {
         if (target.request?.slot != index || !ownsSubscription(target)) return false
         val stored = localMaterial() ?: return false
         val plan = subscriptionReads.forRecord(target, index, checkpoint().generation, stored.document)
-        return localAddresses.admit(plan, index, System.currentTimeMillis())
+        return localAddresses.admit(plan, index, System.currentTimeMillis(),
+            dispatchElapsedMs = android.os.SystemClock.elapsedRealtime())
     }
 
     @Synchronized internal fun finishSubscription(target: LocalSubscriptionTarget) =

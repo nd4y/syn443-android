@@ -470,6 +470,18 @@ class LocalSubscriptionControlsTest {
             node(0, "refresh").assertDoesNotExist()
             node(0, "refresh-status").assertDoesNotExist()
         }
+        // A wall-clock correction must not resurrect the stale request date.
+        ui.runOnIdle {
+            sources.value = JSONArray().put(direct().put("manualRefresh", "early")
+                .put("attemptedAtMs", at + 86_400_000L).put("unconfirmedAtMs", at + 99_000L)
+                .put("nextAttemptAtMs", at))
+        }
+        node(1, "refresh-status").performScrollTo().assertTextContains(time, substring = true)
+        ui.runOnIdle {
+            sources.value = JSONArray().put(direct().put("manualRefresh", "early")
+                .put("attemptedAtMs", at + 86_400_000L).put("nextAttemptAtMs", 0L))
+        }
+        node(1, "refresh-status").performScrollTo().assertTextEquals("Интервал обновления прошёл. Можно повторить запрос.")
         ui.runOnIdle {
             sources.value = JSONArray().put(direct().put("directAllowedAtMs", at)
                 .put("unconfirmedAtMs", at - 3_600_000L))

@@ -222,14 +222,14 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual('io.syn443.android.ChatStorageTest', CHAT_STORAGE_CLASS)
         self.assertEqual(240, CHAT_STORAGE_SECONDS)
         self.assertEqual(10, len(set(ADMIN_UI_CLASSES)))
-        self.assertEqual(48, ADMIN_UI_COUNT)
+        self.assertEqual(50, ADMIN_UI_COUNT)
         self.assertEqual(360, ADMIN_UI_SECONDS)
         excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS, *ADMIN_UI_CLASSES)
         # Report in reverse filter order. Neither receipts nor XML depend on set iteration.
         phases = (
             ('ordinary', 'notClass', ','.join(excluded), (('io.syn443.android.ExampleTest', 'firstCase'),)),
             ('admin_ui', 'class', ','.join(ADMIN_UI_CLASSES),
-             tuple((ADMIN_UI_CLASSES[i % len(ADMIN_UI_CLASSES)], f'adminUiCase{i}') for i in reversed(range(48)))),
+             tuple((ADMIN_UI_CLASSES[i % len(ADMIN_UI_CLASSES)], f'adminUiCase{i}') for i in reversed(range(50)))),
             ('chat_storage', 'class', CHAT_STORAGE_CLASS,
              tuple((CHAT_STORAGE_CLASS, f'chatCase{i}') for i in reversed(range(24)))),
             ('local_routes', 'class', ','.join(LOCAL_ROUTE_CLASSES),

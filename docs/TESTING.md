@@ -2,7 +2,7 @@
 
 ## Source usage and scheduling
 
-The local subscription inventory requires 42 journal, 12 scheduling and
+The local subscription inventory requires 45 journal, 12 scheduling and
 9 control outcomes on each emulator. Verify fresh and spent uint64 counters,
 independent quota ages, missing or contradictory evidence, separate readers,
 clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
@@ -17,6 +17,9 @@ at millisecond precision. It checks both lifetime bounds after a delayed
 write, a real backward adjustment, cold reopen and an already expired lease.
 A second case holds the decoder lock through receipt. The response time must
 precede the wait. Cancelling a waiting reader must clear the response body.
+Jump the wall clock in both directions. Reopen the encrypted journal between
+admission, completion and the next possible dispatch. Check the last millisecond
+of both periods, mode changes, a failed read, the reboot path and older records.
 
 ## Mobile invitations
 
@@ -566,13 +569,15 @@ index. It checks the first new answer, stale cancellation and remote cache
 invalidation without a warm-up. These tests do not establish how often
 packets are lost on a real TUN. AC15 and AC21 still require device evidence.
 
-The [direct administrative home entry](mobile-admin-browser.md) requires three
+The [administrative home entry](mobile-admin-browser.md) requires five
 `AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
 in `LoginControllerTest`, in addition to all six earlier trusted-browser roots.
 The API29/35/37 checker requires each exact method; Python verifies the additive
-inventory against the actual test sources. They cover one explicit browser
-launch, native separate-account entry, denied/stale/paused/disposed navigation
-and no duplicate or automatic fallback. They do not authenticate a real browser.
+inventory against the actual test sources. Check the native and full web
+destinations, dismissal, the compact layout at 200% font scale, independent
+administrator login and a single explicit browser launch. Denied, stale,
+paused and disposed actions must never retry or open another destination.
+The emulator intercepts the intent before a real browser login.
 
 The account lifecycle tests require an initial grant, revocation, actual
 Activity recreation during an unfinished read and a fresh grant from the
@@ -785,7 +790,7 @@ The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs six bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 A slow API 37 run reached the 25-minute limit with 1,159 of 1,179 ordinary
-cases completed. The 48 administration UI methods in ten classes now run
+cases completed. The 50 administration UI methods in ten classes now run
 in their own mandatory 6-minute phase immediately after the ordinary suite.
 All 24 chat storage methods run next with a 4-minute budget. They include
 real media encoding and an encrypted 25 MiB round trip. A slow ordinary

@@ -1055,10 +1055,13 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                         "early" -> {
                             val latest = listOfNotNull(attempted, pending).maxOrNull()
                             val next = if (minutes in 60..10080) latest?.plusSeconds(minutes * 60L) else null
-                            val after = listOfNotNull(next, directAllowed).maxOrNull()?.plusMillis(999L)
+                            val due = if (source.has("nextAttemptAtMs")) subscriptionInstant(source.opt("nextAttemptAtMs"))
+                                else listOfNotNull(next, directAllowed).maxOrNull()
+                            val after = due?.plusMillis(999L)
                                 ?.atZone(zone)?.takeIf { it.year in 1..9999 }
                                 ?.format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss", Locale.ROOT))
-                            if (after == null) "Интервал обновления ещё не прошёл. Новый запрос не отправлен."
+                            if (source.optLong("nextAttemptAtMs", -1L) == 0L) "Интервал обновления прошёл. Можно повторить запрос."
+                            else if (after == null) "Интервал обновления ещё не прошёл. Новый запрос не отправлен."
                             else "Интервал обновления ещё не прошёл. Следующий запрос возможен с $after."
                         }
                         "deferred" -> "Не удалось начать обновление. Проверьте сеть и повторите позже."
