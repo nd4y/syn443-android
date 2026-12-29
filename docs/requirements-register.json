@@ -2884,9 +2884,14 @@
         "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "tools/run_admin_keycloak.py",
+        "tools/admin_keycloak_realm.py",
+        "tools/test_admin_keycloak_runner.py",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakBrowser.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt"
       ],
-      "implementationScope": "The operation-reconciliation source extends exact owned mutation bytes with a fixed authenticated current-origin lookup/seal route, DPoP outer request hash and receipt actor/action/body/target binding. Separate live discovery/session/root/BOOT guards remain strict; stable encrypted editor aV2 ownership is not administrative authority. Original review deadlines and current pending CAS fence actual dispatch. The46 new JVM and29 Android roots and seven unchanged90% core-class gates remain source-pending. The native administrator uses a separate audience, scoped token and DPoP proof. A typed registration read does not use a device credential and cannot change registration. A fresh administrator proof and device-specific command carry the exact confirmation and original review ID once. A changed session cannot reuse the approval. Invitation writes use the active administrator session, a single-use review and a fresh proof. A change of session or service invalidates the review and cannot automatically replay a write. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN.",
+      "implementationScope": "The operation-reconciliation source extends exact owned mutation bytes with a fixed authenticated current-origin lookup/seal route, DPoP outer request hash and receipt actor/action/body/target binding. Separate live discovery/session/root/BOOT guards remain strict; stable encrypted editor aV2 ownership is not administrative authority. Original review deadlines and current pending CAS fence actual dispatch. The46 new JVM and29 Android roots and seven unchanged90% core-class gates remain source-pending. The native administrator uses a separate audience, scoped token and DPoP proof. A typed registration read does not use a device credential and cannot change registration. A fresh administrator proof and device-specific command carry the exact confirmation and original review ID once. A changed session cannot reuse the approval. Invitation writes use the active administrator session, a single-use review and a fresh proof. A change of session or service invalidates the review and cannot automatically replay a write. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. The hosted JVM fixture exercises the signed Android administrator protocol against an ephemeral HTTPS Keycloak with password, OTP and proof-bound refresh. The platform browser, keystore and deployed service remain separate checks.",
       "remainingScope": "Live administrator login, server grants, MFA challenges, publication, reconciliation and physical withdrawal acceptance remain open. Controller death requires a new administrator login."
     },
     {
@@ -4341,9 +4346,14 @@
         "docs/mobile-admin-bootstrap.md",
         "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "tools/run_admin_keycloak.py",
+        "tools/admin_keycloak_realm.py",
+        "tools/test_admin_keycloak_runner.py",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakBrowser.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt"
       ],
-      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent. A physical operator used the web console to assign and restore policies for a separate emulator. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN.",
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent. A physical operator used the web console to assign and restore policies for a separate emulator. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. The hosted JVM fixture exercises the signed Android administrator protocol against an ephemeral HTTPS Keycloak with password, OTP and proof-bound refresh. The platform browser, keystore and deployed service remain separate checks.",
       "remainingScope": "Requalify with current release builds and a second physical device. Full native administration remains open."
     },
     {

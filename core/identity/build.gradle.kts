@@ -75,3 +75,15 @@ tasks.register<JavaExec>("verifyReleaseDelivery") {
     doFirst { environment("SYN443_RELEASE_FIXTURE_DIR", providers.environmentVariable("SYN443_RELEASE_FIXTURE_DIR").get()) }
     mainClass.set("io.syn443.identity.ReleaseDeliveryFixture")
 }
+
+// Run only with an isolated, temporary HTTPS issuer on an Actions runner.
+// The six-line input is delivered in memory and never becomes a task argument.
+tasks.register<JavaExec>("verifyAdminKeycloak") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("io.syn443.identity.AdminKeycloakFixture")
+    standardInput = System.`in`
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("SYN443_RUNNER") == "github-hosted")
+    }
+}

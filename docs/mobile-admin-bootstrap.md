@@ -71,3 +71,29 @@ This source change has not been executed locally or physically accepted. The
 native administrative OAuth flow, separate local DPoP keys/sessions, API client
 and quick-screen UI remain unimplemented. Server grants remain mandatory;
 signed discovery metadata provides no administrative authority.
+
+## HTTPS login conformance in Actions
+
+The Android JVM job starts one temporary Keycloak with a memory database on
+the hosted Linux runner. Its HTTPS listener is bound only to 127.0.0.1. The
+container uses the digest pinned by the control plane. The fixture creates a
+fresh realm with a password and OTP flow, an explicit control audience, the
+mobile redirect, PKCE S256, DPoP and the mobile authentication context.
+
+The test first verifies that normal platform trust rejects the test issuer.
+Only the dedicated test transports trust the ephemeral CA. They retain
+hostname verification. The production Android protocol then uses a signed
+service, obtains discovery metadata and public keys, validates the callback,
+exchanges the code and rotates the token pair using the same proof key.
+The test checks the signed subject, audience, method, proof binding and
+authentication time. A retired session must fail locally without a request.
+
+The fixture uses the real HTTP login forms through an in-memory client.
+Custom Tabs, OS intent delivery, Android Keystore and access grants on a
+deployed control plane still need their own checks. No change to a real
+identity provider or device is required to run this CI job.
+
+The generated credentials enter the test JVM through stdin. Certificate
+files stay in a private tmpfs directory. The container has no log driver.
+Only a fixed outcome or a known failure label reaches Actions. The test
+classes and the temporary CA are excluded from the app.
