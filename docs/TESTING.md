@@ -656,16 +656,27 @@ waits for the first new response. A revoked source cannot keep polling alive.
 The suite checks that ordinary observations leave the encrypted file intact.
 
 The packaged view test uses the actual public Runtime constructor without
-starting it. Each emulator runs four bounded instrumentation phases on the
+starting it. Each emulator runs five bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
+All 24 chat storage methods run next with a 4-minute budget. They include
+real media encoding and an encrypted 25 MiB round trip. A slow ordinary
+suite on API 29 reached its deadline after 1,056 completions. Timing the
+storage work separately helps isolate its contribution.
 The 15 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case
-stops the run. Only the exact union of all four source inventories can
+stops the run. Only the exact union of all five source inventories can
 produce the final JUnit report. There is no retry of an interrupted phase.
 Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.
+
+Before either APK is installed the camera harness requires two observations
+of the same unlocked launcher window and its visible content. The readiness
+budget is 60 seconds with a 90-second host bound. Every observed system error
+dialog stops the run. A malformed process name belonging to a different
+numeric PID can produce only a fixed diagnostic note on a verified ANR.
+A malformed record for the affected PID leaves the attribution unknown.
 
 [Owned VPN Settings evidence](vpn-settings-evidence.md) adds six synthetic
 helper cases to the existing documents job. It preserves the actual Always-on
@@ -843,11 +854,15 @@ live administration remain pending. The historical v88 paragraphs below retain
 their original narrower scope and counts.
 
 [First device assignment](native-layered-editor.md) adds four required
-coordinator outcomes and one route outcome to the editor gates. The 67 editor
+coordinator outcomes and one route outcome to the editor gates. Device
+restore adds two coordinator outcomes and one route outcome. The 70 editor
 and 21 comparison outcomes are mandatory on each API. They include encrypted
 copy recovery, a stale list, editor isolation, exact retries, owner and draft
 changes, a mismatched preview recipient, and publication after explicit review.
-The first-assignment projector joins the 90% class coverage checks. These
+Restore tests cover cancellation, stale confirmations, account and head
+changes, unavailable history, encrypted cold recovery, pending work and the
+separate preview and publication calls. The initial and restore projectors
+join the 90% class coverage checks. These
 fixtures use synthetic identities and require separate live acceptance.
 
 [Native layered administration](mobile-layered-editor-contract.md) v88 source
@@ -1041,7 +1056,7 @@ The [enrolled native VPN](enrolled-vpn.md) adds three controller cases for authe
 
 [Health attribution](health-attribution.md) raises the required health JVM minimum to21. It tests frozen timeout stages, queued timeout and queued cancellation without mislabeling local capacity as a network failure. Cold-start physical attribution remains separate.
 
-Support chat adds encrypted SQL, account fencing, 25 MiB chunks, real photo/video compression and cancellation checks. The minimum is 110 outcomes on every emulator API. API37 excludes only the crashing virtual `c2.goldfish.h264.decoder`; a mandatory selection test preserves the remaining codec order, and the same successful 1080p-to-720p H264/AAC compression assertions still run. Physical codec behavior requires separate device evidence. The composer cancellation
+Support chat adds encrypted SQL, account fencing, 25 MiB files in 256 KiB chunks, real photo/video compression and cancellation checks. The minimum is 110 outcomes on every emulator API. API37 excludes only the crashing virtual `c2.goldfish.h264.decoder`; a mandatory selection test preserves the remaining codec order, and the same successful 1080p-to-720p H264/AAC compression assertions still run. Physical codec behavior requires separate device evidence. The composer cancellation
 case starts a real export, suspends the return from startup and requires a handler
 callback on the same worker before the UI cancels. Blocking that thread would
 also block Media3's callbacks. The composer stays busy until the startup barrier

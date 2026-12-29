@@ -12,13 +12,13 @@ import java.util.Collections
  * conservative: cancellation/unknown replies never make them safe to replace. */
 internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorStore,
     private val boot:()->Int,private val elapsed:()->Long,private val promotionStoreFactory:(()->AdminEditorStore)?=null) {
-    enum class Kind { OPEN, OPEN_INITIAL, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
+    enum class Kind { OPEN, OPEN_INITIAL, OPEN_RESTORE, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
     class Command(val kind:Kind,val device:String="",val binding:String="",val localRevision:Long=0,
         pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="",
         val initialDraft: AdminInitialDraft? = null) {
         init {
             require((kind == Kind.OPEN_INITIAL) == (initialDraft != null))
-            if (initialDraft != null) {
+            if (initialDraft != null || kind == Kind.OPEN_RESTORE) {
                 require(AdminWire.id.matches(device) && editorDigest(binding) && localRevision == 0L)
                 require(pages.isEmpty() && reviewBinding.isEmpty() && reviewDeadline == 0L &&
                     comparisonBinding.isEmpty() && operationBinding.isEmpty())
@@ -207,12 +207,12 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         return result
     }
 
-    private fun verifyInitialRecipient(checked: AdminLayerPreview, current: AdminLayerInventory) {
+    private fun verifyDeviceRecipient(checked: AdminLayerPreview, current: AdminLayerInventory) {
         val recipients = JSONObject(checked.wireJson()).getJSONObject("preview").getJSONArray("recipients")
         if (recipients.length() != 1) fail("INVALID_REPLY")
         val row = recipients.getJSONObject(0)
         if (row.getString("device") != current.device || row.getString("owner") != ownerOf(current) ||
-            row.getLong("baseRevision") != 0L || row.getString("baseHash").isNotEmpty()) fail("INVALID_REPLY")
+            row.getLong("baseRevision") != current.revision || row.getString("baseHash") != current.hash) fail("INVALID_REPLY")
     }
 
     private fun recoverInitial(current: AdminLayerInventory, saved: AdminLayerDraft?, candidate: AdminLayerProposal, access: Access) {
@@ -500,6 +500,83 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         savedRevision=saved.revision;dirty=text()!=saved.proposal.wireJson()
         return saved
     }
+    // Preparing a restore never displaces a local edit, a pending request, or
+    // an uncertain operation. The only write here is an encrypted local create.
+    private fun openRestore(command: Command, access: Access) {
+        clearRam()
+        val starting = admitted(access)
+        fun authorize(): AdminLayerOwnership = admitted(access).also {
+            if (!starting.sameLocalSession(it)) fail("REAUTHENTICATE")
+        }
+        try {
+            val existing = store.recoverOwned(starting.serviceHash, starting.actor)
+            if (existing != null) {
+                if (existing.owner.deviceId != command.device) otherDraft(command.device)
+                else fail("RESTORE_IN_USE")
+                return
+            }
+        } catch (e: AdminEditorStorageException) {
+            // A prior, closed slot may have a different owner. Only create()
+            // can distinguish a tombstone without reading that owner's data.
+            if (e.reason != AdminEditorStorageFailure.OWNER_MISMATCH) throw e
+        }
+        fun checkVisible(current: AdminLayerInventory) {
+            val owner = ownerOf(current)
+            if (!editorDigest(owner) || current.device != command.device || current.historical ||
+                current.revision < 2 || current.revision != current.currentRevision ||
+                current.approvalUntilMs <= authorize().time.upperMs ||
+                AdminRestoreBinding.of(owner, AdminPublicationRef(current.device, current.revision, current.hash)) != command.binding)
+                fail("RESTORE_CHANGED")
+        }
+        authorize()
+        val before = currentInventory(command.device, access)
+        checkVisible(before)
+        val history = remote(AdminLayerControl.restoreHead(before.device, before.revision, before.hash, Identity.random()),
+            access) as? AdminLayerInventory ?: fail("INVALID_REPLY")
+        authorize()
+        if (history.device != before.device || ownerOf(history) != ownerOf(before) ||
+            history.revision != before.revision || history.currentRevision != before.revision || history.hash != before.hash)
+            fail("RESTORE_CHANGED")
+        val previous = history.previous ?: fail("INVALID_REPLY")
+        val prior = remote(AdminLayerControl.history(previous.device, previous.revision, previous.hash, Identity.random()),
+            access) as? AdminLayerInventory ?: fail("INVALID_REPLY")
+        authorize()
+        // Reading the immutable pair does not establish that it is still the
+        // latest pair. Read current authority again before local projection.
+        val current = currentInventory(command.device, access)
+        checkVisible(current)
+        val draftId = "mobile-" + Identity.random()
+        val upper = authorize().time.upperMs
+        val proposal = try {
+            AdminLayerRestore.device(current, history, prior, draftId, upper)
+        } catch (error: AdminException) {
+            when (error.reason) {
+                AdminFailure.CONFLICT -> fail("RESTORE_CHANGED")
+                AdminFailure.INVALID_REPLY -> fail("RESTORE_UNSUPPORTED")
+                else -> throw error
+            }
+        }
+        val bytes = proposal.wireJson().toByteArray(Charsets.UTF_8)
+        try {
+            val owner = AdminEditorOwner(starting.serviceHash, starting.actor, command.device, draftId)
+            if (authorize().time.upperMs >= current.approvalUntilMs) fail("RESTORE_CHANGED")
+            record = try {
+                store.create(owner, bytes)
+            } catch (e: AdminEditorStorageException) {
+                if (e.reason == AdminEditorStorageFailure.ALREADY_EXISTS) fail("RESTORE_IN_USE")
+                throw e
+            }
+            authorize()
+        } finally {
+            bytes.fill(0)
+        }
+        head = current
+        base = current
+        savedRevision = 0
+        dirty = true
+        phase = AdminEditorPhase.EDITING
+    }
+
     private fun open(command:Command,access:Access) {
         require(command.device.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         clearReview();clearComparison();activeOperation=null;publishedRevision=0
@@ -692,11 +769,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                     if (checked.replayOnly && initialAssignment) readCurrentAfterAcknowledgement(access)
                     else if(checked.replayOnly){clearReview();clearComparison();phase=AdminEditorPhase.LOCAL_DIRTY;error="REVIEW_REQUIRED"}
                     else {
-                        if (initialAssignment) {
-                            val prepared = preparedDiff
-                            if (prepared == null || prepared.proposalHash != proposalHash()) fail("REVIEW_REQUIRED")
-                            verifyInitialRecipient(checked, prepared.current)
-                        }
+                        val prepared = preparedDiff
+                        if (prepared == null || prepared.proposalHash != proposalHash()) fail("REVIEW_REQUIRED")
+                        verifyDeviceRecipient(checked, prepared.current)
                         val deadline=access.reviewDeadline(checked);val owned=admitted(access)
                         if(deadline<=elapsed() || deadline>owned.sessionUntilElapsedMs)fail("REVIEW_EXPIRED")
                         preview=checked;reviewDeadline=deadline;reviewBoot=boot();reviewDocument=documentBinding()
@@ -705,10 +780,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         recipients=(0 until recipientsJson.length()).map {recipientsJson.getJSONObject(it).getString("device")}
                         diffs=if(initialAssignment)listOf("Первое назначение. Проверьте все параметры нового плана.") else overrideSummary()
                         phase=AdminEditorPhase.REVIEW
-                        val prepared=preparedDiff
-                        if(prepared!=null && prepared.proposalHash==proposalHash())
-                            comparisonCache=cache(null,prepared.diff,prepared.current,prepared.saved,owned,true,reviewBinding,deadline)
-                        else comparisonCache=null
+                        comparisonCache=cache(null,prepared.diff,prepared.current,prepared.saved,owned,true,reviewBinding,deadline)
                         preparedDiff=null
                     }
                 }
@@ -916,7 +988,8 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 otherDraft(command.device)
                 return model()
             }
-            if (command.kind == Kind.OPEN_INITIAL) openInitial(command, access)
+            if (command.kind == Kind.OPEN_RESTORE) openRestore(command, access)
+            else if (command.kind == Kind.OPEN_INITIAL) openInitial(command, access)
             else if(command.kind==Kind.OPEN)open(command,access) else {
                 val r=selected(command)
                 if(initialAssignment && command.kind in setOf(Kind.SAVE_LOCAL,Kind.SAVE_DRAFT,Kind.REBASE,Kind.COMPARE)) fail("LIMITED")
@@ -928,7 +1001,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 if(command.kind !in setOf(Kind.POLL,Kind.RETRY_EXACT,Kind.CHECK_OUTCOME,Kind.SEAL_PENDING) && r.pending!=null)fail("PENDING")
                 if(command.kind !in setOf(Kind.CHECK_OUTCOME,Kind.SEAL_PENDING))clearOutcome()
                 when(command.kind) {
-                    Kind.OPEN, Kind.OPEN_INITIAL->Unit
+                    Kind.OPEN, Kind.OPEN_INITIAL, Kind.OPEN_RESTORE->Unit
                     Kind.SAVE_LOCAL->{
                         require(command.pages.size<=64 && command.pages.all {it.length<=8192 && editorUnicode(it)})
                         val raw=command.pages.joinToString("");val bytes=raw.toByteArray(Charsets.UTF_8)
@@ -956,12 +1029,12 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         if(phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline || reviewDocument!=documentBinding() ||
                             boot()!=reviewBoot || elapsed()>=reviewDeadline || elapsed()<lastElapsed)fail("REVIEW_EXPIRED")
                         val version=mutationVersion(access)
-                        if (initialAssignment) {
-                            val prepared = verifyInitial(access, proposal())
-                            verifyInitialRecipient(checked, prepared.current)
-                            if (recipients != listOf(r.owner.deviceId) || comparisonCache?.readOnly != true ||
-                                comparisonCache?.review != command.reviewBinding) fail("REVIEW_REQUIRED")
-                        }
+                        val reviewed = currentComparison(access)
+                        if (!reviewed.readOnly || reviewed.review != command.reviewBinding ||
+                            reviewed.reviewDeadline != command.reviewDeadline || recipients != listOf(r.owner.deviceId))
+                            fail("REVIEW_REQUIRED")
+                        verifyDeviceRecipient(checked, reviewed.current)
+                        if (initialAssignment) verifyDeviceRecipient(checked, verifyInitial(access, proposal()).current)
                         val owned=admitted(access)
                         if(preview!==checked || phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline ||
                             reviewDocument!=documentBinding() || boot()!=reviewBoot || elapsed()>=reviewDeadline || elapsed()<lastElapsed)fail("REVIEW_EXPIRED")
@@ -995,6 +1068,18 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 is Failure->e.code;is AdminException->e.reason.name
                 is AdminEditorStorageException->when(e.reason){AdminEditorStorageFailure.STALE->"CONFLICT";AdminEditorStorageFailure.OWNER_MISMATCH->"ACCESS_DENIED";else->"STORAGE_"+e.reason.name}
                 else->"INVALID_PROPOSAL"
+            }
+            if (command.kind == Kind.OPEN_RESTORE) {
+                // A failed attempt cannot expose another draft or offer its commands.
+                clearRam()
+                val reason = if (code == "CONFLICT") "RESTORE_CHANGED" else code
+                phase = when (reason) {
+                    "RESTORE_CHANGED", "RESTORE_IN_USE" -> AdminEditorPhase.CONFLICT
+                    "REAUTHENTICATE", "SESSION_EXPIRED", "CANCELLED" -> AdminEditorPhase.NEEDS_REAUTH
+                    else -> AdminEditorPhase.UNAVAILABLE
+                }
+                error = reason
+                return AdminEditorModel(device = command.device, phase = phase, readOnly = true, error = reason)
             }
             error=code
             if (initialAssignment && record?.pending == null) clearComparison()

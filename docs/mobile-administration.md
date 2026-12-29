@@ -10,6 +10,11 @@ configuration for one unassigned device after an explicit preview and
 confirmation. Creating the first draft requires the web panel. The shortcut
 below is also available for proposals the native editor cannot project.
 
+For devices with at least two published versions, the same editor can
+prepare an encrypted local draft from the preceding device overrides.
+Confirmation of the draft and publication are separate actions. Restoring
+a shared template or changing an access grant requires a different workflow.
+
 An optional `controlPanelOrigin` can be supplied by the owner bootstrap or the
 offline-root-signed service descriptor. It must be a canonical HTTPS origin:
 no userinfo, path, query, fragment, trailing hostname dot, uppercase authority or

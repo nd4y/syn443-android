@@ -29,7 +29,7 @@ internal class AdminLayerExpected(val id:String="",val revision:Long=0,val hash:
     val proposal:AdminLayerProposal?=null,val actor:String="",val origin:String="",val jobId:String="",
     val jobKind:AdminLayerAction?=null,val initialRequestId:String="",val preview:AdminLayerPreview?=null,
     val replayOnly:Boolean=false,val publication:Boolean=false,val promotion:AdminPromotionRequestBinding?=null,
-    val promotionDraftSource:AdminPromotionSource?=null)
+    val promotionDraftSource:AdminPromotionSource?=null,val previous:Boolean=false)
 
 class AdminLayerProposal internal constructor(internal val document:AdminLayerJson.Document) {
     private val root get()=document.root.jsonObject
@@ -79,7 +79,8 @@ class AdminPromotionPrepared internal constructor(
 }
 class AdminLayerInventory internal constructor(wire:String,internal val document:AdminLayerJson.Document,
     val device:String,val revision:Long,val hash:String,val mode:String,val approvalUntilMs:Long,
-    val currentRevision:Long,val historical:Boolean,val publication:AdminPublicationFacts?=null):AdminLayerReply(wire)
+    val currentRevision:Long,val historical:Boolean,val publication:AdminPublicationFacts?=null,
+    val previous:AdminLayerPublishedHead?=null):AdminLayerReply(wire)
 class AdminPublicationFacts internal constructor(val authorRef:String,val publishedAtMs:Long) {
     override fun toString()="AdminPublicationFacts([redacted])"
 }
@@ -154,6 +155,13 @@ object AdminLayerControl {
     fun history(device:String,revision:Long,hashValue:String,requestId:String)=checked {
         identifier(device);base(revision,hashValue);require(revision>0)
         request(AdminLayerAction.HISTORY,requestId,objectBytes("id" to quote(device),"revision" to revision.toString(),"hash" to quote(hashValue)),AdminLayerExpected(id=device,revision=revision,hash=hashValue))
+    }
+    /** Read the selected head and its exact predecessor before a private device restore. */
+    fun restoreHead(device:String,revision:Long,hashValue:String,requestId:String)=checked {
+        identifier(device);base(revision,hashValue);require(revision>=2)
+        request(AdminLayerAction.HISTORY,requestId,objectBytes("id" to quote(device),"revision" to revision.toString(),
+            "hash" to quote(hashValue),"includePrevious" to "true"),
+            AdminLayerExpected(id=device,revision=revision,hash=hashValue,previous=true))
     }
     /** Explicit scoped history metadata read; ordinary history wire stays unchanged. */
     fun publication(device:String,revision:Long,hashValue:String,requestId:String)=checked {
@@ -450,13 +458,21 @@ object AdminLayerControl {
         val value=doc.root.jsonObject;val expected=request.expected;val historical=request.action==AdminLayerAction.HISTORY
         val revision=number(value,"revision");val current=number(value,"currentRevision");val hashValue=text(value.getValue("hash"))
         if(historical)require(value["historical"]==JsonPrimitive(true) && revision==expected.revision && hashValue==expected.hash && current>=revision)
+        require(("previous" in value)==expected.previous)
+        val previous=value["previous"]?.let {element->
+            require(historical && revision>=2)
+            val ref=element.jsonObject;shape(ref,setOf("revision","hash"))
+            val prior=number(ref,"revision",1);val priorHash=text(ref.getValue("hash"))
+            require(prior==revision-1 && hash.matches(priorHash) && priorHash!=hashValue)
+            AdminLayerPublishedHead(expected.id,prior,priorHash)
+        }
         require("publication" !in value || historical && expected.publication)
         val publication=value["publication"]?.let {element->
             val metadata=element.jsonObject;shape(metadata,setOf("authorRef","publishedAtMs"))
             AdminPublicationFacts(digest(text(metadata.getValue("authorRef"))),
                 number(metadata,"publishedAtMs",1,minOf(8_640_000_000_000_000L,time.upperMs)))
         }
-        val normalized=if(historical)JsonObject(value.filterKeys {it!="historical" && it!="publication"}+mapOf("currentRevision" to JsonPrimitive(revision))) else value
+        val normalized=if(historical)JsonObject(value.filterKeys {it!="historical" && it!="publication" && it!="previous"}+mapOf("currentRevision" to JsonPrimitive(revision))) else value
         val ordinary=AdminControl.configuration(normalized,expected.id,time,wire)
         val values=value.getValue("layers").jsonArray
         if(revision>0) {
@@ -468,7 +484,8 @@ object AdminLayerControl {
             val restrictions=effective.getValue("restrictions").jsonArray;require(restrictions.size<=256)
             restrictions.forEach {val r=it.jsonObject;shape(r,setOf("permission","origin"));permission(r.getValue("permission"));origin(r.getValue("origin"),origins)}
         }
-        return AdminLayerInventory(wire,doc,ordinary.device,revision,hashValue,ordinary.mode,number(value,"approvalUntilMs"),current,historical,publication)
+        if(expected.previous && current!=revision)throw AdminException(AdminFailure.CONFLICT)
+        return AdminLayerInventory(wire,doc,ordinary.device,revision,hashValue,ordinary.mode,number(value,"approvalUntilMs"),current,historical,publication,previous)
     }
     fun parseReply(request:AdminLayerRequest,raw:String,time:TimeWindow):AdminLayerReply=checked {
         require(raw.toByteArray(Charsets.UTF_8).size in 1..524_288)
@@ -662,7 +679,7 @@ object AdminLayerControl {
         val rawLayers=doc.raw(doc.root.jsonObject.getValue("layers"))
         deviceProposal(inventory,draftId,1,approvalUntilMs,rawLayers)
     }
-    private fun deviceProposal(base:AdminLayerInventory,draftId:String,draftRevision:Long,approvalUntilMs:Long,rawLayers:String,mode:String=base.mode):AdminLayerProposal {
+    internal fun deviceProposal(base:AdminLayerInventory,draftId:String,draftRevision:Long,approvalUntilMs:Long,rawLayers:String,mode:String=base.mode):AdminLayerProposal {
         val bundle=objectBytes("device" to quote(base.device),"baseRevision" to base.revision.toString(),"baseHash" to quote(base.hash),"layers" to rawLayers)
         return proposal(objectBytes("draftId" to quote(draftId),"draftRevision" to draftRevision.toString(),"targetKind" to quote("device"),
             "targetId" to quote(base.device),"mode" to quote(mode),"approvalUntilMs" to approvalUntilMs.toString(),"bundles" to "[$bundle]"))

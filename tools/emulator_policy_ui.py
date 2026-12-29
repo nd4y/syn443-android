@@ -223,8 +223,9 @@ def correlated_anr_owner(before,after,events,processes,started,finished,*,eviden
     am_anr's first field is a user ID, NOT a UID. Bind its PID/process to
     am_proc_start's UID and the current, still-not-responding ProcessRecord.
     Historical lastanr activity snapshots alone cannot establish that owner.
-    Unknown formats, replaced focus/processes and multiple recent ANRs fail
-    closed. This diagnostic never authorizes a UI action or recovery.
+    Only the name format of a start with a provably different PID may be
+    irrelevant. Unknown identities, replaced focus/processes and multiple
+    recent ANRs fail closed. This never authorizes a UI action or recovery.
     """
     unknown={'category':'unknown','correlated':False}
     counts={key:None for key in _EVIDENCE_COUNTS}
@@ -274,17 +275,23 @@ def correlated_anr_owner(before,after,events,processes,started,finished,*,eviden
             parsed.append((stamp,'anr',user,pid,fields[2],None))
         else:
             if not re.fullmatch(rb'[0-9]{1,10}',fields[2]):return malformed(_EventField.START_UID)
-            if not re.fullmatch(rb'[A-Za-z0-9_.:]{1,160}',fields[3]):return malformed(_EventField.START_PROCESS)
             uid=int(fields[2])
             if uid>2_147_483_647 or uid//100_000!=user:return stop('process_start','identity_mismatch')
-            parsed.append((stamp,'start',user,pid,fields[3],uid))
+            # Keep every start in the bounded set, including possible PID
+            # reuse before or after the ANR. Do not retain unsupported names.
+            if not fields[3]:return malformed(_EventField.START_PROCESS)
+            name=fields[3] if re.fullmatch(rb'[A-Za-z0-9_.:]{1,160}',fields[3]) else None
+            parsed.append((stamp,'start',user,pid,name,uid))
         if len(parsed)>256:return stop('events','oversized')
     recent=[row for row in parsed if row[1]=='anr' and oldest<=row[0]<newest]
-    counts['recent_anr']=min(2,len(recent))
-    if len(recent)!=1:return stop('events','ambiguous' if len(recent)>1 else 'stale_or_future' if any(row[1]=='anr' for row in parsed) else 'missing')
+    if len(recent)!=1:
+        counts['recent_anr']=min(2,len(recent))
+        return stop('events','ambiguous' if len(recent)>1 else 'stale_or_future' if any(row[1]=='anr' for row in parsed) else 'missing')
     event=recent[0]
-    if (event[2],event[4])!=focus[1:]:return stop('focus','identity_mismatch')
     starts=[row for row in parsed if row[1]=='start' and row[3]==event[3]]
+    if any(row[4] is None for row in starts):return malformed(_EventField.START_PROCESS)
+    counts['recent_anr']=1
+    if (event[2],event[4])!=focus[1:]:return stop('focus','identity_mismatch')
     counts['process_start']=min(2,len(starts))
     if len(starts)!=1:return stop('process_start','ambiguous' if len(starts)>1 else 'missing')
     source=starts[0]
@@ -315,6 +322,8 @@ def correlated_anr_owner(before,after,events,processes,started,finished,*,eviden
     category=_anr_category(candidates[0])
     if category is None:return stop('owner','unmapped_owner')
     _owner_evidence(evidence,'complete','known_owner',counts,True)
+    if type(evidence) is dict and any(row[1]=='start' and row[3]!=event[3] and row[4] is None for row in parsed):
+        evidence['eventNote']='unrelated_start_format'
     return {'category':category,'correlated':True}
 
 

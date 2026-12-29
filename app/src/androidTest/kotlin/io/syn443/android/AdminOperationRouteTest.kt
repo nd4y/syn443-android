@@ -186,7 +186,8 @@ class AdminOperationRouteTest {
     }
 
     private fun assertCardDataRetired() {
-        val privileged = hasTestTag("admin-edit-configuration") or hasTestTag("admin-config-summary") or
+        val privileged = hasTestTag("admin-edit-configuration") or hasTestTag("admin-restore-device") or
+            hasTestTag("admin-config-summary") or
             hasTestTag("admin-runtime-summary") or hasTestTag("admin-config-toggle") or
             hasTestTag("admin-runtime-toggle") or hasTestTag("admin-publication-load") or hasTestTag("admin-publication-facts")
         assertNoInventoryNode(privileged)
@@ -208,7 +209,8 @@ class AdminOperationRouteTest {
 
     private fun Bridge.showAgingPage(clock: AtomicLong) {
         rootPage = agingPage()
-        cardDocument = AdminDocument(listOf("verbatim"), "Отчёт по политике 4.", validUntilElapsedMs = 2_000L)
+        cardDocument = AdminDocument(listOf("verbatim"), "Отчёт по политике 4.",
+            AdminPublicationRef(device, 5L, "a".repeat(64)), validUntilElapsedMs = 2_000L, owner = owners.first())
         runtimeDocument = AdminDocument(listOf("runtime"), "Данные о VPN.", validUntilElapsedMs = 2_500L)
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) { AdminRoute(this@showAgingPage, elapsedMs = clock::get) }
@@ -245,8 +247,15 @@ class AdminOperationRouteTest {
         compose.mainClock.advanceTimeBy(600L)
         waitEnabled(container, "admin-runtime-summary")
         compose.onNodeWithTag("admin-runtime-summary").assertTextContains("Архивный отчёт", substring = true)
+        // The published document still exists. Retiring its filtered row must
+        // also dismiss the separate confirmation window before any scrolling.
+        clickInventory("admin-restore-device")
+        waitNode("admin-restore-confirm")
+        compose.onNodeWithTag("admin-restore-confirm").assertIsEnabled()
         compose.runOnIdle { clock.set(3_000L) }
         compose.mainClock.advanceTimeBy(600L)
+        compose.onNodeWithTag("admin-restore-confirm").assertDoesNotExist()
+        compose.onNodeWithTag("admin-restore-cancel").assertDoesNotExist()
         waitEnabled(container, "admin-card-filtered")
         assertCardDataRetired()
         waitEnabled(container, "admin-device-synthetic-second")
@@ -518,9 +527,12 @@ class AdminOperationRouteTest {
             assertTrue(bridge.commands.isEmpty())
         }
         bridge.favoritePage = null
+        bridge.cardDocument = AdminDocument(listOf("synthetic"), "Слой устройства",
+            AdminPublicationRef(bridge.device, 5L, "b".repeat(64)), owner = bridge.owners.first())
         clickInventory("admin-favorite-mark-0")
         clickShortcut()
         waitEnabled("admin-content", "admin-runtime-summary")
+        waitEnabled("admin-content", "admin-restore-device")
         val held = CompletableDeferred<Unit>()
         bridge.beforeRuntime = { held.await() }
         try {

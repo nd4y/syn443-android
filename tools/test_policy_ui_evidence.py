@@ -9,6 +9,7 @@ import emulator_policy_ui as ui
 
 
 UNKNOWN = {'category': 'unknown', 'correlated': False}
+OTHER_START = b'1699999899.000 660 700 I am_proc_start: [0,8765,10035,private-owner,service,synthetic]\n'
 COUNTS = {'focus_before', 'focus_after', 'recent_anr', 'process_start', 'active_anr', 'matching_process'}
 COMMANDS = (
     ('shell', 'getprop', 'ro.hardware'),
@@ -177,6 +178,80 @@ class PolicyUiEvidenceTest(unittest.TestCase):
         self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
         self.assert_evidence(evidence, 'focus', 'changed')
 
+    def test_unrelated_start_format_is_only_a_fixed_note_on_a_known_owner(self):
+        values = observations()
+        original = values[2]
+        stale = original.splitlines(keepends=True)[1].replace(b'1699999998.123', b'1699999800.123')
+        stale = stale.replace(b',2468,', b',8765,')
+        expected = {'category': 'system_ui', 'correlated': True}
+        evidence = {'stale': 'private-detail'}
+        for events in (OTHER_START + original, original + OTHER_START,
+                       stale + OTHER_START + original, OTHER_START * 254 + original):
+            values[2] = events
+            self.assertEqual(ui.correlated_anr_owner(*values), expected)
+            self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), expected)
+            detail = evidence.copy()
+            self.assertEqual(detail.pop('eventNote'), 'unrelated_start_format')
+            self.assert_evidence(detail, 'complete', 'known_owner', True)
+            self.assertEqual(detail['counts'], {key: 1 for key in COUNTS})
+            for raw in ('private-owner', '8765', '10035', '1699999899', 'synthetic'):
+                self.assertNotIn(raw, repr(evidence))
+
+        # No stale note for an ordinary process name. Irregular names count
+        # against the same 256-row bound even when none belongs to the ANR.
+        values[2] = original + OTHER_START.replace(b'private-owner', b'other.owner')
+        self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), expected)
+        self.assert_evidence(evidence, 'complete', 'known_owner', True)
+        values[2] = OTHER_START * 255 + original
+        self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+        self.assert_evidence(evidence, 'events', 'oversized')
+
+    def test_start_format_exception_never_proves_a_reused_or_unverified_pid(self):
+        values = observations()
+        original = values[2]
+        start, anr = original.splitlines(keepends=True)
+        same_pid = OTHER_START.replace(b',8765,', b',2468,')
+        late = same_pid.replace(b'1699999899.000', b'1700000001.000')
+        evidence = {'eventNote': 'unrelated_start_format'}
+        for events in (same_pid + anr, same_pid + original, original + late,
+                       original + late.replace(b',2468,', b',002468,'),
+                       OTHER_START + original + late.replace(b'[0,2468,10035,', b'[1,2468,110035,')):
+            values[2] = events
+            self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+            self.assert_rejected_event(evidence, 'start_process', 'system_ui')
+            self.assertEqual(ui.correlated_anr_owner(*values), UNKNOWN)
+
+        for field, altered in (
+            ('line', OTHER_START.replace(b']', b'')),
+            ('arity', OTHER_START.replace(b',service,synthetic', b'')),
+            ('user', OTHER_START.replace(b'[0,', b'[-1,')),
+            ('pid', OTHER_START.replace(b',8765,', b',0,')),
+            ('start_uid', OTHER_START.replace(b',10035,', b',-1,')),
+            ('start_process', OTHER_START.replace(b'private-owner', b'')),
+        ):
+            with self.subTest(field=field):
+                values[2] = original + altered
+                self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+                self.assert_rejected_event(evidence, field, 'system_ui')
+
+        for events, stage, reason in (
+            (OTHER_START + anr, 'process_start', 'missing'),
+            (original + OTHER_START + start, 'process_start', 'ambiguous'),
+            (original + OTHER_START.replace(b',10035,', b',110035,'), 'process_start', 'identity_mismatch'),
+            (OTHER_START + start, 'events', 'missing'),
+            (OTHER_START + original + anr, 'events', 'ambiguous'),
+            (OTHER_START + original.replace(b'1699999998.123', b'1699999800.123'), 'events', 'stale_or_future'),
+        ):
+            with self.subTest(stage=stage, reason=reason):
+                values[2] = events
+                self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+                self.assert_evidence(evidence, stage, reason)
+
+        values[2] = OTHER_START + original
+        values[3] = values[3].replace(b'pid=2468', b'pid=2469')
+        self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+        self.assert_evidence(evidence, 'process', 'identity_mismatch')
+
     def test_transport_evidence_retains_constant_commands_and_existing_deadline(self):
         values = observations()
         replies = (b'ranchu\n', b'1700000000\n', values[0], values[2], values[3], values[1], b'1700000002\n')
@@ -193,7 +268,18 @@ class PolicyUiEvidenceTest(unittest.TestCase):
             tap.assert_not_called()
         self.assertEqual(calls, list(COMMANDS))
         self.assert_evidence(evidence, 'complete', 'known_owner', True)
-        # A malformed, unrelated start still rejects the entire observation.
+        # A different PID and a nonstandard name do not change the command
+        # sequence or allow a retry. Broken numeric evidence still fails.
+        calls.clear()
+        normal = replies
+        replies = (*normal[:3], OTHER_START + normal[3], *normal[4:])
+        with patch.object(ui, 'adb', side_effect=observe), patch.object(ui.time, 'monotonic', return_value=0), patch.object(ui, 'tap') as tap:
+            self.assertEqual(ui.anr_owner_diagnostic(evidence=evidence), {'category': 'system_ui', 'correlated': True})
+            tap.assert_not_called()
+        self.assertEqual(calls, list(COMMANDS))
+        self.assertEqual(evidence.pop('eventNote'), 'unrelated_start_format')
+        self.assert_evidence(evidence, 'complete', 'known_owner', True)
+        replies = normal
         calls.clear()
         other = b'1699999899.000 660 700 I am_proc_start: [0,8765,-1,private.owner.fixture,service,synthetic]\n'
         replies = (*replies[:3], replies[3] + other, *replies[4:])
@@ -240,8 +326,9 @@ class PolicyUiEvidenceTest(unittest.TestCase):
                 return b''
             def diagnostic(*, evidence=None):
                 if fill_evidence:
-                    ui._owner_evidence(evidence, 'complete', 'known_owner', correlated=True)
-                    return {'category': 'system_ui', 'correlated': True}
+                    values = observations()
+                    values[2] += OTHER_START
+                    return ui.correlated_anr_owner(*values, evidence=evidence)
                 # A legacy-compatible substitute does not fill the collector.
                 return UNKNOWN.copy()
             with patch.object(ui, 'adb', side_effect=adb), patch.object(ui, 'tree', return_value=blocked), patch.object(ui, 'tap') as tap, patch.object(ui, 'anr_owner_diagnostic', side_effect=diagnostic) as observed, patch.object(ui.time, 'sleep'), patch.object(ui.time, 'monotonic', side_effect=itertools.count()), patch('builtins.print') as output:
@@ -255,7 +342,12 @@ class PolicyUiEvidenceTest(unittest.TestCase):
             self.assertIn("'focusedSettingsANR': False", message)
             self.assertIn("'stage': 'complete'" if fill_evidence else "'stage': 'input'", message)
             self.assertIn("'trust': 'correlated'" if fill_evidence else "'trust': 'unverified'", message)
-            if not fill_evidence:
+            if fill_evidence:
+                self.assertIn("'eventNote': 'unrelated_start_format'", message)
+                for raw in ('private-owner', '8765', '10035'):
+                    self.assertNotIn(raw, message)
+            else:
+                self.assertNotIn('eventNote', message)
                 self.assertIn("'reason': 'not_observed'", message)
                 self.assertNotIn("'stage': 'complete'", message)
             for raw in ('private-detail', 'private.owner.fixture', 'abc123'):

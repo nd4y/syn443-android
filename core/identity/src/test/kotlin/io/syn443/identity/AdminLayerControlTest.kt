@@ -92,6 +92,7 @@ class AdminLayerControlTest {
         val saved=AdminLayerControl.parseReply(AdminLayerControl.saveDraft(0,p,id),f.draft(p),f.time) as AdminLayerDraft
         val ready=f.ready();val preview=checkNotNull(ready.preview)
         val requests=listOf(AdminLayerControl.inventory(f.device,id),AdminLayerControl.history(f.device,2,f.baseHash,id),
+            AdminLayerControl.restoreHead(f.device,2,f.baseHash,id),
             AdminLayerControl.listDrafts("device",f.device,id),AdminLayerControl.getDraft(p.draftId,"device",f.device,id),
             AdminLayerControl.saveDraft(0,p,id),AdminLayerControl.discardDraft(saved,id),
             AdminLayerControl.preview(p,f.actor,f.origin,id),AdminLayerControl.poll(ready,id),AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time),
@@ -206,6 +207,41 @@ class AdminLayerControlTest {
         invalid {AdminLayerControl.parseReply(AdminLayerControl.history(f.device,1,f.baseHash,Identity.random()),f.inventory(true),f.time)}
         invalid {AdminLayerControl.parseReply(AdminLayerControl.inventory("other-device",Identity.random()),f.inventory(),f.time)}
         invalid {AdminLayerControl.parseReply(AdminLayerControl.getDraft(proposal.draftId,"user",f.owner,Identity.random()),f.draft(proposal),f.time)}
+        assertNull(inventory.previous)
+        assertNull(history.previous)
+        val headRequest = AdminLayerControl.restoreHead(f.device, 2, f.baseHash, Identity.random())
+        val payload = AdminLayerJson.parse(headRequest.wireJson()).jsonObject.getValue("payload").jsonObject
+        assertEquals(AdminLayerAction.HISTORY, headRequest.action)
+        assertEquals(buildJsonObject {
+            put("id", f.device); put("revision", 2); put("hash", f.baseHash); put("includePrevious", true)
+        }, payload)
+        invalid { AdminLayerControl.restoreHead(f.device, 1, f.baseHash, Identity.random()) }
+        invalid { AdminLayerControl.restoreHead(f.device, 2, f.baseHash.uppercase(), Identity.random()) }
+        val predecessor = "b".repeat(64)
+        val ref = buildJsonObject { put("revision", 1); put("hash", predecessor) }
+        val historical = changed(f.inventory(true), "currentRevision", JsonPrimitive(2))
+        val bound = changed(historical, "previous", ref)
+        val head = AdminLayerControl.parseReply(headRequest, bound, f.time) as AdminLayerInventory
+        val link = checkNotNull(head.previous)
+        assertEquals(f.device, link.device); assertEquals(1L, link.revision); assertEquals(predecessor, link.hash)
+        assertEquals(bound, head.wireJson()); assertFalse(link.toString().contains(predecessor))
+        invalid { AdminLayerControl.parseReply(headRequest, historical, f.time) }
+        invalid { AdminLayerControl.parseReply(headRequest, changed(bound, "device", JsonPrimitive("other")), f.time) }
+        for (request in listOf(AdminLayerControl.history(f.device, 2, f.baseHash, Identity.random()),
+            AdminLayerControl.publication(f.device, 2, f.baseHash, Identity.random()))) {
+            invalid { AdminLayerControl.parseReply(request, bound, f.time) }
+        }
+        invalid { f.readInventory(changed(f.inventory(), "previous", ref)) }
+        for (bad in listOf(JsonNull, JsonObject(ref - "hash"), JsonObject(ref + ("device" to JsonPrimitive(f.device))),
+            JsonObject(ref + ("revision" to JsonPrimitive(2))), JsonObject(ref + ("revision" to JsonPrimitive("1"))),
+            JsonObject(ref + ("hash" to JsonPrimitive(predecessor.uppercase()))),
+            JsonObject(ref + ("hash" to JsonPrimitive(f.baseHash))))) {
+            invalid { AdminLayerControl.parseReply(headRequest, changed(bound, "previous", bad), f.time) }
+        }
+        val stale = changed(f.inventory(true), "previous", ref)
+        assertEquals(AdminFailure.CONFLICT, assertThrows(AdminException::class.java) {
+            AdminLayerControl.parseReply(headRequest, stale, f.time)
+        }.reason)
     }
     @Test fun oneDeviceOverrideKeepsRawEscapesFractionExponentsParentsAndPermissionsUntouched() {
         val f=Fixture();val p=f.proposal();val all=layers(p)
@@ -594,7 +630,115 @@ class AdminLayerControlTest {
         }
     }
 
+    private fun verifyDeviceRestore(f: Fixture) {
+        val priorHash = "b".repeat(64)
+        val template = f.template.replace("3.0E+1", "30")
+            .replace("\"dnsStrategy\":", "\"routeFailover\":{\"decisionProgram\":{\"schemaVersion\":1}},\"dnsStrategy\":")
+        val permission = """[{"path":"/activation/timeoutSeconds","mode":"range","minimum":2,"maximum":120}]"""
+        val local = """{"id":"${f.device}","kind":"local","priority":0,"revision":3,"changes":[{"path":"/network/dnsFinal","operation":"set","value":"local"}],"permissions":null}"""
+        val a = "1.00000000000000000000000000000001"
+        val b = "1.00000000000000000000000000000002"
+        val strategy = """{"path":"/network/dnsStrategy","operation":"set","value":"\u0070refer_ipv4"}"""
+        val weight = """{"path":"/network/weight","operation":"set","value":$a}"""
+        val big = """{"path":"/network/limit","operation":"set","value":9007199254740991}"""
+        val activeChanges = "[$strategy,$weight,$big]"
+        val earlierChanges = "[ $strategy, ${weight.replace(a, b)}, $big ]"
+        fun own(changes: String, revision: Long, permissions: String = permission) =
+            """{"id":"${f.device}","kind":"device","priority":0,"revision":$revision,"changes":$changes,"permissions":$permissions}"""
+        fun rows(device: String?, parent: String = template, last: String = local) =
+            listOfNotNull(parent, device, last).joinToString(",", "[", "]")
+        fun inventory(layers: String, prior: Boolean = false): String {
+            val doc = AdminLayerJson.document(layers)
+            val projected = AdminLayerProjector.project(doc, doc.root.jsonArray, f.device).wireJson()
+            val until = if (prior) f.now - 1 else f.now + 3_600_000
+            val version = if (prior) 1 else 2
+            val hash = if (prior) priorHash else f.baseHash
+            val state = if (prior) "expired" else "assigned"
+            val historical = if (prior) ",\"historical\":true" else ""
+            return """{"device":"${f.device}","owner":"${f.owner}","state":"$state","revision":$version,"hash":"$hash"$historical,"currentRevision":2,"mode":"wifi","policyRevision":9,"approvalUntilMs":$until,"layers":$layers,"effective":$projected}"""
+        }
+        fun head(raw: String): AdminLayerInventory {
+            val request = AdminLayerControl.restoreHead(f.device, 2, f.baseHash, Identity.random())
+            val wire = raw.dropLast(1) + ""","historical":true,"previous":{"revision":1,"hash":"$priorHash"}}"""
+            return AdminLayerControl.parseReply(request, wire, f.time) as AdminLayerInventory
+        }
+        fun history(raw: String, hash: String = priorHash) = AdminLayerControl.parseReply(
+            AdminLayerControl.history(f.device, 1, hash, Identity.random()), raw, f.time) as AdminLayerInventory
+        val liveWire = inventory(rows(own(activeChanges, 4)))
+        val live = f.readInventory(liveWire)
+        // The same server facts may arrive with a different object key order and spacing.
+        val selected = head(liveWire.replace("\"id\":\"template\",\"kind\":\"template\"",
+            "\"kind\":\"template\", \"id\":\"template\"").replace("\"policyRevision\":9", "\"policyRevision\":8"))
+        val oldDevice = own(earlierChanges, 3)
+        val oldWire = inventory(rows(oldDevice), prior = true)
+        val prior = history(oldWire)
+        fun restore(current: AdminLayerInventory = live, latest: AdminLayerInventory = selected,
+                    old: AdminLayerInventory = prior, now: Long = f.time.upperMs) =
+            AdminLayerRestore.device(current, latest, old, "restore-draft", now)
+        val prepared = restore()
+        assertEquals(1L, prepared.draftRevision); assertEquals("restore-draft", prepared.draftId)
+        assertEquals(live.mode, prepared.mode); assertEquals(live.approvalUntilMs, prepared.approvalUntilMs)
+        val bundle = prepared.document.root.jsonObject.getValue("bundles").jsonArray.single().jsonObject
+        assertEquals(live.hash, bundle.getValue("baseHash").jsonPrimitive.content)
+        assertEquals(live.revision, bundle.getValue("baseRevision").jsonPrimitive.long)
+        val restored = layers(prepared)
+        assertEquals(template, prepared.document.raw(restored.first()))
+        assertEquals(local, prepared.document.raw(restored.last()))
+        val device = restored[1].jsonObject
+        assertEquals(5L, device.getValue("revision").jsonPrimitive.long)
+        assertEquals(permission, prepared.document.raw(device.getValue("permissions")))
+        assertEquals(earlierChanges, prepared.document.raw(device.getValue("changes")))
+        val review = AdminLayerComparison.diffPreparedDeviceDraft(live, prepared)
+        assertEquals(b, review.entries.single { it.path == "/network/weight" }.afterJson())
+
+        val withoutDevice = history(inventory(rows(null), prior = true))
+        val added = inventory(rows(own(activeChanges, 1, "null")))
+        val cleared = restore(f.readInventory(added), head(added), withoutDevice)
+        val clearedLayer = layers(cleared)[1].jsonObject
+        assertEquals(JsonArray(emptyList()), clearedLayer["changes"])
+        assertEquals(JsonNull, clearedLayer["permissions"])
+        assertEquals(2L, clearedLayer.getValue("revision").jsonPrimitive.long)
+        invalid { restore(old = withoutDevice) } // The active layer has a permission that would be lost.
+        val noActive = inventory(rows(null))
+        invalid { restore(f.readInventory(noActive), head(noActive)) }
+        invalid { restore(now = live.approvalUntilMs) }
+        invalid { restore(now = 0) }
+        invalid { restore(old = live) }
+        invalid { restore(latest = prior) }
+        invalid { restore(old = history(oldWire.replace(f.owner, f.actor))) }
+        invalid { restore(old = history(oldWire.replace("wifi", "cellular"))) }
+        invalid { restore(old = history(oldWire.replace(priorHash, "c".repeat(64)), "c".repeat(64))) }
+        val forged = oldWire.substringBeforeLast(b) + a + oldWire.substringAfterLast(b)
+        val altered = history(forged)
+        invalid { restore(old = altered) }
+        val program = """{"path":"/network/routeFailover/decisionProgram","operation":"set","value":{"schemaVersion":2}}"""
+        val reformatted = weight.replace(a, a + "0")
+        for (different in listOf(
+            rows(own(activeChanges, 3)),
+            rows(own("[$big,$strategy,$reformatted]", 3)),
+            rows(own(earlierChanges, 3, "[]")),
+            rows(oldDevice, parent = template.replace("\"revision\":7", "\"revision\":6")),
+            rows(oldDevice, last = local.replace("\"revision\":3", "\"revision\":2")),
+            rows(own("[$program]", 3)))) {
+            val candidate = history(inventory(different, prior = true))
+            invalid { restore(old = candidate) }
+        }
+        val max = inventory(rows(own(activeChanges, AdminLayerValues.MAX)))
+        invalid { restore(f.readInventory(max), head(max)) }
+        val changedFacts = listOf(liveWire.replace(f.owner, f.actor), liveWire.replace(f.baseHash, "d".repeat(64)),
+            liveWire.replace("wifi", "cellular"), liveWire.replace("assigned", "expired"),
+            changed(liveWire, "approvalUntilMs", JsonPrimitive(live.approvalUntilMs - 1)),
+            liveWire.replaceFirst(a, b), liveWire.substringBeforeLast(a) + b + liveWire.substringAfterLast(a))
+        for (other in changedFacts) {
+            val current = f.readInventory(other)
+            assertEquals(AdminFailure.CONFLICT, assertThrows(AdminException::class.java) { restore(current) }.reason)
+        }
+        val stale = history(changed(oldWire, "currentRevision", JsonPrimitive(3)))
+        assertEquals(AdminFailure.CONFLICT, assertThrows(AdminException::class.java) { restore(old = stale) }.reason)
+    }
+
     @Test fun newAssignedDraftCopiesRawAuthoritativeLayersWithoutChangingAnyLayerRevision() {
+        verifyDeviceRestore(Fixture())
         val f=Fixture();val base=f.readInventory()
         val p=AdminLayerControl.newDeviceDraft(base,"fresh-private-draft",f.now+60_000)
         assertEquals(1L,p.draftRevision);assertEquals("device",p.targetKind);assertEquals(f.device,p.targetId);assertEquals(base.mode,p.mode)

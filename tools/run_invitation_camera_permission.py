@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -465,10 +466,58 @@ def find_node(predicate, stage, reveal=False, recover_initial_focus=False):
     raise AssertionError(f'Camera permission stage {stage} lacked a unique visible control; observed {sorted(observed)[:8]}')
 
 
-def main():
+def await_preinstall_launcher(deadline):
+    """Observe launcher responsiveness before the first install, with no app or test provider."""
+    previous = None
+    reason = 'deadline'
+    while time.monotonic() < deadline:
+        before = focused_window()
+        root = tree()
+        nodes = list(root.iter('node'))
+        # Inspect every hierarchy, including unknown focus and interrupted transitions.
+        fail_on_error_dialog(nodes, 'before APK installation')
+        size = display_size()
+        after = focused_window()
+        if time.monotonic() >= deadline:
+            break
+
+        category, window = after
+        roots = root.findall('node')
+        current = None
+        if before != after:
+            reason = 'focus_changed'
+        elif category != 'launcher' or window is None:
+            reason = 'launcher_unconfirmed'
+        elif (len(roots) != 1 or roots[0].get('package') != window[0] or
+              not visible_bounds(roots[0], size)):
+            reason = 'root_unconfirmed'
+        elif not any(node.get('package') == window[0] and node.get('enabled') == 'true' and
+                     visible_bounds(node, size) for node in roots[0].iter('node') if node is not roots[0]):
+            reason = 'content_unconfirmed'
+        else:
+            # Widgets can be hosted by another package. Require the launcher's
+            # own visible content twice, bound to the exact same unlocked window.
+            current = (window, size)
+            if previous == current:
+                return
+            reason = 'awaiting_stability'
+        previous = current
+        time.sleep(min(.5, max(0, deadline - time.monotonic())))
+    raise AssertionError('Pre-install launcher not ready: ' + reason)
+
+
+def main(*, before_install=False):
+    if not __debug__:
+        raise AssertionError('Disposable emulator checks require enabled assertions')
     assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
     assert adb('emu', 'avd', 'name').splitlines() == [b'syn443-ci', b'OK']
     assert adb('shell', 'getprop', 'ro.hardware').strip() in (b'ranchu', b'goldfish')
+    if before_install:
+        assert adb('shell', 'id', '-u', timeout=3).strip() == b'2000', 'Expected ordinary emulator shell'
+        await_preinstall_launcher(time.monotonic() + 60)
+        print('Pre-install launcher ready', flush=True)
+        return
+
     def require_denied():
         report = adb('shell', 'am', 'instrument', '-w', '-e', 'observeCameraPermission', 'true',
                      PACKAGE + '.test/io.syn443.android.EnrollmentDriver')
@@ -505,4 +554,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] not in ([], ['--before-install']):
+        raise SystemExit('Unknown camera check phase')
+    main(before_install=bool(sys.argv[1:]))

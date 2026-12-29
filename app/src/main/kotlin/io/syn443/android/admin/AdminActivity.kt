@@ -86,7 +86,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={},
     val filterIssues:(Boolean)->Unit={},
     val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
-    val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions())
+    val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions(),
+    val restoreDevice:(String)->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
@@ -553,6 +554,25 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }},
         toggleConfiguration={if(cardActionAllowed() && model.configuration!=null)model=model.copy(showConfiguration=!model.showConfiguration)},
         toggleRuntime={if(cardActionAllowed() && model.runtime!=null)model=model.copy(showRuntime=!model.showRuntime)},
+        restoreDevice = { binding ->
+            if (cardActionAllowed()) {
+                val reference = model.restoreReference()
+                val owner = model.configuration?.owner
+                if (reference != null && owner != null && reference.device == selectedDevice &&
+                    AdminRestoreBinding.of(owner, reference) == binding) execute { ticket ->
+                    model = model.copy(publication = null)
+                    val request = io.syn443.android.vpn.AdminEditorCoordinator.Command(
+                        io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN_RESTORE,
+                        device = reference.device, binding = binding)
+                    val result = bridge.editor(favoriteOwner, request)
+                    if (current(ticket, favoriteOwner) && foregroundSession == favoriteVisit &&
+                        model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == selectedDevice &&
+                        model.configuration?.owner == owner && model.configuration?.publicationRef == reference) {
+                        model = model.withEditorReply(selectedDevice, result)
+                    }
+                }
+            }
+        },
         edit={if(cardActionAllowed() && model.configuration!=null && model.runtime!=null)execute {ticket->
             model=model.copy(publication=null)
             val next=bridge.editor(favoriteOwner,io.syn443.android.vpn.AdminEditorCoordinator.Command(
@@ -687,6 +707,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                         modifier = Modifier.fillMaxWidth().testTag("admin-card-refresh")) { Text("Обновить карточку") }
                 }
                 if(model.configuration!=null && model.runtime!=null)item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick=actions.edit,enabled=!busy,modifier=Modifier.testTag("admin-edit-configuration")) {Text("Редактировать конфигурацию")}}
+                if (model.restoreReference() != null) item(key = "card-restore") {
+                    AdminRestoreControl(model, actions.restoreDevice)
+                }
                 item {Text("Конфигурация",style=MaterialTheme.typography.titleMedium)}
                 if(model.configuration==null)item {
                     Text(if (needsRefresh) "Обновите карточку, чтобы получить текущую конфигурацию." else "Конфигурация ещё не получена.",

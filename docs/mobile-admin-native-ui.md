@@ -22,6 +22,22 @@ clears the device prefix. **Сбросить выбор пользователя
 authorized inventory. An access denial clears the results. Signing out or
 leaving the foreground discards the selection and both search fields.
 
+## Restore individual device settings
+
+On a fully loaded card, choose **Вернуть предыдущие настройки**. Verify the
+device ID, the published revision and its predecessor. Cancel leaves the
+card unchanged. **Создать локальный черновик** prepares a local copy with
+the preceding overrides. A replacement card or a session change dismisses
+the old confirmation. The action requires an authenticated operator, an
+identified account and a published revision of at least two.
+
+The editor does not displace open work. Resolve or close it first. Inspect
+the proposed layers, save the draft, request the server preview and review
+the effective changes for the single recipient. Select **Опубликовать после
+подтверждения** and then **Опубликовать желаемую конфигурацию** to publish. Check the subsequent device report to confirm
+application. A published version alone gives no evidence that the phone
+applied it.
+
 ## Find a device
 
 Use the device ID field to search the selected account or the entire inventory visible to the current administrator. Tap Find or use the keyboard search action. Prefixes are case-insensitive. Underscores and hyphens match literally. Each request returns up to 32 devices and the next page uses the same prefix. Typing makes no network request. Select All devices to clear the search. Leaving the foreground clears both the text and the result.

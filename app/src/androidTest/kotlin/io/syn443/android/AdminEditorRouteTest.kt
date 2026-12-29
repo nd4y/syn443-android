@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -40,6 +41,7 @@ class AdminEditorRouteTest {
         val logins=AtomicInteger();val logouts=AtomicInteger();val cancelled=AtomicInteger();val webCalls=AtomicInteger()
         @Volatile var status=AdminUiStatus(8,AdminUiPhase.AUTHENTICATED)
         @Volatile var intercept:(suspend (Command)->AdminEditorModel)?=null
+        @Volatile var cardDocument: AdminDocument? = null
         @Volatile private var saved=prepared()
         private fun prepared(phase:AdminEditorPhase=AdminEditorPhase.EDITING,pages:List<String> = listOf("{\"synthetic\":1}"),
             revision:Long=1,binding:String="document-1",review:String="",deadline:Long=0)=AdminEditorModel(
@@ -52,13 +54,15 @@ class AdminEditorRouteTest {
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
             check(generation==status.generation && after.isEmpty());reads+="devices"
             if(emptyDevice)return AdminDevicesPage(listOf(AdminDeviceRow(device,0,0,"Политика ещё не выдана")),"",1000)
-            val revision = if (withNeighbour && commands.any { it.kind == Kind.PUBLISH }) 5L else 4L
+            val revision = cardDocument?.publicationRef?.revision
+                ?: if (withNeighbour && commands.any { it.kind == Kind.PUBLISH }) 5L else 4L
             val rows = listOf(AdminDeviceRow(device,4,revision,"Последний отчёт; соединение неизвестно"))
             return AdminDevicesPage(if (withNeighbour && prefix.isEmpty())
                 rows + AdminDeviceRow("synthetic-second",3,3,"Отчёт второго устройства") else rows,"",1000)
         }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
             check(generation==status.generation && target==device);reads+=action.name
+            if (action == AdminReadAction.CONFIGURATION) cardDocument?.let { return it }
             if(withNeighbour && action==AdminReadAction.CONFIGURATION && commands.any { it.kind==Kind.PUBLISH })
                 return AdminDocument(listOf("synthetic revision 5"),"Желаемая ревизия 5")
             if(emptyDevice && action==AdminReadAction.CONFIGURATION)
@@ -112,7 +116,7 @@ class AdminEditorRouteTest {
     private fun content(bridge:Bridge,mounted:State<Boolean>) {
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {if(mounted.value)AdminRoute(bridge)}}
     }
-    private fun open(bridge:Bridge,expectedPhase:String="Локальная копия готова к редактированию") {
+    private fun openCard(bridge: Bridge) {
         val tag="admin-device-${bridge.device}"
         // A title can precede the foreground status/page response. Wait for
         // the actual authorized row; scrolling never dispatches a command.
@@ -127,6 +131,9 @@ class AdminEditorRouteTest {
             }
         }
         compose.onNodeWithTag("admin-device-${bridge.device}").assertIsEnabled().performClick()
+    }
+    private fun open(bridge:Bridge,expectedPhase:String="Локальная копия готова к редактированию") {
+        openCard(bridge)
         adminScroll("admin-edit-configuration");compose.onNodeWithTag("admin-edit-configuration").assertIsEnabled().performClick()
         waitNode("editor-title");phase(expectedPhase)
     }
@@ -150,6 +157,122 @@ class AdminEditorRouteTest {
         waitNode("editor-leave-confirm")
         compose.onNodeWithText("Оставить несохранённый ввод?").assertIsDisplayed()
         compose.onNodeWithTag("editor-leave-confirm").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test fun explicitDeviceRestoreRequiresConfirmationAgainstTheDisplayedCard() {
+        val bridge = Bridge()
+        val owner = Identity.hash("synthetic-owner".toByteArray())
+        val initial = AdminPublicationRef(bridge.device, 4L, "a".repeat(64))
+        val current = AdminPublicationRef(bridge.device, 5L, "b".repeat(64))
+        val proposal = """{"targetKind":"device","targetId":"synthetic-device","synthetic":"previous"}"""
+        val document = AdminDocument(listOf("synthetic snapshot"), "Версия 4", initial, owner = owner)
+        val restore = "admin-restore-device"
+        val confirm = "admin-restore-confirm"
+        val cancel = "admin-restore-cancel"
+        bridge.intercept = { command ->
+            check(command.kind == Kind.OPEN_RESTORE)
+            AdminEditorModel(device = bridge.device, phase = AdminEditorPhase.EDITING, localRevision = 1,
+                desiredHeadRevision = current.revision, documentBinding = Identity.hash(proposal.toByteArray()),
+                pages = listOf(proposal))
+        }
+
+        val earliest = initial.copy(revision = 2L)
+        val eligible = AdminUiModel(status = bridge.status, selected = bridge.device,
+            configuration = document.copy(publicationRef = earliest), runtime = AdminDocument(listOf("runtime"), "VPN"))
+        assertEquals(earliest, eligible.restoreReference())
+        assertNull(eligible.copy(runtime = null).restoreReference())
+        assertNull(eligible.copy(working = true).restoreReference())
+        assertNull(eligible.copy(userFilter = AdminUserFilter(owner = Identity.hash("another-owner".toByteArray())))
+            .restoreReference())
+
+        // A visible, editable card is insufficient without matching publication and owner evidence.
+        val ineligible = listOf(
+            document.copy(publicationRef = null),
+            document.copy(publicationRef = initial.copy(revision = 1), summary = "Версия 1"),
+            document.copy(publicationRef = initial.copy(device = "synthetic-other")),
+            document.copy(owner = ""),
+            document.copy(owner = owner.dropLast(1) + "B"),
+        )
+        bridge.cardDocument = ineligible.first()
+        content(bridge, mutableStateOf(true))
+        openCard(bridge)
+        for ((index, card) in ineligible.withIndex()) {
+            if (index > 0) {
+                bridge.cardDocument = card
+                adminScroll("admin-card-refresh")
+                compose.onNodeWithTag("admin-card-refresh").performClick()
+            }
+            adminScroll("admin-edit-configuration")
+            compose.onNodeWithTag("admin-edit-configuration").assertIsEnabled()
+            assertEquals(index + 1, bridge.reads.count { it == "CONFIGURATION" })
+            assertEquals(index + 1, bridge.reads.count { it == "RUNTIME" })
+            val matcher = hasTestTag(restore)
+            val failure = assertThrows(AssertionError::class.java) {
+                compose.onNodeWithTag("admin-content").performScrollToNode(matcher)
+            }
+            assertTrue(failure.message?.contains("No node found that matches ${matcher.description} in scrollable container") == true)
+        }
+
+        fun review(card: AdminDocument, revision: Long) {
+            bridge.cardDocument = card
+            adminScroll("admin-card-refresh")
+            compose.onNodeWithTag("admin-card-refresh").performClick()
+            adminScroll(restore)
+            compose.onNodeWithTag(restore).assertIsEnabled().performClick()
+            // The confirmation belongs to a separate dialog root, outside the inventory LazyColumn.
+            waitNode(confirm)
+            compose.onNode(isDialog()).assertExists()
+            val dialog = hasAnyAncestor(isDialog())
+            compose.onNode(hasTestTag(confirm) and dialog).assertIsEnabled().assertTextEquals("Создать локальный черновик")
+            compose.onNode(hasTestTag(cancel) and dialog).assertIsEnabled().assertTextEquals("Отмена")
+            for (line in listOf(
+                "Устройство: " + bridge.device,
+                "Текущая версия: " + revision,
+                "Вернуть настройки из версии " + (revision - 1),
+                "Переносятся только индивидуальные настройки. Общие правила, права и срок действия сохранятся.",
+                "Будет создан локальный черновик. На устройстве ничего не изменится до отдельной публикации.",
+            )) compose.onNode(hasText(line) and dialog).assertExists()
+            compose.runOnIdle { assertTrue(bridge.commands.isEmpty()) }
+        }
+
+        review(document, initial.revision)
+        compose.onNodeWithTag(cancel).performClick()
+        compose.onNodeWithTag(confirm).assertDoesNotExist()
+        compose.onNodeWithTag("editor-content").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(bridge.commands.isEmpty()) }
+
+        review(document.copy(publicationRef = current, summary = "Версия 5"), current.revision)
+        val before = bridge.reads.filterNot { it == "status" }
+        assertEquals(ineligible.size + 2, before.count { it == "CONFIGURATION" })
+        assertEquals(ineligible.size + 2, before.count { it == "RUNTIME" })
+        compose.onNodeWithTag(confirm).performSemanticsAction(SemanticsActions.OnClick) { click ->
+            click()
+            click()
+        }
+        waitNode("editor-title")
+        phase("Локальная копия готова к редактированию")
+        compose.onNodeWithTag(confirm).assertDoesNotExist()
+        editorScroll("editor-device")
+        compose.onNodeWithTag("editor-device").assertTextEquals("Устройство: " + bridge.device)
+        assertInput(proposal)
+        compose.onNodeWithTag("editor-page-input").assert(hasSetTextAction())
+        editorScroll("editor-close")
+        compose.onNodeWithTag("editor-close").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf(Kind.OPEN_RESTORE), bridge.commands.map { it.kind })
+            val sent = bridge.commands.single()
+            assertEquals(bridge.device, sent.device)
+            assertEquals(0L, sent.localRevision)
+            assertEquals(AdminRestoreBinding.of(owner, current), sent.binding)
+            assertNotEquals(AdminRestoreBinding.of(owner, initial), sent.binding)
+            assertTrue(sent.pages.isEmpty() && sent.reviewBinding.isEmpty() && sent.reviewDeadline == 0L)
+            assertTrue(sent.operationBinding.isEmpty() && sent.comparisonBinding.isEmpty())
+            assertNull(sent.initialDraft)
+            assertEquals(before, bridge.reads.filterNot { it == "status" })
+            assertEquals(0, bridge.logins.get())
+            assertEquals(0, bridge.logouts.get())
+            assertEquals(0, bridge.webCalls.get())
+        }
     }
 
     @Test fun routeReadsDeviceAndExplicitlySavesPreviewsAndConfirmsOneBoundPublication() {

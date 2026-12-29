@@ -28,6 +28,30 @@ check the outcome. A restored preview requires a new review. A changed owner,
 draft or assignment blocks an exact retry. Closing a settled local copy
 preserves the server draft.
 
+## Previous device settings
+
+The card binds its confirmation to an account, a device and the exact
+published revision and hash. The operator session must remain valid while
+the controller reads the current assignment, that same historical head with
+its predecessor reference, the referenced history entry and a second current
+assignment. The historical head must agree with the live configuration.
+The predecessor may have expired. The current approval must still be valid.
+
+The native path copies only the previous device changes into a newly
+identified draft based on the current publication. It retains the current
+authorization, layer order, mode and deadline. Different parent layers,
+permissions, decision programs, ineffective changes and configurations that
+cannot be projected exactly stop preparation. A restore never overwrites an
+existing local draft or an operation awaiting reconciliation. The local
+copy survives a process restart.
+
+Preparation performs no remote mutation. Saving, previewing and publishing
+use the usual explicit editor actions. Before showing the review and again
+at publication the client verifies one recipient against the device, account,
+base revision and hash from the prepared diff. Missing review state requires a
+new preview. A successful publication creates a new revision. It leaves the
+earlier history intact.
+
 ## Explicit comparison workflow
 
 For one already assigned device, an administrator can explicitly load the base,

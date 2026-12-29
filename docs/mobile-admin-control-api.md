@@ -6,6 +6,13 @@ the last runtime report. Publishing and editing use separate calls.
 GitHub Actions covers the protocol with injected replies. Live Keycloak,
 permissions, gateway access and physical acceptance are tracked separately.
 
+The separate layered editor requests the selected immutable head through
+`configuration.history.get` with `includePrevious: true` only when preparing
+a device restore. It requires the exact preceding revision and hash, then
+reads that revision without the flag. Both reads are scoped to one device.
+The editor checks the live inventory before and after the history pair.
+Ordinary history reads do not request or accept predecessor metadata.
+
 Every call targets exactly the signed `AdminBootstrap.apiOrigin` plus
 `/v1/control/action`. There is no arbitrary public action/body/URL method,
 browser-origin fallback or device-token promotion. A version 1 request has
