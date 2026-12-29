@@ -3,6 +3,7 @@ package io.syn443.identity
 import io.syn443.identity.AdminIdentity.Companion.integer
 import io.syn443.identity.AdminIdentity.Companion.text
 import io.syn443.policy.Canonical
+import io.syn443.policy.Policy
 import kotlinx.serialization.json.*
 import java.util.Collections
 
