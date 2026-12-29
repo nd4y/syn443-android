@@ -1,7 +1,13 @@
 package io.syn443.android
 
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.admin.AdminAccessView
@@ -68,7 +74,7 @@ class AdminControllerTest {
     private class Call(val method:String,val url:String,val headers:Map<String,String>,val body:ByteArray?,val maxBody:Int) {
         override fun toString()="SyntheticAdminCall([redacted])"
     }
-    private class Fixture(autoStart:Boolean=true):Closeable {
+    private class Fixture(autoStart:Boolean=true, private val initialElapsed:Long=1_000L):Closeable {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val namespace="test-controller-"+UUID.randomUUID().toString().replace("-","").take(24)
         val aes="syn443-admin-store-test-"+Identity.random()
@@ -82,7 +88,7 @@ class AdminControllerTest {
             AdminBootstrap.AUDIENCE,"https://controller-api.example.invalid",AdminBootstrap.ASSURANCE_ACR)
         val oidc=metadata.issuer+"/protocol/openid-connect"
         val device="synthetic-device"
-        @Volatile var elapsed=1000L
+        @Volatile var elapsed=initialElapsed
         @Volatile var boot=7
         @Volatile var enabled=true
         @Volatile var deviceBinding=Identity.hash("synthetic-device-context-one".toByteArray())
@@ -102,7 +108,7 @@ class AdminControllerTest {
         private var thumbprint=""
         private var subject="synthetic-admin"
         private var tokenNumber=0
-        val wall:Long get()=NOW+elapsed-1000
+        val wall:Long get()=NOW+elapsed-initialElapsed
         private val descriptor=ServiceDescriptor(1,"syn443-client-bootstrap",1,1,"controller-service",
             "https://device-id.example.invalid/realms/device","syn443-android","https://device-api.example.invalid",
             mapOf("online" to Base64.getEncoder().encodeToString(online.public.encoded)),NOW/1000,NOW/1000,NOW/1000+86_400,
@@ -778,6 +784,155 @@ class AdminControllerTest {
             assertEquals(4, requests.size)
             assertEquals(0, f.refreshCalls())
         }
+    }
+
+    @Test fun invitationBridgeTransfersOneReviewToTheIsolatedIssuer() {
+        // The resolver checks elapsedRealtime itself. Anchor the synthetic session
+        // on that scale before login, independently of the emulator's uptime.
+        Fixture(initialElapsed = SystemClock.elapsedRealtime()).use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val observed = f.wall / 1000L
+            val maximum = observed + 180
+            val link = f.invitationLink()
+            f.onExchange = { call ->
+                when (f.controlCalls()) {
+                    1 -> {
+                        ui.verify(call, "recipient.get", buildJsonObject { put("owner", ui.owner) })
+                        f.reply(Canonical.encode(buildJsonObject {
+                            put("owner", ui.owner); put("grantHash", ui.grant)
+                            put("observedAt", observed); put("maximumExpires", maximum)
+                            put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                        }))
+                    }
+                    2 -> {
+                        ui.verify(call, "issue", buildJsonObject {
+                            put("owner", ui.owner); put("grantHash", ui.grant)
+                            put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                            put("expires", maximum)
+                        })
+                        f.reply(Canonical.encode(buildJsonObject {
+                            put("id", ui.invitation); put("version", 1); put("expires", maximum); put("link", link)
+                        }))
+                    }
+                    else -> throw AssertionError("unexpected invitation dispatch")
+                }
+            }
+
+            // In-process resolver only. Use the actual controller dispatch and mailbox,
+            // without registering this provider or changing the :controller singleton.
+            val events = Collections.synchronizedList(mutableListOf<String>())
+            val provider = object : ContentProvider() {
+                private var ticket: String? = null
+                override fun onCreate() = true
+                override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                    selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? = error("unused")
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = error("unused")
+                override fun getType(uri: Uri): String? = error("unused")
+                override fun update(uri: Uri, values: ContentValues?, selection: String?,
+                    selectionArgs: Array<out String>?): Int = error("unused")
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = error("unused")
+                override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+                    val reply = Bundle().apply { putBoolean("ok", true) }
+                    if (method == "admin-status") {
+                        check(arg == null && extras == null)
+                        reply.putString("json", ui.controller.status().toString())
+                        return reply
+                    }
+                    val operation = requireNotNull(arg)
+                    val input = requireNotNull(extras)
+                    check(input.getLong("generation", -1) == ui.generation)
+                    if (method == "admin-invitation-start") {
+                        check(ticket == null)
+                        ticket = operation
+                    }
+                    check(operation == ticket)
+                    when (method) {
+                        "admin-invitation-start", "admin-invitation-receive" -> {
+                            check(input.getString("screen") == ui.screen)
+                            val admitted = ui.controller.invitationIpc(method, operation, input)
+                            events.add("$method=$admitted")
+                            reply.putBoolean("admitted", admitted)
+                        }
+                        "admin-read-result" -> {
+                            check(input.keySet() == setOf("generation"))
+                            val result = ui.controller.readResult(operation, ui.generation)
+                            reply.putString("json", JSONObject().put("state", result.state).put("reason", result.reason).toString())
+                            if (result.state == "done") reply.putByteArray("body", result.bodyBytes())
+                        }
+                        "admin-read-cancel" -> {
+                            check(input.keySet() == setOf("generation"))
+                            val canceled = ui.controller.readCancel(operation, ui.generation)
+                            check(ui.controller.readResult(operation, ui.generation).state == "gone")
+                            ticket = null
+                            events.add("$method=$canceled")
+                            reply.putBoolean("admitted", canceled)
+                        }
+                        else -> error("unexpected invitation operation")
+                    }
+                    return reply
+                }
+            }
+            provider.attachInfo(f.context, ProviderInfo().apply { authority = "io.syn443.control" })
+            val bridge = ResolverAdminUiBridge(ContentResolver.wrap(provider))
+            fun send(command: AdminInviteCommand) = runBlocking {
+                bridge.invitation(ui.generation, ui.screen, command)
+            }
+            val review = send(AdminInviteCommand("resolve", owner = ui.owner, minutes = 10))
+            f.phase("AUTHENTICATED")
+            assertTrue(review.state == "review" && review.owner == ui.owner && review.grantHash == ui.grant)
+            assertTrue(review.handle.isNotEmpty() && review.link.isEmpty() && review.expires == maximum)
+            assertEquals(1, f.controlCalls())
+            val issue = AdminInviteCommand("issue", handle = review.handle)
+            val issued = send(issue)
+            f.phase("AUTHENTICATED")
+            assertTrue(issued.state == "issued" && issued.link == link && issued.id == ui.invitation)
+            assertTrue(issued.owner == ui.owner && issued.handle.isEmpty() && issued.grantHash.isEmpty())
+            assertEquals(2, f.controlCalls())
+            val failure = assertThrows(AdminUiFailure::class.java) { send(issue) }
+            assertEquals("REVIEW_EXPIRED", failure.code)
+            assertEquals(listOf(
+                "admin-invitation-start=true", "admin-invitation-receive=true", "admin-read-cancel=false",
+                "admin-invitation-start=true", "admin-read-cancel=true",
+                "admin-invitation-start=false", "admin-read-cancel=false",
+            ), events)
+            assertEquals(2, f.controlCalls())
+            assertEquals(0, f.refreshCalls())
+        }
+    }
+
+    @Test fun invitationBinderRefusesAnUnavailableSession() {
+        assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        // The actual :controller provider has no synthetic login. Only verify the
+        // refusal across Binder, with a generation outside the journal's domain.
+        val resolver = ApplicationProvider.getApplicationContext<Context>().contentResolver
+        val bridge = ResolverAdminUiBridge(resolver)
+        val generation = Long.MAX_VALUE
+        val status = runBlocking { bridge.status() }
+        assertNotEquals(AdminUiPhase.AUTHENTICATED, status.phase)
+        assertNotEquals(generation, status.generation)
+        val uri = "content://io.syn443.control".toUri()
+        val screen = id()
+        val operation = id()
+        val command = AdminInviteCommand("resolve", owner = Identity.random(), minutes = 1)
+        val input = Bundle().apply {
+            putLong("generation", generation)
+            putString("screen", screen)
+            putBundle("command", AdminInvitationIpc.request(command))
+        }
+        val denied = checkNotNull(resolver.call(uri, "admin-invitation-start", operation, input))
+        assertEquals(setOf("ok", "admitted"), denied.keySet())
+        assertTrue(denied.getBoolean("ok"))
+        assertFalse(denied.getBoolean("admitted", true))
+        val result = checkNotNull(resolver.call(uri, "admin-read-result", operation,
+            Bundle().apply { putLong("generation", generation) }))
+        assertEquals(setOf("ok", "json"), result.keySet())
+        assertTrue(result.getBoolean("ok"))
+        assertEquals("gone", JSONObject(result.getString("json")!!).getString("state"))
+        val failure = assertThrows(AdminUiFailure::class.java) {
+            runBlocking { bridge.invitation(generation, screen, command) }
+        }
+        assertEquals("REAUTHENTICATE", failure.code)
     }
 
     @Test fun invitationIssueRecoversOnlyOnExplicitRetryOfTheExactSignedRequest() {

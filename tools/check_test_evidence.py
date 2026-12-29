@@ -2138,6 +2138,8 @@ ADMIN_INVITATION_REQUIRED = {
         ('io.syn443.identity.AdminInvitationProtocolTest', 'invitationScopeChangeAndMfaDenialCannotReuseAnExistingReview'),
     ],
     'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'invitationBridgeTransfersOneReviewToTheIsolatedIssuer'),
+        ('io.syn443.android.AdminControllerTest', 'invitationBinderRefusesAnUnavailableSession'),
         ('io.syn443.android.AdminControllerTest', 'invitationRecipientReviewBindsTheLatestOwnerGrantAndServerDeadline'),
         ('io.syn443.android.AdminControllerTest', 'invitationIssueRecoversOnlyOnExplicitRetryOfTheExactSignedRequest'),
         ('io.syn443.android.AdminControllerTest', 'invitationApprovalAndRevocationRequireSeparateCurrentServerReads'),

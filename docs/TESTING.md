@@ -18,7 +18,7 @@ write, a real backward adjustment, cold reopen and an already expired lease.
 
 ## Mobile invitations
 
-Actions requires 15 named JVM outcomes and 22 instrumentation outcomes
+Actions requires 15 named JVM outcomes and 24 instrumentation outcomes
 for the wire format, signed discovery, invitation lifetime, bounded Binder
 messages, controller, QR delivery and on-device admin screens. Missing,
 duplicated and foreign-class substitutions fail the evidence checks.
@@ -36,6 +36,14 @@ catalog schema, including the leading zeros in the approval code, the
 positive lookup version and the final observed version. A separate
 negative case sends version zero to the schema validator. Another rejects a grant in the owner-only lookup. The test
 fixtures use disposable keys and local synthetic endpoints only.
+
+On a disposable emulator the Android bridge crosses a wrapped in-process
+resolver for the positive case. A synthetic authenticated controller hands
+off one review and accepts one issue. Returning the first result must not
+cancel the transferred review, and a duplicate issue must not reach the
+server. A second case crosses the actual Binder boundary and verifies a
+refusal for an unavailable session. The successful exchange uses a test
+provider, so this pair does not establish a live cross-process login.
 
 Physical acceptance still requires scanning between two test phones,
 a scoped account, confirmation on the receiving phone, an independent
