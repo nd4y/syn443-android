@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -357,8 +358,13 @@ class AdminOperationRouteTest {
         clickInventory("admin-card-access")
         acknowledge("admin-block-start")
         waitNode("admin-block-confirm")
-        compose.onNodeWithTag("admin-block-confirm").performScrollTo().performTextReplacement(bridge.device)
+        val field = compose.onNodeWithTag("admin-block-confirm").performScrollTo()
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        field.performTextInput(bridge.device)
+        field.performImeAction()
+        field.assertIsNotFocused()
         compose.onNodeWithTag("admin-block-apply").assertIsEnabled()
+        assertTrue(bridge.dispatched.isEmpty())
     }
 
     @Test fun revocationNeedsLiveCardAndFreshConfirmationThenRetiresOnlyThatRegistration() {
@@ -543,9 +549,12 @@ class AdminOperationRouteTest {
         content(bridge, mutableStateOf(true))
         clickInventory("admin-device-$id")
         enterConfirmation(bridge)
-        val apply = compose.onNodeWithTag("admin-block-apply").performScrollTo().assertIsEnabled()
+        val apply = compose.onNodeWithTag("admin-block-apply").performScrollTo()
+            .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         try {
-            apply.performClick()
+            // Exercise a single accessible activation while the dialog settles after IME dismissal.
+            // The neighboring scope-loss, transport and receipt cases use coordinate taps.
+            apply.performSemanticsAction(SemanticsActions.OnClick) { click -> assertTrue(click()) }
             compose.waitUntil(5000L) { entered.get() }
             bridge.status = AdminUiStatus(9, AdminUiPhase.AUTHENTICATED)
             release.complete(Unit)

@@ -224,6 +224,9 @@ class PrototypeTest {
     }
 
     @Test fun homeShowsVpnBeforeAccountAndKeepsToolsCollapsed() {
+        // Check the initial ordering and perform a single physical tap after
+        // both local snapshots have settled, as in the measurement scenario.
+        awaitHomeContents()
         val action = compose.onNode(hasTestTag("vpn-connect") or hasTestTag("vpn-disconnect"))
         val top = action.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top
         val account = compose.onNodeWithTag("manual-enrollment").fetchSemanticsNode().boundsInWindow.top
@@ -231,12 +234,15 @@ class PrototypeTest {
         compose.onNodeWithTag("routes-title").assertDoesNotExist()
         compose.onNodeWithTag("prototype").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("vpn-details")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
         val heading = compose.onNodeWithTag("routes-title")
         compose.waitUntil(8_000) { heading.isDisplayed() }
         heading.assertIsDisplayed()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
         heading.assertDoesNotExist()
         compose.activityRule.scenario.recreate()
+        awaitHomeContents()
         heading.assertDoesNotExist()
     }
 }

@@ -950,6 +950,24 @@ class PackagedInstrumentationTest(unittest.TestCase):
             parse_run(START + PASS + pending + 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: private\n' + marker + '\n' + failure + END)
         self.assertNotIn('Resource UI checkpoint:', output.getvalue())
 
+    def test_home_disclosure_waits_for_both_receipts_and_reveals_without_scrolling_to_the_heading(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')
+        home = source.split('@Test fun homeShowsVpnBeforeAccountAndKeepsToolsCollapsed() {', 1)[1].split('    @Test', 1)[0]
+        before, opened, closed = home.split('onNodeWithTag("vpn-details").performScrollTo().performClick()')
+        self.assertIn('awaitHomeContents()', before.split('val action', 1)[0])
+        self.assertIn('top < account', before)
+        self.assertIn('StateDescription, "Раскрыто"', opened)
+        self.assertIn('compose.waitUntil(8_000) { heading.isDisplayed() }', opened)
+        self.assertIn('heading.assertIsDisplayed()', opened)
+        self.assertNotIn('performScrollTo', opened)
+        self.assertNotIn('performSemanticsAction', home)
+        self.assertNotIn('Thread.sleep', home)
+        first, second = closed.split('compose.activityRule.scenario.recreate()')
+        self.assertIn('heading.assertDoesNotExist()', first)
+        self.assertIn('awaitHomeContents()', second.split('heading.assertDoesNotExist()', 1)[0])
+        self.assertEqual(1, second.count('heading.assertDoesNotExist()'))
+
     def test_resource_fixture_keeps_one_request_and_ten_second_assertion_before_failure_only_observation(self):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')
