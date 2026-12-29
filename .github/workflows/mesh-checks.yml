@@ -1,0 +1,40 @@
+name: Native mesh checks
+on:
+  push:
+    branches: ['test/mesh-route-*']
+    paths:
+      - '.github/workflows/mesh-checks.yml'
+      - 'native/**'
+      - 'tools/*native*'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mesh-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 tools/check_public_data.py --history
+      - run: bash tools/scan_secrets.sh
+      - run: python3 -B -m unittest discover -s tools -p 'test_native_diagnostic_evidence.py'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: native/bridge/go.sum
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '15859902'
+          packages: 'platform-tools ndk;27.3.13750724'
+      - run: SYN443_RACE=1 GOMEMLIMIT=3GiB ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" bash native/build_engine.sh

@@ -36,6 +36,26 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         verify(data, names, package)
 
+    def test_focused_mesh_checks_use_the_normal_pinned_native_job_without_publishing(self):
+        workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
+        workflow = (workflows / 'mesh-checks.yml').read_text(encoding='utf-8')
+        ci = (workflows / 'ci.yml').read_text(encoding='utf-8')
+        normal = ci.split('\n  native:\n', 1)[1].split('    steps:\n', 1)[1]
+        normal = normal.split('      - name: Test NetBird direct recovery', 1)[0]
+        before, setup = normal.split('      - uses: actions/setup-go@')
+        self.assertIn("branches: ['test/mesh-route-*']", workflow)
+        self.assertIn('permissions:\n  contents: read\n', workflow)
+        self.assertIn(before + '          fetch-depth: 0\n', workflow)
+        self.assertIn('python3 tools/check_public_data.py --history', workflow)
+        self.assertIn('bash tools/scan_secrets.sh', workflow)
+        self.assertTrue(workflow.endswith('      - uses: actions/setup-go@' + setup))
+        self.assertIn('SYN443_RACE=1', setup)
+        self.assertIn('bash native/build_engine.sh', setup)
+        self.assertEqual(normal.count('uses:'), workflow.count('uses:'))
+        self.assertNotRegex(workflow, r'\bsecrets\b')
+        for marker in ('upload-artifact', 'workflow_run:', 'pull_request_target:', 'id-token:'):
+            self.assertNotIn(marker, workflow)
+
     def test_transport_matrix_cannot_omit_leaf_or_replace_package(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'

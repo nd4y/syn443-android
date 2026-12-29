@@ -1892,6 +1892,12 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
+The Native mesh checks workflow exercises the native build before a full
+Android run on test/mesh-route-* branches. It runs the same pinned setup,
+ordinary and race suites as the native build in CI. It uses no deployment
+credentials and publishes no binaries. Full pull request CI still requires
+the separate hosted NetBird, APK and emulator jobs.
+
 The native transport matrix requires 241 Go run/pass pairs in each of the
 ordinary and race streams. Thirty-one cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
