@@ -1,5 +1,7 @@
 package io.syn443.android
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ContentProvider
 import android.content.ContentResolver
@@ -10,8 +12,13 @@ import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.net.toUri
+import androidx.core.view.doOnLayout
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.admin.AdminActivity
 import io.syn443.android.admin.AdminUiFailure
 import io.syn443.android.admin.ResolverAdminUiBridge
@@ -20,6 +27,8 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Only the in-process provider below receives calls. No account, browser or device login is opened. */
 class AdminServiceBridgeTest {
@@ -167,6 +176,85 @@ class AdminServiceBridgeTest {
         assertNull(route(result().apply { putBoolean("admitted", false) }))
         assertTrue(runCatching { route(result().apply { putBundle("selection", Bundle()) }) }.isFailure)
         assertTrue(runCatching { route(result().apply { putString("untrusted", "value") }) }.isFailure)
+
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val launches = mutableListOf<Intent>()
+        // Keep two instances of the same component and action out of the same
+        // ActivityScenario. Launch the captured replacement in its own scenario.
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.component?.className != AdminActivity::class.java.name) return null
+                launches.add(Intent(intent))
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        fun deliver(activity: AdminActivity, input: Intent) {
+            instrumentation.addMonitor(monitor)
+            try {
+                instrumentation.callActivityOnNewIntent(activity, input)
+            } finally {
+                instrumentation.removeMonitor(monitor)
+            }
+        }
+        fun awaitScreen(scenario: ActivityScenario<AdminActivity>) {
+            // RESUMED can precede the first window traversal, including on recreation.
+            val ready = CountDownLatch(1)
+            scenario.onActivity { activity ->
+                val root = checkNotNull(activity.findViewById<ViewGroup>(android.R.id.content))
+                (root.getChildAt(0) as ComposeView).doOnLayout { ready.countDown() }
+            }
+            assertTrue("Administrative content did not attach", ready.await(10, TimeUnit.SECONDS))
+        }
+        fun screen(activity: AdminActivity, expected: AdminServiceEntry): ComposeView {
+            assertFalse(activity.isFinishing)
+            val actual = checkNotNull(AdminServiceEntry.fromIntent(activity.intent))
+            assertTrue(expected.generation == actual.generation && expected.selection == actual.selection)
+            val root = checkNotNull(activity.findViewById<ViewGroup>(android.R.id.content))
+            return (root.getChildAt(0) as ComposeView).also { assertTrue(it.hasComposition) }
+        }
+
+        val changed = AdminServiceEntry(selected.generation, "b".repeat(32))
+        val incoming = checkNotNull(route(result().apply { putBundle("selection", changed.extras()) }))
+        ActivityScenario.launch<AdminActivity>(intent).use { scenario ->
+            awaitScreen(scenario)
+            lateinit var original: AdminActivity
+            scenario.onActivity { activity ->
+                original = activity
+                val before = screen(activity, selected)
+                deliver(activity, Intent(intent))
+                assertSame(before, screen(activity, selected))
+                assertTrue(launches.isEmpty())
+            }
+            scenario.recreate()
+            awaitScreen(scenario)
+            scenario.onActivity { activity ->
+                assertNotSame(original, activity)
+                val before = screen(activity, selected)
+                deliver(activity, incoming)
+                assertFalse(before.hasComposition)
+                assertTrue(activity.isFinishing)
+                assertEquals(1, launches.size)
+            }
+        }
+        val fresh = launches.single()
+        assertEquals(0, fresh.flags and (Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        assertEquals(setOf("profileGeneration", "profileSelection"), checkNotNull(fresh.extras).keySet())
+        assertNull(fresh.data)
+        val next = checkNotNull(AdminServiceEntry.fromIntent(fresh))
+        assertTrue(next.generation == changed.generation && next.selection == changed.selection)
+        ActivityScenario.launch<AdminActivity>(fresh).use { scenario ->
+            awaitScreen(scenario)
+            scenario.onActivity { screen(it, changed) }
+            scenario.recreate()
+            awaitScreen(scenario)
+            scenario.onActivity { activity ->
+                val before = screen(activity, changed)
+                deliver(activity, Intent(incoming).putExtra("unexpected", true))
+                assertFalse(before.hasComposition)
+                assertTrue(activity.isFinishing)
+                assertEquals(1, launches.size)
+            }
+        }
     }
 
     @Test fun malformedServiceExtrasAndIntentsCannotDowngradeToOrdinaryLogin() {

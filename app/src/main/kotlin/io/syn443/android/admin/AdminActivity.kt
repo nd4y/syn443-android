@@ -2,8 +2,10 @@ package io.syn443.android.admin
 
 import io.syn443.android.Syn443Theme
 import io.syn443.android.Syn443BackButton
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -36,6 +38,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import io.syn443.android.vpn.AdminPanelBrowser
+import io.syn443.android.vpn.AdminReturnRoute
 import io.syn443.android.vpn.AdminServiceEntry
 import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.CancellationException
@@ -44,17 +47,53 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AdminActivity:ComponentActivity() {
+    private var entry: AdminReturnRoute? = null
+
+    // Both paths are internal explicit launches. A malformed service request
+    // must not be interpreted as a request for the ordinary device route.
+    private fun route(source: Intent): AdminReturnRoute? = try {
+        when {
+            source.component != componentName || source.data != null || source.type != null ||
+                source.clipData != null || source.selector != null -> null
+            source.action == null && source.extras?.isEmpty != false -> AdminReturnRoute(null)
+            else -> AdminServiceEntry.fromIntent(source)?.let(::AdminReturnRoute)
+        }
+    } catch (_: Exception) { null }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        // The separate, non-exported entry is the only source of this selection.
-        // An external redirect can deliver a code, but never choose a service.
-        val service=AdminServiceEntry.fromIntent(intent)
-        if(service==null && AdminServiceEntry.requested(intent)) {finish();return}
+        val current = route(intent) ?: run { finish(); return }
+        entry = current
         setContent {Syn443Theme {Surface(Modifier.fillMaxSize()) {
-            val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver,service)}
+            val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver,current.service)}
             val advisory=remember {ResolverAdvisoryReset(applicationContext.contentResolver)}
             AdminRoute(bridge, advisory)
         }}}
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val previous = entry ?: return
+        if (isFinishing || isDestroyed) return
+        val next = route(intent)
+        if (next != null && previous.service?.generation == next.service?.generation &&
+            previous.service?.selection == next.service?.selection) return
+
+        // Detach the old composition and cancel its reads before the next owner
+        // can render. A fresh launch also gives Android the right original intent
+        // for recreation, without saving a selection or privileged UI state.
+        entry = null
+        setContentView(FrameLayout(this))
+        try {
+            if (next != null) {
+                val fresh = next.service?.intent(this) ?: Intent(this, AdminActivity::class.java)
+                startActivity(fresh)
+            }
+        } catch (_: Exception) {
+            // A failed handoff must leave neither the old route nor a fallback open.
+        } finally {
+            finish()
+        }
     }
 }
 
