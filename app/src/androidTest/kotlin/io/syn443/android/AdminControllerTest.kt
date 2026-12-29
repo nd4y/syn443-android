@@ -65,7 +65,7 @@ class AdminControllerTest {
         fun hold() {entered.countDown();check(release.await(20,TimeUnit.SECONDS)) {"fixture_gate_deadline"}}
         fun reached()=assertTrue("actual worker did not reach the owned barrier",entered.await(15,TimeUnit.SECONDS))
     }
-    private class Call(val method:String,val url:String,val headers:Map<String,String>,val body:ByteArray?) {
+    private class Call(val method:String,val url:String,val headers:Map<String,String>,val body:ByteArray?,val maxBody:Int) {
         override fun toString()="SyntheticAdminCall([redacted])"
     }
     private class Fixture(autoStart:Boolean=true):Closeable {
@@ -141,7 +141,7 @@ class AdminControllerTest {
                         ?.let {AdminDeviceContext(deviceBinding,it)}
                 }catch(error:AssertionError) {verifierFailure.compareAndSet(null,error);throw error}
             },IdentityExchange {method,url,headers,body,_,maxBody->
-                val call=Call(method,url,headers.toMap(),body?.copyOf());calls+=call
+                val call=Call(method,url,headers.toMap(),body?.copyOf(),maxBody);calls+=call
                 try {
                     assertFalse(headers.keys.any {it.equals("Origin",true)})
                     if(method=="POST")verifyProof(call)
@@ -685,13 +685,98 @@ class AdminControllerTest {
             assertTrue(controller.readCancel(operation, generation))
         }
 
-        fun verify(call: Call, action: String, payload: JsonObject) {
+        fun verify(call: Call, action: String, payload: JsonObject): String {
             val envelope = Identity.objectJSON(Policy.utf8(checkNotNull(call.body)))
             assertTrue(envelope.keys == setOf("version", "requestId", "action", "payload"))
             assertTrue(envelope["version"] == JsonPrimitive(1))
             assertTrue(envelope["action"] == JsonPrimitive("invite." + action))
             assertTrue(envelope["payload"] == payload)
-            assertTrue(envelope.getValue("requestId").jsonPrimitive.content.length == 43)
+            if (action == "recipient.get") assertEquals(1_024, call.maxBody)
+            val requestId = envelope.getValue("requestId").jsonPrimitive.content
+            assertTrue(requestId.length == 43)
+            return requestId
+        }
+    }
+
+    @Test fun invitationRecipientReviewBindsTheLatestOwnerGrantAndServerDeadline() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val otherOwner = Identity.random()
+            val oldGrant = Identity.random()
+            val currentGrant = Identity.random()
+            val observed = f.wall / 1000L
+            val maximum = observed + 45L
+            val link = f.invitationLink()
+            val gate = f.gate()
+            val requests = mutableSetOf<String>()
+            fun resolve(owner: String) = AdminInviteCommand("resolve", owner = owner, minutes = 10)
+            fun issue(view: AdminInviteView) = AdminInviteCommand("issue", handle = view.handle)
+            fun recipient(call: Call, owner: String, grantHash: String, until: Long): Reply {
+                val request = ui.verify(call, "recipient.get", buildJsonObject { put("owner", owner) })
+                assertTrue(requests.add(request))
+                return f.reply(Canonical.encode(buildJsonObject {
+                    put("owner", owner); put("grantHash", grantHash)
+                    put("observedAt", observed); put("maximumExpires", until)
+                    put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                }))
+            }
+            f.onExchange = { call ->
+                when (f.controlCalls()) {
+                    1 -> recipient(call, otherOwner, ui.grant, observed + 120L).also { gate.hold() }
+                    2 -> recipient(call, ui.owner, oldGrant, observed + 90L)
+                    3 -> recipient(call, ui.owner, currentGrant, maximum)
+                    4 -> {
+                        val request = ui.verify(call, "issue", buildJsonObject {
+                            put("owner", ui.owner); put("grantHash", currentGrant)
+                            put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                            put("expires", maximum)
+                        })
+                        assertTrue(requests.add(request))
+                        f.reply(Canonical.encode(buildJsonObject {
+                            put("id", ui.invitation); put("version", 1); put("expires", maximum); put("link", link)
+                        }))
+                    }
+                    else -> throw AssertionError("unexpected invitation dispatch")
+                }
+            }
+
+            val discarded = ui.submit(resolve(otherOwner))
+            gate.reached()
+            try {
+                assertTrue(ui.discard())
+                assertFalse(ui.start(resolve(ui.owner)))
+            } finally { gate.release.countDown() }
+            f.phase("AUTHENTICATED")
+            assertEquals("gone", f.controller.readResult(discarded, ui.generation).state)
+            val previous = ui.complete(resolve(ui.owner))
+            assertTrue(previous.state == "review" && previous.grantHash == oldGrant)
+            assertEquals(observed + 90L, previous.expires)
+            val operation = ui.submit(resolve(ui.owner))
+            val current = ui.read(operation)
+            assertTrue(current.state == "review" && current.grantHash == currentGrant)
+            assertTrue(current.handle.isNotEmpty() && current.handle != previous.handle && current.link.isEmpty())
+            assertTrue(current.serviceId == "controller-service" && current.revision == 1L)
+            assertEquals(maximum, current.expires)
+            // Fixed second-aligned clock, zero RTT, one second Date uncertainty and 9 ms drift allowance.
+            assertEquals(f.elapsed + 43_991L, current.untilElapsedMs)
+            assertFalse(ui.receive(operation, previous.handle))
+            assertFalse(ui.receive(discarded, current.handle))
+            assertFalse(ui.start(issue(previous)))
+            assertTrue(ui.receive(operation, current.handle))
+            assertFalse(ui.start(issue(previous)))
+            assertFalse(ui.start(issue(current), onScreen = id()))
+            assertEquals(3, f.controlCalls())
+            assertFalse(f.snapshot().toString().contains(currentGrant))
+
+            val issued = ui.complete(issue(current))
+            assertTrue(issued.state == "issued" && issued.id == ui.invitation && issued.link == link)
+            assertTrue(issued.grantHash.isEmpty() && issued.handle.isEmpty())
+            assertEquals(maximum, issued.expires)
+            assertFalse(ui.start(issue(current)))
+            assertEquals(4, f.controlCalls())
+            assertEquals(4, requests.size)
+            assertEquals(0, f.refreshCalls())
         }
     }
 

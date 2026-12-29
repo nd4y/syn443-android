@@ -22,7 +22,7 @@ case " $* " in
   *) echo 'local_trial_interop_command_required' >&2; exit 1 ;;
 esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=d42365d6a86c37b8d6f4408c750f740911c2cb58
+SYN443_OPERATION_SOURCE_SHA=37bede5e7fa25e69486fc8d5029db243ab4344a3
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
@@ -52,7 +52,7 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-if source != 'd42365d6a86c37b8d6f4408c750f740911c2cb58':
+if source != '37bede5e7fa25e69486fc8d5029db243ab4344a3':
     raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)

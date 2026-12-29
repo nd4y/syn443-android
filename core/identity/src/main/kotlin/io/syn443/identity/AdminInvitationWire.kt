@@ -24,9 +24,22 @@ class AdminInvitationResult internal constructor(
     override fun toString() = "AdminInvitationResult([redacted])"
 }
 
+internal class AdminInvitationRecipient(
+    val owner: String,
+    val grantHash: String,
+    val observedAt: Long,
+    val maximumExpires: Long,
+    val serviceId: String,
+    val bootstrapRevision: Long,
+) {
+    override fun toString() = "AdminInvitationRecipient([redacted])"
+}
+
 internal object AdminInvitationWire {
+    const val RECIPIENT_LIMIT = 1_024
     const val ISSUED_LIMIT = 12_288
     const val VIEW_LIMIT = 2_048
+    private val recipientFields = setOf("owner", "grantHash", "observedAt", "maximumExpires", "serviceId", "bootstrapRevision")
     private val viewFields = setOf("id", "owner", "version", "expires", "state", "thumbprint", "device")
 
     private fun envelope(action: String, requestId: String, payload: JsonObject): ByteArray {
@@ -37,6 +50,13 @@ internal object AdminInvitationWire {
             put("requestId", requestId)
             put("payload", payload)
         }).toByteArray(Charsets.UTF_8)
+    }
+
+    fun recipient(owner: String, requestId: String): ByteArray {
+        require(AdminIdentity.digest(owner))
+        return envelope("invite.recipient.get", requestId, buildJsonObject {
+            put("owner", owner)
+        }).also { require(it.size <= RECIPIENT_LIMIT) }
     }
 
     fun issue(owner: String, grantHash: String, serviceId: String, revision: Long, expires: Long,
@@ -88,6 +108,22 @@ internal object AdminInvitationWire {
             // Parser exceptions may otherwise quote parts of the response.
             throw IllegalArgumentException("Invalid invitation response")
         }
+    }
+
+    fun recipient(bytes: ByteArray, owner: String): AdminInvitationRecipient {
+        require(AdminIdentity.digest(owner))
+        val reply = parse(bytes, RECIPIENT_LIMIT)
+        require(reply.keys == recipientFields)
+        require(reply.getValue("owner").text() == owner)
+        val grantHash = reply.getValue("grantHash").text()
+        val observedAt = reply.getValue("observedAt").integer()
+        val maximumExpires = reply.getValue("maximumExpires").integer()
+        val serviceId = reply.getValue("serviceId").text()
+        val revision = reply.getValue("bootstrapRevision").integer()
+        require(AdminIdentity.digest(grantHash) && AdminControl.id(serviceId))
+        require(observedAt in 1L..AdminControl.MAX_INTEGER && maximumExpires in 1L..AdminControl.MAX_INTEGER)
+        require(maximumExpires - observedAt in 1L..600L && revision in 1L..AdminControl.MAX_INTEGER)
+        return AdminInvitationRecipient(owner, grantHash, observedAt, maximumExpires, serviceId, revision)
     }
 
     fun issued(bytes: ByteArray, owner: String, expires: Long, authenticate: (String) -> Unit): AdminInvitationResult {

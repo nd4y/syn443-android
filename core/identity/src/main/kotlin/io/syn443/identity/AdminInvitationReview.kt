@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * the original expiry, service, owner, grant and request ID, with a new proof. */
 class AdminInvitationIssue internal constructor(
     internal val protocol: AdminProtocol, internal val session: AdminSession,
-    val owner: String, internal val grantHash: String, val serviceId: String, val revision: Long,
+    val owner: String, val grantHash: String, val serviceId: String, val revision: Long,
     val expires: Long, val untilElapsedMs: Long, internal val createdElapsedMs: Long,
     internal val requestId: String,
 ) {

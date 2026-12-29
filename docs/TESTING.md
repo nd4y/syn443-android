@@ -15,19 +15,23 @@ delay and verifies that recorded attempts retain their exact next due time.
 
 ## Mobile invitations
 
-Actions requires 9 named JVM outcomes and 17 instrumentation outcomes
+Actions requires 15 named JVM outcomes and 22 instrumentation outcomes
 for the wire format, signed discovery, invitation lifetime, bounded Binder
 messages, controller, QR delivery and on-device admin screens. Missing,
 duplicated and foreign-class substitutions fail the evidence checks.
-Four new identity classes each retain the 90% line coverage requirement.
+Five invitation classes each retain the 90% line coverage requirement.
+The recipient lookup accepts the exact account, signed service ID and
+revision only. A 280 dp screen with 200% font scale verifies the displayed
+expiration. Changing owners and switching to manual entry retire the review.
 
 The pinned Control Plane produces a fresh signed test enrollment link.
 The Android administrative protocol verifies that link and processes
 pending approval, provisioning, a temporary failure, readiness and
-withdrawal. Go checks the exact six request envelopes against the
+withdrawal. A recipient read supplies the current grant and limits the
+draft lifetime before a separate issue request. Go checks the exact seven request envelopes against the
 catalog schema, including the leading zeros in the approval code, the
 positive lookup version and the final observed version. A separate
-negative case sends version zero to the schema validator. The test
+negative case sends version zero to the schema validator. Another rejects a grant in the owner-only lookup. The test
 fixtures use disposable keys and local synthetic endpoints only.
 
 Physical acceptance still requires scanning between two test phones,

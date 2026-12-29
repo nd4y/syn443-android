@@ -42,6 +42,8 @@ class AdminInvitationUiTest {
     private val link = "syn443://enroll/v1?service=fixture&origin=https%3A%2F%2Fservice.example.invalid" +
         "&code=" + digest(6) + "&bootstrap=a.b.c"
     private val review = AdminInviteView("review", owner, expires, deadline, token, "fixture", 7)
+    private val checked = AdminInviteView("review", owner, 1_767_225_630L, 30_100L,
+        "6".repeat(32), "fixture", 8, grantHash = digest(11))
     private val issued = AdminInviteView("issued", owner, expires, deadline, id = id, version = 1, link = link)
     private val approval = AdminInviteView("pending_approval", owner, expires, deadline, "2".repeat(32),
         id = id, version = 2, thumbprint = fingerprint)
@@ -144,10 +146,13 @@ class AdminInvitationUiTest {
         }
         enter()
         type("owner", owner)
+        click("manual")
         type("grant", grant)
         click("close")
         compose.waitUntil(10_000) { bridge.retired.size == 1 }
         enter()
+        node("grant").assertDoesNotExist()
+        click("manual")
         input("grant", "")
         compose.runOnIdle { bridge.generation++ }
         compose.mainClock.advanceTimeBy(1_100)
@@ -180,6 +185,7 @@ class AdminInvitationUiTest {
         }
         open(narrow = true)
         input("owner", owner)
+        click("manual")
         type("grant", grant.dropLast(1) + "B")
         node("prepare").assertIsNotEnabled()
         type("grant", grant)
@@ -192,6 +198,7 @@ class AdminInvitationUiTest {
         waitFor("issue")
         val prepared = bridge.commands.single()
         assertTrue(prepared.action == "prepare" && prepared.owner == owner && prepared.grant == grant && prepared.minutes == 1)
+        text("source", "вручную")
         text("hash", grant)
         text("recipient", owner)
         text("service", "fixture · версия 7")
@@ -233,6 +240,152 @@ class AdminInvitationUiTest {
         node("copy").assertDoesNotExist()
         node("revoke").assertDoesNotExist()
         assertEquals(4, bridge.commands.size)
+    }
+
+    @Test fun checkedRecipientShowsTheActualDeadlineAndIssuesOnlyAfterReview() {
+        val answer = CompletableDeferred<AdminInviteView>()
+        bridge.reply = { command ->
+            when (command.action) {
+                "resolve" -> answer.await()
+                "issue" -> AdminInviteView("issued", owner, checked.expires, checked.untilElapsedMs,
+                    id = id, version = 1, link = link)
+                else -> error("unexpected_invitation_action")
+            }
+        }
+        open(narrow = true)
+        input("owner", owner)
+        node("grant").assertDoesNotExist()
+        node("prepare").assertDoesNotExist()
+        node("issue").assertDoesNotExist()
+        text("resolve", "Проверить назначение")
+        for (invalid in listOf("0", "11")) {
+            type("minutes", invalid)
+            node("resolve").assertIsNotEnabled()
+        }
+        type("minutes", "10")
+        assertTrue(actions().isEmpty())
+        val resolve = checkNotNull(node("resolve").performScrollTo().assertIsDisplayed().assertIsEnabled()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        try {
+            compose.runOnIdle { resolve(); resolve() }
+            waitFor("busy")
+            compose.waitUntil(5_000) { bridge.commands.isNotEmpty() }
+            val sent = bridge.commands.single()
+            assertTrue(sent.action == "resolve" && sent.owner == owner && sent.minutes == 10 && sent.grant.isEmpty())
+            node("manual").assertDoesNotExist()
+            node("issue").assertDoesNotExist()
+        } finally {
+            answer.complete(checked)
+        }
+        waitFor("issue")
+        text("recipient", owner)
+        text("source", "получено с сервера")
+        text("hash", checked.grantHash)
+        text("service", "fixture · версия 8")
+        // Ten minutes were requested, but the service granted only the next thirty seconds.
+        text("expiry", "01.01.2026 00:00:30 UTC")
+        for (tag in listOf("recipient", "expiry", "hash", "service", "issue")) {
+            node(tag).performScrollTo().assertIsDisplayed()
+        }
+        node("copy").assertDoesNotExist()
+        assertEquals(listOf("resolve"), actions())
+        click("issue")
+        waitFor("qr")
+        text("reference", id)
+        text("expiry", "01.01.2026 00:00:30 UTC")
+        assertEquals(listOf("resolve", "issue"), actions())
+        assertTrue(bridge.commands.last().let { it.handle == checked.handle && it.owner.isEmpty() && it.grant.isEmpty() })
+        assertEquals(1, bridge.screens.distinct().size)
+    }
+
+    @Test fun verifiedAndManualRecipientsNeverShareGrantOrHandle() {
+        // Both replies are individually valid on IPC. Each is invalid for the other action.
+        val replies = listOf(review, checked, review, checked)
+        bridge.reply = { replies[bridge.commands.lastIndex] }
+        open()
+        click("resolve")
+        waitFor("notice")
+        node("issue").assertDoesNotExist()
+        node("grant").assertDoesNotExist()
+        click("manual")
+        type("grant", grant)
+        click("prepare")
+        waitFor("notice")
+        node("issue").assertDoesNotExist()
+        node("hash").assertDoesNotExist()
+        input("grant", grant)
+        click("prepare")
+        waitFor("issue")
+        text("hash", grant)
+        text("source", "вручную")
+        val issue = checkNotNull(node("issue").performScrollTo().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val edit = checkNotNull(node("edit").performScrollTo().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { edit(); issue() }
+        input("grant", grant)
+        click("automatic")
+        node("grant").assertDoesNotExist()
+        click("resolve")
+        waitFor("issue")
+        text("hash", checked.grantHash)
+        text("source", "получено с сервера")
+        assertTrue(bridge.commands.last().grant.isEmpty())
+        click("edit")
+        node("hash").assertDoesNotExist()
+        node("grant").assertDoesNotExist()
+        click("manual")
+        input("grant", "")
+        node("prepare").assertIsNotEnabled()
+        assertEquals(listOf("resolve", "prepare", "prepare", "resolve"), actions())
+    }
+
+    @Test fun staleOrReplacedRecipientReviewCannotIssueAnInvitation() {
+        val answer = CompletableDeferred<AdminInviteView>()
+        val returned = CompletableDeferred<Unit>()
+        bridge.reply = {
+            withContext(NonCancellable) {
+                answer.await().also { returned.complete(Unit) }
+            }
+        }
+        open()
+        click("resolve")
+        val other = digest(12)
+        try {
+            compose.waitUntil(5_000) { bridge.screens.isNotEmpty() }
+            compose.runOnIdle { screenOwner.value = other }
+            waitFor("owner")
+            input("owner", other)
+            compose.waitUntil(5_000) { bridge.retired.contains(bridge.screens.first()) }
+        } finally {
+            answer.complete(checked)
+        }
+        compose.waitUntil(5_000) { returned.isCompleted }
+        node("issue").assertDoesNotExist()
+        input("owner", other)
+        bridge.reply = { checked }
+        click("resolve")
+        waitFor("notice")
+        node("hash").assertDoesNotExist()
+        node("issue").assertDoesNotExist()
+        assertEquals(other, bridge.commands.last().owner)
+        type("owner", owner.dropLast(1) + "B")
+        node("resolve").assertIsNotEnabled()
+        type("owner", owner)
+        type("minutes", "1")
+        click("resolve")
+        waitFor("issue")
+        val issue = checkNotNull(node("issue").performScrollTo().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { now.set(checked.untilElapsedMs); issue() }
+        text("notice", "Срок проверки истёк")
+        node("hash").assertDoesNotExist()
+        node("issue").assertDoesNotExist()
+        type("owner", owner)
+        click("resolve")
+        waitFor("notice")
+        text("notice", "Срок проверки истёк")
+        node("recipient").assertDoesNotExist()
+        node("issue").assertDoesNotExist()
+        assertEquals(List(4) { "resolve" }, actions())
+        assertEquals(2, bridge.screens.distinct().size)
     }
 
     @Test fun phoneApprovalAndWithdrawalRequireSeparateFreshLookups() {
@@ -336,6 +489,7 @@ class AdminInvitationUiTest {
     @Test fun expiredConfirmationAndChangedOwnerCannotReuseAReview() {
         bridge.reply = { if (it.action == "prepare") review else approval }
         open()
+        click("manual")
         type("grant", grant)
         click("prepare")
         waitFor("issue")
@@ -350,6 +504,8 @@ class AdminInvitationUiTest {
         compose.runOnIdle { screenOwner.value = digest(8) }
         waitFor("owner")
         input("owner", digest(8))
+        node("grant").assertDoesNotExist()
+        click("manual")
         input("grant", "")
         node("issue").assertDoesNotExist()
         compose.waitUntil(5_000) { bridge.retired.contains(bridge.screens.first()) }

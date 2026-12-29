@@ -36,6 +36,7 @@ internal class AdminInviteView(
     val device: String = "",
     val problem: String = "",
     val link: String = "",
+    val grantHash: String = "",
 ) {
     override fun toString() = "AdminInviteView([redacted])"
 }
@@ -47,6 +48,7 @@ internal object AdminInvitationIpc {
     private val handlePattern = Regex("[0-9a-f]{32}")
     private val pairPattern = Regex("[0-9]{6}")
     private val commands = mapOf(
+        "resolve" to setOf("action", "owner", "minutes"),
         "prepare" to setOf("action", "owner", "grant", "minutes"),
         "issue" to setOf("action", "handle"),
         "get" to setOf("action", "id"),
@@ -54,7 +56,7 @@ internal object AdminInvitationIpc {
         "revoke" to setOf("action", "handle"),
     )
     private val fields = setOf("state", "owner", "expires", "untilElapsedMs", "handle", "serviceId",
-        "revision", "id", "version", "thumbprint", "device", "problem", "link")
+        "revision", "id", "version", "thumbprint", "device", "problem", "link", "grantHash")
     private val active = setOf("issued", "pending_approval", "provisioning", "ready")
     private val problems = setOf("authorization_changed", "unsupported_capabilities", "temporarily_unavailable", "unknown")
 
@@ -79,11 +81,9 @@ internal object AdminInvitationIpc {
         validate(command)
         Bundle().apply {
             putString("action", command.action)
-            if (command.action == "prepare") {
-                putString("owner", command.owner)
-                putString("grant", command.grant)
-                putInt("minutes", command.minutes)
-            }
+            if (command.owner.isNotEmpty()) putString("owner", command.owner)
+            if (command.grant.isNotEmpty()) putString("grant", command.grant)
+            if (command.minutes != 0) putInt("minutes", command.minutes)
             if (command.id.isNotEmpty()) putString("id", command.id)
             if (command.handle.isNotEmpty()) putString("handle", command.handle)
             if (command.pairCode.isNotEmpty()) putString("pairCode", command.pairCode)
@@ -103,6 +103,7 @@ internal object AdminInvitationIpc {
 
     private fun validate(view: AdminInviteView): Unit = with(view) {
         require(editorDigest(owner) && expires in 1..MAX_INTEGER && untilElapsedMs in 0..MAX_INTEGER)
+        require(grantHash.isEmpty() || state == "review" && editorDigest(grantHash))
         if (handle.isNotEmpty()) {
             require(handlePattern.matches(handle) && untilElapsedMs > 0 && (state == "review" || state in active))
         }
@@ -147,6 +148,7 @@ internal object AdminInvitationIpc {
             put("device", view.device)
             put("problem", view.problem)
             put("link", view.link)
+            put("grantHash", view.grantHash)
         }).toByteArray(Charsets.UTF_8).also { require(it.size in 1..MAX_BYTES) }
     }
 
@@ -159,6 +161,6 @@ internal object AdminInvitationIpc {
         fun number(key: String) = value.getValue(key).jsonPrimitive.also { require(!it.isString) }.long
         AdminInviteView(text("state"), text("owner"), number("expires"), number("untilElapsedMs"),
             text("handle"), text("serviceId"), number("revision"), text("id"), number("version"),
-            text("thumbprint"), text("device"), text("problem"), text("link")).also { validate(it) }
+            text("thumbprint"), text("device"), text("problem"), text("link"), text("grantHash")).also { validate(it) }
     }
 }

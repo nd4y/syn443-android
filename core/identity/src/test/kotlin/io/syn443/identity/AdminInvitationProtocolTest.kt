@@ -32,13 +32,93 @@ class AdminInvitationProtocolTest {
         assertEquals("application/json", call.headers["Content-Type"])
         assertEquals("DPoP " + s.accessToken, call.headers["Authorization"])
         assertEquals("no-store", call.headers["Cache-Control"])
-        assertEquals(if (name == "issue") 12_288 else 2048, call.max)
+        assertEquals(when (name) { "issue" -> 12_288; "recipient.get" -> 1024; else -> 2048 }, call.max)
         val claims = f.claims(call)
         assertEquals(JsonPrimitive(Identity.hash(body)), claims["req_hash"])
         assertEquals(JsonPrimitive(Identity.hash(s.accessToken.toByteArray())), claims["ath"])
         assertEquals(JsonPrimitive(call.url), claims["htu"])
         assertEquals(JsonPrimitive("POST"), claims["htm"])
         return envelope.getValue("payload").jsonObject
+    }
+
+    private fun recipient(at: Long, until: Long = at + 600, service: String = "synthetic-service",
+                          revision: Long = 1, target: String = owner) = Canonical.encode(buildJsonObject {
+        put("owner", target); put("grantHash", grant); put("serviceId", service)
+        put("bootstrapRevision", revision); put("observedAt", at); put("maximumExpires", until)
+    })
+
+    @Test fun lookupPinsServiceAndCapsTheDraftBeforeSeparateIssue() {
+        val f = AdminControlFixture()
+        val session = f.login()
+        val now = f.oauth.wall / 1000L
+        f.beforeWrite = { assertTrue(it.hasDispatchCheck); it.admitRequestWrite() }
+        f.handler = { f.reply(recipient(now, now + 74)) }
+        val draft = f.client.resolveInvitation(owner, 10, session, IdentityScope())
+        assertEquals(1, f.calls.size)
+        assertEquals(buildJsonObject { put("owner", owner) }, verify(f, session, "recipient.get"))
+        val lookup = Identity.objectJSON(checkNotNull(f.calls.single().body).decodeToString())
+        assertNotEquals(lookup["requestId"], JsonPrimitive(draft.requestId))
+        assertEquals("synthetic-service", draft.serviceId)
+        assertEquals(owner, draft.owner); assertEquals(grant, draft.grantHash)
+        assertEquals(1L, draft.revision); assertEquals(now + 74, draft.expires)
+        assertTrue(draft.untilElapsedMs - draft.createdElapsedMs in 1L..73_000L)
+        val link = f.signedInvitation()
+        f.handler = { f.reply(issued(draft, link)) }
+        val issued = f.client.issueInvitation(draft, session, IdentityScope())
+        assertEquals(2, f.calls.size)
+        val sent = verify(f, session, "issue")
+        assertEquals(JsonPrimitive(grant), sent["grantHash"])
+        assertEquals(JsonPrimitive(now + 74), sent["expires"])
+        assertEquals(link, issued.result.link)
+        f.handler = { f.reply(recipient(now - 3)) }
+        val shorter = f.client.resolveInvitation(owner, 1, session, IdentityScope())
+        assertEquals(now + 57, shorter.expires)
+        f.handler = { f.reply(recipient(now + 3)) }
+        assertEquals(now + 60, f.client.resolveInvitation(owner, 1, session, IdentityScope()).expires)
+        assertEquals(4, f.calls.size)
+    }
+
+    @Test fun lookupRejectsMismatchedServiceClockAndExpiredAuthority() {
+        val f = AdminControlFixture(lifetime = 300)
+        val session = f.login()
+        val now = f.oauth.wall / 1000L
+        fun resolve() = f.client.resolveInvitation(owner, 4, session, IdentityScope())
+        for ((target, minutes) in listOf(owner to 0, owner to 11, "invalid" to 3))
+            AdminAuthFixture.failure(AdminFailure.INVALID_CONFIGURATION) {
+                f.client.resolveInvitation(target, minutes, session, IdentityScope())
+            }
+        AdminAuthFixture.failure(AdminFailure.CANCELLED) {
+            f.client.resolveInvitation(owner, 1, session, IdentityScope().apply { cancel() })
+        }
+        assertTrue(f.calls.isEmpty())
+        val bad = listOf(recipient(now, now + 300, "other-service"),
+            recipient(now, now + 300, revision = 2), recipient(now, now + 300, target = Identity.random()),
+            recipient(now, now + 301), recipient(now - 21, now + 300), recipient(now + 33, now + 300))
+        for (invalid in bad) {
+            f.handler = { f.reply(invalid) }
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { resolve() }
+        }
+        f.handler = { f.reply(recipient(now, now + 1)) }
+        AdminAuthFixture.failure(AdminFailure.CANCELLED) { resolve() }
+        f.handler = { f.reply("""{"code":"catalog_reauthentication_required"}""", 403) }
+        AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE) { resolve() }
+        assertEquals(bad.size + 2, f.calls.size)
+    }
+
+    @Test fun expiredRecipientReadCannotDispatchOrExtendAnIssue() {
+        val f = AdminControlFixture()
+        val session = f.login()
+        val now = f.oauth.wall / 1000L
+        f.handler = { f.reply(recipient(now, now + 12)) }
+        val draft = f.client.resolveInvitation(owner, 1, session, IdentityScope())
+        f.beforeWrite = { f.oauth.elapsed = draft.untilElapsedMs; it.admitRequestWrite() }
+        AdminAuthFixture.failure(AdminFailure.CANCELLED) { f.client.issueInvitation(draft, session, IdentityScope()) }
+        assertEquals(1, f.calls.size)
+        f.beforeWrite = { f.oauth.elapsed += 20_000; it.admitRequestWrite() }
+        AdminAuthFixture.failure(AdminFailure.CANCELLED) {
+            f.client.resolveInvitation(owner, 2, session, IdentityScope())
+        }
+        assertEquals(1, f.calls.size)
     }
 
     @Test fun signedServicePreviewAndExactIssueRecoveryUseFreshProofs() {

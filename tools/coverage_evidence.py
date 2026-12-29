@@ -9,7 +9,7 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'AdminDiscovery', 'AdminDiscoveryGuard', 'AdminProtocol.Companion',
     'AdminControl', 'AdminControl.Read', 'AdminActivation', 'AdminDeviceSummary', 'AdminDevicePage', 'AdminUserPage',
     'AdminDiagnosticWindow', 'AdminDiagnosticResult', 'AdminDiagnostics', 'AdminRevocationStatus', 'AdminRevocationReview', 'AdminRevocationReceipt',
-    'AdminInvitationIssue', 'AdminInvitationSnapshot', 'AdminInvitationWire', 'AdminInvitationResult',
+    'AdminInvitationRecipient', 'AdminInvitationIssue', 'AdminInvitationSnapshot', 'AdminInvitationWire', 'AdminInvitationResult',
     'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',
     'AdminServiceDiscovery', 'AdminServiceDiscovery.Companion', 'AdminServiceManifest',
     'AdminLayerControl', 'AdminLayerAction', 'AdminLayerEdit',

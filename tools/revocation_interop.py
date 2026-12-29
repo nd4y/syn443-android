@@ -14,7 +14,8 @@ PACKAGES = {
                    ["generate"], ["accept", "reject_other_confirmation"]),
     "invitation": ("catalog", "TestMobileInvitationInterop", 32768, 8192,
                    ["signed_link_and_states"],
-                   ["issue", "pending", "approve", "failed", "ready", "revoke", "reject_zero_read_version"]),
+                   ["recipient", "issue", "pending", "approve", "failed", "ready", "revoke",
+                    "reject_recipient_grant", "reject_zero_read_version"]),
 }
 
 

@@ -930,12 +930,12 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_mobile_invitation_requires_all_controller_link_ui_and_wire_outcomes(self):
         self.assert_named_outcome_gate('ADMIN_INVITATION_REQUIRED', [
-            ('identity', 9, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 17, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 15, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 22, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing mobile invitation outcomes')
         root = Path(__file__).resolve().parent.parent
         required = {'io.syn443.identity.' + name for name in (
-            'AdminInvitationIssue', 'AdminInvitationSnapshot', 'AdminInvitationWire', 'AdminInvitationResult')}
+            'AdminInvitationRecipient', 'AdminInvitationIssue', 'AdminInvitationSnapshot', 'AdminInvitationWire', 'AdminInvitationResult')}
         self.assertTrue(required <= IDENTITY_CLASSES)
         build = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
         self.assertTrue(required <= set(re.findall(r'"(io\.syn443\.identity\.[\w.]+)"', build)))

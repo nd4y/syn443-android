@@ -41,6 +41,7 @@ private data class InvitePage(
     val owner: String = "",
     val grant: String = "",
     val minutes: String = "10",
+    val manual: Boolean = false,
     val id: String = "",
     val code: String = "",
     val result: AdminInviteView? = null,
@@ -131,8 +132,15 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
 
     private fun receive(from: InvitePage, command: AdminInviteCommand, reply: AdminInviteView, now: Long): InvitePage {
         val next = when (command.action) {
-            "prepare" -> {
+            "resolve", "prepare" -> {
+                require(from.manual == (command.action == "prepare") && command.owner == from.owner)
                 require(reply.state == "review" && reply.owner == from.owner && reply.handle.isNotEmpty())
+                // A manual fingerprint is never a substitute for one missing from a server review.
+                if (from.manual) {
+                    require(reply.grantHash.isEmpty() && command.grant == from.grant && editorDigest(from.grant))
+                } else {
+                    require(command.grant.isEmpty() && from.grant.isEmpty() && editorDigest(reply.grantHash))
+                }
                 from.copy(step = InviteStep.REVIEW, result = reply, observed = now, notice = "")
             }
             "issue" -> {
@@ -165,18 +173,21 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
 
     private fun failure(from: InvitePage, action: String, reason: String, retryableDispatch: Boolean): InvitePage {
         val message = when (reason) {
-            "CONFLICT" -> "Данные изменились. Обновите состояние и сверьте код на телефоне."
+            "CONFLICT" -> if (action == "resolve" || action == "issue" || action == "prepare")
+                "Назначение изменилось. Проверьте его заново."
+            else "Данные изменились. Обновите состояние и сверьте код на телефоне."
             "ACCESS_DENIED" -> if (action == "issue")
                 "Выпуск отклонён. Проверьте права, хеш доступа и актуальность настроек сервиса."
             else "Недостаточно прав для этого действия."
             "BUSY" -> "Другая операция ещё выполняется."
             "REVIEW_EXPIRED" -> "Срок проверки истёк."
-            else -> "Результат не подтверждён."
+            else -> if (action == "resolve") "Не удалось проверить назначение. Приглашение не выпускалось."
+            else "Результат не подтверждён."
         }
         return when {
             action == "issue" && retryableDispatch && reason in setOf("TRANSPORT", "INVALID_REPLY") ->
                 from.copy(attempt = InviteAttempt(), retry = true, notice = "Ответ не подтверждён. Можно повторить только этот же запрос.")
-            action == "prepare" -> from.copy(attempt = InviteAttempt(), notice = message)
+            action == "resolve" || action == "prepare" -> from.copy(attempt = InviteAttempt(), notice = message)
             action == "issue" -> InvitePage(notice = message)
             else -> lookup(from.id, "$message Проверьте состояние приглашения.")
         }
@@ -295,10 +306,16 @@ internal fun AdminInvitationRoute(
         frame(::finish) {
             CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
                 val focus = LocalFocusManager.current
-                InviteContent(page, clock, change = { visit.change(page, it) }, send = {
-                    focus.clearFocus()
-                    visit.submit(page, it, scope, { clock() }, { lost() })
-                }, close = ::finish)
+                if (review != null && !page.fresh(clock())) {
+                    SideEffect { visit.expire(review) }
+                } else {
+                    InviteContent(page, clock, change = {
+                        visit.change(page, if (page.fresh(clock())) it else page.expired())
+                    }, send = {
+                        focus.clearFocus()
+                        visit.submit(page, it, scope, { clock() }, { lost() })
+                    }, close = ::finish)
+                }
             }
         }
     }
@@ -371,28 +388,50 @@ private fun InviteContent(
             when (page.step) {
                 InviteStep.FORM -> {
                     Text("Новое устройство", style = MaterialTheme.typography.titleMediumEmphasized)
-                    Text("Укажите ID получателя и отпечаток его назначения. В каждом значении 43 символа.",
+                    Text(if (page.manual) "Для прежних версий сервиса введите отпечаток прав получателя вручную."
+                        else "Проверьте права получателя на сервере. Срок ссылки может быть короче выбранного.",
                         style = MaterialTheme.typography.bodyMedium)
-                    InviteInput("owner", "ID получателя", page.owner) { change(InvitePage(owner = it)) }
-                    InviteInput("grant", "Отпечаток прав", page.grant) { change(page.copy(grant = it, notice = "")) }
+                    InviteInput("owner", "ID получателя, 43 символа", page.owner) {
+                        change(page.copy(owner = it, grant = "", notice = ""))
+                    }
+                    if (page.manual) {
+                        InviteInput("grant", "Отпечаток прав, 43 символа", page.grant) {
+                            change(page.copy(grant = it, notice = ""))
+                        }
+                    }
                     InviteInput("minutes", "Срок ссылки в минутах от 1 до 10", page.minutes) {
                         change(page.copy(minutes = it, notice = ""))
                     }
                     val minutes = page.minutes.toIntOrNull() ?: 0
-                    InviteButton("prepare", "Проверить перед выпуском",
-                        editorDigest(page.owner) && editorDigest(page.grant) && minutes in 1..10, primary = true) {
-                        send(AdminInviteCommand("prepare", owner = page.owner, grant = page.grant, minutes = minutes))
+                    val valid = editorDigest(page.owner) && minutes in 1..10
+                    if (page.manual) {
+                        InviteButton("prepare", "Проверить перед выпуском", valid && editorDigest(page.grant), primary = true) {
+                            send(AdminInviteCommand("prepare", owner = page.owner, grant = page.grant, minutes = minutes))
+                        }
+                        InviteButton("automatic", "Вернуться к проверке на сервере") {
+                            change(InvitePage(owner = page.owner, minutes = page.minutes))
+                        }
+                    } else {
+                        InviteButton("resolve", "Проверить назначение", valid, primary = true) {
+                            send(AdminInviteCommand("resolve", owner = page.owner, minutes = minutes))
+                        }
+                        InviteButton("manual", "Ввести отпечаток вручную") {
+                            change(InvitePage(owner = page.owner, minutes = page.minutes, manual = true))
+                        }
                     }
                     InviteButton("existing", "Проверить приглашение по ID") { change(lookup()) }
                 }
                 InviteStep.REVIEW -> {
                     val review = checkNotNull(view)
-                    Text("Отпечаток прав - " + page.grant, Modifier.inviteTag("hash"))
+                    Text(if (page.manual) "Отпечаток введён вручную" else "Назначение получено с сервера",
+                        Modifier.inviteTag("source"), style = MaterialTheme.typography.bodyMedium)
+                    val hash = if (page.manual) page.grant else review.grantHash
+                    Text("Отпечаток прав - " + hash, Modifier.inviteTag("hash"))
                     Text("Сервис " + review.serviceId + " · версия " + review.revision, Modifier.inviteTag("service"))
                     InviteButton("issue", if (page.retry) "Повторить тот же запрос" else "Выпустить приглашение",
                         primary = true) { send(AdminInviteCommand("issue", handle = review.handle)) }
                     if (!page.retry) InviteButton("edit", "Изменить данные") {
-                        change(InvitePage(owner = page.owner, grant = page.grant, minutes = page.minutes))
+                        change(InvitePage(owner = page.owner, grant = page.grant, minutes = page.minutes, manual = page.manual))
                     }
                 }
                 InviteStep.DELIVERY -> {

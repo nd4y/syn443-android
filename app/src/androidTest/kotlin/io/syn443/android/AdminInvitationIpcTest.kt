@@ -45,6 +45,8 @@ class AdminInvitationIpcTest {
     }
 
     private fun commands() = listOf(
+        AdminInviteCommand("resolve", owner = owner, minutes = 1) to setOf("action", "owner", "minutes"),
+        AdminInviteCommand("resolve", owner = owner, minutes = 10) to setOf("action", "owner", "minutes"),
         AdminInviteCommand("prepare", owner, grant, 1) to setOf("action", "owner", "grant", "minutes"),
         AdminInviteCommand("prepare", owner, grant, 10) to setOf("action", "owner", "grant", "minutes"),
         AdminInviteCommand("issue", handle = handle) to setOf("action", "handle"),
@@ -128,7 +130,7 @@ class AdminInvitationIpcTest {
             val encoded = ipc.encode(value)
             val fields = Canonical.parse(Policy.utf8(encoded)).jsonObject
             assertEquals(setOf("state", "owner", "expires", "untilElapsedMs", "handle", "serviceId",
-                "revision", "id", "version", "thumbprint", "device", "problem", "link"), fields.keys)
+                "revision", "id", "version", "thumbprint", "device", "problem", "link", "grantHash"), fields.keys)
             val restored = ipc.decode(encoded)
             assertEquals(value.state, restored.state)
             assertEquals(value.version, restored.version)
@@ -138,6 +140,7 @@ class AdminInvitationIpcTest {
             assertTrue(value.owner == restored.owner && value.id == restored.id && value.handle == restored.handle)
             assertTrue(value.device == restored.device && value.thumbprint == restored.thumbprint)
             assertTrue(value.serviceId == restored.serviceId && value.problem == restored.problem && value.link == restored.link)
+            assertTrue(value.grantHash == restored.grantHash)
             assertEquals("AdminInviteView([redacted])", restored.toString())
             assertTrue(encoded.contentEquals(ipc.encode(restored)))
         }
@@ -158,6 +161,59 @@ class AdminInvitationIpcTest {
         roundTrip(snapshot("pending_approval", "", thumb, deadline = 0))
         roundTrip(snapshot("provisioning", "", thumb, deadline = 0, version = 3))
         roundTrip(snapshot("ready", "", thumb, device, deadline = 0, version = 4))
+    }
+
+    @Test fun recipientLookupCarriesGrantHashOnlyInReview() {
+        val lookup = ipc.request(AdminInviteCommand("resolve", owner = owner, minutes = 5))
+        assertEquals(setOf("action", "owner", "minutes"), lookup.keySet())
+        val parsed = ipc.parse(lookup)
+        assertTrue(parsed.action == "resolve" && parsed.owner == owner && parsed.grant.isEmpty() && parsed.minutes == 5)
+        reject { ipc.request(AdminInviteCommand("resolve", owner, grant, 5)) }
+        reject { ipc.parse(Bundle(lookup).apply { putString("action", "prepare") }) }
+        reject { ipc.parse(Bundle(lookup).apply { putString("grant", "") }) }
+        reject { ipc.parse(Bundle(lookup).apply { putString("grant", grant) }) }
+        reject { ipc.parse(Bundle(lookup).apply { putString("grantHash", grant) }) }
+        for (minutes in listOf(-1, 0, 11)) {
+            reject { ipc.request(AdminInviteCommand("resolve", owner = owner, minutes = minutes)) }
+            reject { ipc.parse(Bundle(lookup).apply { putInt("minutes", minutes) }) }
+        }
+
+        fun resolved(hash: String) = AdminInviteView("review", owner, expires, until, handle, "fixture", 8,
+            grantHash = hash)
+        fun withHash(view: AdminInviteView, hash: String): ByteArray {
+            val fields = Canonical.parse(Policy.utf8(ipc.encode(view))).jsonObject
+            return Canonical.encode(JsonObject(fields + ("grantHash" to JsonPrimitive(hash)))).toByteArray()
+        }
+        val raw = ipc.encode(resolved(grant))
+        val checked = ipc.decode(raw)
+        assertTrue(checked.state == "review" && checked.owner == owner && checked.grantHash == grant)
+        assertTrue(checked.handle == handle && checked.serviceId == "fixture" && checked.revision == 8L)
+        assertTrue(raw.contentEquals(withHash(review, grant)))
+        assertEquals("AdminInviteView([redacted])", checked.toString())
+        assertTrue(ipc.decode(ipc.encode(review)).grantHash.isEmpty())
+        for (bad in listOf(invalidDigest, grant + "=", grant.dropLast(1), " $grant")) {
+            reject { ipc.request(AdminInviteCommand("resolve", owner = bad, minutes = 5)) }
+            reject { ipc.parse(Bundle(lookup).apply { putString("owner", bad) }) }
+            reject { ipc.encode(resolved(bad)) }
+            reject { ipc.decode(withHash(review, bad)) }
+        }
+        reject { ipc.encode(AdminInviteView("issued", owner, expires, until, id = id, version = 1,
+            link = link, grantHash = grant)) }
+        for (status in listOf(
+            delivery,
+            snapshot("issued", handle, version = 1),
+            snapshot("pending_approval", handle, thumb),
+            snapshot("provisioning", handle, thumb, device, "temporarily_unavailable", version = 4),
+            snapshot("ready", handle, thumb, device, version = 4),
+            snapshot("completed", "", thumb, device, deadline = 0, version = 5),
+            snapshot("revoked", "", thumb, device, version = 5),
+            snapshot("expired", deadline = 0, version = 1),
+        )) {
+            val statusJson = Policy.utf8(ipc.encode(status))
+            assertTrue(Canonical.parse(statusJson).jsonObject["grantHash"] == JsonPrimitive(""))
+            assertTrue(!statusJson.contains(grant))
+            reject { ipc.decode(withHash(status, grant)) }
+        }
     }
 
     @Test fun invitationViewsRejectMalformedOrContradictoryData() {

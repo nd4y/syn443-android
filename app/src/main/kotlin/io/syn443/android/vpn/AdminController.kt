@@ -798,7 +798,7 @@ internal class AdminController private constructor(private val context:Applicati
      * only an action on the exact prepared or inspected object it received. */
     fun startInvitation(id: String, expectedGeneration: Long, screen: String, command: AdminInviteCommand): Boolean {
         if (!operationID.matches(id) || !operationID.matches(screen)) return false
-        val read = command.action == "prepare" || command.action == "get"
+        val read = command.action == "prepare" || command.action == "get" || command.action == "resolve"
         val selected = synchronized(commands) {
             if (busy || retirementRequested || generation != expectedGeneration || phase != Phase.AUTHENTICATED)
                 return false
@@ -857,12 +857,15 @@ internal class AdminController private constructor(private val context:Applicati
                     requireCurrent(admitted)
                     var offered: InvitationReview? = null
                     val protocol = owned.protocol
-                    val view = if (command.action == "prepare") {
-                        val draft = protocol.prepareInvitation(command.owner, command.grant, command.minutes, session)
+                    val resolving = command.action == "resolve"
+                    val view = if (command.action == "prepare" || resolving) {
+                        val draft = if (resolving)
+                            protocol.resolveInvitation(command.owner, command.minutes, session, scope)
+                        else protocol.prepareInvitation(command.owner, command.grant, command.minutes, session)
                         val review = InvitationReview(admitted, owned, session, screen, started, draft.untilElapsedMs, draft = draft)
                         offered = review
                         AdminInviteView("review", draft.owner, draft.expires, draft.untilElapsedMs, review.handle,
-                            draft.serviceId, draft.revision)
+                            draft.serviceId, draft.revision, grantHash = if (resolving) draft.grantHash else "")
                     } else {
                         val snapshot = when (command.action) {
                             "get" -> protocol.inspectInvitation(command.id, session, scope)

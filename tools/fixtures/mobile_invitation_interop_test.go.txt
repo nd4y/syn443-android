@@ -34,6 +34,10 @@ func TestMobileInvitationInterop(t *testing.T) {
 	label := func(s string) string { return identity.Hash([]byte("syn443-test-invite-" + s)) }
 	id, owner, grant := label("id"), label("owner"), label("grant")
 	thumb, device := label("thumbprint"), label("device")
+	recipient := invitation.Recipient{
+		Owner: owner, GrantHash: grant, ObservedAt: at.Unix(), MaximumExpires: expiry,
+		ServiceID: service, BootstrapRevision: revision,
+	}
 	switch os.Getenv("SYN443_MOBILE_INVITATION_PHASE") {
 	case "generate":
 		t.Run("signed_link_and_states", func(t *testing.T) {
@@ -78,12 +82,13 @@ func TestMobileInvitationInterop(t *testing.T) {
 			}
 			vector, err := json.Marshal(map[string]any{
 				"anchor": anchor, "manifest": manifest,
-				"issue":   invitation.Issued{ID: id, Link: link, Expires: expiry, Version: 1},
-				"pending": view("pending_approval", 2, "", ""),
-				"approve": view("provisioning", 3, "", ""),
-				"failed":  view("provisioning", 4, "", "temporarily_unavailable"),
-				"ready":   view("ready", 5, device, ""),
-				"revoke":  view("revoked", 6, device, ""),
+				"recipient": recipient,
+				"issue":     invitation.Issued{ID: id, Link: link, Expires: expiry, Version: 1},
+				"pending":   view("pending_approval", 2, "", ""),
+				"approve":   view("provisioning", 3, "", ""),
+				"failed":    view("provisioning", 4, "", "temporarily_unavailable"),
+				"ready":     view("ready", 5, device, ""),
+				"revoke":    view("revoked", 6, device, ""),
 			})
 			if err != nil || len(vector) > 32768 {
 				t.Fatal("test vector")
@@ -104,13 +109,13 @@ func TestMobileInvitationInterop(t *testing.T) {
 		}
 		raw, err := os.ReadFile(filepath.Join(owned, "mobile-invitation-kotlin.json"))
 		var requests []json.RawMessage
-		if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &requests) != nil || len(requests) != 6 {
+		if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &requests) != nil || len(requests) != 7 {
 			t.Fatal("mobile request list")
 		}
-		actions := []string{"issue", "get", "approve", "get", "get", "revoke"}
+		actions := []string{"recipient.get", "issue", "get", "approve", "get", "get", "revoke"}
 		seen := map[string]bool{}
 		for i, body := range requests {
-			t.Run([]string{"issue", "pending", "approve", "failed", "ready", "revoke"}[i], func(t *testing.T) {
+			t.Run([]string{"recipient", "issue", "pending", "approve", "failed", "ready", "revoke"}[i], func(t *testing.T) {
 				var value any
 				var req invitation.Envelope
 				canonical, err := policy.Canonical(body)
@@ -122,10 +127,15 @@ func TestMobileInvitationInterop(t *testing.T) {
 				}
 				seen[req.RequestID] = true
 				switch actions[i] {
+				case "recipient.get":
+					var got invitation.RecipientRequest
+					if identity.Decode(req.Payload, &got, true) != nil || got.Owner != recipient.Owner {
+						t.Fatal("recipient binding changed")
+					}
 				case "issue":
 					var got invitation.IssueRequest
-					expected := invitation.IssueRequest{Owner: owner, GrantHash: grant, ServiceID: service,
-						BootstrapRevision: revision, Expires: expiry}
+					expected := invitation.IssueRequest{Owner: recipient.Owner, GrantHash: recipient.GrantHash,
+						ServiceID: recipient.ServiceID, BootstrapRevision: recipient.BootstrapRevision, Expires: recipient.MaximumExpires}
 					if identity.Decode(req.Payload, &got, true) != nil || got != expected {
 						t.Fatal("issue binding changed")
 					}
@@ -147,9 +157,19 @@ func TestMobileInvitationInterop(t *testing.T) {
 				}
 			})
 		}
+		t.Run("reject_recipient_grant", func(t *testing.T) {
+			var value map[string]any
+			if json.Unmarshal(requests[0], &value) != nil || value["action"] != "invite.recipient.get" {
+				t.Fatal("invalid recipient read")
+			}
+			value["payload"].(map[string]any)["grantHash"] = recipient.GrantHash
+			if schema.Validate(value) == nil {
+				t.Fatal("recipient read accepted caller grant")
+			}
+		})
 		t.Run("reject_zero_read_version", func(t *testing.T) {
 			var value map[string]any
-			if json.Unmarshal(requests[1], &value) != nil {
+			if json.Unmarshal(requests[2], &value) != nil || value["action"] != "invite.get" {
 				t.Fatal("invalid status read")
 			}
 			value["payload"].(map[string]any)["version"] = float64(0)

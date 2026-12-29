@@ -426,6 +426,34 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             expires, until, started.elapsed, Identity.random())
     }
 
+    /** Read one authorized assignment. A signed issue request is a separate user action. */
+    fun resolveInvitation(owner: String, minutes: Int, session: AdminSession, scope: IdentityScope): AdminInvitationIssue {
+        if (!AdminIdentity.digest(owner) || minutes !in 1..10)
+            throw AdminException(AdminFailure.INVALID_CONFIGURATION)
+        return invitationRequest(session, scope, 0, Long.MAX_VALUE, Long.MAX_VALUE,
+            AdminInvitationWire.RECIPIENT_LIMIT,
+            body = { AdminInvitationWire.recipient(owner, Identity.random()) },
+            decode = { bytes, service, time ->
+                val recipient = AdminInvitationWire.recipient(bytes, owner)
+                val floor = checkNotNull(service.invitationFloor)
+                // Never accept another service, a stale signed revision, or a
+                // server deadline outside the descriptor we verified locally.
+                require(recipient.serviceId == floor.serviceId && recipient.bootstrapRevision == floor.revision)
+                require(recipient.maximumExpires <= service.expiresSeconds)
+                require(recipient.observedAt in (time.lowerMs / 1000L - 20L)..(time.upperMs / 1000L + 30L))
+                recipient
+            }) { recipient, received, time ->
+                // The ten-minute limit starts at the observation. Slow delivery
+                // or an over-eager server clock cannot grant a longer window.
+                val expires = minOf(recipient.maximumExpires,
+                    minOf(recipient.observedAt, time.lowerMs / 1000L) + minutes * 60L)
+                val until = invitationDeadline(expires, received, time.upperMs, session)
+                if (until <= received) throw AdminException(AdminFailure.CANCELLED)
+                AdminInvitationIssue(this, session, recipient.owner, recipient.grantHash,
+                    recipient.serviceId, recipient.bootstrapRevision, expires, until, received, Identity.random())
+            }
+    }
+
     fun issueInvitation(draft: AdminInvitationIssue, session: AdminSession, scope: IdentityScope): AdminInvitationSnapshot = checked {
         draft.begin(this, session)
         var recoverable = false
@@ -481,7 +509,17 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
     // challenge, cancellation, timeout, malformed response or changed session.
     private fun invitationExchange(session: AdminSession, scope: IdentityScope, earliest: Long, deadline: Long,
                                    expires: Long, maxBytes: Int, reviewed: Boolean = false, body: () -> ByteArray,
-                                   decode: (ByteArray, AdminDiscovery, TimeWindow) -> AdminInvitationResult): AdminInvitationSnapshot = checked {
+                                   decode: (ByteArray, AdminDiscovery, TimeWindow) -> AdminInvitationResult): AdminInvitationSnapshot =
+        invitationRequest(session, scope, earliest, deadline, expires, maxBytes, body, decode) { result, received, time ->
+            val until = invitationDeadline(result.expires, received, time.upperMs, session)
+            if (result.link.isNotEmpty() && received >= until) throw AdminException(AdminFailure.CANCELLED)
+            AdminInvitationSnapshot(this, session, result, received, until, reviewed)
+        }
+
+    private fun <T, R> invitationRequest(session: AdminSession, scope: IdentityScope, earliest: Long, deadline: Long,
+                                         expires: Long, maxBytes: Int, body: () -> ByteArray,
+                                         decode: (ByteArray, AdminDiscovery, TimeWindow) -> T,
+                                         accept: (T, Long, TimeWindow) -> R): R = checked {
         scope.ensureActive()
         controlAccess(session)
         val guard = checkNotNull(admission)
@@ -527,10 +565,9 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             val accepted = guard.record(time)
             controlAccess(session, accepted, admit = false)
             val received = elapsed()
-            val until = invitationDeadline(result.expires, received, window(accepted).upperMs, session)
-            if (result.link.isNotEmpty() && received >= until) throw AdminException(AdminFailure.CANCELLED)
+            val finalWindow = window(accepted)
             scope.ensureActive()
-            AdminInvitationSnapshot(this, session, result, received, until, reviewed)
+            accept(result, received, finalWindow)
         } finally { raw.fill(0) }
     }
 

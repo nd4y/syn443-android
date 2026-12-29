@@ -38,6 +38,86 @@ class AdminInvitationWireTest {
     private fun duplicate(body: ByteArray, field: String) =
         """{"$field":false,""".toByteArray() + body.copyOfRange(1, body.size)
 
+    @Test fun recipientReadSendsOnlyTheCanonicalOwner() {
+        assertEquals(1024, wire.RECIPIENT_LIMIT)
+        val raw = wire.recipient(owner, request)
+        assertTrue(raw.size in 1..1024)
+        val envelope = Identity.objectJSON(Policy.utf8(raw))
+        assertEquals(setOf("version", "action", "requestId", "payload"), envelope.keys)
+        assertEquals(JsonPrimitive(1), envelope["version"])
+        assertEquals(JsonPrimitive("invite.recipient.get"), envelope["action"])
+        assertTrue(envelope["requestId"] == JsonPrimitive(request))
+        assertTrue(envelope["payload"] == buildJsonObject { put("owner", owner) })
+        assertTrue(raw.contentEquals(envelope.bytes()))
+        for (invalid in listOf("", owner.dropLast(1), owner + "A", nonCanonical, owner.dropLast(1) + "+")) {
+            reject { wire.recipient(invalid, request) }
+            reject { wire.recipient(owner, invalid) }
+        }
+    }
+
+    private fun recipientReply(observed: Long = expires - 600, maximum: Long = expires,
+                               service: String = "Fixture_1", revision: Long = 2L) = buildJsonObject {
+        put("owner", owner)
+        put("grantHash", grant)
+        put("observedAt", observed)
+        put("maximumExpires", maximum)
+        put("serviceId", service)
+        put("bootstrapRevision", revision)
+    }
+
+    @Test fun recipientBindsOwnerAndAcceptsOnlyTheBoundedServiceWindow() {
+        val max = 9_007_199_254_740_991L
+        fun check(observed: Long, maximum: Long, service: String, revision: Long) {
+            val raw = recipientReply(observed, maximum, service, revision).bytes()
+            val padded = raw + " ".repeat(1024 - raw.size).toByteArray()
+            val result = wire.recipient(padded, owner)
+            assertTrue(result.owner == owner && result.grantHash == grant)
+            assertEquals(observed, result.observedAt)
+            assertEquals(maximum, result.maximumExpires)
+            assertEquals(service, result.serviceId)
+            assertEquals(revision, result.bootstrapRevision)
+            assertEquals("AdminInvitationRecipient([redacted])", result.toString())
+            reject { wire.recipient(padded + byteArrayOf(32), owner) }
+        }
+        check(1, 2, "a", 1)
+        check(expires - 600, expires, "Fixture_1", 2)
+        check(max - 1, max, "-".repeat(64), max)
+        for ((start, end) in listOf(0L to 1L, 3L to 2L, 3L to 3L, 1L to 602L, max to max + 1)) {
+            reject { wire.recipient(recipientReply(start, end).toString().toByteArray(), owner) }
+        }
+    }
+
+    @Test fun recipientRejectsMalformedForeignAndExtendedReplies() {
+        val fields = recipientReply()
+        val raw = fields.bytes()
+        reject { wire.recipient(raw, id) }
+        reject { wire.recipient(raw, nonCanonical) }
+        reject { wire.recipient(byteArrayOf(), owner) }
+        reject { wire.recipient(raw + raw, owner) }
+        reject { wire.recipient(raw + byteArrayOf(0xc3.toByte()), owner) }
+        reject { wire.recipient("[]".toByteArray(), owner) }
+        fun invalid(field: String, value: JsonElement) = reject {
+            wire.recipient(JsonObject(fields + (field to value)).toString().toByteArray(), owner)
+        }
+        for (field in fields.keys) {
+            reject { wire.recipient(duplicate(raw, field), owner) }
+            reject { wire.recipient(JsonObject(fields - field).bytes(), owner) }
+            invalid(field, JsonNull)
+            invalid(field, JsonPrimitive(false))
+        }
+        for (field in listOf("observedAt", "maximumExpires", "bootstrapRevision")) {
+            invalid(field, JsonPrimitive(fields.getValue(field).toString()))
+            invalid(field, JsonPrimitive(0))
+            invalid(field, JsonPrimitive(-1))
+            invalid(field, JsonPrimitive(9_007_199_254_740_992L))
+            invalid(field, JsonPrimitive(1.5))
+        }
+        for (field in listOf("owner", "grantHash")) invalid(field, JsonPrimitive(nonCanonical))
+        for (service in listOf("", "a/b", "a ", "a".repeat(65))) invalid("serviceId", JsonPrimitive(service))
+        for (extra in listOf("id", "expires", "link", "requestId")) invalid(extra, JsonPrimitive(code))
+        reject { wire.recipient(buildJsonObject { put("recipient", fields) }.bytes(), owner) }
+    }
+
     @Test fun requestsUseClosedVersionOneEnvelopesAndPreservePairingDigits() {
         fun expect(action: String, payload: String, actual: ByteArray) {
             val reply = Identity.objectJSON(Policy.utf8(actual))

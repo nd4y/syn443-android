@@ -22,7 +22,7 @@ import java.util.HexFormat
  * No specimen resources, live roots or signed wire values enter diagnostics. */
 class AdminOperationGoConformanceTest {
     companion object {
-        private const val SOURCE="d42365d6a86c37b8d6f4408c750f740911c2cb58"
+        private const val SOURCE="37bede5e7fa25e69486fc8d5029db243ab4344a3"
         private val names=listOf("draft-put","draft-discard","preview","publish")
         private val actions=listOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH)
         private fun must(value:Boolean,code:String) {if(!value)throw AssertionError(code)}
@@ -210,7 +210,7 @@ class AdminOperationGoConformanceTest {
             val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(32_769) }
             require(bytes.size in 1..32_768 && now == AdminAuthFixture.NOW)
             val vector = AdminLayerJson.parse(Policy.utf8(bytes)).jsonObject
-            require(vector.keys == setOf("anchor", "manifest", "issue", "pending", "approve", "failed", "ready", "revoke"))
+            require(vector.keys == setOf("anchor", "manifest", "recipient", "issue", "pending", "approve", "failed", "ready", "revoke"))
             val root = vector.getValue("anchor").jsonObject
             require(root.keys == setOf("id", "spki", "epoch", "lastTransition"))
             val anchor = TrustAnchor(text(root.getValue("id")), text(root.getValue("spki")),
@@ -223,10 +223,23 @@ class AdminOperationGoConformanceTest {
                 val value = vector.getValue(key).jsonObject
                 f.handler = { f.reply(value.toString()) }
             }
-            val draft = f.client.prepareInvitation(label("owner"), label("grant"), 5, session)
+            serve("recipient")
+            // Ask for ten minutes. The Go recipient permits only five.
+            val draft = f.client.resolveInvitation(label("owner"), 10, session, IdentityScope())
+            val read = f.calls.single()
+            require(read.max == AdminInvitationWire.RECIPIENT_LIMIT)
+            val query = AdminLayerJson.parse(Policy.utf8(checkNotNull(read.body))).jsonObject
+            require(query["action"] == JsonPrimitive("invite.recipient.get") &&
+                query["payload"] == buildJsonObject { put("owner", label("owner")) })
+            require(draft.owner == label("owner") && draft.grantHash == label("grant"))
             require(draft.serviceId == "mobile-interop" && draft.revision == 5L && draft.expires == now / 1000 + 300L)
             serve("issue")
             val issued = f.client.issueInvitation(draft, session, IdentityScope())
+            val issue = AdminLayerJson.parse(Policy.utf8(checkNotNull(f.calls[1].body))).jsonObject
+            val payload = issue.getValue("payload").jsonObject
+            require(issue.getValue("requestId") != query.getValue("requestId") &&
+                payload["grantHash"] == JsonPrimitive(draft.grantHash) && payload["expires"] == JsonPrimitive(draft.expires))
+            require(issued.result.expires == draft.expires)
             val id = issued.result.id
             require(id == label("id") && issued.result.owner == label("owner"))
             val link = BootstrapTrust.authenticate(issued.result.link, anchor, ServiceFloor(), now / 1000)
@@ -247,7 +260,7 @@ class AdminOperationGoConformanceTest {
             serve("revoke")
             val revoked = f.client.revokeInvitation(ready, session, IdentityScope())
             require(revoked.result.state == "revoked" && revoked.result.device == ready.result.device)
-            require(f.calls.size == 6)
+            require(f.calls.size == 7)
             val requests = f.calls.map { call ->
                 val body = checkNotNull(call.body)
                 require(call.method == "POST" && call.url == "https://admin-api.example.invalid/v1/control/action" &&

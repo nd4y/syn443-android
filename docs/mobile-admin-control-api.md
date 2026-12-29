@@ -27,9 +27,19 @@ change discards any reply in flight. No read can revoke access.
 ### Manage an invitation on a phone
 
 The authenticated administrator uses the same signed service floor as
-device onboarding. The device and control origins may differ. The app
-issues a local preview using an owner ID, an existing grant hash and a
-1-10 minute lifetime. A separate confirmation sends `invite.issue`.
+device onboarding. The device and control origins may differ.
+The default review sends `invite.recipient.get` with just the owner ID in
+its payload. This works for a first device. The incoming and outgoing
+envelopes are each bounded at 1,024 bytes. The controller checks the owner,
+grant format, signed service ID and revision, observation time, maximum
+expiration and the service deadline. The requested 1-10 minutes start at
+the observation. The trusted time window and account expiration can
+shorten the available lifetime. The displayed deadline includes both.
+
+For legacy services the operator can choose a local preview and enter
+the existing grant fingerprint manually. A failed read cannot silently
+select manual entry. A separate confirmation sends `invite.issue` with a
+new request ID. Its signed body uses the exact values from that review.
 The response has a bounded URI. Android checks its signature, service ID,
 origin, revision and complete accepted floor before displaying the link.
 The signature authenticates the service. Only a server-side claim can bind

@@ -76,7 +76,10 @@ The source pin below also covers the invitation controller and the
 registration withdrawal receipt. The Actions wrapper installs the two
 synthetic test files only in its private source copy. Before Gradle it
 produces signed bootstrap and response samples, then validates actual
-Kotlin requests after the JVM tests succeed. Each Go subtest must run
+Kotlin requests after the JVM tests succeed. The first request resolves
+only the target owner. A distinct request must carry the resulting grant
+and limited expiration. The negative cases add a grant to the read and
+send a zero version on inspection. Each Go subtest must run
 and pass exactly once. Enrollment requests are independent of editor
 outbox reconciliation.
 
@@ -111,7 +114,7 @@ Seven new production types join the same90% per-class gate:
 source-name self-tests prevent optional or substituted evidence.
 
 Actions uses the exact Go source
-`d42365d6a86c37b8d6f4408c750f740911c2cb58` to regenerate eight original
+`37bede5e7fa25e69486fc8d5029db243ab4344a3` to regenerate eight original
 envelopes and 36 outcomes. It also generates the signed runtime status
 specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
 exact POLICY permit, its command binding and its deadline, and rejects CONFIG
