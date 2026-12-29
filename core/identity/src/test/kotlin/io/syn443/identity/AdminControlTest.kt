@@ -513,6 +513,21 @@ class AdminControlTest {
             assertEquals(before,f.calls.size);assertEquals(signatures,f.signatures)
             assertEquals(0L,review.reviewUntilElapsedMs)
         }
+        // Reading the same five values from storage or from another process
+        // does not recreate a live, single-use authorization to block a device.
+        val issued=f.review(session)
+        val copy=AdminRevocationStatus(issued.device,issued.controlAccess,issued.netbirdPeer,
+            issued.proxyRevocation,issued.observedAtMs,issued.wireJson())
+        assertEquals(issued.wireJson(),copy.wireJson())
+        assertEquals("active",copy.controlAccess)
+        assertEquals(0L,copy.reviewUntilElapsedMs)
+        refused(copy)
+        assertTrue(issued.reviewUntilElapsedMs>f.oauth.elapsed)
+        val ticket=issued.consume(f.client,session)
+        val invalid=AdminRevocationStatus(f.device,"revoked","pending","unsupported",
+            issued.observedAtMs,f.revocation("revoked","pending",issued.observedAtMs),ticket)
+        refused(invalid)
+        refused(issued)
         refused(f.review(session),client=foreign.client)
         assertTrue(foreign.calls.isEmpty())
         refused(f.review(session),owner=sameClaims)
