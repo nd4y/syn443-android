@@ -91,7 +91,7 @@ class PackagedProxyChainTest {
 
     // Only the second UID's IPv6 flow may reach this TLS listener. The service
     // terminates inside the H2 stream and never opens a connection to the target.
-    internal fun withIpv6XhttpProbe(healthPort: Int, testUid: Int, exercise: (String, String, () -> String) -> Unit) {
+    internal fun withIpv6XhttpProbe(healthPort: Int, testUid: Int, exercise: (String, String, XhttpDnsWitness, () -> String) -> Unit) {
         val name = "wire.example.invalid"
         val identity = HeldCertificate.Builder().addSubjectAlternativeName(name).build()
         val tls = HandshakeCertificates.Builder().heldCertificate(identity).build()
@@ -134,7 +134,6 @@ class PackagedProxyChainTest {
                     }
                 }
             }).build())
-            server.enqueue(MockResponse(code = 403)) // A second stream cannot replay a valid reply.
             server.start(loopback, 0)
             val certificate = JSONObject.quote(identity.certificatePem())
             val config = """{"outbounds":[
@@ -145,15 +144,20 @@ class PackagedProxyChainTest {
                 "route":{"final":"health","rules":[
                     {"ip_cidr":["$destination/128"],"network":["tcp"],"port":[80],"user_id":[$testUid],
                      "action":"route","outbound":"exit"}]}}"""
-            exercise(config, nonce, stage::get)
-            val confirmed = try { served.get(2, TimeUnit.SECONDS) } catch (_: TimeoutException) { false }
-            assertTrue("XHTTP IPv6 receipt=ok stream=${stage.get()}", confirmed)
-            val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
-            assertEquals("HTTP/2", request.version)
-            assertEquals("POST", request.method)
-            assertEquals("/fixture", request.url.encodedPath.trimEnd('/'))
-            assertNotNull(request.handshake)
-            assertEquals(1, server.requestCount)
+            XhttpDnsWitness().use { dns ->
+                exercise(dns.configure(config, server, uuid), nonce, dns, stage::get)
+                val confirmed = try { served.get(2, TimeUnit.SECONDS) } catch (_: TimeoutException) { false }
+                assertTrue("XHTTP IPv6 receipt=ok stream=${stage.get()}", confirmed)
+                dns.verify()
+                repeat(3) {
+                    val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                    assertEquals("HTTP/2", request.version)
+                    assertEquals("POST", request.method)
+                    assertEquals("/fixture", request.url.encodedPath.trimEnd('/'))
+                    assertNotNull(request.handshake)
+                }
+                assertEquals(3, server.requestCount)
+            }
         }
     }
 

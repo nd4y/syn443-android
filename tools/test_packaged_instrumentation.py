@@ -957,7 +957,14 @@ class PackagedInstrumentationTest(unittest.TestCase):
         # First expand, collapse, reopen. Only one measurement is requested.
         toggle = 'onNodeWithTag("vpn-details").performScrollTo().performClick()'
         self.assertEqual(3, body.count(toggle))
-        self.assertIn('onNodeWithTag("resource-refresh").performScrollTo().performClick()', body.split(toggle)[1])
+        opened = body.split(toggle)[1]
+        trigger = 'onNodeWithTag("resource-refresh").performScrollTo().performClick()'
+        self.assertIn(trigger, opened)
+        before_click = opened.split(trigger, 1)[0]
+        self.assertIn('val heading = compose.onNodeWithTag("routes-title")', before_click)
+        self.assertIn('compose.waitUntil(8_000) { heading.isDisplayed() }', before_click)
+        self.assertIn('heading.assertIsDisplayed()', before_click)
+        self.assertIn('onNodeWithTag("resource-refresh").assertIsEnabled().assertHasClickAction()', before_click)
         self.assertIn('onNodeWithTag("resource-status").assertDoesNotExist()', body.split(toggle)[2])
         self.assertEqual(1, body.count('onNodeWithTag("resource-refresh").performScrollTo().performClick()'))
         original = 'compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }'

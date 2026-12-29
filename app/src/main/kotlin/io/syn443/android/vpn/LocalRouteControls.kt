@@ -69,6 +69,7 @@ internal fun localRouteError(code: String): String = when (code) {
     "unavailable" -> "Локальные маршруты сейчас недоступны. Нажмите «Обновить статус»."
     "selection_unavailable" -> "Не удалось проверить сохранённый выбор групп. Повторно импортируйте проверенный файл маршрутов."
     "selection_failed" -> "Не удалось переключить маршрут. Проверьте текущий выбор в группе."
+    "subscription_revoked" -> "Доступ к подписке отозван. Способ обновления не изменён."
     "operation_failed" -> "Не удалось подтвердить изменение. Нажмите «Обновить статус» и проверьте настройки."
     else -> "Не удалось проверить настройки маршрутов. Попробуйте ещё раз."
 }
@@ -372,8 +373,12 @@ internal fun LocalRouteControls(
                 snapshot.optJSONArray("subscriptions")?.let { sources ->
                     LocalSubscriptionControls(sources, digest, writable,
                         showVpnAddresses = current && desiredOn && engineActive) { change ->
-                        if (writable) runOnce {
+                        if (writable && state === snapshot) runOnce {
                             val reply = withContext(Dispatchers.IO) { call("subscription", change) }
+                            if (reply.opt("error") == "subscription_revoked") {
+                                state = null
+                                refresh++
+                            }
                             completed(reply, "Способ обновления подписки сохранён.")
                         }
                     }
@@ -752,11 +757,16 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                                       showVpnAddresses: Boolean, save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
-    Text("Фоновая загрузка выбранным способом продолжается, даже когда VPN SYN443 отключён. " +
-        "Обновлённые адреса вступят в силу при следующем подключении VPN.",
-        Modifier.testTag("local-subscriptions-schedule"), style = MaterialTheme.typography.bodyMedium)
-    if (!writable) Text("Способ обновления можно изменить, когда VPN выключен и настройки доступны.",
-        Modifier.testTag("local-subscriptions-locked"), style = MaterialTheme.typography.bodyMedium)
+    val revokedCount = (0 until sources.length()).count { sources.optJSONObject(it)?.opt("result") == "denied" }
+    if (revokedCount < sources.length()) {
+        val schedule = if (revokedCount == 0)
+            "Фоновая загрузка выбранным способом продолжается, даже когда VPN SYN443 отключён."
+        else "Подписки с действующим доступом обновляются в фоне даже при отключённом VPN SYN443."
+        Text("$schedule Обновлённые адреса вступят в силу при следующем подключении VPN.",
+            Modifier.testTag("local-subscriptions-schedule"), style = MaterialTheme.typography.bodyMedium)
+        if (!writable) Text("Способ обновления можно изменить, когда VPN выключен и настройки доступны.",
+            Modifier.testTag("local-subscriptions-locked"), style = MaterialTheme.typography.bodyMedium)
+    }
     for (position in 0 until sources.length()) {
         val source = sources.optJSONObject(position)
         val index = source?.opt("index") as? Int
@@ -769,14 +779,19 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
         val minutes = source.optInt("minutes", -1)
         val updated = source.optLong("updatedAt", -1L)
         val result = source.opt("result")
+        val revoked = result == "denied"
+        val editable = writable && !revoked
         val tag = "local-subscription-$index"
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Источник №${index + 1}", Modifier.semantics { heading() },
                     style = MaterialTheme.typography.titleSmall)
-                Text(if (size >= 0 && minutes > 0) "Выходов - $size · Период - $minutes мин" else "Нет данных о выходах или периоде",
-                    Modifier.testTag("$tag-summary"), style = MaterialTheme.typography.bodyMedium)
+                Text(when {
+                    revoked && size >= 0 -> "Выходов - $size"
+                    size >= 0 && minutes > 0 -> "Выходов - $size · Период - $minutes мин"
+                    else -> "Нет данных о выходах или периоде"
+                }, Modifier.testTag("$tag-summary"), style = MaterialTheme.typography.bodyMedium)
                 Text(when (result) {
                     "waiting" -> "Ожидает обновления"
                     "ok" -> "Подписка обновлена"
@@ -796,6 +811,9 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                 }, Modifier.testTag("$tag-result"), style = MaterialTheme.typography.bodyMedium,
                     color = if (result in setOf("failed", "denied", "changed", "expired", "exhausted"))
                         MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                if (revoked) Text("Обновления остановлены. Чтобы возобновить их, импортируйте файл маршрутов с новым источником.",
+                    Modifier.testTag("$tag-revoked").semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
                 Text(when {
                     updated == 0L -> "Обновлений ещё не было"
                     updated > 0L -> "Последнее обновление " +
@@ -815,26 +833,26 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                     for (option in listOf("panel", "direct")) {
                         val selected = mode == option
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-$option")
-                            .selectable(selected = selected, enabled = writable, role = Role.RadioButton, onClick = {
-                                if (writable && !selected) save(Bundle().apply {
+                            .selectable(selected = selected, enabled = editable, role = Role.RadioButton, onClick = {
+                                if (editable && !selected) save(Bundle().apply {
                                     putString("digest", digest)
                                     putInt("index", index)
                                     putString("mode", option)
                                 })
                             }).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = selected, onClick = null, enabled = writable)
+                            RadioButton(selected = selected, onClick = null, enabled = editable)
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(if (option == "panel") "Через панель" else "Напрямую с устройства",
                                     style = MaterialTheme.typography.labelLarge)
-                                Text(if (option == "panel") "Телефон получает сохранённую копию с панели."
+                                if (!revoked) Text(if (option == "panel") "Телефон получает сохранённую копию с панели."
                                     else "Телефон отправляет запрос провайдеру подписки напрямую.",
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
-                if (mode == "direct") Text("Чтобы прекратить прямые запросы, выберите «Через панель».",
+                if (!revoked && mode == "direct") Text("Чтобы прекратить прямые запросы, выберите «Через панель».",
                     Modifier.testTag("$tag-return"), style = MaterialTheme.typography.bodySmall)
             }
         }

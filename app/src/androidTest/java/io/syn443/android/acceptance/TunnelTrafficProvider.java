@@ -81,12 +81,13 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean baseline = "handoverInitialPair".equals(method);
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
+        boolean xhttpDns = "xhttp-dns6".equals(method);
         boolean signedV6 = "signed-probe-v6".equals(method);
         boolean signed = signedV6 || "signed-probe".equals(method);
         boolean display = "enrollmentDisplay".equals(method);
         boolean cut = "switchCut".equals(method);
         boolean switching = cut || "switchRecovered".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !display && !switching)
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !xhttpDns && !display && !switching)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
@@ -139,6 +140,14 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 result.putString("result", arg + (cut ? "_cut" : "_recovered_udp6"));
+                return result;
+            }
+            if (xhttpDns) {
+                stage = "dns_aaaa";
+                String answer = dns(arg, 28, Sample.XHTTP, trace);
+                stage = "after";
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                result.putString("result", arg + "_aaaa_" + answer);
                 return result;
             }
             if (signed) {
@@ -738,7 +747,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         }
     }
 
-    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP }
+    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP, XHTTP }
 
     private static void requireUnavailable(String token, int type, DnsTrace trace) throws IOException {
         String result = dns(token + ".overlay", type, Sample.UNAVAILABLE, trace);
@@ -751,6 +760,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
         byte[] query = question(token, type);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
+            if (sample == Sample.XHTTP && !socket.getLocalAddress().equals(
+                    InetAddresses.parseNumericAddress("192.0.2.1"))) throw new IOException();
             socket.setSoTimeout(TIMEOUT_MS);
             socket.send(new DatagramPacket(query, query.length));
             trace.sent(socket.getLocalPort());

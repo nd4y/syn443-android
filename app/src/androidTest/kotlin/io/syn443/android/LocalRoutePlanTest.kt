@@ -212,6 +212,7 @@ class LocalRoutePlanTest {
     }
 
     @Test fun preservesOrderAndBothPaths() {
+        val timeout = "direct_ice_timeout_seconds"
         val source = document()
         val p = LocalRoutePlan.parse(source.toString())
         assertEquals(local(1), p.tun.address)
@@ -227,12 +228,48 @@ class LocalRoutePlanTest {
             assertEquals(if (mobile) "vless" else "direct", mesh.getString("connection_mode"))
             assertEquals(if (mobile) "pool" else "", mesh.optString("detour"))
             assertFalse(mesh.has("routing_rules"))
+            assertFalse(mesh.has(timeout)) // Omission leaves the SDK default in effect.
             assertTrue(mesh.getString("state_directory").startsWith(root.path + "/netbird/"))
             assertFalse(value.getJSONObject("experimental").has("clash_api"))
             assertFalse(value.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).has("detour"))
         }
         assertFalse(p.describe().toString().contains("example.invalid"))
         assertEquals(source.toString(), p.raw)
+
+        val namespace = p.view().mesh().getString("local_namespace")
+        val receipt = proof(namespace, false)
+        val spent = source.mesh().getString("setup_key")
+        var saved = LocalMeshMaterial.prepare(p, null).confirmed(receipt.toString())
+        for (seconds in listOf(2, 8, 30)) {
+            // Neither the old setup key nor a different one may replace an enrolled identity.
+            val offered = if (seconds == 2) spent else UUID(3, seconds.toLong()).toString()
+            val updated = document().also { it.mesh().put(timeout, seconds).put("setup_key", offered) }
+            val plan = LocalRoutePlan.parse(updated.toString())
+            val stored = LocalMeshMaterial.prepare(plan, saved).encoded()
+            assertFalse(stored.contains(spent) || stored.contains(offered))
+            saved = LocalMeshMaterial.fromStorage(stored)
+            assertTrue(saved.enrolled)
+            val restored = LocalRoutePlan.parse(saved.document)
+            for (mobile in listOf(false, true, false)) {
+                val config = restored.view(cellular = mobile)
+                saved.attach(config)
+                val mesh = config.mesh()
+                if (mobile) assertFalse(mesh.has(timeout)) else assertEquals(seconds, mesh.get(timeout))
+                assertEquals(if (mobile) "vless" else "direct", mesh.getString("connection_mode"))
+                assertEquals(if (mobile) "pool" else "", mesh.optString("detour"))
+                assertEquals(namespace, mesh.getString("local_namespace"))
+                assertFalse(mesh.has("setup_key"))
+                assertTrue(mesh.opt("local_identity_evidence") == receipt.getString("identityEvidence"))
+            }
+        }
+
+        // Test the original JSON tokens before JSONObject can coerce 8.0 to an integer.
+        val template = document().also { it.mesh().put(timeout, "ice-value") }.toString()
+        for (invalid in listOf("0", "1", "31", "8.0", "8e0", "2.5", "\"8\"", "true", "null", "[]", "{}")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalRoutePlan.parse(template.replace("\"ice-value\"", invalid))
+            }
+        }
     }
 
     private fun meshSelectorDocument() = document().also {

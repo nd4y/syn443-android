@@ -113,6 +113,23 @@ class LocalSubscriptionControlsTest {
         ui.onNodeWithTag("local-subscription-1-panel").assertIsSelected()
         ui.onNodeWithTag("local-subscription-1-return").assertDoesNotExist()
         ui.runOnIdle { assertEquals(2, changes.size) }
+        // The first source was revoked while direct was selected. A temporary
+        // failure on the second one must not disable its own mode change.
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(0, "direct", "denied")).put(source(1, "panel", "failed"))
+        }
+        ui.onNodeWithTag("local-subscription-0-direct").assertIsSelected().assertIsNotEnabled()
+        ui.onNodeWithTag("local-subscription-0-panel").performScrollTo().assertIsNotEnabled().performClick()
+        ui.onNodeWithTag("local-subscription-0-return").assertDoesNotExist()
+        ui.onNodeWithTag("local-subscription-0-summary").assertTextEquals("Выходов - 3")
+        ui.onNodeWithTag("local-subscription-0-revoked").assertTextContains("с новым источником", substring = true)
+        ui.onNodeWithTag("local-subscription-1-revoked").assertDoesNotExist()
+        ui.onNodeWithTag("local-subscription-1-direct").performScrollTo().assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(3, changes.size)
+            assertEquals(1, changes.last().getInt("index"))
+            assertEquals("direct", changes.last().getString("mode"))
+        }
         ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
         ui.onAllNodesWithText(digest, substring = true, useUnmergedTree = true).assertCountEquals(0)
     }
@@ -239,6 +256,14 @@ class LocalSubscriptionControlsTest {
             ui.onNodeWithTag("local-subscription-0-time").assertTextEquals("Последнее обновление $time")
             ui.onNodeWithTag("local-subscription-0-direct").assertIsSelected()
             assertFalse(localSubscriptionRefreshPending(sources.value))
+            if (result == "denied") {
+                ui.onNodeWithTag("local-subscription-0-revoked").assertTextContains("Обновления остановлены", substring = true)
+                ui.onNodeWithTag("local-subscriptions-schedule").assertDoesNotExist()
+                ui.onNodeWithText("запрос провайдеру", substring = true, useUnmergedTree = true).assertDoesNotExist()
+                assertTrue(localRouteError("subscription_revoked").contains("Способ обновления не изменён"))
+            } else {
+                ui.onNodeWithTag("local-subscription-0-revoked").assertDoesNotExist()
+            }
             val flagged = source(0, "panel", result, at).put("pendingRefresh", true)
             if (result != "expired" && result != "exhausted") {
                 assertFalse(localSubscriptionRefreshPending(JSONArray().put(flagged)))
@@ -255,6 +280,9 @@ class LocalSubscriptionControlsTest {
             ui.onNodeWithTag("local-subscription-0-panel").assertIsSelected()
             ui.onNodeWithTag("local-subscription-0-result").assertTextEquals(label)
             ui.onNodeWithTag("local-subscription-1-result").assertTextEquals("Доступ к подписке запрещён")
+            ui.onNodeWithTag("local-subscription-1-panel").assertIsSelected().assertIsNotEnabled()
+            ui.onNodeWithTag("local-subscription-1-direct").assertIsNotEnabled()
+            ui.onNodeWithTag("local-subscription-0-direct").assertIsEnabled()
             ui.runOnIdle { sources.value = JSONArray().put(revoked).put(source(0, "panel", "ok", at + 60_000L)) }
             assertFalse(localSubscriptionRefreshPending(sources.value))
             ui.onNodeWithTag("local-subscription-0-result").assertTextEquals("Подписка обновлена")

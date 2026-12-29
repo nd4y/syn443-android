@@ -111,14 +111,11 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         // Use the very same encrypted snapshot and time as the status rows.
         // The only permitted maintenance is retiring elapsed cached addresses.
         // Never start work, advance a request or expose a server identifier.
-        val next = if (running && activePlan != null) {
-            try { project(plan, nowSeconds, state) } catch (_: Exception) { null }
-        } else null
+        val display = display(plan, activePlan.takeIf { running }, state, nowSeconds)
         for (s in plan.subscriptions) {
             val row = state.entry(s)
             val item = s.describe().put("updatedAt", row.optLong("updatedAt", 0))
-            if (running) item.put("vpnAddresses",
-                if (next != null && activePlan != null) next.compareServers(s.index, activePlan) else "unknown")
+            if (running) item.put("vpnAddresses", display.addresses[s.index])
             val sameMode = row.optString("mode") == s.mode
             val last = row.optString("result", "waiting").takeIf { sameMode }
             val blocked = row.blocked(nowSeconds)
@@ -126,13 +123,14 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             // cannot carry a confirmed copy or release the expired projection.
             val status = if (blocked == "expired" && row.optLong("until") > nowSeconds &&
                 (last == "panel_stale" || last == "panel_unverified")) last else blocked ?: last
-            if (status != null) item.put("result", status)
+            val skipped = s.index in display.skipped
+            if (status != null) item.put("result", if (skipped && status == "ok") "failed" else status)
             if (!sameMode && (blocked == "expired" || blocked == "exhausted")) {
                 item.put("pendingRefresh", true)
             }
             if (status == "panel_stale" || status == "panel_unverified") {
                 // The time of the last success survives removal of an expired copy.
-                item.put("hasConfirmedCopy", row.optJSONObject("addresses") != null)
+                item.put("hasConfirmedCopy", !skipped && row.optJSONObject("addresses") != null)
             }
             result.put(item)
         }
@@ -167,32 +165,105 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
 
     fun project(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000): LocalRoutePlan {
         if (plan.subscriptions.isEmpty()) return plan
-        return project(plan, nowSeconds, observed(plan.subscriptions, nowSeconds))
+        val state = observed(plan.subscriptions, nowSeconds)
+        return project(plan, patches(plan, state, nowSeconds)).plan
     }
 
-    private fun project(plan: LocalRoutePlan, nowSeconds: Long, state: JSONObject): LocalRoutePlan {
+    private fun patches(plan: LocalRoutePlan, state: JSONObject, nowSeconds: Long): Map<Int, Map<String, String>> {
         val patches = linkedMapOf<Int, Map<String, String>>()
         for (s in plan.subscriptions) {
             val row = state.entry(s)
             if (row.blocked(nowSeconds) != null) continue
             val body = row.optJSONObject("addresses") ?: continue
-            patches[s.index] = body.keys().asSequence().associateWith { body.getString(it) }
+            patches[s.index] = body.keys().asSequence().associateWith { body.opt(it) as? String ?: "" }
         }
-        return plan.withAddresses(patches)
+        return patches
+    }
+
+    private class Projection(val plan: LocalRoutePlan, val skipped: Set<Int> = emptySet())
+
+    private fun project(plan: LocalRoutePlan, patches: Map<Int, Map<String, String>>): Projection {
+        try {
+            return Projection(plan.withAddresses(patches))
+        } catch (_: IllegalArgumentException) {
+            // An older journal or a longer selector default can exceed the document limit.
+            // Recover complete, disjoint sources in profile order. Never rewrite on a read.
+            val skipped = mutableSetOf<Int>()
+            var current = plan
+            for ((index, patch) in patches.toSortedMap()) {
+                try {
+                    current = current.withAddresses(mapOf(index to patch))
+                } catch (_: IllegalArgumentException) {
+                    skipped.add(index)
+                }
+            }
+            return Projection(current, skipped)
+        }
+    }
+
+    private fun fits(plan: LocalRoutePlan, selected: LocalRoutePlan?, state: JSONObject,
+                     nowSeconds: Long, index: Int, patch: Map<String, String>): Boolean {
+        // Preserve the strict single-source contract even when a sibling shortens the file.
+        try {
+            plan.withAddresses(mapOf(index to patch))
+        } catch (invalid: IllegalArgumentException) {
+            // A sibling's mode edit can grow the document after this response
+            // was validated. Only a valid patch that now exceeds the byte limit
+            // may be rejected here while still recording a shorter lease.
+            val copy = JSONObject(plan.raw)
+            plan.subscriptions[index].apply(copy.getJSONArray("outbounds"), patch)
+            if (copy.toString().toByteArray().size <= LocalRouteDocument.LIMIT) throw invalid
+            return false
+        }
+        if (selected == null) return false
+        val current = patches(plan, state, nowSeconds)
+        val candidate = current + (index to patch)
+        fun fitsDocument(base: LocalRoutePlan): Boolean {
+            val skipped = project(base, candidate).skipped
+            // Never displace a usable sibling or require repair of an unrelated,
+            // already incompatible source before accepting this update.
+            return skipped.isEmpty() || index !in skipped && project(base, current).skipped.containsAll(skipped)
+        }
+        return (candidate.size == 1 || fitsDocument(plan)) &&
+            (selected.digest == plan.digest || fitsDocument(selected))
+    }
+
+    // Only the most recent display verdict is retained, never a document or an address.
+    // Always read and retire the journal first. The engine never consumes this memo.
+    private class Display(val signature: String, val skipped: Set<Int>, val addresses: List<String>)
+    private var lastDisplay: Display? = null
+
+    private fun display(plan: LocalRoutePlan, active: LocalRoutePlan?, state: JSONObject, nowSeconds: Long): Display {
+        val signature = LocalRoutePlan.sha256(buildString {
+            appendLine(plan.digest)
+            appendLine(active?.digest.orEmpty())
+            for (s in plan.subscriptions) {
+                val row = state.entry(s)
+                if (row.blocked(nowSeconds) == null) append(row.optJSONObject("addresses"))
+                appendLine()
+            }
+        })
+        lastDisplay?.takeIf { it.signature == signature }?.let { return it }
+        val next = project(plan, patches(plan, state, nowSeconds))
+        val addresses = plan.subscriptions.map { s ->
+            if (active == null) "unknown" else next.plan.compareServers(s.index, active)
+        }
+        return Display(signature, next.skipped, addresses).also { lastDisplay = it }
     }
 
     private fun JSONObject.noteRestriction(at: Long) {
         if (at > optLong("restrictionAt", 0)) put("restrictionAt", at)
     }
 
-    fun record(plan: LocalRoutePlan, index: Int, update: LocalSubscriptionRefresh.Observation) =
+    fun record(plan: LocalRoutePlan, index: Int, update: LocalSubscriptionRefresh.Observation,
+               selected: LocalRoutePlan? = plan) =
         record(plan, index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
-            update.evidenceTimeMs, update.bounds, update.reportedExpiry)
+            update.evidenceTimeMs, update.bounds, update.reportedExpiry, selected)
 
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
                expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
                evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null,
-               reportedExpiry: Long = 0) {
+               reportedExpiry: Long = 0, selected: LocalRoutePlan? = plan) {
         val source = plan.subscriptions[index]
         require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
@@ -255,10 +326,18 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             row.retireExpired(now / 1000)
             return write(clean)
         }
+        // An omitted expiry or inherited ceiling can look usable again
+        // after a backward clock adjustment. Require a later explicit term.
+        val renewed = expiredThrough == 0L || expiry > expiredThrough && reportedExpiry == expiry
+        val verified = !row.optBoolean("quotaBlocked") || quotaVerified
+        val rejected = if (patch != null && verified && renewed) {
+            require(expiry > now / 1000 || expiry == 0L && previous == 0L)
+            !fits(plan, selected, clean, now / 1000, index, patch)
+        } else false
         // A direct response may also inherit an expired deadline or cap a
         // longer offer. Remove expired addresses below, but only date an
         // actual restriction, exhausted quota or accepted projection.
-        if (!source.isPanel && (patch != null || result == "exhausted" || confirmsLimit)) {
+        if (!source.isPanel && (patch != null && !rejected || result == "exhausted" || confirmsLimit)) {
             val latest = maxOf(renewAfter, now, observed)
             row.put("directAt", maxOf(latest, row.optLong("attempt", 0), row.optLong("updatedAt", 0)))
             row.remove("panelAt")
@@ -266,13 +345,7 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         }
         if (result == "exhausted") row.put("quotaBlocked", true)
         if (result == "denied" || result == "expired" || result == "exhausted") row.remove("addresses")
-        // An omitted expiry or inherited ceiling can look usable again
-        // after a backward clock adjustment. Require a later explicit term.
-        val renewed = expiredThrough == 0L || expiry > expiredThrough && reportedExpiry == expiry
-        val verified = !row.optBoolean("quotaBlocked") || quotaVerified
-        if (patch != null && verified && renewed) {
-            require(expiry > now / 1000 || expiry == 0L && previous == 0L)
-            plan.withAddresses(mapOf(index to patch))
+        if (patch != null && verified && renewed && !rejected) {
             if (source.isPanel) {
                 // Receipt time includes transport delay. Compare cache observations
                 // using request start minus age, including after process death.
@@ -296,6 +369,7 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         val status = when {
             patch != null && !verified -> "exhausted"
             patch != null && !renewed -> "expired"
+            rejected -> "failed"
             else -> result
         }
         row.put("attempt", now).put("mode", source.mode).put("result", status)

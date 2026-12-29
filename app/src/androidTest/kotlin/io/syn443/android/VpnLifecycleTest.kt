@@ -1618,7 +1618,7 @@ class VpnLifecycleTest {
 
     // The provider has its own socket deadline. Also bound the command's
     // output pipe, including a writer that never closes after a valid line.
-    private fun readXhttpReceipt(pipe: ParcelFileDescriptor, nonce: String, deadline: Long): String {
+    private fun readXhttpReceipt(pipe: ParcelFileDescriptor, nonce: String, deadline: Long, dns: Boolean = false): String {
         val poll = arrayOf(StructPollfd().apply {
             fd = pipe.fileDescriptor
             events = OsConstants.POLLIN.toShort()
@@ -1646,22 +1646,26 @@ class VpnLifecycleTest {
         if (SystemClock.elapsedRealtime() >= deadline) return "deadline"
         val output = String(bytes, 0, used, Charsets.US_ASCII)
         val line = if (output.endsWith("\r\n")) output.dropLast(2) else output.removeSuffix("\n")
-        if (line == "Result: Bundle[{result=${nonce}_v6_ok}]") return "ok"
-        val failure = Regex("""Result: Bundle\[\{result=(invalid_(?:uid|before|connect|write|read|reply|eof|after|timeout(?:_(?:before|connect|write|read|eof|after))?))\}\]""")
+        if (dns) {
+            if (line == "Result: Bundle[{result=${nonce}_aaaa_ok}]") return "ok"
+            if (line == "Result: Bundle[{result=${nonce}_aaaa_timeout}]") return "dns_timeout"
+        } else if (line == "Result: Bundle[{result=${nonce}_v6_ok}]") return "ok"
+        val failure = Regex("""Result: Bundle\[\{result=(invalid_(?:uid|before|connect|write|read|reply|eof|after|dns_aaaa|timeout(?:_(?:before|connect|write|read|eof|after))?))\}\]""")
         return failure.matchEntire(line)?.groupValues?.get(1) ?: "malformed"
     }
 
-    private fun xhttpProbe(nonce: String): String {
-        require(nonce.matches(Regex("[a-f0-9]{32}")))
+    private fun xhttpProbe(nonce: String, dns: Boolean = false): String {
+        require(nonce.matches(if (dns) Regex("[a-f0-9]{16}") else Regex("[a-f0-9]{32}")))
+        val method = if (dns) "xhttp-dns6" else "signed-probe-v6"
         val deadline = SystemClock.elapsedRealtime() + 15_000
         val pipe = try {
             instrumentation.uiAutomation.executeShellCommand(
-                "content call --uri content://io.syn443.android.test.traffic --method signed-probe-v6 --arg $nonce")
+                "content call --uri content://io.syn443.android.test.traffic --method $method --arg $nonce")
         } catch (_: Exception) {
             return "command"
         }
         return try {
-            pipe.use { readXhttpReceipt(it, nonce, deadline) }
+            pipe.use { readXhttpReceipt(it, nonce, deadline, dns) }
         } catch (_: Exception) {
             "read_error"
         }
@@ -1670,7 +1674,7 @@ class VpnLifecycleTest {
     private fun verifyXhttpReader() {
         val token = "0".repeat(32)
         val valid = "Result: Bundle[{result=${token}_v6_ok}]"
-        fun receipt(text: String, keepOpen: Boolean = false): String {
+        fun receipt(text: String, keepOpen: Boolean = false, dns: Boolean = false): String {
             val (reader, writer) = ParcelFileDescriptor.createPipe()
             reader.use {
                 writer.use {
@@ -1678,7 +1682,7 @@ class VpnLifecycleTest {
                     assertEquals(bytes.size, Os.write(writer.fileDescriptor, bytes, 0, bytes.size))
                     if (keepOpen) return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 40)
                 }
-                return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 2_000)
+                return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 2_000, dns)
             }
         }
         assertEquals("ok", receipt("$valid\r\n"))
@@ -1688,6 +1692,11 @@ class VpnLifecycleTest {
         assertEquals("malformed", receipt("$valid\n$valid\n"))
         assertEquals("malformed", receipt(valid.replace(token, "1".repeat(32))))
         assertEquals("malformed", receipt("Result: Bundle[{result=invalid_other}]"))
+        val dns = valid.replace("_v6_ok", "_aaaa_ok")
+        assertEquals("ok", receipt(dns, dns = true))
+        assertEquals("dns_timeout", receipt(dns.replace("_ok", "_timeout"), dns = true))
+        assertEquals("malformed", receipt(valid, dns = true))
+        assertEquals("malformed", receipt(dns))
         assertEquals("invalid_timeout_read", receipt("Result: Bundle[{result=invalid_timeout_read}]\n"))
     }
 
@@ -1697,7 +1706,7 @@ class VpnLifecycleTest {
         val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
         assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != AndroidProcess.myUid())
         assertEquals(context.applicationInfo.uid, AndroidProcess.myUid())
-        PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce, stage ->
+        PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce, dns, stage ->
             call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
             connect()
             awaitOwnedDefaultRoutes()
@@ -1730,7 +1739,20 @@ class VpnLifecycleTest {
             assertTrue("XHTTP IPv6 receipt=$result stream=${stage()}", result == "ok")
             assertEquals(1, ipv6ApplicationRequests.get())
             sameSession()
+            fun question(token: String, expected: String) {
+                val outcome = xhttpProbe(token, dns = true)
+                assertTrue("XHTTP DNS receipt=$outcome stream=${dns.stage()}", outcome == expected)
+                sameSession()
+            }
+            question(dns.before, "ok")
+            question(dns.allowed, "ok")
+            question(dns.rejected, "dns_timeout")
+            dns.finishRejection()
+            question(dns.after, "ok")
             control(2)
+            // Keep the fallback listener alive through service teardown.
+            call("disconnect")
+            await { stoppedForFixture() }
         }
     }
 

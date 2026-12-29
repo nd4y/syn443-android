@@ -1,6 +1,8 @@
 package io.syn443.android
 
+import io.syn443.android.vpn.LocalRouteDocument
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.editSubscriptionMode
 import io.syn443.android.vpn.localSubscriptionRefreshPending
 import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionJournal
@@ -231,6 +233,126 @@ class LocalSubscriptionJournalTest {
         val unreadable = LocalSubscriptionJournal(folder.root) { SecretKeySpec(ByteArray(32) { 3 }, "AES") }
         val rows = unreadable.describe(switched, 151L, running = true, activePlan = panel)
         for (index in 0..1) assertTrue(rows.getJSONObject(index).getString("vpnAddresses") == "unknown")
+        combinedAddressLimit(panel)
+    }
+
+    private fun combinedAddressLimit(panel: LocalRoutePlan) {
+        // Both IPv4 replacements add six bytes. Fill with valid rule entries, since
+        // insignificant whitespace would disappear when the document is projected.
+        val doc = JSONObject(panel.select(6, 1).raw)
+        val rules = doc.getJSONObject("route").getJSONArray("rules")
+        val suffix = ("a".repeat(55) + ".").repeat(3) + "invalid"
+        val domains = List(5) { group ->
+            val names = JSONArray()
+            repeat(256) { names.put("n$group-$it.$suffix") }
+            rules.put(JSONObject().put("domain", names).put("outbound", "lan"))
+            names
+        }
+        var remaining = LocalRouteDocument.LIMIT - 12 - doc.toString().toByteArray().size
+        for (names in domains) for (i in 0 until names.length()) {
+            if (remaining <= 0) break
+            val extra = minOf(remaining, 56)
+            names.put(i, "x".repeat(extra) + names.getString(i))
+            remaining -= extra
+        }
+        assertEquals(0, remaining)
+        val exact = LocalRoutePlan.parse(doc.toString())
+        val longer = exact.select(6, 0) // "lan" -> "pool", same source bindings, one extra byte
+        val a = mapOf(key to List(4) { 111 }.joinToString("."))
+        val b = mapOf(panel.subscriptions[1].expected.single() to List(4) { 112 }.joinToString("."))
+        val both = mapOf(0 to a, 1 to b)
+        assertThrows(IllegalArgumentException::class.java) { longer.withAddresses(both) }
+
+        val directory = folder.newFolder()
+        fun reopen() = LocalSubscriptionJournal(directory) { secret }
+        val store = reopen()
+        store.record(exact, 0, "ok", 10_000L, patch = a, evidenceTimeMs = 9_000L)
+        store.record(exact, 1, "ok", 11_000L, 30L, b, evidenceTimeMs = 10_000L)
+        val active = reopen().project(exact, 12L)
+        assertEquals(LocalRouteDocument.LIMIT, active.raw.toByteArray().size)
+        val file = File(directory, "vpn-local-addresses.enc")
+        val encrypted = file.readBytes()
+        val view = reopen()
+        assertEquals("ok", view.describe(exact, 12L).getJSONObject(1).getString("result"))
+        assertEquals("failed", view.describe(longer, 12L).getJSONObject(1).getString("result"))
+        val cold = reopen().project(longer, 12L)
+        assertEquals("current", cold.compareServers(0, active))
+        assertEquals("pending", cold.compareServers(1, active))
+        val rows = view.describe(longer, 12L, running = true, activePlan = active)
+        assertEquals("ok", rows.getJSONObject(0).getString("result"))
+        assertEquals("current", rows.getJSONObject(0).getString("vpnAddresses"))
+        assertEquals("failed", rows.getJSONObject(1).getString("result"))
+        assertEquals("pending", rows.getJSONObject(1).getString("vpnAddresses"))
+        assertEquals("current", view.describe(longer, 12L, true, cold).getJSONObject(1).getString("vpnAddresses"))
+        assertTrue(encrypted.contentEquals(file.readBytes()))
+        assertEquals(active.digest, reopen().project(exact, 12L).digest)
+
+        // Replacing the first slot cannot evict the second, renew an old copy or
+        // suppress a shorter limit. Keep a second reader open across disk writes.
+        store.record(exact, 0, LocalSubscriptionRefresh.Observation(
+            "ok", 13_000L, 100L, mapOf(key to address()), evidenceTimeMs = 12_500L), selected = longer)
+        val good = reopen().project(longer, 13L)
+        assertEquals("current", good.compareServers(1, active))
+        assertEquals("pending", good.compareServers(0, active))
+        val changed = view.describe(longer, 13L, true, cold)
+        assertEquals("pending", changed.getJSONObject(0).getString("vpnAddresses"))
+        assertEquals("pending", changed.getJSONObject(1).getString("vpnAddresses"))
+        store.record(exact, 0, LocalSubscriptionRefresh.Observation(
+            "ok", 14_000L, 200L, a, evidenceTimeMs = 13_500L, reportedExpiry = 200L), selected = longer)
+        val rejected = view.describe(longer, 14L, true, good)
+        assertEquals("failed", rejected.getJSONObject(0).getString("result"))
+        assertEquals(13_000L, rejected.getJSONObject(0).getLong("updatedAt"))
+        assertEquals("ok", rejected.getJSONObject(1).getString("result"))
+        assertEquals(100L, checkNotNull(view.poll(longer.subscriptions[0], 14_000L)).previousSeconds)
+        assertEquals(good.digest, reopen().project(longer, 14L).digest)
+        store.record(longer, 0, "ok", 15_000L, 50L, a, evidenceTimeMs = 14_500L, reportedExpiry = 50L)
+        assertEquals(50L, checkNotNull(view.poll(longer.subscriptions[0], 15_000L)).previousSeconds)
+        val expired = view.describe(longer, 30L, true, good)
+        assertEquals("current", expired.getJSONObject(0).getString("vpnAddresses"))
+        assertEquals("expired", expired.getJSONObject(1).getString("result"))
+        assertEquals("pending", expired.getJSONObject(1).getString("vpnAddresses"))
+        store.record(longer, 0, "ok", 31_000L, 50L, a, evidenceTimeMs = 30_500L, reportedExpiry = 50L)
+        assertEquals(cold.digest, reopen().project(longer, 31L).digest)
+        // The rejected second slot cannot undo its expiry even with a newer explicit term.
+        store.record(exact, 1, LocalSubscriptionRefresh.Observation(
+            "ok", 32_000L, 60L, b, evidenceTimeMs = 31_500L, reportedExpiry = 60L), selected = longer)
+        assertEquals("expired", view.describe(longer, 32L).getJSONObject(1).getString("result"))
+        assertEquals(cold.digest, reopen().project(longer, 32L).digest)
+
+        // A's six-byte rotation fits exactly when its request starts. B's
+        // panel -> direct edit adds one byte before A can commit its reply.
+        doc.getJSONObject("local_routes").getJSONArray("subscriptions").getJSONObject(1).put("mode", "panel")
+        val trim = doc.toString().toByteArray().size + 6 - LocalRouteDocument.LIMIT
+        assertTrue(trim in 1..56)
+        domains.first().put(0, domains.first().getString(0).drop(trim))
+        val beforeEdit = LocalRoutePlan.parse(doc.toString())
+        val reads = LocalSubscriptionReads()
+        val target = checkNotNull(reads.capture(beforeEdit, 1L, 0))
+        val reply = accessReply("v1;quota=ok;expires=50").withAge("0").withPanelServer(a.getValue(key))
+        val update = LocalSubscriptionRefresh.observe(beforeEdit, beforeEdit.subscriptions[0], reply, 40_000L, 100L)
+        assertEquals("ok", update.result)
+        val edited = beforeEdit.subscription(1, LocalSubscription.DIRECT)
+        reads.saved(beforeEdit.digest, edited, 1)
+        val current = reads.forRecord(target, 0, 1L, edited.raw)
+        assertEquals(LocalRouteDocument.LIMIT - 5, current.raw.toByteArray().size)
+        assertThrows(IllegalArgumentException::class.java) { current.withAddresses(mapOf(0 to a)) }
+
+        val raceDirectory = folder.newFolder()
+        fun restored() = LocalSubscriptionJournal(raceDirectory) { secret }
+        val prior = mapOf(key to address())
+        val sibling = mapOf(b.keys.single() to List(4) { 8 }.joinToString("."))
+        restored().record(beforeEdit, 0, "ok", 1_000L, 100L, prior, evidenceTimeMs = 900L)
+        restored().record(beforeEdit, 1, "ok", 2_000L, patch = sibling, evidenceTimeMs = 1_900L)
+        restored().record(current, 0, update)
+        val retained = restored().describe(current, 40L).getJSONObject(0)
+        assertEquals("failed", retained.getString("result"))
+        assertEquals(1_000L, retained.getLong("updatedAt"))
+        assertEquals(50L, checkNotNull(restored().poll(current.subscriptions[0], 40_000L)).previousSeconds)
+        // Neither another oversized offer nor a network failure can renew that lease.
+        restored().record(current, 0, "ok", 41_000L, 200L, a, evidenceTimeMs = 40_500L, reportedExpiry = 200L)
+        restored().record(current, 0, "failed", 42_000L)
+        assertEquals(current.withAddresses(mapOf(0 to prior, 1 to sibling)).digest, restored().project(current, 49L).digest)
+        assertEquals(current.withAddresses(mapOf(1 to sibling)).digest, restored().project(current, 50L).digest)
     }
 
     @Test fun failureKeepsKnownAddressesAndDenialNeverFallsBack() {
@@ -1375,6 +1497,10 @@ class LocalSubscriptionJournalTest {
     @Test fun transientFailuresPreserveAddressesAndDoNotDelayOtherSources() = runBlocking {
         val base = twoSources()
         val store = journal()
+        val target = LocalSubscriptionTarget(base, 1L)
+        val saved = mutableListOf<Int>()
+        fun selectDirect(index: Int, at: Long) = target.editSubscriptionMode(base, index, "direct",
+            poll = { journal().poll(it, at) }, save = { saved += index; it })
         store.record(base, 0, "ok", 1_000L, patch = mapOf(key to address()))
         for ((iteration, status) in listOf(401, 403, 404, 503, 0).withIndex()) {
             val attempts = mutableListOf<Int>()
@@ -1400,12 +1526,33 @@ class LocalSubscriptionJournalTest {
             assertEquals("ok", items.getJSONObject(1).getString("result"))
             val outputs = JSONObject(store.project(base).raw).getJSONArray("outbounds")
             for (i in 2..3) assertEquals(address(), outputs.getJSONObject(i).getString("server"))
+            // Includes an HTTP 403 and a network exception. Neither can retire a source.
+            assertFalse(checkNotNull(selectDirect(0, at)).subscriptions[0].isPanel)
+            assertEquals(iteration + 1, saved.size)
         }
         val first = base.subscriptions.first()
         store.record(base, 0, "failed", 1_000L)
         assertNull(store.due(first, 1_000L + 15 * 60_000L))
         assertEquals(0L, store.due(first, 1_000L + first.minutes * 60_000L))
         assertEquals(0L, store.due(base.subscription(0, "direct").subscriptions.first(), 1_001L))
+        // The UI's earlier snapshot still allows editing and its digest has not
+        // changed. A subsequent 410 must win before the write, even on a cold read.
+        val before = store.describe(base).getJSONObject(0)
+        val revokedAt = 1_000L + 6 * 720 * 60_000L
+        val gone = LocalSubscriptionRefresh.observe(base, first, panelReply(key).copy(status = 410), revokedAt, 0)
+        store.save(base, first, gone)
+        assertEquals("failed", before.getString("result"))
+        assertEquals("denied", journal().describe(base).getJSONObject(0).getString("result"))
+        saved.clear()
+        assertNull(selectDirect(0, revokedAt + 1))
+        assertTrue(saved.isEmpty())
+        assertFalse(checkNotNull(journal().poll(base.subscriptions[1], revokedAt + 2)).timing.firstAttempt)
+        val edited = checkNotNull(selectDirect(1, revokedAt + 2))
+        assertEquals(listOf(1), saved)
+        assertTrue(edited.subscriptions[0].isPanel)
+        assertFalse(edited.subscriptions[1].isPanel)
+        assertNull(journal().poll(edited.subscriptions[0], revokedAt + 3))
+        assertTrue(checkNotNull(journal().poll(edited.subscriptions[1], revokedAt + 3)).timing.firstAttempt)
     }
 
     @Test fun observedExpirySurvivesRollbackAndColdStartForEveryReadPath() {

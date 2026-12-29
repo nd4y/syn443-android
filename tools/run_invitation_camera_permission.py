@@ -43,17 +43,84 @@ def unlocked(activity, windows):
     return seen
 
 
-def focused_window():
-    """The window ID stays local. Only fixed categories may reach the report."""
+def _preinstall_read(deadline, stage, *args, limit=3, missing=None):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AssertionError('Pre-install launcher not ready: deadline')
     try:
-        activity = adb('shell', 'dumpsys', 'activity', 'activities', timeout=3)
+        raw = adb(*args, timeout=min(remaining, limit))
+    except subprocess.CalledProcessError as error:
+        # Only the exact shell ENOENT for this fresh path can mean no root.
+        if (missing is not None and error.returncode == 1 and isinstance(error.output, bytes)
+                and error.output.rstrip(b'\r\n') == b'cat: ' + missing + b': No such file or directory'):
+            return None
+        raise AssertionError('Pre-install launcher: ' + stage + '_failed') from None
+    except subprocess.TimeoutExpired:
+        raise AssertionError('Pre-install launcher: ' + stage + '_timeout') from None
+    except OSError:
+        raise AssertionError('Pre-install launcher: ' + stage + '_transport') from None
+    if len(raw) > 1_048_576:
+        raise AssertionError('Pre-install launcher: ' + stage + '_oversized')
+    return raw
+
+
+def preinstall_tree(deadline):
+    """One fresh observation. Only the launcher loop owns the readiness budget."""
+    if _preinstall_read(deadline, 'hardware', 'shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish'):
+        raise AssertionError('Expected disposable emulator')
+    path = '/data/local/tmp/syn443-launcher-' + secrets.token_hex(8) + '.xml'
+    # Reserve cleanup time even if the hierarchy call times out.
+    _preinstall_read(deadline - 2, 'clear', 'shell', 'rm', '-f', path)
+    try:
+        report = _preinstall_read(deadline - 2, 'dump', 'shell', 'uiautomator', 'dump', path, limit=15)
+        raw = _preinstall_read(deadline - 2, 'read', 'shell', 'cat', path, missing=path.encode('ascii'))
+    finally:
+        _preinstall_read(deadline, 'cleanup', 'shell', 'rm', '-f', path, limit=2)
+    # Some cold images return exit status zero with no file before an idle
+    # accessibility root exists. Never treat a claimed write as an empty sample.
+    status = report.strip()
+    pending = {
+        b'ERROR: null root node returned by UiTestAutomationBridge.': 'null_root',
+        b'ERROR: null root node returned by UiAutomation.': 'null_root',
+        b'ERROR: could not get idle state.': 'not_idle',
+    }.get(status)
+    if raw is None:
+        if status and pending is None:
+            raise AssertionError('Pre-install launcher: unexpected_missing_file')
+        return None, pending or 'missing_file'
+    if pending is not None or status.startswith(b'ERROR:'):
+        raise AssertionError('Pre-install launcher: contradictory_dump')
+    try:
+        root = ET.fromstring(raw)
+    except (ET.ParseError, ValueError, LookupError):
+        raise AssertionError('Pre-install launcher: invalid_xml') from None
+    if root.tag != 'hierarchy':
+        raise AssertionError('Pre-install launcher: invalid_xml')
+    return root, None
+
+
+def focused_window(*, preinstall_deadline=None):
+    """The window ID stays local. Only fixed categories may reach the report."""
+    def read(*args):
+        if preinstall_deadline is not None:
+            return _preinstall_read(preinstall_deadline, 'focus', *args)
+        return adb(*args, timeout=3)
+
+    try:
+        activity = read('shell', 'dumpsys', 'activity', 'activities')
         # Older images can expose the lock state only in the full window dump.
         section = ('displays',) if b'mKeyguardShowing' in activity else ()
-        windows = adb('shell', 'dumpsys', 'window', *section, timeout=3)
+        windows = read('shell', 'dumpsys', 'window', *section)
     except (OSError, subprocess.SubprocessError):
         return 'unavailable', None
     if max(len(activity), len(windows)) > 1_048_576:
         return 'unavailable', None
+    # During boot a crash dialog can own focus even when uiautomator has no
+    # root. Check every focus line before filtering Keyguard or ambiguous data.
+    if preinstall_deadline is not None and re.search(
+            rb'(?m)^[ \t]*mCurrentFocus=[^\r\n]* (?:Application Not Responding|Application Error|Application Crash):',
+            windows):
+        raise AssertionError('The disposable emulator displayed an application crash or ANR before APK installation')
     if not unlocked(activity, windows):
         return 'keyguard', None
     focus = re.findall(rb'(?m)^[ \t]*mCurrentFocus=([^\r\n]*)', windows)
@@ -76,9 +143,10 @@ def focused_window():
     return 'foreign', None
 
 
-def display_size():
-    sizes = re.findall(rb'(?m)^(?:Physical|Override) size: ([1-9]\d{0,4})x([1-9]\d{0,4})\r?$',
-                       adb('shell', 'wm', 'size', timeout=3))
+def display_size(*, preinstall_deadline=None):
+    raw = (adb('shell', 'wm', 'size', timeout=3) if preinstall_deadline is None else
+           _preinstall_read(preinstall_deadline, 'size', 'shell', 'wm', 'size'))
+    sizes = re.findall(rb'(?m)^(?:Physical|Override) size: ([1-9]\d{0,4})x([1-9]\d{0,4})\r?$', raw)
     if not 1 <= len(sizes) <= 2:
         raise AssertionError('Unknown camera fixture display')
     return tuple(map(int, sizes[-1]))
@@ -471,20 +539,24 @@ def await_preinstall_launcher(deadline):
     previous = None
     reason = 'deadline'
     while time.monotonic() < deadline:
-        before = focused_window()
-        root = tree()
-        nodes = list(root.iter('node'))
-        # Inspect every hierarchy, including unknown focus and interrupted transitions.
-        fail_on_error_dialog(nodes, 'before APK installation')
-        size = display_size()
-        after = focused_window()
+        before = focused_window(preinstall_deadline=deadline)
+        root, pending = preinstall_tree(deadline)
+        if root is not None:
+            # Inspect every hierarchy, including unknown focus and interrupted transitions.
+            fail_on_error_dialog(list(root.iter('node')), 'before APK installation')
+            size = display_size(preinstall_deadline=deadline)
+        after = focused_window(preinstall_deadline=deadline)
         if time.monotonic() >= deadline:
             break
 
         category, window = after
-        roots = root.findall('node')
+        roots = root.findall('node') if root is not None else []
         current = None
-        if before != after:
+        if root is None:
+            if reason != pending:
+                print('Pre-install launcher pending: ' + pending, flush=True)
+            reason = pending
+        elif before != after:
             reason = 'focus_changed'
         elif category != 'launcher' or window is None:
             reason = 'launcher_unconfirmed'

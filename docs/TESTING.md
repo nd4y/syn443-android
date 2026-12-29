@@ -694,7 +694,10 @@ Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.
 
 Before either APK is installed the camera harness requires two observations
-of the same unlocked launcher window and its visible content. The readiness
+of the same unlocked launcher window and its visible content. Each sample has a
+fresh XML path. A recognized, temporary absence of a UI root resets the
+two-sample check. A transport error, an unknown dump result or malformed XML
+fails the run. The readiness
 budget is 60 seconds with a 90-second host bound. Every observed system error
 dialog stops the run. A malformed process name belonging to a different
 numeric PID can produce only a fixed diagnostic note on a verified ANR.
@@ -1355,14 +1358,24 @@ or qualifying an external provider or XHTTP/TLS deployment.
 
 The lifecycle phase now requires 29 cases. In
 `packagedXhttpCarriesSecondUidIpv6ThroughTun` an app with its own UID
-sends a single IPv6 request through Android's VPN. The rule matches only
+sends an IPv6 request through Android's VPN. The rule matches only
 that UID and destination. A loopback TLS listener terminates the HTTP/2
 stream and verifies the VLESS TCP request, IPv6 address, port and unique
-challenge. It returns an exact HTTP 204 and EOF. The test requires one
-XHTTP POST. Two requests from the VPN app itself reach the ordinary
-control proxy before and after the second UID probe. The client checks
-the VPN network, engine process, generation and network epoch throughout.
-No external address hosts the destination.
+challenge. It returns an exact HTTP 204 and EOF. Two requests from the
+VPN app itself reach the ordinary control proxy before and after the
+second UID probes. The client checks the VPN network, engine process,
+generation and network epoch throughout.
+
+The same second UID sends four distinct AAAA queries to the virtual DNS
+server. A loopback responder must receive exactly the first and last
+queries and stay available until the VPN has stopped. For the other two
+names the TLS server checks the XHTTP stream, VLESS UDP destination,
+IPv6 address, port 53 and DNS request. One receives an exact reply.
+For the other the fixture verifies a different UUID and withholds the
+answer until the requester times out. Both names must stay off the
+fallback resolver. This covers a silent upstream and the application's
+routing decision. It does not measure a real provider's rejection policy.
+All endpoints are local fixtures.
 
 ### Packaged VLESS and SSH
 

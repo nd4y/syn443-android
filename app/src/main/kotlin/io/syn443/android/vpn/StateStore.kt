@@ -301,8 +301,14 @@ class StateStore private constructor(private val application: Application) {
         target: LocalSubscriptionTarget, index: Int, update: LocalSubscriptionRefresh.Observation,
     ) {
         require(ownsSubscription(target))
-        val current = subscriptionReads.forRecord(target, index, checkpoint().generation, checkNotNull(originalConfig()))
-        localAddresses.record(current, index, update)
+        val stored = checkNotNull(localMaterial())
+        val current = subscriptionReads.forRecord(target, index, checkpoint().generation, stored.document)
+        // The saved selector may use a longer name than the approved default.
+        // Restrictions remain authoritative even if that choice is unreadable.
+        val selected = if (update.patch == null) current else try {
+            stored.effective(current, localSelectorState::apply)
+        } catch (_: LocalMeshMaterial.SelectionUnavailable) { null }
+        localAddresses.record(current, index, update, selected)
     }
 
     @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =

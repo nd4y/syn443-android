@@ -76,6 +76,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     fun matches(ssid: String?) = ssid != null && ssid in home
 
     companion object {
+        private const val DIRECT_ICE_TIMEOUT = "direct_ice_timeout_seconds"
         private val hex = Regex("[0-9a-f]{64}")
         private val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")
         private val name = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -197,8 +198,9 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
 
     private fun checkMesh(node: JSONObject, nbRules: List<JSONObject>) {
         node.fields("type", "tag", "management_url", "hostname", "setup_key", "connection_mode", "routing_rules",
-            "local_registration")
+            "local_registration", DIRECT_ICE_TIMEOUT)
         require(node.text("connection_mode") == "routing" && name.matches(node.text("hostname")))
+        if (node.has(DIRECT_ICE_TIMEOUT)) node.number(DIRECT_ICE_TIMEOUT, 2..30)
         https(node.text("management_url", 2048), origin = true)
         if (node.has("local_registration")) {
             require(node.flag("local_registration") && !node.has("setup_key"))
@@ -296,7 +298,11 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                 node.remove("routing_rules")
                 node.remove("local_registration")
                 node.put("connection_mode", if (cellular) "vless" else "direct")
-                if (cellular) node.put("detour", networks.getValue("cellular"))
+                if (cellular) {
+                    // Only the direct lease has an ICE window. Keep the original value for the return to Wi-Fi.
+                    node.remove(DIRECT_ICE_TIMEOUT)
+                    node.put("detour", networks.getValue("cellular"))
+                }
             }
         }
         return config

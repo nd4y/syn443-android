@@ -27,8 +27,12 @@ class PrototypeTest {
     @Test fun resourceSnapshotIsExplicitAndVisible() {
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        val heading = compose.onNodeWithTag("routes-title")
+        compose.waitUntil(8_000) { heading.isDisplayed() }
+        heading.assertIsDisplayed()
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("resource-sample").assertDoesNotExist()
+        compose.onNodeWithTag("resource-refresh").assertIsEnabled().assertHasClickAction()
         compose.onNodeWithTag("resource-refresh").performScrollTo().performClick()
         try {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }

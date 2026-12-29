@@ -7,6 +7,21 @@ import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Use a scheduling snapshot, never claim a worker's in-flight request.
+// The caller holds StateStore through the eligibility check and the write.
+internal fun LocalSubscriptionTarget.editSubscriptionMode(
+    current: LocalRoutePlan, slot: Int, mode: String,
+    poll: (LocalSubscription) -> LocalSubscriptionPoll?,
+    save: (LocalRoutePlan) -> LocalRoutePlan,
+): LocalRoutePlan? {
+    val source = plan.subscriptions[slot]
+    val effective = current.subscriptions[slot]
+    require(request == null && source.id == effective.id && source.mode == effective.mode)
+    if (poll(source) == null) return null // Only a terminal revocation disables renewal.
+    val next = current.subscription(slot, mode)
+    return if (next === current) current else save(next)
+}
+
 /** Only called by the same UID through the controller. No secret-bearing exception crosses Binder. */
 internal class LocalRouteController(private val context: Context) {
     private class Failure(val reason: String) : Exception()
@@ -125,9 +140,17 @@ internal class LocalRouteController(private val context: Context) {
         if (current == null || args.getString("digest") != current.digest) throw Failure("stale")
         if (action == "subscription") {
             val slot = args.getInt("index", -1)
-            val next = current.subscription(slot, requireNotNull(args.getString("mode")))
-            if (next === current) return response(current)
-            val storedPlan = store.saveLocalRoutes(next, previous, generation, changedSlot = slot)
+            val mode = requireNotNull(args.getString("mode"))
+            // A 410 can arrive after the screen read without changing the document digest.
+            val storedPlan = store.serialized {
+                val target = store.subscriptionTarget() ?: throw Failure("stale")
+                if (target.generation != generation || target.plan.digest != previous) throw Failure("stale")
+                target.editSubscriptionMode(current, slot, mode,
+                    poll = { store.subscriptionPoll(target, it, System.currentTimeMillis()) },
+                    save = { store.saveLocalRoutes(it, previous, generation, changedSlot = slot) })
+                    ?: throw Failure("subscription_revoked")
+            }
+            if (storedPlan === current) return response(current)
             RouteSnapshot.configure(storedPlan.raw, storedPlan.digest)
             LocalSubscriptionWork.schedule(context, changedSlot = slot)
             return response(storedPlan)
