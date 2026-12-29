@@ -7,6 +7,27 @@ acceptance. The layered editor contract defines server drafts, preview,
 publication and durable pending work. [Protected Android run](https://github.com/nd4y/syn443-android/actions/runs/44906428267)
 and [layered editor contract](mobile-layered-editor-contract.md).
 
+## First assignment from a saved device draft
+
+For an unassigned device the phone shows the signed-in operator's available
+drafts for that exact device. Choose a draft by its ID, private revision and
+save time. The list alone never creates a local copy. Opening one proposal
+reads the saved version and checks the owner and the current assignment again.
+A different open or uncertain device keeps its encrypted slot. Opening another
+device shows a conflict without the earlier proposal or its action controls.
+
+The first proposal is read-only. Check the full plan and request a preview.
+The comparison starts at an empty managed configuration. Verify the mode,
+approval deadline, actual effective fields and sole recipient before confirming
+publication. A successful publication records a new desired revision. Return
+to the card and refresh to check application and the separate VPN report.
+Create a new first draft or change an unsupported proposal in the full panel.
+
+If the process ends with a pending operation, open the original device and
+check the outcome. A restored preview requires a new review. A changed owner,
+draft or assignment blocks an exact retry. Closing a settled local copy
+preserves the server draft.
+
 ## Explicit comparison workflow
 
 For one already assigned device, an administrator can explicitly load the base,
@@ -76,7 +97,7 @@ join the unchanged90% per-class line-coverage rule in both verifiers. Pure enum,
 local generated data, anonymous and compiler-generated classes are not used to
 pad that requirement. Source gates are requirements, not passed-test evidence.
 
-Initial assignment, complete user/server administration, real native OIDC/MFA
+Creating a first draft, complete user/server administration, real native OIDC/MFA
 and live mutation acceptance remain open. Generic HTTP400/403/409/429 after an
 uncertain earlier dispatch is not proof of no committed mutation. Durable
 pending bytes remain owned until exact reconciliation; a checked server

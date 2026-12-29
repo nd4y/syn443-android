@@ -22,12 +22,25 @@ class AdminEditorUiTest {
     @get:Rule val compose=createComposeRule()
     private fun model(phase:AdminEditorPhase=AdminEditorPhase.EDITING,busy:Boolean=false,readOnly:Boolean=false,
         unassigned:Boolean=false,pages:List<String> = listOf("{\"proposal\":\"synthetic\"}"),binding:String="document-a",
-        review:String="review-a",deadline:Long=60_000,error:String="")=AdminEditorModel(
+        review:String="review-a",deadline:Long=60_000,error:String="",localRevision:Long=0)=AdminEditorModel(
         device="device-a",privateDraftRevision=3,desiredHeadRevision=7,phase=phase,busy=busy,readOnly=readOnly,
-        unassigned=unassigned,documentBinding=binding,pages=pages,
+        unassigned=unassigned,documentBinding=binding,pages=pages,localRevision=localRevision,
         parents=listOf(AdminEditorParent("template","template-a",2)),reviewBinding=review,
         reviewDeadlineElapsed=deadline,recipients=listOf("device-a","device-b"),
         diffSummaries=listOf("/network/dnsStrategy: изменение"),error=error)
+    private fun firstAssignment(phase: AdminEditorPhase, recipients: List<String> = listOf("device-a"),
+        review: String = "first-review", deadline: Long = 60_000L, readOnly: Boolean = false): AdminEditorModel {
+        val reviewing = phase == AdminEditorPhase.REVIEW
+        return AdminEditorModel(device = "device-a", privateDraftRevision = 7, localRevision = 1, phase = phase,
+            readOnly = readOnly, unassigned = phase != AdminEditorPhase.PUBLISHED, initialAssignment = true,
+            desiredHeadRevision = if (phase == AdminEditorPhase.PUBLISHED) 1L else 0L, documentBinding = "first-copy",
+            pages = listOf("{\"proposal\":\"first\"}"), reviewBinding = if (reviewing) review else "",
+            reviewDeadlineElapsed = if (reviewing) deadline else 0L,
+            recipients = if (reviewing) recipients else emptyList(),
+            diffSummaries = if (reviewing) listOf("Первое назначение") else emptyList(),
+            comparisonBinding = if (reviewing) "A".repeat(43) else "",
+            operationBinding = if (phase == AdminEditorPhase.UNCERTAIN) "A".repeat(43) else "")
+    }
     private fun scroll(tag:String)=compose.onNodeWithTag("editor-content").performScrollToNode(hasTestTag(tag))
     private fun input(value:String)=compose.onNodeWithTag("editor-page-input").assert(
         SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
@@ -419,8 +432,11 @@ class AdminEditorUiTest {
 
     @Test fun publicationNeedsExplicitRecipientConfirmationAndSendsOriginalBindingOnlyOnce() {
         val published=mutableListOf<Pair<String,Long>>()
-        compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {AdminEditorScreen(model(phase=AdminEditorPhase.REVIEW),
-            AdminEditorActions(publish={binding,deadline->published.add(binding to deadline)}),elapsed={1000})}}
+        val state = mutableStateOf(model(phase = AdminEditorPhase.REVIEW))
+        var comparisons = 0
+        var now = 1000L
+        compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {AdminEditorScreen(state.value,
+            AdminEditorActions(viewComparison = { comparisons++ }, publish={binding,deadline->published.add(binding to deadline)}),elapsed={now})}}
         compose.runOnIdle {assertTrue(published.isEmpty())}
         scroll("editor-publish");compose.onNodeWithTag("editor-publish").performClick()
         compose.onNodeWithTag("editor-confirm-dialog").assertIsDisplayed()
@@ -435,6 +451,48 @@ class AdminEditorUiTest {
         compose.onNodeWithTag("editor-publish").assertIsNotEnabled()
         compose.runOnIdle {assertEquals(listOf("review-a" to 60_000L),published)}
         compose.onNodeWithText("Подключено").assertDoesNotExist()
+
+        for (recipients in listOf(listOf("device-b"), listOf("device-a", "device-b"))) {
+            compose.runOnIdle { state.value = firstAssignment(AdminEditorPhase.REVIEW, recipients) }
+            scroll("editor-publish")
+            compose.onNodeWithTag("editor-publish").assertIsNotEnabled()
+            compose.onNodeWithTag("editor-full-comparison").assertDoesNotExist()
+            scroll("editor-recipient-mismatch")
+        }
+        compose.runOnIdle { state.value = firstAssignment(AdminEditorPhase.REVIEW, review = "first-ready") }
+        scroll("editor-full-comparison")
+        compose.onNodeWithTag("editor-full-comparison").assertIsEnabled().performClick()
+        scroll("editor-publish")
+        compose.onNodeWithTag("editor-publish").assertIsEnabled().performClick()
+        compose.onNodeWithTag("editor-confirm-recipient-0").assertTextEquals("device-a")
+        compose.onNodeWithTag("editor-confirm-recipient-1").assertDoesNotExist()
+        compose.onNodeWithTag("editor-confirm-diff-0").assertTextEquals("Первое назначение")
+        compose.runOnIdle {
+            assertEquals(1, comparisons)
+            assertEquals(1, published.size)
+            state.value = firstAssignment(AdminEditorPhase.REVIEW, listOf("device-b"), review = "first-ready")
+        }
+        compose.onNodeWithTag("editor-confirm-publish").assertIsNotEnabled()
+        compose.onNodeWithTag("editor-confirm-cancel").performClick()
+        compose.runOnIdle { state.value = firstAssignment(AdminEditorPhase.REVIEW, review = "first-expiring") }
+        scroll("editor-publish")
+        compose.onNodeWithTag("editor-publish").performClick()
+        compose.runOnIdle { now = 60_000L }
+        compose.onNodeWithTag("editor-confirm-publish").performClick()
+        compose.runOnIdle {
+            assertEquals(1, published.size)
+            state.value = firstAssignment(AdminEditorPhase.REVIEW, review = "first-fresh", deadline = 80_000L)
+        }
+        scroll("editor-publish")
+        compose.onNodeWithTag("editor-publish").performClick()
+        compose.onNodeWithTag("editor-confirm-publish").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            click(); click()
+        }
+        compose.runOnIdle { assertEquals(listOf("review-a" to 60_000L, "first-fresh" to 80_000L), published) }
+        scroll("editor-publish")
+        compose.onNodeWithTag("editor-publish").assertIsNotEnabled()
+        scroll("editor-phase")
+        compose.onNodeWithTag("editor-error").assertDoesNotExist()
     }
 
     @Test fun lateConfirmationExpiryAndSameBindingDeadlineExtensionNeverPublish() {
@@ -498,22 +556,73 @@ class AdminEditorUiTest {
         val state=mutableStateOf(model(phase=AdminEditorPhase.UNCERTAIN));val commands=mutableListOf<String>()
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {AdminEditorScreen(state.value,AdminEditorActions(
             poll={commands.add("poll")},retryExact={commands.add("retry")},comparison={commands.add("comparison")},rebase={commands.add("rebase")},
+            checkOutcome={commands.add("outcome")}, close={commands.add("close")},
             preview={commands.add("preview")},publish={_,_->commands.add("publish")}),elapsed={1000})}}
         compose.runOnIdle {assertTrue(commands.isEmpty())}
         scroll("editor-poll");compose.onNodeWithTag("editor-poll").performClick()
         scroll("editor-retry-exact");compose.onNodeWithTag("editor-retry-exact").performClick()
         compose.onNodeWithTag("editor-preview").assertDoesNotExist();compose.onNodeWithTag("editor-publish").assertDoesNotExist()
-        compose.runOnIdle {assertEquals(listOf("poll","retry"),commands);state.value=model(phase=AdminEditorPhase.CONFLICT)}
+        compose.runOnIdle {assertEquals(listOf("poll","retry"),commands);state.value=model(phase=AdminEditorPhase.CONFLICT,localRevision=1)}
         scroll("editor-conflict");compose.onNodeWithTag("editor-conflict").assertTextContains("не устранён",substring=true)
         scroll("editor-comparison");compose.onNodeWithTag("editor-comparison").performClick()
         scroll("editor-rebase");compose.onNodeWithTag("editor-rebase").performClick()
         compose.runOnIdle {assertEquals(listOf("poll","retry","comparison","rebase"),commands)}
         compose.onNodeWithTag("editor-published").assertDoesNotExist()
+
+        compose.runOnIdle { commands.clear(); state.value = firstAssignment(AdminEditorPhase.UNCERTAIN) }
+        scroll("editor-check-outcome")
+        compose.onNodeWithTag("editor-check-outcome").performClick()
+        scroll("editor-poll")
+        compose.onNodeWithTag("editor-poll").performClick()
+        scroll("editor-full-web")
+        compose.onNodeWithTag("editor-close").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf("outcome", "poll"), commands)
+            state.value = firstAssignment(AdminEditorPhase.CONFLICT)
+        }
+        scroll("editor-close")
+        compose.onNodeWithTag("editor-rebase").assertDoesNotExist()
+        compose.onNodeWithTag("editor-close").performClick()
+        compose.onNodeWithText("Серверный черновик сохранится.", substring = true).assertExists()
+        compose.onNodeWithTag("editor-close-confirm").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("outcome", "poll", "close"), commands)
+            state.value = firstAssignment(AdminEditorPhase.PUBLISHED, readOnly = true)
+        }
+        scroll("editor-published")
+        compose.onNodeWithTag("editor-published").assertTextContains("Закройте локальную копию и обновите карточку", substring = true)
+        scroll("editor-close")
+        compose.onNodeWithTag("editor-close").assertIsEnabled()
+
+        // No local copy exists when the selected server draft changed before it opened.
+        compose.runOnIdle {
+            state.value = AdminEditorModel(device = "device-a", phase = AdminEditorPhase.CONFLICT,
+                unassigned = true, error = "INITIAL_DRAFT_CHANGED")
+        }
+        scroll("editor-phase")
+        compose.onNodeWithTag("editor-phase").assertTextEquals("Открыть черновик не удалось.")
+        scroll("editor-error")
+        compose.onNodeWithTag("editor-error").assertTextContains("выберите черновик заново", substring = true)
+        compose.onNodeWithTag("editor-unassigned").assertDoesNotExist()
+        compose.onNodeWithTag("editor-revisions").assertDoesNotExist()
+        scroll("editor-full-web")
+        compose.onNodeWithTag("editor-full-web").assertIsEnabled()
+        listOf("comparison", "rebase", "preview", "close", "publish", "poll", "retry-exact").forEach {
+            compose.onNodeWithTag("editor-$it").assertDoesNotExist()
+        }
+        scroll("editor-back")
+        compose.onNodeWithTag("editor-back").assertIsEnabled()
+        compose.runOnIdle { assertEquals(listOf("outcome", "poll", "close"), commands) }
     }
 
     @Test fun unassignedAndLimitedModesOfferFullPanelWithoutFirstConfigurationOrVpnClaims() {
         val state=mutableStateOf(model(unassigned=true));var web=0
-        compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {AdminEditorScreen(state.value,AdminEditorActions(web={web++}),elapsed={1000})}}
+        val opened = mutableListOf<AdminInitialDraft>()
+        val commands = mutableListOf<String>()
+        compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {AdminEditorScreen(state.value,AdminEditorActions(
+            web={web++}, openInitial = { opened.add(it) }, preview = { commands.add("preview") },
+            edited = { commands.add("edit") }, saveLocal = { commands.add("local") }, saveDraft = { commands.add("save") },
+            publish = { _, _ -> commands.add("publish") }),elapsed={1000})}}
         scroll("editor-unassigned");compose.onNodeWithTag("editor-unassigned").assertTextContains("пока",substring=true)
         compose.onNodeWithTag("editor-page-input").assertDoesNotExist();compose.onNodeWithTag("editor-save-draft").assertDoesNotExist()
         scroll("editor-full-web");compose.onNodeWithTag("editor-full-web").performClick()
@@ -524,6 +633,60 @@ class AdminEditorUiTest {
         compose.runOnIdle {assertEquals(2,web);state.value=model(phase=AdminEditorPhase.PUBLISHED)}
         scroll("editor-published");compose.onNodeWithTag("editor-published").assertTextContains("проверяются отдельно",substring=true)
         compose.onNodeWithTag("vpn-connect").assertDoesNotExist();compose.onNodeWithText("Подключено").assertDoesNotExist()
+
+        compose.runOnIdle { state.value = model(phase = AdminEditorPhase.REVIEW, unassigned = true) }
+        scroll("editor-unassigned")
+        compose.onNodeWithTag("editor-publish").assertDoesNotExist()
+        val latest = AdminInitialDraft("draft-alpha", 8, 1_800_000_000_000L)
+        val chosen = AdminInitialDraft("draft-beta", 7, latest.savedAtMs - 1000)
+        fun inventory(vararg drafts: AdminInitialDraft) = AdminEditorModel(device = "device-a", unassigned = true,
+            phase = AdminEditorPhase.INVENTORY, initialDrafts = drafts.toList())
+        compose.runOnIdle { state.value = inventory() }
+        scroll("editor-unassigned")
+        compose.onNodeWithTag("editor-unassigned").assertTextContains("в полной веб-панели", substring = true)
+        compose.onNodeWithTag("editor-initial-open-0").assertDoesNotExist()
+        val choices = inventory(latest, chosen)
+        compose.runOnIdle { state.value = choices.withBusy(true) }
+        scroll("editor-initial-open-0")
+        compose.onNodeWithTag("editor-initial-open-0").assertIsNotEnabled()
+        compose.runOnIdle { state.value = choices }
+        scroll("editor-initial-id-0")
+        compose.onNodeWithTag("editor-initial-id-0").assertTextEquals(latest.id)
+        scroll("editor-initial-id-1")
+        compose.onNodeWithTag("editor-initial-id-1").assertTextEquals(chosen.id)
+        compose.onNodeWithTag("editor-initial-revision-1").assertTextEquals("Версия 7")
+        val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM)
+        compose.onNodeWithTag("editor-initial-date-1").assertTextEquals("Сохранён " + date.format(java.util.Date(chosen.savedAtMs)))
+        scroll("editor-initial-open-1")
+        compose.runOnIdle { assertTrue(opened.isEmpty()) }
+        compose.onNodeWithTag("editor-initial-open-1").assertIsEnabled()
+            .assertContentDescriptionEquals("Открыть черновик draft-beta, версия 7")
+            .performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+        scroll("editor-initial-open-0")
+        compose.onNodeWithTag("editor-initial-open-0").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertSame(chosen, opened.single())
+            assertTrue(commands.isEmpty())
+            state.value = firstAssignment(AdminEditorPhase.EDITING)
+        }
+        scroll("editor-initial-assignment")
+        compose.onNodeWithTag("editor-initial-assignment").assertTextEquals("Первая конфигурация устройства")
+        scroll("editor-page-input")
+        input("{\"proposal\":\"first\"}")
+        compose.onNodeWithTag("editor-page-input").assert(hasSetTextAction().not())
+        scroll("editor-preview")
+        compose.onNodeWithTag("editor-save-local").assertDoesNotExist()
+        compose.onNodeWithTag("editor-save-draft").assertDoesNotExist()
+        compose.onNodeWithTag("editor-promotion").assertDoesNotExist()
+        compose.onNodeWithTag("editor-preview").assertIsEnabled().performClick()
+        compose.onNodeWithTag("editor-preview").assertIsNotEnabled()
+        compose.runOnIdle { state.value = firstAssignment(AdminEditorPhase.LOCAL_DIRTY, readOnly = true) }
+        scroll("editor-preview")
+        compose.onNodeWithTag("editor-preview").assertIsNotEnabled()
+        compose.runOnIdle { state.value = firstAssignment(AdminEditorPhase.LOCAL_DIRTY) }
+        scroll("editor-preview")
+        compose.onNodeWithTag("editor-preview").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf("preview", "preview"), commands) }
     }
 
     @Test fun presentationModelOwnsBoundedPagesAndRejectsInvalidUtf16BeforeRendering() {

@@ -21,6 +21,7 @@ internal object AdminEditorWire {
     private val fields=setOf("schemaVersion","device","privateDraftRevision","desiredHeadRevision","localRevision",
         "phase","busy","readOnly","unassigned","documentBinding","pages64","parents","reviewBinding",
         "reviewDeadlineElapsed","recipients","diffSummaries64","error","comparisonBinding","operationBinding","operationOutcome","canSeal")
+    private val optionalFields=setOf("canPreparePromotion","canCheckPromotionDraft","initialDrafts","initialAssignment")
 
     private fun utf8Size(value:String):Int {
         val raw=value.toByteArray(Charsets.UTF_8)
@@ -97,7 +98,8 @@ internal object AdminEditorWire {
             field("readOnly") {out.raw(value.readOnly.toString())}
             field("unassigned") {out.raw(value.unassigned.toString())}
             field("documentBinding") {out.text(value.documentBinding)}
-            // Per-item rawurl rounding: <=349568 page bytes +131072 diff bytes;
+            // Per-item rawurl rounding: <=349568 page bytes +131072 diff bytes.
+            // Draft choices (<9 KiB) and proposal pages are mutually exclusive;
             // all remaining bounded ASCII fields/JSON syntax fit in 16384 bytes.
             // Thus every valid prepared value fits below MAX_BODY, even NUL text.
             field("pages64") {out.encodedArray(value.pages)}
@@ -121,6 +123,17 @@ internal object AdminEditorWire {
             field("canSeal") {out.raw(value.canSeal.toString())}
             if (value.canPreparePromotion) field("canPreparePromotion") { out.raw("true") }
             if (value.canCheckPromotionDraft) field("canCheckPromotionDraft") { out.raw("true") }
+            if (value.initialDrafts.isNotEmpty()) field("initialDrafts") {
+                out.raw("[")
+                value.initialDrafts.forEachIndexed { index, draft ->
+                    if(index>0)out.raw(",")
+                    out.raw("{\"id\":");out.text(draft.id)
+                    out.raw(",\"revision\":");out.raw(draft.revision.toString())
+                    out.raw(",\"savedAtMs\":");out.raw(draft.savedAtMs.toString());out.raw("}")
+                }
+                out.raw("]")
+            }
+            if (value.initialAssignment) field("initialAssignment") { out.raw("true") }
             out.raw("}");out.body()
         }
     }
@@ -214,6 +227,26 @@ internal object AdminEditorWire {
             }while(take(','))
             expect(']');return result
         }
+        private fun initialRows():List<AdminInitialDraft> {
+            expect('[');val result=ArrayList<AdminInitialDraft>()
+            // An empty catalog has no field, exactly as on the original wire.
+            do {
+                require(result.size<EDITOR_MAX_INITIAL_DRAFTS);expect('{');val seen=HashSet<String>()
+                var id:String?=null;var revision:Long?=null;var savedAtMs:Long?=null
+                do {
+                    val name=text(16);require(seen.add(name));expect(':')
+                    when(name) {
+                        "id"->id=text(64)
+                        "revision"->revision=integer()
+                        "savedAtMs"->savedAtMs=integer()
+                        else->error("unknown_draft")
+                    }
+                }while(take(','))
+                expect('}')
+                result+=AdminInitialDraft(checkNotNull(id),checkNotNull(revision),checkNotNull(savedAtMs))
+            }while(take(','))
+            expect(']');return result
+        }
         fun model():AdminEditorModel {
             expect('{');val seen=HashSet<String>()
             var device="";var privateRevision=0L;var desiredRevision=0L;var localRevision=0L
@@ -221,8 +254,9 @@ internal object AdminEditorWire {
             var document="";var pages:List<String> = emptyList();var parents:List<AdminEditorParent> = emptyList()
             var review="";var deadline=0L;var recipients:List<String> = emptyList();var differences:List<String> = emptyList();var error="";var comparison=""
             var operation="";var outcome="";var canSeal=false;var canPreparePromotion=false;var canCheckPromotionDraft=false
+            var initialDrafts:List<AdminInitialDraft> = emptyList();var initialAssignment=false
             do {
-                val name=text(32);require((name in fields || name in setOf("canPreparePromotion","canCheckPromotionDraft")) && seen.add(name));expect(':')
+                val name=text(32);require((name in fields || name in optionalFields) && seen.add(name));expect(':')
                 when(name) {
                     "schemaVersion"->require(integer()==1L)
                     "device"->device=text(64)
@@ -247,6 +281,8 @@ internal object AdminEditorWire {
                     "canSeal"->canSeal=boolean()
                     "canPreparePromotion"->{ require(boolean()); canPreparePromotion=true }
                     "canCheckPromotionDraft"->{ require(boolean()); canCheckPromotionDraft=true }
+                    "initialDrafts"->initialDrafts=initialRows()
+                    "initialAssignment"->{ require(boolean()); initialAssignment=true }
                 }
             }while(take(','))
             expect('}');space();require(at==source.length && seen.containsAll(fields))
@@ -254,7 +290,7 @@ internal object AdminEditorWire {
                 localRevision=localRevision,phase=phase,busy=busy,readOnly=readOnly,unassigned=unassigned,documentBinding=document,
                 pages=pages,parents=parents,reviewBinding=review,reviewDeadlineElapsed=deadline,recipients=recipients,diffSummaries=differences,error=error,comparisonBinding=comparison,
                 operationBinding=operation,operationOutcome=outcome,canSeal=canSeal,canPreparePromotion=canPreparePromotion,
-                canCheckPromotionDraft=canCheckPromotionDraft)
+                canCheckPromotionDraft=canCheckPromotionDraft,initialDrafts=initialDrafts,initialAssignment=initialAssignment)
         }
     }
 }

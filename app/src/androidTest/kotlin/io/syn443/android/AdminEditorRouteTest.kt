@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.android.vpn.AdminEditorCoordinator.Command
 import io.syn443.android.vpn.AdminEditorCoordinator.Kind
+import io.syn443.identity.Identity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,8 @@ import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class AdminEditorRouteTest {
     @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
 
-    private class Bridge:AdminUiBridge {
+    private class Bridge(private val emptyDevice:Boolean=false, private val withNeighbour:Boolean=false):AdminUiBridge {
         val device="synthetic-device"
         val commands=CopyOnWriteArrayList<Command>()
         val reads=CopyOnWriteArrayList<String>()
@@ -48,10 +51,18 @@ class AdminEditorRouteTest {
         override suspend fun status():AdminUiStatus {reads+="status";return status}
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
             check(generation==status.generation && after.isEmpty());reads+="devices"
-            return AdminDevicesPage(listOf(AdminDeviceRow(device,4,4,"Последний отчёт; соединение неизвестно")),"",1000)
+            if(emptyDevice)return AdminDevicesPage(listOf(AdminDeviceRow(device,0,0,"Политика ещё не выдана")),"",1000)
+            val revision = if (withNeighbour && commands.any { it.kind == Kind.PUBLISH }) 5L else 4L
+            val rows = listOf(AdminDeviceRow(device,4,revision,"Последний отчёт; соединение неизвестно"))
+            return AdminDevicesPage(if (withNeighbour && prefix.isEmpty())
+                rows + AdminDeviceRow("synthetic-second",3,3,"Отчёт второго устройства") else rows,"",1000)
         }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
             check(generation==status.generation && target==device);reads+=action.name
+            if(withNeighbour && action==AdminReadAction.CONFIGURATION && commands.any { it.kind==Kind.PUBLISH })
+                return AdminDocument(listOf("synthetic revision 5"),"Желаемая ревизия 5")
+            if(emptyDevice && action==AdminReadAction.CONFIGURATION)
+                return AdminDocument(listOf("""{"state":"unassigned","revision":0}"""),"Конфигурация ещё не назначена.")
             return AdminDocument(listOf("synthetic read-only ${action.name}"),"Последний отчёт; текущее соединение неизвестно")
         }
         override suspend fun editor(generation:Long,command:Command):AdminEditorModel=withContext(Dispatchers.Default) {
@@ -101,7 +112,7 @@ class AdminEditorRouteTest {
     private fun content(bridge:Bridge,mounted:State<Boolean>) {
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {if(mounted.value)AdminRoute(bridge)}}
     }
-    private fun open(bridge:Bridge) {
+    private fun open(bridge:Bridge,expectedPhase:String="Локальная копия готова к редактированию") {
         val tag="admin-device-${bridge.device}"
         // A title can precede the foreground status/page response. Wait for
         // the actual authorized row; scrolling never dispatches a command.
@@ -117,7 +128,7 @@ class AdminEditorRouteTest {
         }
         compose.onNodeWithTag("admin-device-${bridge.device}").assertIsEnabled().performClick()
         adminScroll("admin-edit-configuration");compose.onNodeWithTag("admin-edit-configuration").assertIsEnabled().performClick()
-        waitNode("editor-title");phase("Локальная копия готова к редактированию")
+        waitNode("editor-title");phase(expectedPhase)
     }
     private fun assertInput(value:String) {
         editorScroll("editor-page-input")
@@ -142,7 +153,7 @@ class AdminEditorRouteTest {
     }
 
     @Test fun routeReadsDeviceAndExplicitlySavesPreviewsAndConfirmsOneBoundPublication() {
-        val bridge=Bridge();content(bridge,mutableStateOf(true));open(bridge)
+        val bridge=Bridge(withNeighbour=true);content(bridge,mutableStateOf(true));open(bridge)
         compose.runOnIdle {
             assertEquals(listOf("CONFIGURATION","RUNTIME"),bridge.reads.filter {it in setOf("CONFIGURATION","RUNTIME")})
             assertEquals(listOf(Kind.OPEN),bridge.commands.map {it.kind})
@@ -182,8 +193,143 @@ class AdminEditorRouteTest {
         compose.runOnIdle {
             assertEquals(listOf(Kind.OPEN,Kind.SAVE_LOCAL,Kind.PREVIEW,Kind.PUBLISH,Kind.CLOSE),bridge.commands.map {it.kind})
             assertEquals("document-3",bridge.commands.last().binding);assertEquals(3L,bridge.commands.last().localRevision)
+            assertEquals(listOf("devices","CONFIGURATION","RUNTIME"),bridge.reads.filterNot {it=="status"})
+        }
+        adminScroll("admin-selected")
+        compose.onNodeWithTag("admin-selected").assertTextEquals("Устройство: "+bridge.device)
+        adminScroll("admin-config-unknown")
+        compose.onNodeWithTag("admin-config-unknown").assertTextContains("Обновите карточку",substring=true)
+        compose.onNodeWithTag("admin-edit-configuration").assertDoesNotExist()
+        compose.onNodeWithTag("admin-config-summary").assertDoesNotExist()
+        adminScroll("admin-runtime-unknown")
+        compose.onNodeWithTag("admin-runtime-unknown").assertTextContains("Обновите карточку",substring=true)
+        compose.onNodeWithTag("admin-runtime-summary").assertDoesNotExist()
+        adminScroll("admin-device-${bridge.device}")
+        compose.onNodeWithTag("admin-device-${bridge.device}").assert(hasText("Статус неизвестен. Обновите карточку."))
+        adminScroll("admin-device-synthetic-second")
+        compose.onNodeWithTag("admin-device-synthetic-second").assert(hasText("Отчёт второго устройства"))
+        adminScroll("admin-card-refresh")
+        compose.onNodeWithTag("admin-card-refresh").assertIsEnabled().performClick()
+        adminScroll("admin-config-summary")
+        compose.onNodeWithTag("admin-config-summary").assertTextEquals("Желаемая ревизия 5")
+        adminScroll("admin-edit-configuration")
+        compose.onNodeWithTag("admin-edit-configuration").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf("devices","CONFIGURATION","RUNTIME","devices","CONFIGURATION","RUNTIME"),
+                bridge.reads.filterNot {it=="status"})
+            assertEquals(listOf(Kind.OPEN,Kind.SAVE_LOCAL,Kind.PREVIEW,Kind.PUBLISH,Kind.CLOSE),bridge.commands.map {it.kind})
         }
         compose.onNodeWithTag("vpn-connect").assertDoesNotExist();compose.onNodeWithTag("vpn-disconnect").assertDoesNotExist()
+    }
+
+    @Test fun explicitFirstAssignmentOpensOnlyTheSelectedServerDraftWithoutPublishing() {
+        val bridge=Bridge(emptyDevice=true)
+        val drafts=listOf(AdminInitialDraft("draft-a",4,1_800_000_000_000L),AdminInitialDraft("draft-b",7,1_799_999_900_000L))
+        val catalogBinding=Identity.hash("inventory".toByteArray())
+        val proposal="""{"draftId":"draft-b","draftRevision":7}"""
+        val proposalBinding=Identity.hash(proposal.toByteArray())
+        bridge.intercept={command->
+            check(command.device==bridge.device)
+            when(command.kind) {
+                Kind.OPEN->AdminEditorModel(device=bridge.device,unassigned=true,phase=AdminEditorPhase.INVENTORY,
+                    documentBinding=catalogBinding,initialDrafts=drafts)
+                Kind.OPEN_INITIAL->AdminEditorModel(device=bridge.device,unassigned=true,initialAssignment=true,
+                    phase=AdminEditorPhase.EDITING,privateDraftRevision=checkNotNull(command.initialDraft).revision,
+                    desiredHeadRevision=0,localRevision=1,documentBinding=proposalBinding,pages=listOf(proposal))
+                Kind.CLOSE->AdminEditorModel()
+                else->error("unexpected_editor_command")
+            }
+        }
+        content(bridge,mutableStateOf(true));open(bridge,"Первое назначение")
+        val date=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.MEDIUM)
+        drafts.forEachIndexed {index,draft->
+            editorScroll("editor-initial-id-$index")
+            compose.onNodeWithTag("editor-initial-id-$index").assertTextEquals(draft.id)
+            editorScroll("editor-initial-revision-$index")
+            compose.onNodeWithTag("editor-initial-revision-$index").assertTextEquals("Версия ${draft.revision}")
+            editorScroll("editor-initial-date-$index")
+            compose.onNodeWithTag("editor-initial-date-$index").assertTextEquals("Сохранён "+date.format(Date(draft.savedAtMs)))
+            editorScroll("editor-initial-open-$index")
+            compose.onNodeWithTag("editor-initial-open-$index").assertIsEnabled()
+        }
+        compose.runOnIdle {assertEquals(listOf(Kind.OPEN),bridge.commands.map {it.kind})}
+        compose.onNodeWithTag("editor-initial-open-1").performClick()
+        phase("Перед публикацией проверьте предложение на сервере.")
+        editorScroll("editor-initial-assignment")
+        compose.onNodeWithTag("editor-initial-assignment").assertTextContains("Первая конфигурация устройства",substring=true)
+        editorScroll("editor-revisions");compose.onNodeWithTag("editor-revisions").assertTextEquals("Версия личного черновика 7")
+        assertInput(proposal);compose.onNodeWithTag("editor-page-input").assert(hasSetTextAction().not())
+        editorScroll("editor-preview");compose.onNodeWithTag("editor-preview").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf(Kind.OPEN,Kind.OPEN_INITIAL),bridge.commands.map {it.kind})
+            val selected=bridge.commands.last()
+            assertEquals(bridge.device,selected.device);assertEquals(catalogBinding,selected.binding)
+            assertEquals(0L,selected.localRevision);assertTrue(selected.pages.isEmpty())
+            val draft=checkNotNull(selected.initialDraft)
+            assertEquals("draft-b",draft.id);assertEquals(7L,draft.revision);assertEquals(drafts[1].savedAtMs,draft.savedAtMs)
+        }
+        editorScroll("editor-close");compose.onNodeWithTag("editor-close").assertIsEnabled().performClick()
+        waitNode("editor-close-confirm")
+        compose.runOnIdle {assertEquals(listOf(Kind.OPEN,Kind.OPEN_INITIAL),bridge.commands.map {it.kind})}
+        compose.onNodeWithTag("editor-close-confirm").performClick()
+        waitNode("admin-title");adminScroll("admin-selected")
+        compose.onNodeWithTag("admin-selected").assertTextEquals("Устройство: "+bridge.device)
+        compose.onNodeWithTag("editor-content").assertDoesNotExist()
+        adminScroll("admin-edit-configuration");compose.onNodeWithTag("admin-edit-configuration").assertIsEnabled()
+        adminScroll("admin-config-summary");compose.onNodeWithTag("admin-config-summary").assertTextEquals("Конфигурация ещё не назначена.")
+        compose.runOnIdle {
+            assertEquals(listOf(Kind.OPEN,Kind.OPEN_INITIAL,Kind.CLOSE),bridge.commands.map {it.kind})
+            val close=bridge.commands.last()
+            assertEquals(proposalBinding,close.binding);assertEquals(1L,close.localRevision);assertNull(close.initialDraft)
+            assertEquals(listOf("CONFIGURATION","RUNTIME"),bridge.reads.filter {it in setOf("CONFIGURATION","RUNTIME")})
+            assertEquals(0,bridge.webCalls.get())
+        }
+
+        // A pending operation on a different device never belongs to this card.
+        bridge.intercept = { command ->
+            check(command.kind == Kind.OPEN && command.device == bridge.device)
+            AdminEditorModel(device = bridge.device, phase = AdminEditorPhase.CONFLICT,
+                readOnly = true, error = "OTHER_DRAFT_OPEN")
+        }
+        adminScroll("admin-edit-configuration")
+        compose.onNodeWithTag("admin-edit-configuration").performClick()
+        waitNode("editor-title")
+        phase("Открыть черновик не удалось.")
+        editorScroll("editor-device")
+        compose.onNodeWithTag("editor-device").assertTextEquals("Устройство: "+bridge.device)
+        compose.onNodeWithTag("editor-revisions").assertDoesNotExist()
+        editorScroll("editor-error")
+        compose.onNodeWithTag("editor-error").assertTextContains("для другого устройства", substring = true)
+            .assertTextContains("в списке устройств", substring = true)
+        editorScroll("editor-full-web")
+        compose.onNodeWithTag("editor-full-web").assertIsEnabled()
+        listOf("poll","check-outcome","retry-exact","close","comparison","rebase","page-input","no-document").forEach {
+            compose.onNodeWithTag("editor-$it").assertDoesNotExist()
+        }
+        editorScroll("editor-back")
+        compose.onNodeWithTag("editor-back").performClick()
+        waitNode("admin-title")
+        adminScroll("admin-selected")
+        compose.onNodeWithTag("admin-selected").assertTextEquals("Устройство: "+bridge.device)
+
+        // Reject even a misrouted worker reply before composing its body or actions.
+        bridge.intercept = { command ->
+            check(command.kind == Kind.OPEN && command.device == bridge.device)
+            AdminEditorModel(device = "synthetic-other", phase = AdminEditorPhase.UNCERTAIN, localRevision = 1,
+                documentBinding = "other-document", pages = listOf("other synthetic copy"))
+        }
+        adminScroll("admin-edit-configuration")
+        compose.onNodeWithTag("admin-edit-configuration").performClick()
+        waitNode("admin-error")
+        compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("INVALID_REPLY"))
+        compose.onNodeWithTag("editor-content").assertDoesNotExist()
+        adminScroll("admin-selected")
+        compose.onNodeWithTag("admin-selected").assertTextEquals("Устройство: "+bridge.device)
+        compose.runOnIdle {
+            assertEquals(listOf(Kind.OPEN,Kind.OPEN_INITIAL,Kind.CLOSE,Kind.OPEN,Kind.OPEN), bridge.commands.map { it.kind })
+            assertTrue(bridge.commands.all { it.device == bridge.device })
+            assertEquals(0,bridge.webCalls.get())
+        }
     }
 
     @Test fun stopRemovalAndHostRecreationClearUnsavedRamWithoutAutomaticEditorCommands() {

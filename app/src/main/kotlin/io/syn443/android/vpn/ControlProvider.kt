@@ -372,9 +372,17 @@ class ControlProvider : ContentProvider() {
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
                     val input=requireNotNull(extras)
                     val fields=setOf("generation","kind","device","binding","localRevision","pages","reviewBinding","reviewDeadline","comparisonBinding")
-                    require(input.keySet()==fields || input.keySet()==fields+"operationBinding")
                     val generation=input.getLong("generation",-1).also {require(it>=0)}
                     val kind=AdminEditorCoordinator.Kind.valueOf(requireNotNull(input.getString("kind")))
+                    val initial = if (kind == AdminEditorCoordinator.Kind.OPEN_INITIAL) {
+                        require(input.keySet() == fields + setOf("operationBinding", "draftId", "draftRevision", "draftSavedAtMs"))
+                        io.syn443.android.admin.AdminInitialDraft(
+                            requireNotNull(input.getString("draftId")), input.getLong("draftRevision", -1),
+                            input.getLong("draftSavedAtMs", -1))
+                    } else {
+                        require(input.keySet()==fields || input.keySet()==fields+"operationBinding")
+                        null
+                    }
                     val device=requireNotNull(input.getString("device")).also {require(it.length<=64)}
                     val binding=requireNotNull(input.getString("binding")).also {require(it.length<=128)}
                     val local=input.getLong("localRevision",-1).also {require(it>=0)}
@@ -385,7 +393,7 @@ class ControlProvider : ContentProvider() {
                     val deadline=input.getLong("reviewDeadline",-1).also {require(it>=0)}
                     val comparison=requireNotNull(input.getString("comparisonBinding")).also {require(it.length<=43)}
                     val operation=input.getString("operationBinding","").also {require(it.length<=43)}
-                    val command=AdminEditorCoordinator.Command(kind,device,binding,local,pages,review,deadline,comparison,operation)
+                    val command=AdminEditorCoordinator.Command(kind,device,binding,local,pages,review,deadline,comparison,operation,initial)
                     return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).editorStart(id,generation,command))}
                 }
                 "admin-comparison-start" -> {

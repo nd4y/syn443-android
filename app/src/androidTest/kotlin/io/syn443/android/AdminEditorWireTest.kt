@@ -82,6 +82,30 @@ class AdminEditorWireTest {
         assertEquals("AdminEditorModel([redacted])",decoded.toString())
         val reordered=JsonObject(document.entries.reversed().associate {it.key to it.value}).toString()
         assertArrayEquals(preserved,AdminEditorWire.encode(AdminEditorWire.decode(bytes(" \n$reordered\t"))))
+        assertFalse("initialDrafts" in document || "initialAssignment" in document)
+        assertTrue(decoded.initialDrafts.isEmpty());assertFalse(decoded.initialAssignment)
+
+        val source=mutableListOf(AdminInitialDraft("private-value",2,3),AdminInitialDraft("z",5,3),AdminInitialDraft("a",1,1))
+        val inventory=AdminEditorModel(device="device-a",unassigned=true,initialDrafts=source)
+        source.clear()
+        val choices=AdminEditorWire.decode(AdminEditorWire.encode(inventory.withBusy(true)))
+        assertTrue(choices.busy);assertFalse(choices.initialAssignment)
+        assertEquals(listOf(Triple("private-value",2L,3L),Triple("z",5L,3L),Triple("a",1L,1L)),
+            choices.initialDrafts.map {Triple(it.id,it.revision,it.savedAtMs)})
+        assertEquals("AdminInitialDraft([redacted])",choices.initialDrafts.first().toString())
+        assertThrows(UnsupportedOperationException::class.java) {(choices.initialDrafts as MutableList<*>).clear()}
+        assertTrue(choices.withFailure("INITIAL_DRAFT_CHANGED").initialDrafts.isEmpty())
+        for(phase in listOf(AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_OFFLINE,AdminEditorPhase.CONFLICT,
+            AdminEditorPhase.UNCERTAIN,AdminEditorPhase.PUBLISHED)) {
+            val opened=AdminEditorModel(device="device-a",phase=phase,localRevision=1,documentBinding="bound",
+                pages=listOf("proposal"),unassigned=phase==AdminEditorPhase.EDITING,initialAssignment=true)
+            val frame=AdminEditorWire.encode(opened.withBusy(true))
+            val restored=AdminEditorWire.decode(frame).withBusy(false)
+            assertTrue(restored.initialAssignment);assertTrue(restored.initialDrafts.isEmpty())
+            assertEquals(phase,restored.phase);assertEquals(opened.unassigned,restored.unassigned)
+            assertTrue(restored.withFailure("OFFLINE_ONLY").initialAssignment)
+            assertArrayEquals(frame,AdminEditorWire.encode(restored.withBusy(true)))
+        }
     }
 
     @Test fun exactUtf8TransportLimitAndAllCollectionBoundariesRoundTripWithoutTruncation()=worker {
@@ -123,6 +147,13 @@ class AdminEditorWireTest {
         val checked=AdminEditorWire.decode(bounded)
         assertEquals(largest.pages,checked.pages);assertEquals(largest.diffSummaries,checked.diffSummaries)
         assertEquals(20,checked.parents.size);assertEquals(largest.recipients,checked.recipients)
+
+        val maximum=9_007_199_254_740_991L
+        val drafts=List(64) {AdminInitialDraft("d".repeat(62)+it.toString().padStart(2,'0'),maximum,maximum)}
+        val choices=AdminEditorModel(device="device-a",unassigned=true,initialDrafts=drafts)
+        val catalog=AdminEditorWire.decode(AdminEditorWire.encode(choices)).initialDrafts
+        assertEquals(drafts.map {it.id},catalog.map {it.id})
+        assertTrue(catalog.all {it.revision==maximum && it.savedAtMs==maximum})
     }
 
     @Test fun duplicateUnknownNullCoercedAndNestedFieldsNeverProduceAStateSnapshot()=worker {
@@ -165,6 +196,35 @@ class AdminEditorWireTest {
             "[$original]",original+original,"\uFEFF"+original,original+" trailing")
         for(value in invalid)failure {AdminEditorWire.decode(bytes(value))}
         assertEquals(0L,AdminEditorWire.decode(bytes(original)).localRevision)
+
+        val base=AdminEditorWire.encode(AdminEditorModel(device="device-a",unassigned=true)).toString(Charsets.UTF_8).dropLast(1)
+        val draft="""{"savedAtMs":3,"revision":2,"id":"private-value"}"""
+        fun catalog(rows:String)="$base,\"initialDrafts\":[$rows]}"
+        val valid=catalog(draft)
+        assertEquals("private-value",AdminEditorWire.decode(bytes(valid)).initialDrafts.single().id)
+        val malformedRows=listOf("", "null", "[]", "{}", draft.replace("\"revision\":2,",""),
+            draft.replace("private-value","x".repeat(65)),draft.replace("private-value","bad/id"),
+            draft.replace("private-value",""),draft.replace(":3",":0"),draft.replace(":2",":0"),
+            draft.replace(":3",":9007199254740992"),draft.replace(":2",":9007199254740992"),
+            draft.replace(":3",":\"3\""),draft.replace(":2",":2.0"),draft.replace(":3",":null"),
+            draft.dropLast(1)+",\"i\\u0064\":\"other\"}",draft.dropLast(1)+",\"extra\":1}",
+            draft+","+draft.replace(":3",":1"),draft+","+draft.replace("private-value","a"),
+            draft+","+draft.replace("private-value","z").replace(":3",":4"),
+            List(65) {draft.replace("private-value",it.toString().padStart(2,'0'))}.joinToString(","))
+        for(row in malformedRows)failure {AdminEditorWire.decode(bytes(catalog(row)))}
+        val opened=AdminEditorWire.encode(AdminEditorModel(device="device-a",localRevision=1,phase=AdminEditorPhase.EDITING,
+            pages=listOf("proposal"),documentBinding="bound",initialAssignment=true)).toString(Charsets.UTF_8)
+        for(value in listOf(valid.replace("device-a",""),valid.replace("\"unassigned\":true","\"unassigned\":false"),
+            valid.replace("INVENTORY","EDITING"),valid.replace("\"localRevision\":0","\"localRevision\":1"),
+            valid.dropLast(1)+",\"initialDr\\u0061fts\":[$draft]}",valid.dropLast(1)+",\"initialAssignment\":true}",
+            valid.replace("\"documentBinding\":\"\"","\"documentBinding\":\"bound\"").replace("\"pages64\":[]","\"pages64\":[\"\"]"),
+            opened.replace("device-a",""),opened.replace("\"localRevision\":1","\"localRevision\":0"),
+            opened.replace(encodedArray(listOf("proposal")),"[]"),opened.replace("bound",""),
+            opened.replace("\"initialAssignment\":true","\"initialAssignment\":false"),
+            opened.replace("\"initialAssignment\":true","\"initialAssignment\":\"true\""),
+            opened.dropLast(1)+",\"initialAssignment\":true}",opened.dropLast(1)+",\"initialDrafts\":[$draft]}")) {
+            failure {AdminEditorWire.decode(bytes(value))}
+        }
     }
 
     @Test fun malformedUtf8SurrogatesEscapesAndWideOrRepeatedCollectionsFailFinitely()=worker {

@@ -11,6 +11,17 @@ internal enum class AdminEditorPhase {
     PUBLISHED, UNCERTAIN, CONFLICT, NEEDS_REAUTH, LIMITED, UNAVAILABLE
 }
 
+internal const val EDITOR_MAX_INITIAL_DRAFTS = 64
+
+/** Presentation metadata only. Opening a draft requires a fresh controller check. */
+@Immutable
+internal class AdminInitialDraft(val id:String,val revision:Long,val savedAtMs:Long) {
+    init {
+        require(editorId.matches(id) && revision in 1..EDITOR_MAX_INTEGER && savedAtMs in 1..EDITOR_MAX_INTEGER)
+    }
+    override fun toString()="AdminInitialDraft([redacted])"
+}
+
 /** Worker-prepared value snapshots. Construction/whole-document validation must
  * happen off Main; the screen never parses or concatenates the proposal. */
 @Immutable
@@ -22,12 +33,14 @@ internal class AdminEditorModel(
     val reviewBinding:String="",val reviewDeadlineElapsed:Long=0,
     recipients:List<String> = emptyList(),diffSummaries:List<String> = emptyList(),
     val error:String="",val comparisonBinding:String="",val operationBinding:String="",val operationOutcome:String="",val canSeal:Boolean=false,
-    val canPreparePromotion: Boolean = false, val canCheckPromotionDraft:Boolean=false
+    val canPreparePromotion: Boolean = false, val canCheckPromotionDraft:Boolean=false,
+    initialDrafts:List<AdminInitialDraft> = emptyList(),val initialAssignment:Boolean=false
 ) {
     val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
     val parents:List<AdminEditorParent> = Collections.unmodifiableList(ArrayList(parents))
     val recipients:List<String> = Collections.unmodifiableList(ArrayList(recipients))
     val diffSummaries:List<String> = Collections.unmodifiableList(ArrayList(diffSummaries))
+    val initialDrafts:List<AdminInitialDraft> = Collections.unmodifiableList(ArrayList(initialDrafts))
     init {
         require(device.isEmpty() || editorId.matches(device))
         require(privateDraftRevision in 0..EDITOR_MAX_INTEGER && desiredHeadRevision in 0..EDITOR_MAX_INTEGER && localRevision in 0..EDITOR_MAX_INTEGER)
@@ -45,6 +58,23 @@ internal class AdminEditorModel(
         require(!canCheckPromotionDraft || localRevision>0 && documentBinding.isNotEmpty())
         require(reviewDeadlineElapsed>=0 && recipients.size<=64 && recipients.all {editorId.matches(it)} && recipients.toSet().size==recipients.size)
         require(diffSummaries.size<=64 && diffSummaries.all {it.length<=512 && editorUnicode(it)})
+        if (this.initialDrafts.isNotEmpty()) {
+            require(this.initialDrafts.size<=EDITOR_MAX_INITIAL_DRAFTS &&
+                !initialAssignment && unassigned && phase==AdminEditorPhase.INVENTORY &&
+                localRevision==0L && device.isNotEmpty() && this.pages.isEmpty())
+            val seen=HashSet<String>()
+            this.initialDrafts.forEachIndexed { index, draft ->
+                require(seen.add(draft.id))
+                if (index>0) {
+                    val previous=this.initialDrafts[index-1]
+                    require(draft.savedAtMs<previous.savedAtMs ||
+                        draft.savedAtMs==previous.savedAtMs && draft.id>previous.id)
+                }
+            }
+        }
+        // The server head may have changed since we first opened this local copy.
+        require(!initialAssignment || localRevision>0 && this.pages.isNotEmpty() &&
+            documentBinding.isNotEmpty() && device.isNotEmpty())
     }
     override fun toString()="AdminEditorModel([redacted])"
 }
@@ -104,16 +134,21 @@ internal class AdminEditorActions(
     val clearPromotion: () -> Unit = {},
     val savePromotionDraft:(String,Long)->Unit={_,_->},
     val checkPromotionDraft:()->Unit={},
-    val sealPromotionDraft:(String)->Unit={}
+    val sealPromotionDraft:(String)->Unit={},
+    val openInitial:(AdminInitialDraft)->Unit={}
 )
 
 internal fun AdminEditorModel.withBusy(value:Boolean)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
-    phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,comparisonBinding,operationBinding,operationOutcome,canSeal,canPreparePromotion,canCheckPromotionDraft)
+    phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,comparisonBinding,operationBinding,operationOutcome,canSeal,canPreparePromotion,canCheckPromotionDraft,
+    initialDrafts=initialDrafts,initialAssignment=initialAssignment)
 internal fun AdminEditorModel.withFailure(code:String)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
-    AdminEditorPhase.UNAVAILABLE,false,true,unassigned,documentBinding,pages,parents,error=code)
+    AdminEditorPhase.UNAVAILABLE,false,true,unassigned,documentBinding,pages,parents,error=code,initialAssignment=initialAssignment)
 
 internal fun adminEditorErrorText(code:String):String=when(if(code.length in 1..64)code.uppercase() else "") {
     "DENIED","ACCESS_DENIED"->"Недостаточно прав для этой операции."
+    "OTHER_DRAFT_OPEN"->"Открыта локальная копия для другого устройства. Если оно доступно, выберите его в списке устройств и завершите работу с копией."
+    "INITIAL_DRAFT_CHANGED"->"Черновик или назначение изменилось. Обновите карточку и выберите черновик заново."
+    "INITIAL_DRAFT_UNSUPPORTED"->"Для первого назначения нужен сохранённый план одного устройства. Проверьте черновик в веб-панели."
     "UNSUPPORTED_CHAIN"->"Цепочка прокси несовместима. Черновик сохранён. Измените цепочку и проверьте конфигурацию снова."
     "CONFLICT","CONFIGURATION_CONFLICT"->"Конфигурация изменилась на сервере. Сначала сравните версии."
     "INVALID_PROPOSAL","INVALID_REPLY"->"Не удалось проверить предложение. Исправьте локальную копию или загрузите данные заново."

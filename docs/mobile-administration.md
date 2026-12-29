@@ -1,5 +1,10 @@
 # Administration entry
 
+The [native editor](native-layered-editor.md) can publish a saved first
+configuration for one unassigned device after an explicit preview and
+confirmation. Creating the first draft requires the web panel. The shortcut
+below is also available for proposals the native editor cannot project.
+
 An optional `controlPanelOrigin` can be supplied by the owner bootstrap or the
 offline-root-signed service descriptor. It must be a canonical HTTPS origin:
 no userinfo, path, query, fragment, trailing hostname dot, uppercase authority or

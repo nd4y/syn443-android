@@ -844,12 +844,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             'AdminLayerInventory', 'AdminLayerDraft', 'AdminLayerDraftSummary', 'AdminLayerDraftList',
             'AdminLayerDiscarded', 'AdminLayerPublishedHead', 'AdminLayerPreview', 'AdminLayerJob',
             'AdminLayerJson', 'AdminLayerJson.Reader', 'AdminLayerJson.Document', 'AdminLayerOwnership',
-            'AdminLayerConflict', 'AdminLayerDifference', 'AdminLayerDiff', 'AdminLayerComparison',
+            'AdminLayerConflict', 'AdminLayerDifference', 'AdminLayerDiff', 'AdminLayerComparison', 'AdminLayerInitial',
             'AdminLayerComparison.Inputs', 'AdminLayerComparison.Row', 'AdminLayerComparison.Companion',
             'AdminLayerProjectionException', 'AdminLayerProjection', 'AdminLayerValues', 'AdminLayerProjector',
         }
         required = {'io.syn443.identity.' + name for name in names}
-        self.assertEqual(30, len(required))
+        self.assertEqual(31, len(required))
         self.assertTrue(required <= IDENTITY_CLASSES)
         gradle = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
         self.assertTrue(required <= set(re.findall(r'"(io\.syn443\.identity\.[\w.]+)"', gradle)))
@@ -884,7 +884,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({'identity', 'emulator'}, set(editor))
         self.assertEqual({'identity', 'emulator'}, set(comparison))
         required = {}
-        for mode, old_count, new_count in [('identity', 48, 14), ('emulator', 62, 21)]:
+        for mode, old_count, new_count in [('identity', 48, 14), ('emulator', 67, 21)]:
             self.assertEqual(old_count, len(editor[mode]))
             self.assertEqual(new_count, len(comparison[mode]))
             self.assertFalse(set(editor[mode]) & set(comparison[mode]))
@@ -896,7 +896,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminLayerProtocolTest': 8, 'AdminLayerOwnershipTest': 5, 'AdminLayerComparisonTest': 14}),
             ('emulator', 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 6, 'AdminEditorUiTest': 18,
-                'AdminEditorCoordinatorTest': 24, 'AdminEditorRouteTest': 4,
+                'AdminEditorCoordinatorTest': 28, 'AdminEditorRouteTest': 5,
                 'AdminComparisonUiTest': 7, 'AdminComparisonWireTest': 5, 'AdminComparisonRouteTest': 4}),
         ]:
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -919,7 +919,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         })
         for mode, count, floor, folder in [
             ('identity', 62, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 83, 562, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 88, 562, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))

@@ -826,6 +826,14 @@ mandatory source gates, not executed v89 acceptance; Actions, physical UX and
 live administration remain pending. The historical v88 paragraphs below retain
 their original narrower scope and counts.
 
+[First device assignment](native-layered-editor.md) adds four required
+coordinator outcomes and one route outcome to the editor gates. The 67 editor
+and 21 comparison outcomes are mandatory on each API. They include encrypted
+copy recovery, a stale list, editor isolation, exact retries, owner and draft
+changes, a mismatched preview recipient, and publication after explicit review.
+The first-assignment projector joins the 90% class coverage checks. These
+fixtures use synthetic identities and require separate live acceptance.
+
 [Native layered administration](mobile-layered-editor-contract.md) v88 source
 adds 43 required identity outcomes and 44 Android outcomes. The identity floor
 is 186; every API29/35/37 emulator must report at least 377 unique passing actual
@@ -842,9 +850,9 @@ five distinct revision domains, exact Go-produced parent bytes, local encrypted
 pending envelopes, explicit reconciliation after lost acknowledgements, fresh
 administrative authentication and explicit preview/review/publication. They do
 not establish live mutation/MFA/ACL, physical editor UX or a complete product.
-Changed-head rebase is unsupported and fails closed; initial assignment and
-remaining administration still require the full web panel. No existing required
-outcome, skip/failure check, threshold or API matrix is removed.
+That historical slice did not cover changed-head rebase or first assignment.
+Current coverage is described above. All existing thresholds and required
+APIs continue to apply.
 
 [Administrative service refresh](admin-service-discovery.md) v87 source adds
 eight required identity JVM outcomes and six Android outcomes: two signed Store

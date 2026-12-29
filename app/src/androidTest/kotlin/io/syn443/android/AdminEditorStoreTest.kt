@@ -90,7 +90,7 @@ class AdminEditorStoreTest {
         /** Deliberately emits authenticated malformed binary without using the Store encoder. */
         private fun plain(owner:AdminEditorOwner,version:Int=1,revision:Long=1,closed:Int=0,proposal:ByteArray=bytes("draft"),
             present:Int=0,action:String="layers.draft.put",request:String=id(),body:ByteArray=bytes("{}"),proposalLength:Int=proposal.size,
-            replayContext:ByteArray=replay(),contextLength:Int=replayContext.size):ByteArray {
+            replayContext:ByteArray=replay(),contextLength:Int=replayContext.size,initialBinding:String?=null):ByteArray {
             val buffer=ByteArrayOutputStream()
             DataOutputStream(buffer).use {output ->
                 fun text(raw:String) {val encoded=raw.toByteArray(Charsets.US_ASCII);output.writeInt(encoded.size);output.write(encoded)}
@@ -101,6 +101,7 @@ class AdminEditorStoreTest {
                     text(action);text(request);output.writeInt(body.size);output.write(body)
                     output.writeInt(contextLength);output.write(replayContext)
                 }
+                if(initialBinding!=null)text(initialBinding)
             }
             return buffer.toByteArray()
         }
@@ -244,6 +245,60 @@ class AdminEditorStoreTest {
             assertEquals(resolved,f.store().recoverOwned(f.owner.serviceHash,f.owner.actor))
             failure(Failure.STALE) {store.edit(recovered,bytes("stale pre-restart record"))}
         }}
+        Fixture().use {f -> f.worker {
+            val store=f.store();val proposal=bytes("synthetic assigned proposal")
+            val binding=Identity.hash(bytes("synthetic approved draft"))
+            for(invalid in listOf(binding.dropLast(1),binding+"=","A".repeat(42)+"B",binding.dropLast(1)+" ")) {
+                failure(Failure.INVALID) {store.create(f.owner,proposal,initialBinding=invalid)}
+            }
+            failure(Failure.INVALID) {store.create(f.owner,ByteArray(0),initialBinding=binding)}
+            val promotion=AdminEditorStore.isolatedForTest(f.context,f.namespace,f.alias,promotion=true)
+            failure(Failure.INVALID) {promotion.create(f.owner,proposal,initialBinding=binding)}
+            assertFalse(f.directory.exists());assertFalse(keyStore().containsAlias(f.alias))
+            val created=store.create(f.owner,proposal,initialBinding=binding)
+            assertEquals(2,created.version);assertEquals(binding,created.initialBinding)
+            assertFalse(created.toString().contains(binding))
+            val encrypted=f.file.readBytes()
+            assertFalse(encrypted.toString(Charsets.ISO_8859_1).contains(binding))
+            assertEquals(created,f.store().recoverOwned(f.owner.serviceHash,f.owner.actor))
+            failure(Failure.CORRUPT) {promotion.load(f.owner)}
+            failure(Failure.INVALID) {store.edit(created,proposal)}
+            for(action in listOf("layers.draft.put","layers.draft.discard")) {
+                failure(Failure.INVALID) {store.preparePending(created,action,id(),bytes("{}"),replay())}
+            }
+            assertArrayEquals(encrypted,f.file.readBytes())
+            val request=id();val held=store.preparePending(created,"preview.request",request,bytes("{}"),replay())
+            val nextService=Identity.hash(bytes("synthetic stable service"))
+            val migrated=checkNotNull(f.store().recoverOwned(nextService,f.owner.actor,f.owner.serviceHash))
+            assertEquals(held.revision+1,migrated.revision);assertEquals(f.owner.copy(serviceHash=nextService),migrated.owner)
+            assertEquals(binding,migrated.initialBinding);assertEquals(held.pending,migrated.pending)
+            assertArrayEquals(proposal,migrated.proposal)
+            val reopened=f.store().load(migrated.owner);val hash=checkNotNull(reopened.pending).bodySha256
+            assertEquals(migrated,reopened);assertEquals(migrated.hashCode(),reopened.hashCode())
+            val frame=f.file.readBytes()
+            for(other in listOf("",Identity.hash(bytes("other approval")))) {
+                val stale=AdminEditorRecord(reopened.revision,reopened.owner,proposal,reopened.pending,initialBinding=other)
+                assertNotEquals(reopened,stale)
+                failure(Failure.STALE) {store.resolve(stale,request,hash,proposal)}
+            }
+            failure(Failure.PENDING) {store.close(reopened)}
+            failure(Failure.INVALID) {store.resolve(reopened,request,hash,proposal+byteArrayOf(32))}
+            assertArrayEquals(frame,f.file.readBytes())
+            val resolved=store.resolve(reopened,request,hash,proposal)
+            assertEquals(binding,resolved.initialBinding);assertNull(resolved.pending)
+            val publish=store.preparePending(resolved,"publish",id(),bytes("{}"),replay())
+            val restored=checkNotNull(f.store().recoverOwned(nextService,f.owner.actor))
+            assertEquals(publish,restored);assertEquals(binding,restored.initialBinding)
+            val pending=checkNotNull(restored.pending)
+            val published=store.resolve(restored,pending.requestId,pending.bodySha256,proposal)
+            assertEquals(binding,published.initialBinding);assertArrayEquals(proposal,published.proposal)
+            val closed=store.close(published)
+            assertTrue(closed.closed);assertEquals(1,closed.version);assertEquals("",closed.initialBinding)
+            assertEquals(closed,f.store().load(published.owner));assertNull(store.recoverOwned(nextService,f.owner.actor))
+            val ordinary=store.create(published.owner,proposal)
+            assertEquals(1,ordinary.version);assertEquals("",ordinary.initialBinding)
+            assertEquals(ordinary.revision+1,store.edit(ordinary,ByteArray(0)).revision)
+        }}
     }
 
     @Test fun ownedRecoveryRejectsForeignOrNoncanonicalAccountsBeforeExposingTombstoneState() {
@@ -377,12 +432,31 @@ class AdminEditorStoreTest {
                 assertArrayEquals(frame,f.file.readBytes());assertTrue(keyStore().containsAlias(f.alias))
             }
         }}
+        Fixture().use {f -> f.worker {
+            val owner=f.owner.copy(deviceId="d".repeat(64),draftId="a".repeat(64))
+            val store=f.store();val max=ByteArray(AdminEditorStore.MAX_TEXT) {'x'.code.toByte()}
+            val context=ByteArray(AdminEditorStore.MAX_REPLAY_CONTEXT) {'c'.code.toByte()}
+            val initial=store.create(owner,max,initialBinding=Identity.hash(bytes("synthetic binding")))
+            val held=store.preparePending(initial,"preview.request","r".repeat(128),max,context)
+            assertTrue(f.file.length()<=AdminEditorStore.MAX_FRAME)
+            assertEquals(held,f.store().load(owner));assertEquals(2,held.version)
+        }}
     }
 
     @Test fun authenticatedBinaryGrammarIsClosedBoundedAndNeverParsesProposalAsJson() {
         Fixture().use {f -> f.worker {
             val store=f.store();store.create(f.owner,bytes("initial"))
+            val binding=Identity.hash(bytes("synthetic initial binding"))
+            val bound=plain(f.owner,version=2,initialBinding=binding)
             val invalid=listOf(plain(f.owner,version=2),plain(f.owner,revision=0),
+                plain(f.owner,version=3,initialBinding=binding),plain(f.owner,initialBinding=binding),
+                plain(f.owner,version=2,initialBinding=""),plain(f.owner,version=2,initialBinding=binding.dropLast(1)),
+                plain(f.owner,version=2,initialBinding=binding+"="),plain(f.owner,version=2,initialBinding="A".repeat(42)+"B"),
+                plain(f.owner,version=2,proposal=ByteArray(0),initialBinding=binding),
+                plain(f.owner,version=2,closed=1,proposal=ByteArray(0),initialBinding=binding),
+                plain(f.owner,version=2,present=1,action="layers.draft.put",initialBinding=binding),
+                plain(f.owner,version=2,present=1,action="layers.draft.discard",initialBinding=binding),
+                bound.copyOf(bound.size-1),bound+byteArrayOf(0),
                 plain(f.owner,revision=9_007_199_254_740_992L),plain(f.owner,closed=2),plain(f.owner,present=2),
                 plain(f.owner,closed=1),plain(f.owner,closed=1,proposal=ByteArray(0),present=1),
                 plain(f.owner,proposalLength=-1),plain(f.owner,proposalLength=Int.MAX_VALUE),
@@ -402,8 +476,12 @@ class AdminEditorStoreTest {
                 failure(Failure.CORRUPT) {store.load(f.owner)}
                 assertArrayEquals(frame,f.file.readBytes());raw.fill(0)
             }
+            f.file.writeBytes(f.encrypt(bound))
+            val initial=store.load(f.owner)
+            assertEquals(2,initial.version);assertEquals(binding,initial.initialBinding)
             val valid=plain(f.owner,proposal=bytes("not JSON: {\"unfinished\":\uD83D\uDE00"))
             f.file.writeBytes(f.encrypt(valid));val record=store.load(f.owner)
+            assertEquals(1,record.version);assertEquals("",record.initialBinding)
             assertArrayEquals(bytes("not JSON: {\"unfinished\":\uD83D\uDE00"),record.proposal)
             val active=store.edit(record,ByteArray(0))
             val beforeInvalid=f.file.readBytes()

@@ -99,5 +99,6 @@ no VPN command or ordinary device-login callback.
 Decoder cases cover the full byte limit, invalid UTF-8, surrogate-safe chunking,
 foreign-device bodies and32-row pagination. These cases need Actions execution
 and mandatory evidence registration; they do not prove a real administrative
-session or phone acceptance. Editor/preview/publish and full native mobile
-administration remain later slices.
+session or phone acceptance. The [native editor](native-layered-editor.md)
+supports preview and publication, including the first assignment of an existing
+device draft. Creating the first draft still uses the full panel.

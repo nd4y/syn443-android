@@ -232,6 +232,11 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
             putLong("reviewDeadline",command.reviewDeadline)
             putString("comparisonBinding",command.comparisonBinding)
             putString("operationBinding",command.operationBinding)
+            command.initialDraft?.let { row ->
+                putString("draftId", row.id)
+                putLong("draftRevision", row.revision)
+                putLong("draftSavedAtMs", row.savedAtMs)
+            }
         }
         AdminEditorWire.decode(editorReply(generation,"admin-editor-start",input,AdminEditorWire.MAX_BODY))
     }

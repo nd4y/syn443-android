@@ -61,6 +61,24 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false) {
     override fun toString()="AdminUiModel([redacted])"
 }
+
+private fun AdminUiModel.withEditorReply(device: String, reply: AdminEditorModel, close: Boolean = false): AdminUiModel {
+    if (reply.device.isNotEmpty() && reply.device != device) throw AdminUiFailure("INVALID_REPLY")
+    val next = copy(editor = if (close && reply.localRevision == 0L) null else reply, comparison = null,
+        promotion = null, promotionError = "", promotionDraftStatus = null, promotionSealBinding = "")
+    if (reply.phase != AdminEditorPhase.PUBLISHED) return next
+    if (device.isEmpty() || reply.device != device) throw AdminUiFailure("INVALID_REPLY")
+    // A receipt changes the desired configuration. Only an explicit card read can
+    // establish its new contents and the device report, including after a poll.
+    val updated = page?.let { current ->
+        val row = current.devices.singleOrNull { it.id == device }
+        if (row == null) current else current.withRow(row.withoutReport())
+    }
+    if (selected != device) return next.copy(page = updated)
+    return next.copy(page = updated, configuration = null, runtime = null, publication = null,
+        showConfiguration = false, showRuntime = false)
+}
+
 internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={},val logout:()->Unit={},
     val refresh:()->Unit={},val page:(String)->Unit={},val select:(String)->Unit={},val web:()->Unit={},
     val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
@@ -183,16 +201,18 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
     fun editCommand(kind:io.syn443.android.vpn.AdminEditorCoordinator.Kind,pages:List<String> = emptyList(),
-        review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="") {
+        review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="",initialDraft:AdminInitialDraft?=null) {
         val captured=model.editor?:return
+        if (initialDraft != null && (captured.busy || !captured.unassigned || captured.localRevision != 0L ||
+                captured.initialDrafts.none { it === initialDraft })) return
         val generation=model.status.generation
         execute {ticket->
             val command=io.syn443.android.vpn.AdminEditorCoordinator.Command(kind,captured.device,captured.documentBinding,
-                captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding)
+                captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding,initialDraft)
             val next=bridge.editor(generation,command)
-            if(current(ticket,generation) && model.editor?.documentBinding==captured.documentBinding)
-                model=model.copy(editor=if(kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE && next.localRevision==0L)null else next,
-                    comparison=null,promotion=null,promotionError="",promotionDraftStatus=null,promotionSealBinding="")
+            if(current(ticket,generation) && model.editor?.device==captured.device &&
+                model.editor?.documentBinding==captured.documentBinding)
+                model=model.withEditorReply(captured.device,next,close=kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)
         }
     }
     fun samePromotionSource(ticket: Long, generation: Long, source: AdminEditorModel) =
@@ -458,7 +478,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             model=model.copy(publication=null)
             val next=bridge.editor(favoriteOwner,io.syn443.android.vpn.AdminEditorCoordinator.Command(
                 io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN,device=selectedDevice))
-            if(current(ticket,favoriteOwner) && model.selected==selectedDevice)model=model.copy(editor=next)
+            if(current(ticket,favoriteOwner) && model.selected==selectedDevice)model=model.withEditorReply(selectedDevice,next)
         }},
         publication={
             val reference=model.configuration?.publicationRef
@@ -514,6 +534,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }},
         web=actions.web,back={model=model.copy(editor=null,comparison=null,promotion=null,promotionError="",promotionDraftStatus=null,promotionSealBinding="")},
         close={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)},
+        openInitial={row->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN_INITIAL,initialDraft=row)},
         preparePromotion=::preparePromotion,clearPromotion={model=model.copy(promotion=null,promotionError="")},
         savePromotionDraft={binding,deadline->promotionDraft(binding,deadline)},checkPromotionDraft={promotionDraft()},
         sealPromotionDraft={seal->promotionDraft(seal=seal)}),
@@ -576,6 +597,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     Modifier.testTag("admin-card-filtered"))
             }
             if(model.selected.isNotEmpty()) {
+                val needsRefresh = !busy && model.page?.devices?.any { it.id == model.selected && it.needsRefresh } == true
                 item {HorizontalDivider()}
                 item(key = "card-refresh") {
                     OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = actions.refreshCard, enabled = !busy,
@@ -583,7 +605,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 }
                 if(model.configuration!=null && model.runtime!=null)item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick=actions.edit,enabled=!busy,modifier=Modifier.testTag("admin-edit-configuration")) {Text("Редактировать конфигурацию")}}
                 item {Text("Конфигурация",style=MaterialTheme.typography.titleMedium)}
-                if(model.configuration==null)item {Text("Конфигурация ещё не получена.",Modifier.testTag("admin-config-unknown"))}
+                if(model.configuration==null)item {
+                    Text(if (needsRefresh) "Обновите карточку, чтобы получить текущую конфигурацию." else "Конфигурация ещё не получена.",
+                        Modifier.testTag("admin-config-unknown"))
+                }
                 else {
                     item {Text(model.configuration.summary,Modifier.testTag("admin-config-summary"))}
                     model.configuration.publicationRef?.takeIf {it.device==model.selected}?.let {reference->
@@ -607,7 +632,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     }
                 }
                 item {Text("Последний отчёт устройства",style=MaterialTheme.typography.titleMedium)}
-                if(model.runtime==null)item {Text("Текущее состояние неизвестно: отчёт ещё не получен.",Modifier.testTag("admin-runtime-unknown"))}
+                if(model.runtime==null)item {
+                    Text(if (needsRefresh) "Обновите карточку, чтобы проверить последний отчёт устройства."
+                        else "Текущее состояние неизвестно: отчёт ещё не получен.", Modifier.testTag("admin-runtime-unknown"))
+                }
                 else {
                     item {Text(model.runtime.summary,Modifier.testTag("admin-runtime-summary"))}
                     item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.toggleRuntime,modifier=Modifier.testTag("admin-runtime-toggle")) {Text(if(model.showRuntime)"Скрыть отчёт" else "Показать последний отчёт")}}

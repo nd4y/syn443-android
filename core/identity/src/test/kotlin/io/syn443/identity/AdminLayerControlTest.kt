@@ -29,6 +29,22 @@ class AdminLayerControlTest {
             return """{"device":"$device","owner":"$owner","state":"assigned","revision":2,"hash":"$baseHash","policyRevision":9,"mode":"wifi","approvalUntilMs":${now+3_600_000},"layers":[$template,$own$extraLayers],"effective":$effective,"currentRevision":${if(historical)3 else 2}${if(historical)",\"historical\":true" else ""}}"""
         }
         fun readInventory(raw:String=inventory())=AdminLayerControl.parseReply(AdminLayerControl.inventory(device,Identity.random()),raw,time) as AdminLayerInventory
+        // Same first-device shape as the web control panel. Keep raw values in the saved document.
+        val firstValues = linkedMapOf(
+            "/schemaVersion" to "1",
+            "/graph" to """{"profiles":{},"chains":{},"balancers":{},"final":"direct"}""",
+            "/network" to """{"schemaVersion":1,"requiredNetworks":["tcp"],"dnsFinal":"system","dnsStrategy":"prefer_ipv4"}""",
+            "/activation" to """{"timeoutSeconds":60,"allowDegraded":false,"checks":[{"id":"internet","type":"https_204","target":"https://health.example.invalid/generate_204","required":true}]}"""
+        )
+        val adaptive = """{"groups":{"mobile":"remote"},"metadataB64":"e30=","bindingsB64":"e30="}"""
+        fun firstChanges(values: Map<String, String> = firstValues) = values.entries.joinToString(",") { (path, value) ->
+            """{"path":"$path","operation":"set","value":$value}"""
+        }
+        fun firstWire(changes: String = firstChanges(), revision: Long = 1): String {
+            val template = """{"id":"first-template","kind":"template","priority":0,"revision":1,"changes":[$changes],"permissions":[]}"""
+            return """{"draftId":"first-draft", "draftRevision":$revision,"targetKind":"device","targetId":"$device","mode":"home_wifi","approvalUntilMs":${now+3_600_000},"bundles":[{"device":"$device","baseRevision":0,"baseHash":"","layers":[$template]}]}"""
+        }
+        fun unassigned() = readInventory("""{"device":"$device","owner":"$owner","state":"unassigned","revision":0,"currentRevision":0,"hash":"","mode":"","approvalUntilMs":0,"policyRevision":0,"layers":[]}""")
         fun proposal()=AdminLayerControl.editDevice(readInventory(),"private-draft","device",device,"/activation/timeoutSeconds",AdminLayerEdit.SET,"45",now+3_600_000)
         fun promotionSource() = checkNotNull(AdminLayerControl.promotionSource(AdminLayerControl.editDevice(
             readInventory(), "source-draft", "device", device, "/network/dnsStrategy", AdminLayerEdit.SET,
@@ -303,6 +319,39 @@ class AdminLayerControlTest {
         val boundary=f.draft(p).replace("\"savedAtMs\":${f.now}","\"savedAtMs\":$latestAccepted")
         assertEquals(latestAccepted,(AdminLayerControl.parseReply(save,boundary,f.time) as AdminLayerDraft).savedAtMs)
         invalid {AdminLayerControl.parseReply(save,boundary.replace("\"savedAtMs\":$latestAccepted","\"savedAtMs\":${latestAccepted+1}"),f.time)}
+
+        val rawFirst = f.firstWire()
+        val get = AdminLayerControl.getDraft("first-draft","device",f.device,Identity.random())
+        val wire = f.draft(AdminLayerControl.proposal(rawFirst))
+        val first = AdminLayerControl.parseReply(get,wire,f.time) as AdminLayerDraft
+        val before = f.unassigned()
+        val diff = AdminLayerInitial.diff(before,first.proposal,first.id,first.revision)
+        assertTrue(diff.localProjection)
+        assertEquals("{}",diff.beforeJson())
+        val expected = """{"activation":{"allowDegraded":false,"checks":[{"id":"internet","required":true,"target":"https://health.example.invalid/generate_204","type":"https_204"}],"timeoutSeconds":60},"graph":{"balancers":{},"chains":{},"final":"direct","profiles":{}},"network":{"dnsFinal":"system","dnsStrategy":"prefer_ipv4","requiredNetworks":["tcp"],"schemaVersion":1},"schemaVersion":1}"""
+        assertEquals(expected,diff.afterJson())
+        assertEquals(listOf("/activation/allowDegraded","/activation/checks","/activation/timeoutSeconds",
+            "/graph/balancers","/graph/chains","/graph/final","/graph/profiles","/network/dnsFinal",
+            "/network/dnsStrategy","/network/requiredNetworks","/network/schemaVersion","/schemaVersion",
+            "mode","approvalUntilMs"),diff.entries.map { it.path })
+        val leaves = AdminLayerProjector.leaves(AdminLayerJson.parse(expected).jsonObject)
+        for (entry in diff.entries.dropLast(2)) {
+            assertEquals("setting",entry.kind)
+            assertNull(entry.beforeJson());assertNull(entry.beforeOriginJson())
+            assertEquals(AdminLayerValues.go(leaves.getValue(entry.path)),entry.afterJson())
+            assertEquals("""{"kind":"template","layerId":"first-template","revision":1}""",entry.afterOriginJson())
+        }
+        val metadata = diff.entries.takeLast(2)
+        assertTrue(metadata.all { it.kind=="metadata" && it.beforeOriginJson()==null && it.afterOriginJson()==null })
+        assertEquals(listOf("\"\"","0"),metadata.map { it.beforeJson() })
+        assertEquals(listOf("\"home_wifi\"",(f.now+3_600_000).toString()),metadata.map { it.afterJson() })
+        assertEquals(wire,first.wireJson());assertEquals(rawFirst,first.proposal.wireJson())
+        assertTrue(AdminLayerControl.preview(first.proposal,f.actor,f.origin,Identity.random()).wireJson().contains(rawFirst))
+        invalid { AdminLayerInitial.diff(before,first.proposal,"another-draft",first.revision) }
+        invalid { AdminLayerInitial.diff(before,first.proposal,first.id,0) }
+        invalid { AdminLayerInitial.diff(before,first.proposal,first.id,first.revision+1) }
+        val other = AdminLayerControl.getDraft(first.id,"device","other-device",Identity.random())
+        invalid { AdminLayerControl.parseReply(other,wire,f.time) }
     }
     @Test fun portableShapesEnforceActualLayerPermissionChangesAndScopeBounds() {
         val f=Fixture();val good=f.proposal().wireJson()
@@ -320,6 +369,63 @@ class AdminLayerControlTest {
         val tooMany=JsonObject(first+mapOf("changes" to changes))
         val changedBundle=JsonObject(bundle+mapOf("layers" to JsonArray(listOf(tooMany,layers(f.proposal()).last()))))
         invalid {AdminLayerControl.proposal(JsonObject(root+mapOf("bundles" to JsonArray(listOf(changedBundle)))).toString())}
+
+        val empty = f.unassigned()
+        fun reject(wire: String) = invalid {
+            AdminLayerInitial.diff(empty,AdminLayerControl.proposal(wire),"first-draft",1)
+        }
+        val raw = f.firstWire()
+        for (bad in listOf(
+            raw.replace(f.device,"other-device"),
+            raw.replace("\"targetKind\":\"device\"","\"targetKind\":\"user\""),
+            raw.replace("\"device\":\"${f.device}\"","\"device\":\"other-device\""),
+            raw.replace("\"baseRevision\":0,\"baseHash\":\"\"","\"baseRevision\":2,\"baseHash\":\"${f.baseHash}\""),
+            raw.replace("\"baseHash\":\"\"","\"baseHash\":\"${f.baseHash}\""),
+            raw.replace("\"kind\":\"template\"","\"kind\":\"group\""),
+            raw.replace("\"revision\":1","\"revision\":2"),
+            raw.replace("\"priority\":0","\"priority\":1"),
+            raw.replace("\"permissions\":[]","\"permissions\":null"),
+            raw.replace("\"permissions\":[]",""" "permissions":[{"path":"/graph/final","mode":"locked"}]"""),
+            raw.replace("\"permissions\":[]}]", "\"permissions\":[]},${f.own}]"),
+            raw.replace("\"operation\":\"set\",\"value\":1}", "\"operation\":\"delete\"}"),
+            raw.replace("\"/network\"","\"/network/schemaVersion\"")
+        )) {
+            assertNotEquals(raw,bad)
+            reject(bad)
+        }
+        for (path in f.firstValues.keys) {
+            reject(f.firstWire(f.firstChanges(f.firstValues-path)))
+            reject(f.firstWire(f.firstChanges(f.firstValues+(path to "[]"))))
+        }
+        for (version in listOf("\"1\"","1.0","2")) reject(f.firstWire(f.firstChanges(f.firstValues+("/schemaVersion" to version))))
+        reject(f.firstWire(f.firstChanges()+","+f.firstChanges(mapOf("/graph" to "{}"))))
+        reject(f.firstWire(f.firstChanges(f.firstValues+("/other" to "{}"))))
+        for (adaptive in listOf("false","{}",f.adaptive.replace("\"mobile\":\"remote\"",""),
+            f.adaptive.replace("\"remote\"","\"direct\""),f.adaptive.replace("\"remote\"","\"syn443_reserved\""),
+            f.adaptive.replace("\"remote\"","\"remote\",\"wifi\":\"remote\""),
+            f.adaptive.replace("\"e30=\"","1"))) {
+            reject(f.firstWire(f.firstChanges(f.firstValues+("/adaptive" to adaptive))))
+        }
+        val graph = f.graph
+        reject(f.firstWire(f.firstChanges(f.firstValues+mapOf("/graph" to graph,
+            "/adaptive" to f.adaptive.replace("\"remote\"","\"p\"")))))
+        fun withChecks(checks: String): String {
+            val network = f.firstValues.getValue("/network").dropLast(1)+""","routeChecks":$checks}"""
+            return f.firstWire(f.firstChanges(f.firstValues+("/network" to network)))
+        }
+        val profile = """{"outbound":"direct","profile":{"schemaVersion":2,"id":"probe"}}"""
+        val inline = """{"outbound":"direct","checks":[{},{},{},{}]}"""
+        val bounded = List(16) { if (it==0) inline else profile }.joinToString(",","[","]")
+        val plan = AdminLayerControl.proposal(withChecks(bounded))
+        val diff = AdminLayerInitial.diff(empty,plan,plan.draftId,plan.draftRevision)
+        assertEquals(16,AdminLayerJson.parse(diff.entries.single { it.path=="/network/routeChecks" }.afterJson()!!).jsonArray.size)
+        reject(withChecks(bounded.replaceFirst("[","[$profile,")))
+        reject(withChecks("[$inline]".replace("[{}", "[{},{}")))
+        reject(withChecks("[$profile]".replace("\"profile\":","\"checks\":[],\"profile\":")))
+        reject(withChecks("[$profile]".replace("schemaVersion\":2","schemaVersion\":1")))
+        reject(withChecks("[$profile]".replace("\"outbound\":\"direct\"","\"outbound\":1")))
+        // The shape is portable but this unsupported leaf cannot be projected.
+        reject(f.firstWire(f.firstChanges(f.firstValues+("/graph" to """{"bad.key":1}"""))))
     }
     @Test fun validFractionalInheritedValuesRetainLexemesAndIntegerMetadataStaysStrict() {
         val f=Fixture();val p=f.proposal();assertTrue(p.wireJson().contains("1.00"));assertTrue(p.wireJson().contains("3.0E+1"))
@@ -510,6 +616,26 @@ class AdminLayerControlTest {
         val missing=f.readInventory(unassigned.toString())
         invalid {AdminLayerControl.newDeviceDraft(missing,"draft",f.now+60_000)}
         invalid {AdminLayerControl.prepareDeviceDraft(missing,p,p.draftId,0)}
+
+        val values = f.firstValues+mapOf("/activation" to f.activation,"/adaptive" to f.adaptive)
+        val raw = f.firstWire(f.firstChanges(values),revision=2)
+        val request = AdminLayerControl.getDraft("first-draft","device",f.device,Identity.random())
+        val saved = AdminLayerControl.parseReply(request,f.draft(AdminLayerControl.proposal(raw)),f.time) as AdminLayerDraft
+        val initial = saved.proposal
+        // A later save still assigns template revision 1. An existing issued policy alone is not a managed head.
+        val diff = AdminLayerInitial.diff(missing,initial,saved.id,saved.revision)
+        assertEquals(2L,saved.revision)
+        assertEquals("\"remote\"",diff.entries.single { it.path=="/adaptive/groups/mobile" }.afterJson())
+        assertEquals("3.0E+1",diff.entries.single { it.path=="/activation/timeoutSeconds" }.afterJson())
+        assertEquals(raw,initial.wireJson())
+        for (inventory in listOf(base,expired,old)) {
+            invalid { AdminLayerInitial.diff(inventory,initial,saved.id,saved.revision) }
+        }
+        invalid { f.readInventory(changed(unassigned.toString(),"owner",JsonPrimitive(""))) }
+        invalid { f.readInventory(changed(unassigned.toString(),"device",JsonPrimitive("other-device"))) }
+        invalid { AdminLayerControl.prepareDeviceDraft(missing,initial,saved.id,saved.revision-1) }
+        invalid { AdminLayerComparison.diffPreparedDeviceDraft(missing,initial) }
+        invalid { AdminLayerComparison.compareDeviceDraft(missing,missing,initial,saved.id,saved.revision-1) }
     }
     @Test fun preparePrivateDraftBatchesOwnEditsIntoOneLayerRevisionAndSeparateSavedDraftCas() {
         val f=Fixture();val base=f.readInventory();val fresh=AdminLayerControl.newDeviceDraft(base,"batch",f.now+60_000)
