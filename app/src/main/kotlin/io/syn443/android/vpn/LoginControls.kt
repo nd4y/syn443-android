@@ -64,6 +64,7 @@ internal fun LoginControls(
     navigation: @Composable (AdminPanelShortcut?) -> Unit = {},
     startLogin: (suspend (Long) -> Boolean)? = null,
     restartLogin: (suspend (Long,Long) -> Boolean)? = null,
+    chooseRouteSelection: (suspend (Long, Boolean) -> Boolean)? = null,
     readAccount: suspend (ContentResolver) -> Bundle? = { resolver ->
         resolver.withControllerReader { it.accountStatus() }
     },
@@ -369,8 +370,28 @@ internal fun LoginControls(
             AccountUnlinkStatus(phase,status.optString("unlinkResult"),status.optInt("cleanupPending")>0)
         }
         admin.AccountLinks()
-        val telemetryEnabled=status.optBoolean("telemetryEnabled")
+        val telemetryEnabled = status.opt("telemetryEnabled") == true
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
+            var changing by remember(generation, statusVisit) { mutableStateOf(false) }
+            val ready = current && !signedOut && generation >= 0 && !status.optBoolean("busy", true) && !changing
+            val ticket = (status.opt("telemetryRouteTicket") as? String).orEmpty()
+            fun change(route: Boolean, enabled: Boolean) {
+                fun active() = published === frame && statusVisit == foregroundVisit && panelForeground &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                if (!ready || changing || !active()) return
+                changing = true
+                scope.launch {
+                    try {
+                        if (!active()) return@launch
+                        val accepted = if (route && chooseRouteSelection != null) chooseRouteSelection(generation, enabled)
+                        else command(if (route) "auth-telemetry-route" else "auth-telemetry",
+                            if (route) "$generation:$enabled:$ticket" else "$generation:$enabled")?.getBoolean("ok") == true
+                        if (active()) message = if (accepted) "" else "Не удалось изменить настройку телеметрии."
+                    } finally {
+                        changing = false
+                    }
+                }
+            }
             Text(
                 if (telemetryEnabled) "Телеметрия включена" else "Телеметрия выключена",
                 Modifier.semantics { heading() },
@@ -382,16 +403,58 @@ internal fun LoginControls(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled=!status.optBoolean("busy"),onClick={scope.launch {
-                val reply=command("auth-telemetry","$generation:${!telemetryEnabled}")
-                if(reply?.getBoolean("ok")!=true)message="Не удалось изменить настройку телеметрии."
-            }},modifier=Modifier.testTag("auth-technical-telemetry")) {
+            FilledTonalButton(shapes = ButtonDefaults.shapes(), enabled = ready,
+                onClick = { change(route = false, enabled = !telemetryEnabled) },
+                modifier = Modifier.testTag("auth-technical-telemetry")) {
                 Text(if(telemetryEnabled)"Отключить телеметрию" else "Разрешить телеметрию")
+            }
+            val routeEnabled = status.opt("telemetryRouteEnabled") == true
+            // A saved grant must remain revocable while server support is unavailable.
+            if (telemetryEnabled && (routeEnabled || status.opt("telemetryRouteAvailable") == true)) {
+                key(generation, revision, statusVisit, ticket) {
+                    RuntimeSelectionConsent(routeEnabled, ready && ticket.length == 43) { change(route = true, enabled = it) }
+                }
             }
         }
         if(!signedOut && message.isNotEmpty())Text(message)
     }
     navigation(admin.shortcut)
+}
+
+@Composable
+private fun RuntimeSelectionConsent(enabled: Boolean, ready: Boolean, onChange: (Boolean) -> Unit) {
+    var reviewing by remember(enabled, ready) { mutableStateOf(false) }
+    Text("Выбор маршрута", style = MaterialTheme.typography.titleMediumEmphasized,
+        modifier = Modifier.semantics { heading() })
+    Text(
+        if (enabled) "Вы разрешили включать проверенный выбор группы в технический отчёт."
+        else "Чтобы добавить в отчёт проверенный выбор группы, нужно отдельное разрешение.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    FilledTonalButton(
+        shapes = ButtonDefaults.shapes(), enabled = ready,
+        onClick = { if (enabled) onChange(false) else reviewing = true },
+        modifier = Modifier.testTag("auth-telemetry-route"),
+    ) {
+        Text(if (enabled) "Отключить сведения о маршруте" else "Настроить сведения о маршруте")
+    }
+    if (reviewing && ready && !enabled) AlertDialog(
+        onDismissRequest = { reviewing = false },
+        title = { Text("Добавить выбор маршрута в отчёт?") },
+        text = {
+            Text("К обычному техническому отчёту добавятся только номер группы, номер выбранного выхода и время замера. " +
+                "Адреса и названия не передаются. Эти сведения можно отключить отдельно.",
+                Modifier.verticalScroll(rememberScrollState()).testTag("auth-telemetry-route-details"))
+        },
+        confirmButton = {
+            Button(shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("auth-telemetry-route-confirm"),
+                onClick = { reviewing = false; onChange(true) }) { Text("Разрешить") }
+        },
+        dismissButton = {
+            TextButton(shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("auth-telemetry-route-cancel"),
+                onClick = { reviewing = false }) { Text("Не сейчас") }
+        },
+    )
 }
 
 private fun phaseMessage(status: JSONObject, phase: String, cachedPermit: Boolean, updateOffline: Boolean): String =

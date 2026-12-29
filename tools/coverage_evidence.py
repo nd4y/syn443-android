@@ -19,7 +19,7 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'AdminLayerProjectionException', 'AdminLayerProjection', 'AdminLayerValues', 'AdminLayerProjector',
     'AdminOperationRequest', 'AdminOperationJob', 'AdminOperationReceipt', 'AdminOperationReconcile',
     'AdminOperationIntent', 'AdminOperationOutcome', 'AdminOperationJobState',
-    'RuntimeObservation', 'RuntimeObservation.Report', 'RuntimeObservation.Snapshot',
+    'RuntimeObservation', 'RuntimeObservation.Report', 'RuntimeObservation.Selection', 'RuntimeObservation.Snapshot',
     'SupportStatusDelivery', 'SupportStatusSnapshot', 'SupportStatusOffer', 'SupportStatusResult', 'SupportStatusResult.Companion', 'SupportStatusReceipt',
     'SupportReconnectDelivery', 'SupportReconnectOffer', 'SupportReconnectSubmission',
     'SupportReconnectSubmission.Companion', 'SupportReconnectReceipt',

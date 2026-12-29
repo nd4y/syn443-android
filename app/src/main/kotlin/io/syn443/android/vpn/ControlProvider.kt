@@ -93,6 +93,36 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
     return generation>=0 && input.keySet()==fields && readStart(id,generation,kind,target,prefix,revision,hash,owner)
 }
 
+/** Decode only the editor envelope. The provider checks the caller and operation ID
+ * first, and the controller independently enforces session ownership on admission. */
+@Suppress("DEPRECATION")
+internal fun decodeAdminEditorRequest(input: Bundle): Pair<Long, AdminEditorCoordinator.Command> {
+    fun text(key: String, limit: Int) = requireNotNull(input.get(key) as? String).also { require(it.length <= limit) }
+    fun number(key: String) = requireNotNull(input.get(key) as? Long).also { require(it >= 0L) }
+    val fields = setOf("generation", "kind", "device", "binding", "localRevision", "pages",
+        "reviewBinding", "reviewDeadline", "comparisonBinding")
+    val generation = number("generation")
+    val kind = AdminEditorCoordinator.Kind.valueOf(requireNotNull(input.get("kind") as? String))
+    val initial = if (kind == AdminEditorCoordinator.Kind.OPEN_INITIAL) {
+        require(input.keySet() == fields + setOf("operationBinding", "draftId", "draftRevision", "draftSavedAtMs"))
+        io.syn443.android.admin.AdminInitialDraft(
+            text("draftId", 64), number("draftRevision"), number("draftSavedAtMs"))
+    } else {
+        require(input.keySet() == fields || input.keySet() == fields + "operationBinding")
+        null
+    }
+    val pages = requireNotNull(input.get("pages") as? ArrayList<*>)
+    require(pages.size <= 64)
+    val chunks = pages.map { requireNotNull(it as? String).also { page -> require(page.length <= 8192) } }
+    require(chunks.sumOf { it.length } <= 262_144)
+    return generation to AdminEditorCoordinator.Command(
+        kind = kind, device = text("device", 64), binding = text("binding", 128),
+        localRevision = number("localRevision"), pages = chunks, reviewBinding = text("reviewBinding", 128),
+        reviewDeadline = number("reviewDeadline"), comparisonBinding = text("comparisonBinding", 43),
+        operationBinding = if (input.containsKey("operationBinding")) text("operationBinding", 43) else "",
+        initialDraft = initial)
+}
+
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
 class ControlProvider : ContentProvider() {
     private class ForegroundPolicyRenewalRequired : IllegalStateException()
@@ -201,6 +231,16 @@ class ControlProvider : ContentProvider() {
                     require(caller == Process.myUid())
                     initializeUnlocked()
                     return localRoutes.call(arg, extras)
+                }
+                "auth-telemetry-route" -> {
+                    require(caller == Process.myUid() && extras == null)
+                    val input = requireNotNull(arg)
+                    require(input.length in 50..69 && input.matches(Regex("(0|[1-9][0-9]{0,18}):(true|false):[A-Za-z0-9_-]{43}")))
+                    val generation = input.substringBefore(':').toLong()
+                    val enabled = input.substringAfter(':').substringBefore(':').toBooleanStrict()
+                    initializeUnlocked()
+                    val changed = LoginController.get(context).chooseRuntimeSelection(generation, enabled, input.substringAfterLast(':'))
+                    return Bundle().apply { putBoolean("ok", changed) }
                 }
                 "auth-netbird-availability" -> {
                     require(caller == Process.myUid() && extras == null)
@@ -398,30 +438,7 @@ class ControlProvider : ContentProvider() {
                 "admin-editor-start" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
-                    val input=requireNotNull(extras)
-                    val fields=setOf("generation","kind","device","binding","localRevision","pages","reviewBinding","reviewDeadline","comparisonBinding")
-                    val generation=input.getLong("generation",-1).also {require(it>=0)}
-                    val kind=AdminEditorCoordinator.Kind.valueOf(requireNotNull(input.getString("kind")))
-                    val initial = if (kind == AdminEditorCoordinator.Kind.OPEN_INITIAL) {
-                        require(input.keySet() == fields + setOf("operationBinding", "draftId", "draftRevision", "draftSavedAtMs"))
-                        io.syn443.android.admin.AdminInitialDraft(
-                            requireNotNull(input.getString("draftId")), input.getLong("draftRevision", -1),
-                            input.getLong("draftSavedAtMs", -1))
-                    } else {
-                        require(input.keySet()==fields || input.keySet()==fields+"operationBinding")
-                        null
-                    }
-                    val device=requireNotNull(input.getString("device")).also {require(it.length<=64)}
-                    val binding=requireNotNull(input.getString("binding")).also {require(it.length<=128)}
-                    val local=input.getLong("localRevision",-1).also {require(it>=0)}
-                    val pages=requireNotNull(input.getStringArrayList("pages")).also {
-                        require(it.size<=64 && it.all {page->page.length<=8192} && it.sumOf {page->page.length}<=262_144)
-                    }
-                    val review=requireNotNull(input.getString("reviewBinding")).also {require(it.length<=128)}
-                    val deadline=input.getLong("reviewDeadline",-1).also {require(it>=0)}
-                    val comparison=requireNotNull(input.getString("comparisonBinding")).also {require(it.length<=43)}
-                    val operation=input.getString("operationBinding","").also {require(it.length<=43)}
-                    val command=AdminEditorCoordinator.Command(kind,device,binding,local,pages,review,deadline,comparison,operation,initial)
+                    val (generation,command)=decodeAdminEditorRequest(requireNotNull(extras))
                     return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).editorStart(id,generation,command))}
                 }
                 "admin-comparison-start" -> {

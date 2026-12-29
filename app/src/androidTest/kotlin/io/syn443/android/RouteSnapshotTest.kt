@@ -4,6 +4,7 @@ import io.syn443.android.vpn.RouteProbeDurations
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.android.vpn.OverlayTarget
 import io.syn443.android.vpn.AddressedRouteJobs
+import io.syn443.android.vpn.AssignedPolicyRuntime
 import io.syn443.android.vpn.EngineConfig
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.recovery.RouteScope
@@ -618,6 +619,76 @@ class RouteSnapshotTest {
         assertTrue(RouteSnapshot.update(scope,report(first,true)))
         val next=checkNotNull(RouteSnapshot.request(scope,force=true));assertTrue(RouteSnapshot.update(scope,report(next,false)))
         assertFalse(RouteSnapshot.read(true,true,scope).getBoolean("requiredReady"))
+
+        val owner = scope.copy(config = "runtime-selector")
+        val ticket = AssignedPolicyRuntime.Ticket(9, "test-receipt", owner.activation, 1)
+        val engine = ManagedFailoverTest().config
+        RouteSnapshot.configure(engine, owner.config)
+        RouteSnapshot.owner(owner)
+        try {
+            fun start(assignment: AssignedPolicyRuntime.Ticket? = ticket): JSONObject {
+                val request = checkNotNull(RouteSnapshot.request(owner, force = true, assignment = assignment))
+                assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+                val row = JSONObject().put("id", "route-3").put("complete", true).put("ok", true)
+                    .put("code", "ok").put("elapsedMs", 2)
+                    .put("sampledElapsedMs", android.os.SystemClock.elapsedRealtime())
+                    .put("path", org.json.JSONArray(listOf("route-3", "route-2")))
+                return JSONObject().put("request", JSONObject(request).getString("request"))
+                    .put("running", false).put("results", org.json.JSONArray().put(row))
+            }
+            fun accept(batch: JSONObject) = assertTrue(RouteSnapshot.update(owner, batch.toString()))
+            fun result(batch: JSONObject) = batch.getJSONArray("results").getJSONObject(0)
+            val batch = start()
+            accept(batch.put("running", true))
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            accept(batch.put("running", false))
+            val selected = checkNotNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            assertEquals("internal", selected.selectorTag)
+            assertEquals("reserve", selected.memberTag)
+            val sampled = result(batch).getLong("sampledElapsedMs")
+            assertEquals(sampled, selected.sampledElapsedMs)
+            assertEquals("RuntimeRouteEvidence([redacted])", selected.toString())
+            assertEquals(selected, RouteSnapshot.runtimeRouteSelection(owner, ticket, sampled + 59_999))
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket, sampled + 60_000))
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket, sampled - 1))
+            for (wrong in listOf(owner.copy(intent = 5), owner.copy(network = 3), owner.copy(activation = 4),
+                owner.copy(engine = "new"), owner.copy(config = "other"))) {
+                assertNull(RouteSnapshot.runtimeRouteSelection(wrong, ticket))
+            }
+            for (wrong in listOf(ticket.copy(loginGeneration = 10), ticket.copy(receipt = "renewed"),
+                ticket.copy(reauthRevision = 2))) assertNull(RouteSnapshot.runtimeRouteSelection(owner, wrong))
+            accept(start())
+            assertNotEquals(selected, checkNotNull(RouteSnapshot.runtimeRouteSelection(owner, ticket)))
+            val changed = start()
+            accept(changed.put("running", true))
+            result(changed).put("path", org.json.JSONArray(listOf("route-3", "route-1")))
+            accept(changed.put("running", false))
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            for (path in listOf(listOf("route-3"), listOf("route-3", "route-4"),
+                listOf("route-3", "route-2", "route-1"), listOf("route-3", "route-3"))) {
+                val invalidPath = start()
+                result(invalidPath).put("path", org.json.JSONArray(path))
+                accept(invalidPath)
+                assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            }
+            val failed = start()
+            result(failed).put("ok", false).put("code", "dial_failed")
+            accept(failed)
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            accept(start(null))
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            accept(start())
+            assertNotNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            RouteSnapshot.cancelled(true)
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            accept(start())
+            assertNotNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+            RouteSnapshot.owner(owner.copy(network = 3))
+            RouteSnapshot.owner(owner)
+            assertNull(RouteSnapshot.runtimeRouteSelection(owner, ticket))
+        } finally {
+            RouteSnapshot.owner(null)
+        }
     }
     @Test fun routeProfilesRejectUnsupportedTargetsDuplicatesAndWrongTypes() {
         EngineConfig.validate(config)

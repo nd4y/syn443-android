@@ -152,6 +152,7 @@ class AccountNavigationTest {
         fun signedOut(panel: Boolean) = JSONObject().put("phase", "SIGNED_OUT").put("generation", 0)
             .put("configured", true).put("profilePanel", panel).put("busy", false).toString()
         val account = AtomicReference(signedOut(true))
+        val routeChoices = mutableListOf<Pair<Long, Boolean>>()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val delivered = CountDownLatch(1)
@@ -189,6 +190,10 @@ class AccountNavigationTest {
                                 mounted++
                                 onDispose { disposed++ }
                             }
+                        }, chooseRouteSelection = { generation, enabled ->
+                            routeChoices += generation to enabled
+                            account.set(JSONObject(account.get()).put("telemetryRouteEnabled", enabled).toString())
+                            true
                         }) {
                             if (entered.count != 0L) {
                                 entered.countDown()
@@ -235,7 +240,61 @@ class AccountNavigationTest {
         compose.onNodeWithText(unavailable).assertDoesNotExist()
         retry.assertDoesNotExist()
 
+        fun telemetry(generation: Long, enabled: Boolean, supported: Boolean?) {
+            val state = JSONObject(account.get()).put("generation", generation)
+                .put("telemetryAvailable", true).put("telemetryEnabled", enabled)
+                .put("telemetryRouteTicket", "t".repeat(43))
+            if (supported == null) state.remove("telemetryRouteAvailable")
+            else state.put("telemetryRouteAvailable", supported)
+            account.set(state.toString())
+        }
+        fun awaitAction(tag: String, text: String) {
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag(tag) and hasText(text) and isEnabled()).fetchSemanticsNodes().size == 1
+            }
+        }
+        val technical = "auth-technical-telemetry"
+        val option = "auth-telemetry-route"
+        val confirm = "auth-telemetry-route-confirm"
+        val setup = "Настроить сведения о маршруте"
+        val revoke = "Отключить сведения о маршруте"
+        telemetry(7, false, true)
+        awaitAction(technical, "Разрешить телеметрию")
+        compose.onNodeWithTag(option).assertDoesNotExist()
+        telemetry(7, true, null) // Existing consent on a server with no route capability.
+        awaitAction(technical, "Отключить телеметрию")
+        compose.onNodeWithTag(option).assertDoesNotExist()
+        telemetry(7, true, true)
+        awaitAction(option, setup)
+        fun review() {
+            compose.onNodeWithTag(option).performScrollTo().assertIsEnabled().performClick()
+            compose.onNodeWithTag("auth-telemetry-route-details")
+                .assertTextContains("номер группы, номер выбранного выхода и время замера", substring = true)
+                .assertTextContains("Адреса и названия не передаются", substring = true)
+            compose.onNodeWithTag(confirm).assertIsEnabled()
+        }
+        review()
+        compose.onNodeWithTag("auth-telemetry-route-cancel").performClick()
+        compose.onNodeWithTag(confirm).assertDoesNotExist()
+        review()
+        account.set(JSONObject(account.get()).put("telemetryRouteTicket", "n".repeat(43)).toString())
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(confirm).fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { assertTrue(routeChoices.isEmpty()) }
+        review()
+        telemetry(8, true, true)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(confirm).fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { assertTrue(routeChoices.isEmpty()) }
+        review()
+        compose.onNodeWithTag(confirm).performClick()
+        awaitAction(option, revoke)
+        compose.runOnIdle { assertEquals(listOf(8L to true), routeChoices) }
+        compose.onNodeWithTag(option).performScrollTo().performClick()
+        awaitAction(option, setup)
+        compose.onNodeWithTag(confirm).assertDoesNotExist()
+        compose.onNodeWithTag(technical).assertTextEquals("Отключить телеметрию")
+
         compose.runOnIdle {
+            assertEquals(listOf(8L to true, 8L to false), routeChoices)
             assertEquals(1, mounted)
             assertEquals(0, disposed)
             show.value = false

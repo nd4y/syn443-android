@@ -260,10 +260,10 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val raw=read(generation,AdminReadAction.PUBLICATION,reference.device,publication=reference)
         try {AdminPublicationWire.decode(raw,reference)} finally {raw.fill(0)}
     }
-    override suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel=withContext(Dispatchers.IO) {
+    internal fun editorInput(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):Bundle {
         require(generation>=0 && command.pages.size<=64 && command.pages.all {it.length<=8192} &&
             command.pages.sumOf {it.toByteArray(Charsets.UTF_8).size}<=262_144)
-        val input=Bundle().apply {
+        return Bundle().apply {
             putLong("generation",generation);putString("kind",command.kind.name);putString("device",command.device)
             putString("binding",command.binding);putLong("localRevision",command.localRevision)
             putStringArrayList("pages",ArrayList(command.pages));putString("reviewBinding",command.reviewBinding)
@@ -276,6 +276,9 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 putLong("draftSavedAtMs", row.savedAtMs)
             }
         }
+    }
+    override suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel=withContext(Dispatchers.IO) {
+        val input=editorInput(generation,command)
         AdminEditorWire.decode(editorReply(generation,"admin-editor-start",input,AdminEditorWire.MAX_BODY))
     }
     override suspend fun comparison(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.ComparisonCommand):AdminComparisonModel=withContext(Dispatchers.IO) {

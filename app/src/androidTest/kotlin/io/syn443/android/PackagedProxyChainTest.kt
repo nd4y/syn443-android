@@ -28,6 +28,8 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -89,7 +91,7 @@ class PackagedProxyChainTest {
 
     // Only the second UID's IPv6 flow may reach this TLS listener. The service
     // terminates inside the H2 stream and never opens a connection to the target.
-    internal fun withIpv6XhttpProbe(healthPort: Int, testUid: Int, exercise: (String, String) -> Unit) {
+    internal fun withIpv6XhttpProbe(healthPort: Int, testUid: Int, exercise: (String, String, () -> String) -> Unit) {
         val name = "wire.example.invalid"
         val identity = HeldCertificate.Builder().addSubjectAlternativeName(name).build()
         val tls = HandshakeCertificates.Builder().heldCertificate(identity).build()
@@ -103,17 +105,27 @@ class PackagedProxyChainTest {
         MockWebServer().use { server ->
             server.useHttps(tls.sslSocketFactory())
             val served = CompletableFuture<Boolean>()
+            // Snapshot only the last reached stage, even when the sender
+            // reports a failure before control returns from exercise().
+            val stage = AtomicReference("waiting")
             server.enqueue(MockResponse.Builder().removeHeader("Content-Length").socketHandler(object : SocketHandler {
                 override fun handle(socket: okio.Socket) {
                     try {
+                        stage.set("stream")
                         socket.source.timeout().timeout(5, TimeUnit.SECONDS)
                         socket.sink.timeout().timeout(5, TimeUnit.SECONDS)
                         val data = DataInputStream(socket.source.buffer().inputStream())
+                        stage.set("vless")
                         expectVlessTcpHeader(data, 80)
+                        stage.set("address_type")
                         check(data.readUnsignedByte() == 3) // VLESS IPv6, not SOCKS ATYP.
+                        stage.set("address")
                         check(ByteArray(16).also(data::readFully).contentEquals(address))
+                        stage.set("challenge")
                         check(ByteArray(challenge.size).also(data::readFully).contentEquals(challenge))
+                        stage.set("reply")
                         socket.sink.buffer().use { it.write(byteArrayOf(0, 0)).write(reply) }
+                        stage.set("served")
                         served.complete(true)
                     } catch (_: Throwable) {
                         // Never expose protocol bytes, UUIDs or the one-time challenge.
@@ -133,8 +145,9 @@ class PackagedProxyChainTest {
                 "route":{"final":"health","rules":[
                     {"ip_cidr":["$destination/128"],"network":["tcp"],"port":[80],"user_id":[$testUid],
                      "action":"route","outbound":"exit"}]}}"""
-            exercise(config, nonce)
-            assertTrue("XHTTP did not serve the IPv6 challenge", served.get(2, TimeUnit.SECONDS))
+            exercise(config, nonce, stage::get)
+            val confirmed = try { served.get(2, TimeUnit.SECONDS) } catch (_: TimeoutException) { false }
+            assertTrue("XHTTP IPv6 receipt=ok stream=${stage.get()}", confirmed)
             val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             assertEquals("HTTP/2", request.version)
             assertEquals("POST", request.method)

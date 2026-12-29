@@ -613,7 +613,12 @@ class TunnelService : VpnService() {
         val meteredMaintenance = activePolicy != null && probeContext?.network?.metered != false
         val measurement = activePolicy?.let { policies.failoverMeasurementBinding(it.envelope, policyState) }
         RouteSnapshot.request(scope,only,force || activation || confirmation,deferCoolingReserves,
-            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement)
+            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement,
+            assignment=policyState.ticket?.takeIf {
+                policyState.enrolled && !localRouteSession && pendingFailover?.scope != scope &&
+                    policyState.journal.active != null && policyState.journal.candidate == null &&
+                    policyState.journal.phase in setOf("committed", "degraded", "rolled_back")
+            })
             ?.let {request->runCatching {host?.checkRoutes(checkNotNull(token),request)}}
     }
     // Handler only. A worker can claim a dispatched start just before a
@@ -859,6 +864,38 @@ class TunnelService : VpnService() {
                 val session = token ?: return@assignedRead
                 val scope = RouteScope(boundGeneration, epoch, assignment.activation, session, runningConfigHash)
                 action(routes, scope, assignment, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    /** A selector result belongs to the applied network, not merely to a
+     * Network handle that Android can retain across a handover. This path
+     * only reads the enrolled authority and already completed measurements. */
+    internal fun runtimeRouteSelection(
+        generation: Long, networkEpoch: Long, physicalHandle: Long, envelope: String,
+    ): RuntimeRouteEvidence? {
+        val session = token ?: return null
+        val owner = overlayOwner(session) ?: return null
+        val runtime = host ?: return null
+        val hash = runningConfigHash
+        fun current() = !localRouteSession && owner.generation == generation && owner.epoch == networkEpoch &&
+            host === runtime && overlayOwner(session) === owner && network?.networkHandle == physicalHandle &&
+            runningConfigHash == hash
+        if (!current() || physicalHandle <= 0 || envelope.isEmpty() || hash.isEmpty()) return null
+        val login = LoginController.get(this)
+        return login.assignedRead { intent ->
+            if (intent.phase != io.syn443.identity.LoginPhase.POLICY_CACHED) return@assignedRead null
+            val assigned = login.assignedRuntime
+            val view = assigned.read(intent)
+            val journal = view.state.journal
+            if (journal.active != envelope || journal.candidate != null ||
+                journal.phase !in setOf("committed", "degraded", "rolled_back")) return@assignedRead null
+            val active = assigned.allowed(intent, envelope) ?: return@assignedRead null
+            if (active.envelope != envelope || active.payload.operation != "configure" ||
+                active.payload.contentHash != hash || !current()) return@assignedRead null
+            val scope = RouteScope(generation, networkEpoch, journal.activationGeneration, session, hash)
+            RouteSnapshot.runtimeRouteSelection(scope, assigned.ticket(intent))?.takeIf {
+                assigned.read(intent) === view && current()
             }
         }
     }

@@ -57,7 +57,11 @@ internal class RuntimeObservationDisk(context:Context,private val namespace:Stri
     }
     @Synchronized fun write(scope:String,snapshot:RuntimeObservation.Snapshot) {
         worker();require(snapshot.scope==scope);snapshot.validate()
-        val plain=Canonical.json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
+        // A selected path expires before the shortest possible retry and its
+        // live engine owner cannot survive a restart. Persist its budget and
+        // sequence only, keeping the on-disk format readable by v1 clients.
+        val durable = if (snapshot.pending?.selectedRoute == null) snapshot else snapshot.discard(scope)
+        val plain=Canonical.json.encodeToString(durable).toByteArray(Charsets.UTF_8)
         val frame=try {
             require(plain.size<=4067)
             Cipher.getInstance("AES/GCM/NoPadding").run {
@@ -67,7 +71,7 @@ internal class RuntimeObservationDisk(context:Context,private val namespace:Stri
         try {
             val output=file.startWrite()
             try {output.write(frame);file.finishWrite(output)}catch(e:Throwable){file.failWrite(output);throw e}
-            require(load()==snapshot)
+            require(load()==durable)
         }finally {frame.fill(0)}
     }
     @Synchronized fun erase(){worker();file.delete();store().deleteEntry(alias)}

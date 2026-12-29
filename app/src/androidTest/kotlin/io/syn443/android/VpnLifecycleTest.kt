@@ -16,7 +16,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process as AndroidProcess
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -1611,12 +1616,88 @@ class VpnLifecycleTest {
         return checkNotNull(confirmed)
     }
 
+    // The provider has its own socket deadline. Also bound the command's
+    // output pipe, including a writer that never closes after a valid line.
+    private fun readXhttpReceipt(pipe: ParcelFileDescriptor, nonce: String, deadline: Long): String {
+        val poll = arrayOf(StructPollfd().apply {
+            fd = pipe.fileDescriptor
+            events = OsConstants.POLLIN.toShort()
+        })
+        val bytes = ByteArray(512)
+        var used = 0
+        while (true) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0 || Os.poll(poll, remaining.toInt()) == 0 ||
+                SystemClock.elapsedRealtime() >= deadline) return "deadline"
+            val flags = poll[0].revents.toInt()
+            if (flags and (OsConstants.POLLERR or OsConstants.POLLNVAL) != 0) return "read_error"
+            // POLLIN and POLLHUP can arrive together. Drain all buffered
+            // bytes before accepting EOF, even after an apparent success.
+            if (flags and OsConstants.POLLIN == 0) {
+                if (flags and OsConstants.POLLHUP == 0) return "read_error"
+                break
+            }
+            if (used == bytes.size) return "oversize"
+            val count = Os.read(pipe.fileDescriptor, bytes, used, bytes.size - used)
+            if (count == 0) break
+            if (count < 0) return "read_error"
+            used += count
+        }
+        if (SystemClock.elapsedRealtime() >= deadline) return "deadline"
+        val output = String(bytes, 0, used, Charsets.US_ASCII)
+        val line = if (output.endsWith("\r\n")) output.dropLast(2) else output.removeSuffix("\n")
+        if (line == "Result: Bundle[{result=${nonce}_v6_ok}]") return "ok"
+        val failure = Regex("""Result: Bundle\[\{result=(invalid_(?:uid|before|connect|write|read|reply|eof|after|timeout(?:_(?:before|connect|write|read|eof|after))?))\}\]""")
+        return failure.matchEntire(line)?.groupValues?.get(1) ?: "malformed"
+    }
+
+    private fun xhttpProbe(nonce: String): String {
+        require(nonce.matches(Regex("[a-f0-9]{32}")))
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        val pipe = try {
+            instrumentation.uiAutomation.executeShellCommand(
+                "content call --uri content://io.syn443.android.test.traffic --method signed-probe-v6 --arg $nonce")
+        } catch (_: Exception) {
+            return "command"
+        }
+        return try {
+            pipe.use { readXhttpReceipt(it, nonce, deadline) }
+        } catch (_: Exception) {
+            "read_error"
+        }
+    }
+
+    private fun verifyXhttpReader() {
+        val token = "0".repeat(32)
+        val valid = "Result: Bundle[{result=${token}_v6_ok}]"
+        fun receipt(text: String, keepOpen: Boolean = false): String {
+            val (reader, writer) = ParcelFileDescriptor.createPipe()
+            reader.use {
+                writer.use {
+                    val bytes = text.toByteArray(Charsets.US_ASCII)
+                    assertEquals(bytes.size, Os.write(writer.fileDescriptor, bytes, 0, bytes.size))
+                    if (keepOpen) return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 40)
+                }
+                return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 2_000)
+            }
+        }
+        assertEquals("ok", receipt("$valid\r\n"))
+        assertEquals("deadline", receipt("$valid\n", keepOpen = true))
+        assertEquals("oversize", receipt(valid.padEnd(513)))
+        assertEquals("malformed", receipt(valid.padEnd(512)))
+        assertEquals("malformed", receipt("$valid\n$valid\n"))
+        assertEquals("malformed", receipt(valid.replace(token, "1".repeat(32))))
+        assertEquals("malformed", receipt("Result: Bundle[{result=invalid_other}]"))
+        assertEquals("invalid_timeout_read", receipt("Result: Bundle[{result=invalid_timeout_read}]\n"))
+    }
+
     @Test fun packagedXhttpCarriesSecondUidIpv6ThroughTun() {
+        verifyXhttpReader()
         @Suppress("DEPRECATION")
         val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
         assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != AndroidProcess.myUid())
         assertEquals(context.applicationInfo.uid, AndroidProcess.myUid())
-        PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce ->
+        PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce, stage ->
             call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
             connect()
             awaitOwnedDefaultRoutes()
@@ -1643,12 +1724,10 @@ class VpnLifecycleTest {
             }
             assertEquals(0, ipv6ApplicationRequests.get())
             control(1)
-            val result = shell("content call --uri content://io.syn443.android.test.traffic " +
-                "--method signed-probe-v6 --arg $nonce").toString(Charsets.UTF_8).trimEnd('\r', '\n')
             // The provider requires a VPN IPv6 source, exact response and EOF.
             // Neither its shell output nor its challenge belongs in a failure.
-            assertTrue("Second UID did not confirm the XHTTP IPv6 response",
-                result == "Result: Bundle[{result=${nonce}_v6_ok}]")
+            val result = xhttpProbe(nonce)
+            assertTrue("XHTTP IPv6 receipt=$result stream=${stage()}", result == "ok")
             assertEquals(1, ipv6ApplicationRequests.get())
             sameSession()
             control(2)

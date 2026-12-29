@@ -101,7 +101,7 @@ Seven new production types join the same90% per-class gate:
 source-name self-tests prevent optional or substituted evidence.
 
 Actions uses the exact Go source
-`e8d0a0c5da3d854da4b20e3f45d504896184360b` to regenerate eight original
+`1467ac0fb4839a7c6c81d6e2eddeef62a0efb9bf` to regenerate eight original
 envelopes and 36 outcomes. It also generates the signed runtime status
 specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
 exact POLICY permit, its command binding and its deadline, and rejects CONFIG

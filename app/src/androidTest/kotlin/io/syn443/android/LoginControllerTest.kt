@@ -171,6 +171,7 @@ class LoginControllerTest {
         @Volatile var policyRefreshAfterMs=30_000L
         @Volatile var activationStatus=204
         @Volatile var technicalTelemetry=false
+        @Volatile var runtimeSelection=false
         val activationReports=java.util.Collections.synchronizedList(mutableListOf<DeviceActivationReport>())
         @Volatile var engineTag="direct"
         @Volatile var assignedEngineOverride:String?=null
@@ -441,7 +442,8 @@ class LoginControllerTest {
                 }
                 val response=reply(text=envelope,timeMs=now()+policyTimeAdvanceMs)
                 val responseHeaders = response.headers+mapOf("content-type" to listOf("application/jose"),
-                    "x-syn443-telemetry" to listOf(if(technicalTelemetry)"1" else "0"))
+                    "x-syn443-telemetry" to listOf(if(technicalTelemetry)"1" else "0"),
+                    "x-syn443-runtime-observation" to listOf(if(runtimeSelection)"2" else "1"))
                 return response.copy(headers=if(detectorEngine!=null || bodyEngine!=null) responseHeaders+schema else responseHeaders)
             }
             if(url.endsWith("/identity/devices/revoke")) {
@@ -989,11 +991,37 @@ class LoginControllerTest {
 
     @Test fun runtimeUploadNeedsExplicitConsentAndCannotBorrowAnArtificialVpnOnHint() {
         fixture(reportVpnOn={true}) {f->
-            f.server.policyReady=true;f.server.technicalTelemetry=true
+            f.server.policyReady=true;f.server.technicalTelemetry=true;f.server.runtimeSelection=true
             f.controller.callback(f.begin());f.idle()
             val before=f.journal.snapshot()
             assertFalse(f.controller.syncRuntimeObservation())
-            assertTrue(f.controller.chooseTechnicalTelemetry(before.generation,true))
+            val id = before.generation
+            fun account() = f.controller.accountStatus()
+            fun choice(enabled: Boolean, ticket: String = account().getString("telemetryRouteTicket")) =
+                f.controller.chooseRuntimeSelection(id, enabled, ticket)
+            assertFalse(account().getBoolean("telemetryRouteAvailable"))
+            assertFalse(account().has("telemetryRouteTicket"))
+            assertFalse(f.controller.chooseRuntimeSelection(id, true, "t".repeat(43)))
+            assertTrue(f.controller.chooseTechnicalTelemetry(id, true))
+            assertTrue(account().getBoolean("telemetryRouteAvailable"))
+            assertFalse(account().getBoolean("telemetryRouteEnabled"))
+            assertFalse(f.controller.status().has("telemetryRouteTicket"))
+            val ticket = account().getString("telemetryRouteTicket")
+            assertEquals(43, ticket.length)
+            assertFalse(f.controller.chooseRuntimeSelection(id + 1, true, ticket))
+            assertFalse(choice(true, ticket.drop(1)))
+            assertTrue(choice(true, ticket))
+            assertTrue(account().getBoolean("telemetryRouteEnabled"))
+            assertFalse(choice(false, ticket))
+            assertTrue(choice(false)); f.idle()
+            assertFalse(account().getBoolean("telemetryRouteEnabled"))
+            assertTrue(account().getBoolean("telemetryEnabled"))
+            assertTrue(choice(true))
+            assertTrue(f.controller.chooseTechnicalTelemetry(id, false)); f.idle()
+            assertTrue(f.controller.chooseTechnicalTelemetry(id, true))
+            assertFalse(choice(true, ticket))
+            assertFalse(account().getBoolean("telemetryRouteEnabled"))
+            assertTrue(choice(true))
             assertTrue(f.controller.syncRuntimeObservation());f.idle()
             // The real controller checkpoint is Off. A test hint alone cannot
             // acquire its VPN generation or issue a report through another owner.
@@ -1001,6 +1029,18 @@ class LoginControllerTest {
             assertEquals(before,f.journal.snapshot())
             assertTrue(f.controller.chooseTechnicalTelemetry(before.generation,false));f.idle()
             assertFalse(f.controller.syncRuntimeObservation())
+            assertFalse(account().getBoolean("telemetryRouteEnabled"))
+            assertFalse(account().has("telemetryRouteTicket"))
+        }
+        fixture { f ->
+            f.server.policyReady = true; f.server.technicalTelemetry = true
+            f.controller.callback(f.begin()); f.idle()
+            val generation = f.journal.snapshot().generation
+            assertTrue(f.controller.chooseTechnicalTelemetry(generation, true))
+            val account = f.controller.accountStatus()
+            assertFalse(account.getBoolean("telemetryRouteAvailable"))
+            assertFalse(f.controller.chooseRuntimeSelection(generation, true, account.getString("telemetryRouteTicket")))
+            assertFalse(f.controller.status().getBoolean("telemetryRouteEnabled"))
         }
     }
     @Test fun activationDeliveryUsesDurableDecisionAndCannotChangeLoginOnFailure() {

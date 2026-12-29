@@ -206,7 +206,15 @@ class LoginController private constructor(private val context:android.app.Applic
     private var deviceSourcePollAfter=0L
     private data class DeviceSourceAuthority(val generation:Long,val session:Long,val conditional:Boolean)
     private var deviceSourceAuthority:DeviceSourceAuthority?=null
-    private data class TelemetryAuthority(val generation:Long,val sessionGeneration:Long,val scope:String)
+    private data class TelemetryAuthority(
+        val generation: Long, val sessionGeneration: Long, val scope: String,
+        val selectionPolicy: String,
+    ) {
+        override fun toString() = "TelemetryAuthority([redacted])"
+    }
+    private class SelectionGrant(val authority: TelemetryAuthority, val consentSession: String, val sinceElapsed: Long)
+    @Volatile private var selectionGrant: SelectionGrant? = null
+    private val selectionTransport = AtomicReference<IdentityScope?>()
     @Volatile private var telemetryAuthority:TelemetryAuthority?=null
     private val telemetryCapture by lazy {
         if(namespace=="device-login-v1")TelemetryCapture(context) else TelemetryCapture(context,"$namespace-consent")
@@ -1345,8 +1353,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val stale=refreshReplayExpired(s)
         val linkCurrent=browserCurrent(s)
         val telemetry=telemetryFor(s)
-        val telemetryScope=telemetry?.scope ?: cached?.takeIf {it.first.generation==s.generation &&
-            it.first.sessionGeneration==s.sessionGeneration}?.second?.session?.let(::telemetryKey)
+        val consent = currentTelemetryConsent(s, telemetry)
         val selected=selectedEntry
         val available=selected?.takeIf {it.expires>System.currentTimeMillis()/1000}
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation)
@@ -1363,7 +1370,11 @@ class LoginController private constructor(private val context:android.app.Applic
             .put("controlPanelConfigured",panelOrigin(s)!=null)
             .put("controlPanelAvailable",adminPanelUrl(s.generation)!=null)
             .put("telemetryAvailable",telemetry!=null)
-            .put("telemetryEnabled",telemetryScope?.let {runCatching {telemetryCapture.consent(it)!=null}.getOrDefault(false)}==true)
+            .put("telemetryEnabled", consent != null)
+            .put("telemetryRouteAvailable", consent != null && telemetry != null &&
+                telemetry.selectionPolicy.isNotEmpty() && telemetry.selectionPolicy == s.policyHash)
+            .put("telemetryRouteEnabled", consent?.routeSelection == true)
+            .also { if (includeUnlink && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
             .put("inviteState",if(s.phase==LoginPhase.INVITING)inviteState else "").put("pairCode",if(s.phase==LoginPhase.INVITING)invitePair else "")
             .put("assignedPolicy",assignedRuntime.status(s))
             .also { result ->
@@ -1710,7 +1721,7 @@ class LoginController private constructor(private val context:android.app.Applic
             else {expected=s;true}
         },onAdmission={
             commandEpoch++;browser=null;chatTicket=null;activationDelivery=null;panelHint=null;panelPoll=null
-            deviceSourcePollAfter=0;deviceSourceAuthority=null;telemetryAuthority=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0
+            deviceSourcePollAfter=0;deviceSourceAuthority=null;telemetryAuthority=null;selectionGrant=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0
         }) {
             noVpn()
             val old=payload(expected)
@@ -2108,8 +2119,10 @@ class LoginController private constructor(private val context:android.app.Applic
                 response.deviceSourceValidators) else null
             telemetryAuthority=if(response.technicalTelemetry) {
                 val session=checkNotNull(p.session)
-                TelemetryAuthority(accepted.generation,accepted.sessionGeneration,telemetryKey(session))
+                val policy = if (response.runtimeSelection && response.envelope == next.journal.desired) receipt else ""
+                TelemetryAuthority(accepted.generation, accepted.sessionGeneration, telemetryKey(session), policy)
             } else null
+            reconcileSelection(accepted)
         }
         reconcileTelemetrySchedule(response.technicalTelemetry)
         prepareOverlays(accepted,p,next,protocol,scope)
@@ -2532,6 +2545,7 @@ class LoginController private constructor(private val context:android.app.Applic
         runCatching {submitIfIdle(quiet=true) {}}
     }
     private fun disableTelemetryCapture() {
+        selectionGrant = null
         val session = telemetryCapture.activeConsent()?.session
         telemetryCapture.disable()
         if (session != null && namespace == "device-login-v1") runCatching { TelemetryWork.cancel(context, session) }
@@ -2553,6 +2567,50 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     private fun telemetryKey(session:SessionReply)=Identity.hash(
         ("syn443/telemetry/"+session.session.deviceId+"/"+session.keyThumbprint).toByteArray(Charsets.US_ASCII))
+    private fun currentTelemetryConsent(s: LoginIntent, authority: TelemetryAuthority?): TelemetryCapture.Consent? {
+        val scope = authority?.scope ?: cached?.takeIf { it.first.generation == s.generation &&
+            it.first.sessionGeneration == s.sessionGeneration }?.second?.session?.let(::telemetryKey) ?: return null
+        return runCatching { telemetryCapture.consent(scope) }.getOrNull()
+    }
+
+    /** Called under commands. An older sample cannot be released by a later grant,
+     * a new signed publication, a new login session or a restarted controller. */
+    private fun reconcileSelection(s: LoginIntent) {
+        val authority = telemetryFor(s)
+        val consent = currentTelemetryConsent(s, authority)
+        val old = selectionGrant
+        selectionGrant = when {
+            authority == null || authority.selectionPolicy.isEmpty() || authority.selectionPolicy != s.policyHash ||
+                consent?.routeSelection != true -> null
+            old != null && old.authority == authority && old.consentSession == consent.session -> old
+            else -> SelectionGrant(authority, consent.session, elapsed())
+        }
+    }
+
+    // Only the same-UID account screen receives this opaque binding. A dialog
+    // left open across consent or policy replacement must not grant access.
+    private fun selectionTicket(s: LoginIntent, consent: TelemetryCapture.Consent) = Identity.hash(
+        ("syn443/selection-choice/v1/" + s.generation + "/" + s.sessionGeneration + "/" + s.policyHash +
+            "/" + consent.scope + "/" + consent.session + "/" + consent.routeSelection).toByteArray(Charsets.US_ASCII))
+    internal fun chooseRuntimeSelection(generation: Long, enabled: Boolean, ticket: String): Boolean = state().serialized {
+        synchronized(commands) {
+            val s = journal.snapshot()
+            if (s.generation != generation) return@synchronized false
+            val authority = telemetryFor(s)
+            val consent = currentTelemetryConsent(s, authority) ?: return@synchronized false
+            if (ticket != selectionTicket(s, consent)) return@synchronized false
+            if (enabled && (authority == null || authority.selectionPolicy.isEmpty() ||
+                    authority.selectionPolicy != s.policyHash)) return@synchronized false
+            if (!enabled) {
+                selectionGrant = null
+                selectionTransport.getAndSet(null)?.cancel()
+            }
+            if (!telemetryCapture.chooseRouteSelection(consent, enabled)) return@synchronized false
+            if (enabled) reconcileSelection(s)
+            !enabled || selectionGrant != null
+        }
+    }
+
     internal fun chooseTechnicalTelemetry(generation:Long,enabled:Boolean):Boolean=state().serialized {
         synchronized(commands) {
             val s=journal.snapshot()
@@ -2805,13 +2863,32 @@ class LoginController private constructor(private val context:android.app.Applic
             // to stale in the console rather than causing extra radio wakeups.
             val interval=if(physical.unmetered)60_000L else 300_000L
             synchronized(commands) {currentConsent();nextRuntimeElapsed=elapsed()+interval}
-            val time=session.time.window(boot(),elapsed())
-            val sampleTime=io.syn443.identity.RuntimeObservation.sampleTime(time)
             val checkpoint=state().checkpoint();require(checkpoint.desiredOn)
-            val revision=assignedRuntime.read(expected).state.journal.active?.let {assignedRuntime.allowed(expected,it)?.payload?.revision} ?: 0
+            val journalState = assignedRuntime.read(expected).state.journal
+            val active = journalState.active?.let { assignedRuntime.allowed(expected, it) }
+            val revision = active?.payload?.revision ?: 0L
             val status=LifecycleAccess.engineStatus(context,state().read())
-            val sample=RuntimeObservationCapture.sample(status,revision,physical.networkKind,sampleTime,
-                io.syn443.android.BuildConfig.VERSION_CODE)
+            val grant = selectionGrant?.takeIf {
+                it.authority == authority && it.consentSession == consent.session && consent.routeSelection &&
+                    authority.selectionPolicy.isNotEmpty() && authority.selectionPolicy == expected.policyHash &&
+                    active != null && active.envelope == journalState.desired && journalState.candidate == null &&
+                    status.optLong("generation", -1L) == checkpoint.generation
+            }
+            val epoch = status.optLong("networkEpoch", -1L)
+            fun evidence(): RuntimeRouteEvidence? {
+                if (active == null || grant == null || selectionGrant !== grant || epoch < 0L) return null
+                return LifecycleAccess.runtimeRouteSelection(checkpoint.generation, epoch, physical.physicalHandle, active.envelope)
+            }
+            val measured = evidence()
+            val sampleBoot = boot()
+            val sampled = elapsed()
+            val time = session.time.window(sampleBoot, sampled)
+            val plain = RuntimeObservationCapture.sample(status, revision, physical.networkKind,
+                RuntimeObservation.sampleTime(time), io.syn443.android.BuildConfig.VERSION_CODE)
+            val selection = if (grant != null && measured != null && active != null)
+                RuntimeSelection.capture(plain, active.engineConfig, measured, grant.sinceElapsed,
+                    session.time, sampleBoot, sampled) else null
+            val sample = if (selection == null) plain else plain.copy(version = 2, selectedRoute = selection)
             val queueKey=Identity.hash(("syn443/runtime/"+expected.authority+"/"+session.session.deviceId+"/"+session.keyThumbprint).toByteArray(Charsets.US_ASCII))
             val prepared=runtimeDisk.read(queueKey).offer(queueKey,sample)
             if(!prepared.ready(queueKey,time.lowerMs)) {
@@ -2831,6 +2908,12 @@ class LoginController private constructor(private val context:android.app.Applic
                 override fun check() {
                     currentConsent();require(state().checkpoint().let {it.desiredOn && it.generation==checkpoint.generation})
                     physical.check()
+                    if (report.version == 2) {
+                        require(selection != null && report.selectedRoute == selection && measured != null && grant != null)
+                        require(telemetryCapture.consent(authority.scope)?.routeSelection == true &&
+                            selectionGrant === grant && measured == evidence() &&
+                            RuntimeSelection.fresh(selection, session.time.window(boot(), elapsed())))
+                    }
                     check(admission.current(owner))
                 }
             }
@@ -2840,7 +2923,15 @@ class LoginController private constructor(private val context:android.app.Applic
                     val queue=prepared.attempted(queueKey,report,time,interval)
                     runtimeDisk.write(queueKey,queue)
                     route.check()
-                    val result=protocol.reportRuntime(report,session,scope)
+                    val result = if (report.version == 2) {
+                        check(selectionTransport.compareAndSet(null, scope))
+                        try {
+                            route.check()
+                            protocol.reportRuntime(report, session, scope, allowSelection = true)
+                        } finally {
+                            selectionTransport.compareAndSet(scope, null)
+                        }
+                    } else protocol.reportRuntime(report, session, scope)
                     route.check()
                     when(result) {
                         AuthProtocol.RuntimeResult.ACKNOWLEDGED->runtimeDisk.write(queueKey,queue.acknowledged(queueKey,report))
@@ -3459,7 +3550,7 @@ class LoginController private constructor(private val context:android.app.Applic
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
         commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
-        telemetryAuthority=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
+        telemetryAuthority=null;selectionGrant=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
         // Even unreadable storage must not leave an in-memory operation/network request active.
         activeScope?.cancel()
         val s=try {journal.snapshot()} catch(e:Exception) {

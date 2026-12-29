@@ -70,6 +70,15 @@ object LifecycleAccess {
         return owner.assignedRouteDiagnosticEngine(authority) { service?.get() === owner }
     }
 
+    internal fun runtimeRouteSelection(
+        generation: Long, networkEpoch: Long, physicalHandle: Long, envelope: String,
+    ): RuntimeRouteEvidence? {
+        val owner = localRouteOwner(generation) ?: return null
+        return runCatching {
+            owner.runtimeRouteSelection(generation, networkEpoch, physicalHandle, envelope)
+        }.getOrNull()?.takeIf { localRouteOwner(generation) === owner }
+    }
+
     internal fun readyConfigurationHash(generation: Long): String? {
         val owner = service?.get() ?: return null
         return owner.readyConfigurationHash(generation)?.takeIf { service?.get() === owner }

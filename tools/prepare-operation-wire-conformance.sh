@@ -22,7 +22,7 @@ case " $* " in
   *) echo 'local_trial_interop_command_required' >&2; exit 1 ;;
 esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=e8d0a0c5da3d854da4b20e3f45d504896184360b
+SYN443_OPERATION_SOURCE_SHA=1467ac0fb4839a7c6c81d6e2eddeef62a0efb9bf
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
@@ -52,7 +52,8 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-assert source == 'e8d0a0c5da3d854da4b20e3f45d504896184360b'
+if source != '1467ac0fb4839a7c6c81d6e2eddeef62a0efb9bf':
+    raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
 assert owned.is_dir() and not owned.is_symlink() and owned.parent.resolve(strict=True) == runner
@@ -96,6 +97,8 @@ try:
                 output.write(value)
     assert (destination / 'cmd/layer-fixture/operations.go').is_file()
     assert (destination / 'internal/policy/support_status_interop_test.go').is_file()
+    if not (destination / 'internal/enrollment/runtime_route_selection_test.go').is_file():
+        raise ValueError('missing runtime selector fixture')
     if not (destination / 'internal/policy/local_trial_interop_test.go').is_file():
         raise ValueError('missing local trial signer fixture')
     for name in ('local-trial.schema.json', 'local-trial-vectors.json'):
@@ -133,9 +136,13 @@ info = trial.lstat()
 if not 0 < info.st_size <= 8192 or info.st_nlink != 1 or (info.st_mode & 0o777) != 0o600:
     raise SystemExit('local_trial_fixture_invalid')
 PY
+python3 tools/runtime_selector_interop.py generate
 # Preserve the original Gradle command/status. Do not exec: EXIT owns cleanup.
 set +e
 "$@"
 status=$?
 set -e
+if [[ "$status" -eq 0 ]]; then
+  python3 tools/runtime_selector_interop.py validate
+fi
 exit "$status"

@@ -24,6 +24,17 @@ import java.net.Inet6Address
 import java.net.URI
 import java.util.UUID
 
+/** Equality is a receipt check. A new measurement cannot revive an earlier queued sample. */
+internal class RuntimeRouteEvidence(
+    val selectorTag: String, val memberTag: String, private val sample: RouteObservation,
+) {
+    val sampledElapsedMs: Long get() = sample.elapsedMs
+    override fun equals(other: Any?) = other is RuntimeRouteEvidence &&
+        sample === other.sample && selectorTag == other.selectorTag && memberTag == other.memberTag
+    override fun hashCode() = System.identityHashCode(sample)
+    override fun toString() = "RuntimeRouteEvidence([redacted])"
+}
+
 /** Controller RAM only. Labels/targets are never written to events or native output. */
 object RouteSnapshot {
     internal data class FailoverCommand(val receipt:String,val checkId:String,val group:String,val previous:String,val candidate:String)
@@ -189,6 +200,7 @@ object RouteSnapshot {
     private var failoverShadow:FailoverShadow?=null
     private var batchSequence=0L
     private var completedReceipt=""
+    private var runtimeTicket: AssignedPolicyRuntime.Ticket? = null
     private var requestedMeasurement: FailoverMeasurementBinding? = null
     private var confirmingFailure=false
     private var skippedMeteredReserves=false
@@ -319,7 +331,8 @@ object RouteSnapshot {
                 }
                 val next=cursor.optString("detour");cursor=(0 until outbounds.length()).map {outbounds.getJSONObject(it)}.firstOrNull {it.optString("tag")==next}
             }
-            val selectorMembers = if (config.has("adaptive_routes") && o.opt("type") == "selector") {
+            val selectorMembers = if (config.has("adaptive_routes") && o.opt("type") == "selector" ||
+                !local && profiles.length() > 0 && (o.opt("type") == "selector" || o.opt("type") == "urltest")) {
                 val members = o.getJSONArray("outbounds")
                 (0 until members.length()).map { checkNotNull(tags[members.getString(it)]) }.toSet()
             } else emptySet()
@@ -345,6 +358,7 @@ object RouteSnapshot {
     }
 
     @Synchronized fun invalidate() {
+        runtimeTicket = null
         overlayProgress = null
         selectedDials = emptyMap()
         answeredDials = emptyMap()
@@ -571,7 +585,8 @@ object RouteSnapshot {
 
     @Synchronized internal fun request(scope:RouteScope, only:String?=null, force:Boolean=false, deferCoolingReserves:Boolean=false,
                               validatedManagedWifi:Boolean=false, meteredMaintenance:Boolean=false,
-                              measurement:FailoverMeasurementBinding?=null, addressed:Boolean=false):String? {
+                              measurement:FailoverMeasurementBinding?=null, addressed:Boolean=false,
+                              assignment:AssignedPolicyRuntime.Ticket?=null):String? {
         val now=SystemClock.elapsedRealtime()
         if(addressed && (only==null || !force || scope!=live || scope.config!=revision))return null
         if(pending.isNotEmpty() && now-startedAt<35_000) return null
@@ -607,6 +622,7 @@ object RouteSnapshot {
         // Never stamp a previous observation with this new scope.
         current=scope;pending=request;startedAt=now;queued=selected.map {it.id}.toSet()
         requestedMeasurement=measurement
+        runtimeTicket = assignment?.takeIf { !addressed && scope == live && scope.config == revision && it.activation == scope.activation }
         if(firstValidated)validatedBatch=scope
         completedReceipt=""
         return wire
@@ -648,6 +664,7 @@ object RouteSnapshot {
         val nextDurations = durations.toMutableMap()
         val nextDials = measuredDials.toMutableMap()
         var nextProgress = overlayProgress
+        var nextTicket = runtimeTicket?.takeIf { value.opt("running") is Boolean && value.opt("request") is String }
         for(i in 0 until results.length()) {
             val r=results.getJSONObject(i);val id=r.getString("id");val nativeCode=r.getString("code")
             require(id in queued && seen.add(id) && nativeCode in codesAllowed && r.getLong("elapsedMs") in 0..35_000)
@@ -689,6 +706,16 @@ object RouteSnapshot {
                 nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
                 nextPlans=if(diagnostic!=null && !inconsistentSuccess)nextPlans+(id to diagnostic) else nextPlans-id
             }
+            // A repeated heartbeat must agree with the first observation. Never
+            // promote a stale success over a changed path or a terminal failure.
+            if (nextTicket != null && row.type == "selector") {
+                val retained = nextObservations[id]
+                if (r.opt("complete") !is Boolean || r.opt("ok") !is Boolean ||
+                    r.opt("sampledElapsedMs").let { it !is Int && it !is Long } ||
+                    retained == null || retained.elapsedMs != sampled || retained.complete != complete ||
+                    retained.ok != ok || nextCodes[id] != code ||
+                    complete && nextPaths[id]?.toString() != path.toString()) nextTicket = null
+            }
             // The runner withholds socket attribution in partial heartbeats. Attach it only
             // on the final report and only to exactly the observation retained above.
             if (!running && ok && r.has("adaptiveDial")) {
@@ -709,6 +736,7 @@ object RouteSnapshot {
                     row.progress(r, path, code, ok, retained) else null
             }
         }
+        runtimeTicket = nextTicket
         durations=nextDurations
         measuredDials = nextDials
         overlayProgress=nextProgress
@@ -735,6 +763,39 @@ object RouteSnapshot {
         receipts = receipts - id
     }
     @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();addressedKey=null;current=null;completedReceipt="";requestedMeasurement=null;reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
+    /** Read only an already completed native selector check. The native runner
+     * requires a TCP choice witness for every group along the sampled path.
+     * This is neither the configured default nor a claim about other traffic. */
+    @Synchronized internal fun runtimeRouteSelection(
+        scope: RouteScope, ticket: AssignedPolicyRuntime.Ticket, now: Long = SystemClock.elapsedRealtime(),
+    ): RuntimeRouteEvidence? {
+        if (scope != live || current != scope || revision != scope.config || ticket != runtimeTicket ||
+            completedReceipt.isEmpty() || pending.isNotEmpty() || queued.isNotEmpty()) return null
+        var latest: RuntimeRouteEvidence? = null
+        for (row in rows) {
+            if (row.type != "selector" || row.selectorMembers.isEmpty() || receipts[row.id] != completedReceipt) continue
+            val sample = observations[row.id] ?: continue
+            if (sample.scope != scope || !sample.complete || !sample.ok || codes[row.id] != "ok" ||
+                sample.elapsedMs <= 0 || now < sample.elapsedMs || now - sample.elapsedMs >= 60_000L ||
+                sample.elapsedMs <= (latest?.sampledElapsedMs ?: 0L)) continue
+            val path = measuredPaths[row.id] ?: continue
+            if (path.length() !in 2..64 || path.opt(0) != row.id) continue
+            val visited = mutableSetOf<String>()
+            var member: Row? = null
+            for (index in 0 until path.length()) {
+                val node = rows.singleOrNull { it.id == path.opt(index) } ?: return null
+                if (!visited.add(node.id)) return null
+                if (index == 1) member = node
+                val next = path.opt(index + 1)
+                if (node.type == "selector" || node.type == "urltest") {
+                    if (next !is String || next !in node.selectorMembers) return null
+                } else if (node.chain.getOrNull(1) != next) return null
+            }
+            latest = RuntimeRouteEvidence(row.tag, (member ?: return null).tag, sample)
+        }
+        return latest
+    }
+
     @Synchronized internal fun failoverSelectionResult(
         scope: RouteScope, algorithm: FailoverAlgorithm, receipt: String, selected: Boolean,
     ): Boolean {
@@ -847,6 +908,8 @@ object RouteSnapshot {
         if(reserveRecovery!=null)confirmingFailure=true
         if(choice==null)return null
         val candidate=rows.singleOrNull {it.tag==choice.candidate} ?: return null
+        // The native decision can change the selection before its asynchronous acknowledgement.
+        runtimeTicket = null
         return FailoverCommand(choice.receipt,candidate.id,group.tag,choice.previous,choice.candidate)
     }
     @Synchronized fun read(on:Boolean,ready:Boolean,scope:RouteScope?):JSONObject {

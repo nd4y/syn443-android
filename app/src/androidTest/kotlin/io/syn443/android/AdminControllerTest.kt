@@ -4,10 +4,19 @@ import android.content.Context
 import android.os.Bundle
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
+import io.syn443.android.admin.AdminInitialDraft
+import io.syn443.android.admin.AdminPublicationRef
+import io.syn443.android.admin.AdminRestoreBinding
+import io.syn443.android.admin.AdminUiFailure
+import io.syn443.android.admin.AdminUiPhase
+import io.syn443.android.admin.ResolverAdminUiBridge
 import io.syn443.android.vpn.*
+import io.syn443.android.vpn.AdminEditorCoordinator.Command
+import io.syn443.android.vpn.AdminEditorCoordinator.Kind
 import io.syn443.identity.*
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.json.JSONObject
@@ -720,8 +729,85 @@ class AdminControllerTest {
         val author=Identity.hash("synthetic publication author".toByteArray())
         return """{"device":"${f.device}","owner":"synthetic-owner","state":"assigned","revision":2,"hash":"${"a".repeat(64)}","policyRevision":4,"mode":"wifi","approvalUntilMs":${f.wall+600_000},"layers":[{"id":"synthetic-template","kind":"template","priority":0,"revision":1,"changes":[],"permissions":[]},{"id":"${f.device}","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}],"effective":{"document":{},"fields":{},"restrictions":[]},"currentRevision":3,"historical":true${if(include)",\"publication\":{\"authorRef\":\"$author\",\"publishedAtMs\":${f.wall-1000}}" else ""}}"""
     }
+    private fun restoreEditorIpc(f: Fixture) {
+        // Fixture restricts this to the disposable debug AVD. The real controller
+        // has no test account. Even a live AdminKeyJournal cannot own this generation.
+        val resolver = f.context.contentResolver
+        val bridge = ResolverAdminUiBridge(resolver)
+        val generation = Long.MAX_VALUE
+        assertNotEquals(AdminUiPhase.AUTHENTICATED, runBlocking { bridge.status() }.phase)
+        val owner = Identity.hash("synthetic-owner".toByteArray())
+        val binding = AdminRestoreBinding.of(owner, AdminPublicationRef(f.device, 2L, "a".repeat(64)))
+        val request = Command(Kind.OPEN_RESTORE, f.device, binding)
+        val input = bridge.editorInput(generation, request)
+        assertEquals(setOf("generation", "kind", "device", "binding", "localRevision", "pages", "reviewBinding",
+            "reviewDeadline", "comparisonBinding", "operationBinding"), input.keySet())
+        assertEquals("OPEN_RESTORE", input.getString("kind"))
+        val (received, decoded) = decodeAdminEditorRequest(input)
+        assertEquals(generation, received)
+        assertEquals(Kind.OPEN_RESTORE, decoded.kind)
+        assertEquals(f.device, decoded.device)
+        assertEquals(binding, decoded.binding)
+        assertEquals(0L, decoded.localRevision)
+        assertTrue(decoded.pages.isEmpty() && decoded.reviewBinding.isEmpty() && decoded.reviewDeadline == 0L)
+        assertTrue(decoded.comparisonBinding.isEmpty() && decoded.operationBinding.isEmpty())
+        assertNull(decoded.initialDraft)
+
+        // The real provider distinguishes a parsed command denied by the session
+        // fence from an invalid envelope. Neither response opens a mailbox.
+        fun send(value: Bundle): Bundle {
+            check(value.getLong("generation", -1L) == generation)
+            return checkNotNull(resolver.call("content://io.syn443.control".toUri(), "admin-editor-start", id(), value))
+        }
+        val denied = send(input)
+        assertEquals(setOf("ok", "admitted"), denied.keySet())
+        assertTrue(denied.getBoolean("ok"))
+        assertFalse(denied.getBoolean("admitted", true))
+        val failure = assertThrows(AdminUiFailure::class.java) {
+            runBlocking { bridge.editor(generation, request) }
+        }
+        assertEquals("REAUTHENTICATE", failure.code)
+
+        fun rejected(edit: Bundle.() -> Unit) {
+            val invalid = Bundle(input).apply(edit)
+            assertThrows(IllegalArgumentException::class.java) { decodeAdminEditorRequest(invalid) }
+            val reply = send(invalid)
+            assertEquals(setOf("ok", "error"), reply.keySet())
+            assertFalse(reply.getBoolean("ok", true))
+            assertEquals("command_rejected", reply.getString("error"))
+        }
+        rejected { putString("kind", "OPEN_INITIAL") }
+        rejected { putString("draftId", "foreign-draft") }
+        rejected { remove("comparisonBinding") }
+        rejected { putString("binding", binding.dropLast(1) + "B") }
+        rejected { putInt("localRevision", 0) }
+        rejected { putLong("localRevision", 1L) }
+        rejected { putStringArrayList("pages", arrayListOf("{}")) }
+        rejected { putString("reviewBinding", binding) }
+        rejected { putLong("reviewDeadline", 1L) }
+        rejected { putString("comparisonBinding", binding) }
+        rejected { putString("operationBinding", binding) }
+        rejected { putBoolean("operationBinding", false) }
+
+        // Preserve the two other envelope shapes without sending them to the live provider.
+        val initial = bridge.editorInput(1L, Command(Kind.OPEN_INITIAL, f.device, binding,
+            initialDraft = AdminInitialDraft("draft-a", 3L, 123L)))
+        val draft = checkNotNull(decodeAdminEditorRequest(initial).second.initialDraft)
+        assertEquals("draft-a", draft.id)
+        assertEquals(3L, draft.revision)
+        assertEquals(123L, draft.savedAtMs)
+        val legacy = bridge.editorInput(0L, Command(Kind.SAVE_LOCAL, f.device, binding, 4L, listOf("first", "second")))
+        legacy.remove("operationBinding")
+        val saved = decodeAdminEditorRequest(legacy).second
+        assertEquals(Kind.SAVE_LOCAL, saved.kind)
+        assertEquals(4L, saved.localRevision)
+        assertEquals(listOf("first", "second"), saved.pages)
+        assertEquals("", saved.operationBinding)
+        assertEquals(0, f.controlCalls())
+    }
     @Test fun publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts() {
         Fixture().use {f->
+            restoreEditorIpc(f)
             f.login();val generation=f.gen();assertEquals(0,f.controlCalls())
             assertFalse(f.controller.readStart(id(),generation,"publication",f.device))
             assertFalse(f.controller.readStart(id(),generation,"publication",f.device,publicationRevision=2,publicationHash="bad"))

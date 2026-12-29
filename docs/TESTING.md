@@ -960,6 +960,25 @@ manual/throttled, cancelled/stale/concurrent and changed-account schedules remai
 bounded. All original238 Android outcomes remain part of the240-case matrix.
 
 
+### Optional runtime selector
+
+The same pinned Go source as the operation corpus generates a synthetic
+policy with one omitted outbound. Kotlin must compute public indices 2 and
+0 even though the raw positions are 3 and 1 and the configured default is
+different. The JVM test writes its real v2 request into the private runner
+directory. The Go fixture must reject a different, otherwise valid member
+and accept the unchanged Kotlin request. An absent, skipped or cached
+fixture cannot satisfy this exchange. All artifacts stay inside the
+temporary directory and are removed with it.
+
+The handset tests cover consent replacement with the dialog open,
+revocation without losing the technical telemetry grant, trusted time
+bounds and the one-way cursor reservation on controller death. The
+administrator IPC tests send restore commands to a real provider with an
+ineligible generation. They verify the distinction between an invalid
+request and an unavailable session. The authorized publication round trip
+has a separate encrypted coordinator fixture.
+
 [Runtime observations](device-runtime-observations.md) require nine named
 identity wire/queue cases and seven additional Android cases on each API29/35/37
 (minimum235 outcomes, zero skipped). The bounded queue, immutable retry,

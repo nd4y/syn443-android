@@ -7,7 +7,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 sourceSets { test { resources.srcDir(rootProject.file("contracts/v1")) } }
-tasks.test { finalizedBy(tasks.jacocoTestReport) }
+tasks.test {
+    // Each Actions invocation writes its own Kotlin reply for the pinned Go decoder.
+    if (providers.environmentVariable("SYN443_OPERATION_OWNED").isPresent) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("The interop response belongs only to this run") { true }
+    }
+    finalizedBy(tasks.jacocoTestReport)
+}
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }
 jacoco { toolVersion = "0.8.13" }
 tasks.jacocoTestCoverageVerification {
@@ -19,7 +26,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.SupportArchiveDelivery", "io.syn443.identity.SupportArchiveSession", "io.syn443.identity.SupportArchiveOffer",
             "io.syn443.identity.SupportArchivePreview", "io.syn443.identity.SupportArchiveSubmission", "io.syn443.identity.SupportArchiveReceipt", "io.syn443.identity.PendingArchiveBody",
             "io.syn443.identity.ChatRefreshGate", "io.syn443.identity.Identity", "io.syn443.identity.Bootstrap", "io.syn443.identity.Pending",
-            "io.syn443.identity.BoundedHttp", "io.syn443.identity.BoundedHttpKt", "io.syn443.identity.BoundedHttp.Scope", "io.syn443.identity.RuntimeObservation", "io.syn443.identity.RuntimeObservation.Report", "io.syn443.identity.RuntimeObservation.Snapshot", "io.syn443.identity.AuthProtocol", "io.syn443.identity.IdentityScope",
+            "io.syn443.identity.BoundedHttp", "io.syn443.identity.BoundedHttpKt", "io.syn443.identity.BoundedHttp.Scope", "io.syn443.identity.RuntimeObservation", "io.syn443.identity.RuntimeObservation.Report", "io.syn443.identity.RuntimeObservation.Selection", "io.syn443.identity.RuntimeObservation.Snapshot", "io.syn443.identity.AuthProtocol", "io.syn443.identity.IdentityScope",
             "io.syn443.identity.TrustedTime", "io.syn443.identity.TrustedTime.Companion",
             "io.syn443.identity.AdminIdentity", "io.syn443.identity.AdminIdentity.Companion", "io.syn443.identity.AdminPending",
             "io.syn443.identity.AdminProtocol", "io.syn443.identity.AdminIssuerState", "io.syn443.identity.AdminSession",
