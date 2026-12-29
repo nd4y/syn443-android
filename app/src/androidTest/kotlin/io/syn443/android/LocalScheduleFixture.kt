@@ -24,7 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Disposable debug install only. Two sources are due far after the test
- * deadline. The third is revoked even when its delivery mode changes. */
+ * deadline. The third is revoked and rejects delivery mode changes. */
 internal class LocalScheduleFixture(private val context: Context) {
     private val periods = listOf(60, 1440)
     private val elapsedMinutes = listOf(20, 120)
@@ -107,6 +107,12 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(store.ownsSubscription(downloading))
         val now = System.currentTimeMillis()
         store.storeSubscription(downloading, 0, Observation("failed", now - elapsedMinutes[0] * 60_000L))
+        // A recent attempt in each mode keeps the editable daily source
+        // inside its interval through both changes, without any real traffic.
+        val daily = checkNotNull(store.subscriptionTarget())
+        check(!daily.plan.subscriptions[1].isPanel)
+        store.storeSubscription(daily, 1, Observation("failed", now - elapsedMinutes[1] * 60_000L))
+        check(store.subscriptionSchedule(daily, now).single { it.slot == 1 }.delayMs == remainingMillis(1))
         // Restore the exact input expected by the cold phase. The import must
         // retire the request even though the document is back at its first digest.
         check(store.saveLocalRoutes(candidate, next.digest, 0L).raw == saved.raw)
@@ -136,7 +142,7 @@ internal class LocalScheduleFixture(private val context: Context) {
     private fun JobInfo.owns(id: UUID): Boolean =
         extras.getString("EXTRA_WORK_SPEC_ID") == id.toString()
 
-    fun awaitRestored(): Set<UUID> {
+    fun awaitRestored(): List<UUID> {
         val deadline = SystemClock.elapsedRealtime() + 25_000L
         do {
             val rows = active()
@@ -160,8 +166,8 @@ internal class LocalScheduleFixture(private val context: Context) {
                         check(job.minLatencyMillis in (remaining - 600_000L)..(remaining + 30_000L))
                     }
                     info.id
-                }.toSet()
-                check(ids.size == periods.size)
+                }
+                check(ids.toSet().size == periods.size)
                 if (ids.all { id -> jobs.any { it.owns(id) } }) return ids
             }
             SystemClock.sleep(150)

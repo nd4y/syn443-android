@@ -671,6 +671,10 @@ The schedule and datagram fixtures exercise the same-UID command before a
 deadline with VPN off and with a live selector. They reject a changed mode,
 document, generation, missing slot or terminal denial. They compare the
 sibling, attempt times, VPN addresses and schedule before and after the tap.
+The cold schedule rejects a mode change on the withdrawn third source.
+Switching the daily source to direct and back must replace only its own
+job each time, keep both intervals and retire all four observed job IDs
+after replacement. Neither switch may issue an immediate network read.
 The HTTPS fixture verifies the encrypted reservation at the first write.
 Reopening the journal without a completion must retain that interval.
 Compose checks the explicit action separately from a passive status read.

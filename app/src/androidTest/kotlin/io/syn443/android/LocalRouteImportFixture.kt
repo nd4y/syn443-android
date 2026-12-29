@@ -52,13 +52,16 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 failure = "schedule_modes_failed"
                 earlyManual(committed, active = false)
                 check(fixture.awaitRestored() == ids)
+                val history = ids.toMutableSet()
                 val returned = switchSubscriptionModes(committed) {
-                    check(fixture.awaitRestored() == ids)
+                    val current = fixture.awaitRestored()
+                    check(current[0] == ids[0] && history.add(current[1]))
                 }
+                check(history.size == 4)
                 failure = "schedule_replace_failed"
                 install(replacement, stored(replacement), returned)
                 failure = "schedule_retire_failed"
-                fixture.awaitRetired(ids)
+                fixture.awaitRetired(history)
                 state(stored(replacement))
                 "schedule_modes_ok"
             }
@@ -472,9 +475,9 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         state(expected)
     }
 
-    // Cross the real controller boundary while the VPN is off. A revoked
-    // slot is deliberately used so neither mode can schedule an immediate
-    // download. The HTTP fixture separately exercises both network paths.
+    // Cross the real controller boundary while the VPN is off. Keep the
+    // revoked source terminal. Only the daily source may be rescheduled.
+    // The HTTP fixture separately exercises both network paths.
     private fun switchSubscriptionModes(original: LocalRoutePlan, verifyJobs: () -> Unit): LocalRoutePlan {
         fun completed(expected: LocalRoutePlan): Long {
             val result = call("state", Bundle())
@@ -493,19 +496,21 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         }
         val baseline = completed(original)
         check(original.subscriptions.size == 3 && original.subscriptions.all { it.isPanel })
-        fun request(plan: LocalRoutePlan, mode: String) = call("subscription", Bundle().apply {
+        fun request(plan: LocalRoutePlan, mode: String, slot: Int = 1) = call("subscription", Bundle().apply {
             putString("digest", plan.digest)
-            putInt("index", 2)
+            putInt("index", slot)
             putString("mode", mode)
         })
-        val direct = original.subscription(2, "direct")
-        check(direct.digest != original.digest && !direct.subscriptions[2].isPanel)
+        rejected(request(original, "direct", slot = 2), "subscription_revoked")
+        check(completed(original) == baseline)
+        val direct = original.subscription(1, "direct")
+        check(direct.digest != original.digest && !direct.subscriptions[1].isPanel)
         description(request(original, "direct"), direct)
         awaitEdit(direct, baseline)
         state(direct)
         rejected(request(original, "panel"), "stale")
         state(direct)
-        val returned = direct.subscription(2, "panel")
+        val returned = direct.subscription(1, "panel")
         check(returned.digest != direct.digest && returned.subscriptions.all { it.isPanel })
         check(returned.subscriptions.map { it.id } == original.subscriptions.map { it.id })
         description(request(direct, "panel"), returned)
@@ -561,9 +566,17 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             plan.subscriptions.forEachIndexed { index, expected ->
                 val row = subscriptions.getJSONObject(index)
                 check(row.opt("index") == index && row.opt("minutes") == expected.minutes)
-                if (index != 2) check(expected.isPanel)
+                if (index != 1) check(expected.isPanel)
                 check(row.opt("mode") == expected.mode && row.opt("size") == 1)
-                val result = if (index == 2) "denied" else "failed"
+                val result = when {
+                    index == 2 -> "denied"
+                    expected.isPanel -> "failed"
+                    else -> "waiting"
+                }
+                if (!expected.isPanel) {
+                    check(!row.has("attemptedAtMs"))
+                    check(row.getLong("directAllowedAtMs") > System.currentTimeMillis())
+                } else check(!row.has("directAllowedAtMs"))
                 check(row.opt("result") == result && row.getLong("updatedAt") == 0L)
             }
             val groups = value.getJSONArray("groups")
