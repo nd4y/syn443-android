@@ -118,9 +118,11 @@ class AdminNativeUiTest {
         fun page(count:Int,next:String):ByteArray {
             val rows=JSONArray()
             repeat(count) {index->rows.put(JSONObject().put("device","device-%02d".format(index)).put("policyRevision",1)
-                .put("desiredRevision",2).put("report",JSONObject().put("state","reported")
+                .put("desiredRevision",2).put("reportValidUntilMs",121000)
+                .put("report",JSONObject().put("state","reported")
                     .put("policyRevision",1).put("activePolicyRevision",1).put("receivedAtMs",900).put("outcome","committed")))}
-            return JSONObject().put("devices",rows).put("next",next).put("observedAtMs",1000).toString().toByteArray()
+            return JSONObject().put("devices",rows).put("next",next).put("observedAtMs",1000)
+                .put("reportExpiry",true).toString().toByteArray()
         }
         val accepted=AdminWire.page(page(32,"device-31"),"")
         assertEquals(32,accepted.devices.size);assertEquals("device-31",accepted.next)

@@ -358,9 +358,26 @@ class AdminControllerTest {
             assertTrue(f.onWorker {keyStore().containsAlias(reserved.alias)})
             assertTrue(f.controller.callback(f.callback()));f.phase("AUTHENTICATED")
             assertEquals(AdminKeyPhase.AUTHENTICATED,f.record().phase)
+            val report="""{"state":"reported","policyRevision":4,"outcome":"rolled_back","activePolicyRevision":3,"receivedAtMs":${f.wall-500}}"""
+            val until=f.wall+60_000
+            val devices="""{"devices":[{"device":"${f.device}","policyRevision":4,"desiredRevision":0,"report":$report,"reportValidUntilMs":$until}],"next":"","observedAtMs":${f.wall},"reportExpiry":true}"""
+            val configuration="""{"device":"${f.device}","owner":"synthetic-owner","state":"unassigned","revision":0,"hash":"","policyRevision":4,"mode":"","approvalUntilMs":0,"layers":[],"currentRevision":0,"publicationSource":"unlinked","activation":$report,"reportTiming":{"observedAtMs":${f.wall},"validUntilMs":$until}}"""
             for(kind in listOf("devices","configuration","runtime")) {
+                val expected=when(kind) {"devices"->devices;"configuration"->configuration;else->null}
+                f.onExchange={call->
+                    val original=f.normal(call)
+                    val request=Identity.objectJSON(checkNotNull(call.body).decodeToString())
+                    val payload=buildJsonObject {
+                        if(kind=="devices")put("after","") else put("id",f.device)
+                        if(kind!="runtime")put("includeReportExpiry",true)
+                    }
+                    assertEquals(payload,request.getValue("payload"))
+                    if(expected==null)original else f.reply(expected)
+                }
                 val result=f.read(kind);assertEquals("done",result.state)
-                val bytes=result.bodyBytes();assertTrue(bytes.isNotEmpty());bytes.fill(0)
+                val bytes=result.bodyBytes();assertTrue(bytes.isNotEmpty())
+                if(expected!=null)assertTrue(bytes.contentEquals(expected.toByteArray(Charsets.UTF_8)))
+                bytes.fill(0)
                 assertFalse(result.bodyBytes().all {it==0.toByte()})
                 assertFalse(result.toString().contains(f.device))
             }

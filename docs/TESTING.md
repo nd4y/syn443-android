@@ -10,6 +10,15 @@ with 32 other matches, late owner change, a runtime denial and recovery
 from a short controller busy state. A device that leaves the issue filter
 keeps its updated row and loses the hidden card and its actions.
 
+Two required AdminOperationRouteTest cases cover the independent receipt
+deadlines. One pauses a visible activity, advances the device clock, resumes
+and lets two rows expire without another request. The other holds a runtime
+read beyond both deadlines. A late reply cannot restore an expired issue,
+and expiring a row preserves independent editor state. The API and bridge
+suites cover malformed timing, zero after rollback, a concurrent report
+newer than the list observation, legacy snapshots and the single optional
+field compatibility request. Physical mobile acceptance is tracked separately.
+
 When the emulator shows an error dialog, an unparseable event can identify
 only a bounded field category and a possible focus category. These diagnostics
 cannot establish ownership, permit a click or turn an error into a pass.

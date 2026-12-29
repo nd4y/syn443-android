@@ -23,6 +23,7 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Real route/lifecycle with a value-only fake bridge; no Provider, persisted
  * operation, account, native SDK, browser, network, device or VPN mutation. */
@@ -46,6 +47,8 @@ class AdminOperationRouteTest {
         override suspend fun status():AdminUiStatus {reads+="status";return readStatus?.invoke() ?: status}
         val searches=CopyOnWriteArrayList<Pair<String,String>>()
         @Volatile var favoritePage: (suspend () -> AdminDevicesPage)? = null
+        @Volatile var rootPage: AdminDevicesPage? = null
+        @Volatile var cardDocument: AdminDocument? = null
         @Volatile var beforeRuntime: (suspend () -> Unit)? = null
         @Volatile var deny: AdminReadAction? = null
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
@@ -59,12 +62,14 @@ class AdminOperationRouteTest {
                 return AdminDevicesPage(ids.map {AdminDeviceRow(it,4,5,"")},if(after.isEmpty())ids.last() else "",1000)
             }
             check(after.isEmpty() && prefix.isEmpty())
+            rootPage?.let { return it }
             return AdminDevicesPage(listOf(AdminDeviceRow(device,4,5,"Последний отчёт; соединение неизвестно")),"",1000)
         }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
             check(generation==status.generation && target==device);reads+=action.name
             if (action == AdminReadAction.RUNTIME) beforeRuntime?.invoke()
             if (action == deny) throw AdminUiFailure("ACCESS_DENIED")
+            if (action == AdminReadAction.CONFIGURATION) cardDocument?.let { return it }
             return AdminDocument(listOf("synthetic ${action.name}"),"Последний отчёт; текущее соединение неизвестно")
         }
         override suspend fun editor(generation:Long,command:Command):AdminEditorModel=withContext(Dispatchers.Default) {
@@ -143,6 +148,114 @@ class AdminOperationRouteTest {
             compose.onNodeWithTag("admin-content").performScrollToNode(privileged)
         }
         assertTrue(failure.message?.contains("No node found that matches ${privileged.description} in scrollable container") == true)
+    }
+
+    private fun Bridge.agingPage() = AdminDevicesPage(listOf(
+        AdminDeviceRow(device, 4L, 5L, AdminPolicyOutcome.ROLLED_BACK.label,
+            AdminPolicyOutcome.ROLLED_BACK, 3L, 800L, validUntilElapsedMs = 3_000L),
+        AdminDeviceRow("synthetic-second", 7L, 7L, AdminPolicyOutcome.DEGRADED.label,
+            AdminPolicyOutcome.DEGRADED, 7L, 900L, validUntilElapsedMs = 5_000L),
+    ), "", 1_000L)
+
+    private fun Bridge.showAgingPage(clock: AtomicLong) {
+        rootPage = agingPage()
+        cardDocument = AdminDocument(listOf("verbatim"), "Отчёт по политике 4.", validUntilElapsedMs = 2_000L)
+        compose.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) { AdminRoute(this@showAgingPage, elapsedMs = clock::get) }
+        }
+        clickInventory("admin-issues-only")
+        compose.onNodeWithTag("admin-issues-only").assertIsOn()
+        clickInventory("admin-device-" + device)
+    }
+
+    @Test fun resumeAndAlarmAgeTheCardAndEachFilteredRowWithoutNetworkReads() {
+        val clock = AtomicLong(1_000L)
+        val bridge = Bridge()
+        bridge.showAgingPage(clock)
+        val container = "admin-content"
+        val summary = "admin-config-summary"
+        waitEnabled(container, summary)
+        compose.onNodeWithTag(summary).assertTextEquals("Отчёт по политике 4.")
+        val before = bridge.reads.toList()
+        assertEquals(1, before.count { it == "CONFIGURATION" })
+        assertEquals(1, before.count { it == "RUNTIME" })
+        // The device slept during a pause, without leaving the visible session.
+        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        clock.set(2_000L)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(container, summary)
+        compose.onNodeWithTag(summary).assertTextContains("Архивный отчёт", substring = true)
+        clickInventory("admin-config-toggle")
+        waitEnabled(container, "admin-config-chunk-0")
+        compose.onNodeWithTag("admin-config-chunk-0").assertTextEquals("verbatim")
+        // No taps, navigation, or lifecycle events cause the next two expirations.
+        compose.runOnIdle { clock.set(3_000L) }
+        compose.mainClock.advanceTimeBy(1_100L)
+        waitEnabled(container, "admin-card-filtered")
+        assertCardDataRetired()
+        waitEnabled(container, "admin-device-synthetic-second")
+        compose.onNodeWithTag("admin-device-synthetic-second").assert(hasText(AdminPolicyOutcome.DEGRADED.label))
+        compose.runOnIdle { clock.set(5_000L) }
+        compose.mainClock.advanceTimeBy(2_100L)
+        waitEnabled(container, "admin-no-issues")
+        clickInventory("admin-issues-only")
+        waitEnabled(container, "admin-device-" + bridge.device)
+        compose.onNodeWithTag("admin-device-" + bridge.device)
+            .assert(hasText("Архивный отчёт", substring = true))
+            .assert(hasText("На момент отчёта действовала политика 3", substring = true))
+            .assert(!hasText("По отчёту активна политика 3"))
+        compose.runOnIdle {
+            assertEquals(before, bridge.reads.toList())
+            assertTrue(bridge.commands.isEmpty())
+        }
+    }
+
+    @Test fun delayedRuntimeCannotRestoreExpiredReportsOrDiscardAnIndependentEditor() {
+        val bridge = Bridge()
+        val snapshot = AdminUiModel(page = bridge.agingPage(), selected = bridge.device, issuesOnly = true,
+            configuration = AdminDocument(listOf("verbatim"), "report", validUntilElapsedMs = 2_000L),
+            editor = bridge.prepared(), favorites = listOf(bridge.device), after = "prior", activePrefix = "s")
+        assertEquals(2_000L, snapshot.nextReportDeadline())
+        assertSame(snapshot, snapshot.expireReports(1_999L))
+        val aged = snapshot.expireReports(2_000L)
+        assertSame(snapshot.page, aged.page)
+        assertEquals(3_000L, aged.nextReportDeadline())
+        assertSame(aged, aged.expireReports(2_999L))
+        val closed = aged.expireReports(3_000L)
+        assertEquals("", closed.selected)
+        assertTrue(closed.cardFilteredOut)
+        assertSame(snapshot.editor, closed.editor)
+        assertEquals(snapshot.favorites, closed.favorites)
+        assertEquals("prior", closed.after)
+        assertEquals("s", closed.activePrefix)
+        assertEquals(5_000L, closed.nextReportDeadline())
+        assertNull(closed.expireReports(5_000L).nextReportDeadline())
+
+        val clock = AtomicLong(1_000L)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        bridge.beforeRuntime = { started.complete(Unit); release.await() }
+        try {
+            bridge.showAgingPage(clock)
+            compose.waitUntil(5_000) { started.isCompleted }
+            clock.set(5_000L)
+            compose.mainClock.advanceTimeBy(4_100L)
+            release.complete(Unit)
+            waitEnabled("admin-content", "admin-card-filtered")
+            waitEnabled("admin-content", "admin-no-issues")
+            assertCardDataRetired()
+            clickInventory("admin-issues-only")
+            for (id in listOf(bridge.device, "synthetic-second")) {
+                waitEnabled("admin-content", "admin-device-" + id)
+                compose.onNodeWithTag("admin-device-" + id).assert(hasText("Архивный отчёт", substring = true))
+            }
+            compose.runOnIdle {
+                assertEquals(listOf("devices", "CONFIGURATION", "RUNTIME"), bridge.reads.filterNot { it == "status" })
+                assertTrue(bridge.commands.isEmpty())
+            }
+        } finally {
+            release.complete(Unit)
+        }
     }
 
     @Test fun favoritesOpenExactDeviceAcrossPagesAndClearOnStop() {

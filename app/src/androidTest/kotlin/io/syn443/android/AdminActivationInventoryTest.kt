@@ -14,6 +14,8 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.text.DateFormat
+import java.util.Date
 
 /** Synthetic receipts only. Exercise the UI projection and authenticated route without an account or VPN. */
 class AdminActivationInventoryTest {
@@ -23,18 +25,32 @@ class AdminActivationInventoryTest {
         JSONObject().put("state",state).put("policyRevision",4).put("activePolicyRevision",active)
             .put("receivedAtMs",900).put("outcome",outcome)
 
-    private fun decode(reports:List<JSONObject>,start:Int=0):AdminDevicesPage {
-        fun id(index:Int)="row-"+index.toString().padStart(2,'0')
+    private fun id(index:Int)="row-"+index.toString().padStart(2,'0')
+    private fun page(reports:List<JSONObject>,start:Int=0,timed:Boolean=true,until:Long=3_601_000L):JSONObject {
         val rows=JSONArray()
         reports.forEachIndexed {offset,receipt->
             val issued=if(receipt.getString("state")=="not_issued")0 else 4
             rows.put(JSONObject().put("device",id(start+offset)).put("policyRevision",issued)
-                .put("desiredRevision",5).put("report",receipt))
+                .put("desiredRevision",5).put("report",receipt).apply {
+                    if (timed && receipt.getString("state") == "reported") put("reportValidUntilMs", until)
+                })
         }
-        val wire=JSONObject().put("devices",rows).put("observedAtMs",1000)
-            .put("next",if(reports.size==32)id(start+31) else "").toString().toByteArray()
-        return AdminWire.page(wire,if(start==0)"" else id(start-1))
+        return JSONObject().put("devices",rows).put("observedAtMs",1000)
+            .put("next",if(reports.size==32)id(start+31) else "").apply { if (timed) put("reportExpiry", true) }
     }
+    private fun decode(reports:List<JSONObject>,start:Int=0) =
+        AdminWire.page(page(reports, start).toString().toByteArray(), if(start==0)"" else id(start-1))
+
+    private fun card(receipt: JSONObject, timed: Boolean = true) = JSONObject()
+        .put("device", id(0)).put("policyRevision", 4).put("revision", 5).put("hash", "d".repeat(64))
+        .put("activation", receipt).apply {
+            if (timed) put("reportTiming", JSONObject().put("observedAtMs", 1000).put("validUntilMs", 3000))
+        }
+
+    private fun rowAt(wire: JSONObject, now: Long = 2199) = AdminWire.page(
+        wire.toString().toByteArray(), "", startedElapsedMs = 200, nowElapsedMs = now).devices.single()
+    private fun cardAt(wire: JSONObject, now: Long = 2199) = AdminWire.document(
+        wire.toString().toByteArray(), AdminReadAction.CONFIGURATION, id(0), startedElapsedMs = 200, nowElapsedMs = now)
 
     @Test fun currentReportsDistinguishDegradationAndRollbackFromHistoricalEvidence():Unit=runBlocking(Dispatchers.IO) {
         val rows=decode(listOf(
@@ -51,6 +67,77 @@ class AdminActivationInventoryTest {
         assertTrue(rows.drop(4).all {it.receivedAtMs==null})
         assertTrue(rows[4].report.contains("исторический"))
         assertTrue(rows.all {it.toString()=="AdminDeviceRow([redacted])"})
+        assertTrue(rows.take(4).all { it.validUntilElapsedMs != null })
+        assertTrue(rows.drop(4).all { it.validUntilElapsedMs == null })
+
+        val rollback = report("rolled_back", 0)
+        val pageWire = page(listOf(rollback), until = 3000)
+        val cardWire = card(rollback)
+        val row = rowAt(pageWire)
+        val document = cardAt(cardWire)
+        assertEquals(2200L, row.validUntilElapsedMs)
+        assertEquals(2200L, document.validUntilElapsedMs)
+        assertTrue(row.hasPolicyIssue)
+        assertSame(row, row.expire(2199))
+        assertSame(document, document.expire(2199))
+        assertTrue(document.summary.contains("активной политики не было"))
+        assertTrue(document.summary.contains("не подтверждает текущее соединение"))
+        val expired = row.expire(2200)
+        val archived = document.expire(2200)
+        assertSame(expired, expired.expire(0))
+        assertSame(archived, archived.expire(0))
+        assertFalse(expired.hasPolicyIssue)
+        assertNull(expired.currentOutcome)
+        assertNull(expired.activePolicyRevision)
+        assertNull(expired.validUntilElapsedMs)
+        assertNull(archived.validUntilElapsedMs)
+        for (text in listOf(expired.report, archived.summary)) {
+            assertTrue(text.contains("Архивный отчёт"))
+            assertTrue(text.contains("активной политики не было"))
+            assertTrue(text.contains("неизвестно"))
+        }
+        assertEquals(cardWire.toString(), archived.chunks.joinToString(""))
+        assertSame(document.chunks, archived.chunks)
+        assertEquals(AdminPublicationRef(id(0), 5, "d".repeat(64)), archived.publicationRef)
+        // The entire interval can elapse before the first Binder reply arrives.
+        assertEquals(expired, rowAt(pageWire, 2200))
+        assertEquals(archived, cardAt(cardWire, 2201))
+        val mixed = page(listOf(rollback, report("degraded")), until = 3000)
+        mixed.getJSONArray("devices").getJSONObject(1).put("reportValidUntilMs", 4000)
+        val atBoundary = AdminWire.page(mixed.toString().toByteArray(), "", startedElapsedMs = 200, nowElapsedMs = 2200)
+        assertEquals(listOf("row-01"), atBoundary.devices.filter { it.hasPolicyIssue }.map { it.id })
+        assertEquals(3200L, atBoundary.devices.last().validUntilElapsedMs)
+        for (timed in listOf(false, true)) {
+            val received = if (timed) 1001L else 900L
+            val receipt = report("degraded").put("receivedAtMs", received)
+            val snapshot = rowAt(page(listOf(receipt), timed = timed))
+            val detail = cardAt(card(receipt, timed))
+            assertFalse(snapshot.hasPolicyIssue)
+            assertNull(snapshot.currentOutcome)
+            assertNull(snapshot.activePolicyRevision)
+            assertNull(snapshot.validUntilElapsedMs)
+            assertNull(detail.validUntilElapsedMs)
+            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(received))
+            for (text in listOf(snapshot.report, detail.summary)) {
+                assertTrue(text.contains("Снимок от $date"))
+                assertTrue(text.contains("с ограничениями"))
+                assertTrue(text.contains("неизвестно"))
+            }
+        }
+        val history = cardAt(card(report("rolled_back", 3, "historical"), false))
+        assertNull(history.validUntilElapsedMs)
+        assertTrue(history.summary.contains("исторический отчёт"))
+        assertTrue(history.summary.contains("действовала политика 3"))
+        val waiting = JSONObject().put("state", "awaiting_report").put("activePolicyRevision", 0)
+            .put("policyRevision", 0).put("receivedAtMs", 0).put("outcome", "")
+        assertFalse(rowAt(page(listOf(waiting))).hasPolicyIssue)
+        assertTrue(cardAt(card(waiting, false)).summary.contains("Ожидается отчёт"))
+        assertTrue(cardAt(card(waiting, false).apply { remove("activation") }).summary.contains("Статус применения неизвестен"))
+        val synthetic = AdminDeviceRow(id(0), 4, 5, "", AdminPolicyOutcome.DEGRADED, 4)
+        assertSame(synthetic, synthetic.expire(Long.MAX_VALUE))
+        assertTrue(synthetic.hasPolicyIssue)
+        val plain = AdminDocument(emptyList(), "synthetic")
+        assertSame(plain, plain.expire(Long.MAX_VALUE))
     }
 
     @Test fun malformedReceiptsCannotClaimSuccessfulActivation():Unit=runBlocking(Dispatchers.IO) {
@@ -61,6 +148,44 @@ class AdminActivationInventoryTest {
             report("committed").apply {remove("activePolicyRevision")}
         )
         for(receipt in malformed)assertThrows(IllegalArgumentException::class.java) {decode(listOf(receipt))}
+        fun timedPage() = page(listOf(report("degraded")))
+        fun timedCard() = card(report("degraded"))
+        fun JSONObject.row() = getJSONArray("devices").getJSONObject(0)
+        fun JSONObject.timing() = getJSONObject("reportTiming")
+        for (invalid in listOf(false, "true", 1, JSONObject.NULL)) {
+            assertThrows(IllegalArgumentException::class.java) { rowAt(timedPage().put("reportExpiry", invalid)) }
+        }
+        for (invalid in listOf(0, 999, 1000, "3000", true, JSONObject.NULL, 9_007_199_254_740_992L)) {
+            assertThrows(IllegalArgumentException::class.java) { rowAt(timedPage().apply { row().put("reportValidUntilMs", invalid) }) }
+            assertThrows(IllegalArgumentException::class.java) { cardAt(timedCard().apply { timing().put("validUntilMs", invalid) }) }
+        }
+        val history = report("rolled_back", 3, "historical")
+        val waiting = JSONObject().put("state", "awaiting_report").put("activePolicyRevision", 0)
+        assertThrows(IllegalArgumentException::class.java) {
+            rowAt(page(listOf(JSONObject(waiting.toString()).put("receivedAtMs", 1))))
+        }
+        for (bad in listOf(timedPage().apply { remove("reportExpiry") },
+            timedPage().apply { row().remove("reportValidUntilMs") },
+            timedPage().apply { row().put("report", history) }, timedPage().apply { row().put("report", waiting) },
+            timedPage().put("observedAtMs", 0))) {
+            assertThrows(IllegalArgumentException::class.java) { rowAt(bad) }
+        }
+        for (bad in listOf(card(history), card(waiting), card(report("rolled_back", 4)),
+            timedCard().apply { remove("activation") }, timedCard().put("reportTiming", JSONObject.NULL),
+            timedCard().apply { timing().remove("validUntilMs") },
+            timedCard().apply { timing().put("observedAtMs", "1000") },
+            timedCard().apply { timing().put("observedAtMs", 0) },
+            timedCard().apply { timing().put("extra", 1) })) {
+            assertThrows(IllegalArgumentException::class.java) { cardAt(bad) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { rowAt(timedPage(), 199) }
+        assertThrows(IllegalArgumentException::class.java) { cardAt(timedCard(), 199) }
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminWire.page(timedPage().toString().toByteArray(), "", startedElapsedMs = Long.MAX_VALUE, nowElapsedMs = Long.MAX_VALUE)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminWire.document(timedCard().toString().toByteArray(), AdminReadAction.RUNTIME, id(0))
+        }
     }
 
     private class Inventory(val first:AdminDevicesPage,val second:AdminDevicesPage):AdminUiBridge {

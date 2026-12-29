@@ -69,7 +69,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
     val closeSelection:()->Unit={},val refreshCard:()->Unit={})
 
-@Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null) {
+@Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
+    elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
     val context=LocalContext.current
     val focusManager = LocalFocusManager.current
     val lifecycle=(context as LifecycleOwner).lifecycle
@@ -81,6 +82,26 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     var foregroundSession by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
     var operation by remember {mutableStateOf<Job?>(null)}
     var sequence by remember {mutableStateOf(0L)}
+    var resumedVisit by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
+    val readClock by rememberUpdatedState(elapsedMs)
+    fun expireReceipts() {
+        val next = model.expireReports(readClock())
+        if (next !== model) model = next
+    }
+    // One foreground alarm for at most 32 rows and the selected document.
+    // Re-arm at resume because Android delay and elapsedRealtime count sleep differently.
+    val deadline = model.nextReportDeadline()
+    LaunchedEffect(visible, foregroundSession, resumedVisit, deadline) {
+        if (!visible || deadline == null) return@LaunchedEffect
+        while (visible && model.nextReportDeadline() == deadline) {
+            val remaining = deadline - readClock()
+            if (remaining <= 0L) {
+                expireReceipts()
+                break
+            }
+            delay(remaining)
+        }
+    }
     fun current(ticket:Long,generation:Long?=null)=visible && sequence==ticket &&
         (generation==null || model.status.generation==generation)
     fun execute(cancelExisting:Boolean=false,block:suspend (Long)->Unit) {
@@ -117,7 +138,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         model=model.copy(publication=null)
         val page=bridge.devices(generation,after,prefix)
         if(current(ticket,generation) && model.status.phase==AdminUiPhase.AUTHENTICATED)
-            model=model.copy(page=page,after=after,activePrefix=prefix,selected="",configuration=null,runtime=null,
+            model=model.copy(page=page.expireReports(readClock()),after=after,activePrefix=prefix,selected="",configuration=null,runtime=null,
                 showConfiguration=false,showRuntime=false,publication=null)
     }
     suspend fun refresh(ticket:Long,load:Boolean=true) {
@@ -146,6 +167,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     visible = true
                     // Reopen the inventory even when STOP and START occur between frames.
                     execute { ticket -> refresh(ticket) }
+                }
+                Lifecycle.Event.ON_RESUME -> if (visible) {
+                    resumedVisit++
+                    expireReceipts()
                 }
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> if (visible) retireVisibleSession()
                 else -> Unit
@@ -266,7 +291,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if (page.devices.singleOrNull { it.id == device } == null) {
                 model = if (page.next.isEmpty()) model.withoutFavorite(device).copy(
                     message = "Устройство больше не доступно. Ссылка удалена из избранного.",
-                ) else model.copy(page = page, activePrefix = device, searchText = device,
+                ) else model.copy(page = page.expireReports(readClock()), activePrefix = device, searchText = device,
                     message = "Точного совпадения на этой странице нет. Проверьте следующие устройства.")
                 return
             }
@@ -275,7 +300,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             val runtime = bridge.document(favoriteOwner, AdminReadAction.RUNTIME, device)
             if (!currentOwner()) return
             model = model.copy(page = page, activePrefix = device, searchText = device,
-                selected = device, configuration = configuration, runtime = runtime)
+                selected = device, configuration = configuration, runtime = runtime).expireReports(readClock())
         } catch (error: AdminUiFailure) {
             if (error.code == "ACCESS_DENIED" && current(ticket, favoriteOwner)) model = model.withoutFavorite(device)
             throw error
@@ -287,8 +312,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val selectedDevice = model.selected
     val cardTicket = sequence
     val cardWasIdle = inventoryActionAllowed()
-    fun cardActionAllowed() = cardWasIdle && cardTicket == sequence && inventoryActionAllowed() &&
-        selectedDevice == model.selected
+    fun cardActionAllowed(): Boolean {
+        expireReceipts()
+        return cardWasIdle && cardTicket == sequence && inventoryActionAllowed() && selectedDevice == model.selected
+    }
 
     fun openCard(device: String, refreshRow: Boolean) {
         if (!cardActionAllowed() || !AdminWire.id.matches(device)) return
@@ -300,7 +327,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         execute { ticket ->
             // Discard both documents and any publication before the first
             // suspension. The rest of the page, its cursor and its search stay put.
-            model = model.copy(page = page.withRow(row.withoutReport()), selected = device,
+            model = model.copy(page = page.withRow(row.withoutReport()).expireReports(readClock()), selected = device,
                 configuration = null, runtime = null, showConfiguration = false, showRuntime = false, publication = null)
             fun ownsCard() = current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
                 model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == device
@@ -327,17 +354,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                         if (result.next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
                 } else row
                 val updatedPage = page.withRow(verified)
-                if (model.issuesOnly && !verified.hasPolicyIssue) {
-                    // The old documents are already gone. Keep this row for the unfiltered
-                    // page without fetching either document for a now-hidden device.
-                    model = model.copy(page = updatedPage, selected = "", cardFilteredOut = true)
-                    return@execute
+                fun filteredOut(): Boolean {
+                    if (!model.issuesOnly || verified.expire(readClock()).hasPolicyIssue) return false
+                    model = model.copy(page = updatedPage.expireReports(readClock()), selected = "", cardFilteredOut = true)
+                    return true
                 }
+                // A slow read can outlive both this row and unrelated rows on the
+                // captured page. Re-age the full snapshot before publishing it.
+                if (filteredOut()) return@execute
                 val configuration = bridge.document(favoriteOwner, AdminReadAction.CONFIGURATION, device)
-                if (!stillOwned()) return@execute
+                if (!stillOwned() || filteredOut()) return@execute
                 val runtime = bridge.document(favoriteOwner, AdminReadAction.RUNTIME, device)
                 if (!stillOwned()) return@execute
                 model = model.copy(page = updatedPage, configuration = configuration, runtime = runtime)
+                    .expireReports(readClock())
             } catch (error: AdminUiFailure) {
                 if (error.code == "ACCESS_DENIED" && current(ticket, favoriteOwner)) model = model.withoutFavorite(device)
                 throw error
@@ -393,6 +423,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         page={after->val generation=model.status.generation;val prefix=model.activePrefix
             execute {ticket->loadPage(ticket,generation,after,prefix)}},
         filterIssues={enabled->
+            expireReceipts()
             if(!model.working && !model.status.busy && model.status.phase==AdminUiPhase.AUTHENTICATED) {
                 val selectedIssue=model.page?.devices?.any {it.id==model.selected && it.hasPolicyIssue}==true
                 model=if(enabled && model.selected.isNotEmpty() && !selectedIssue) model.copy(issuesOnly=true,selected="",configuration=null,runtime=null,
@@ -541,7 +572,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         else if(status.reason.isNotEmpty())item {Text(adminErrorText(status.reason),Modifier.testTag("admin-reason"))}
         if(authenticated) {
             if (model.cardFilteredOut && model.issuesOnly && model.selected.isEmpty()) item {
-                Text("Карточка закрыта. После обновления устройство не соответствует фильтру. Снимите фильтр, чтобы увидеть его в списке.",
+                Text("Карточка закрыта. У устройства больше нет текущего отчёта об откате или ограничениях. Снимите фильтр, чтобы увидеть его в списке.",
                     Modifier.testTag("admin-card-filtered"))
             }
             if(model.selected.isNotEmpty()) {

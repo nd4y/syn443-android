@@ -11,18 +11,22 @@ class AdminActivation internal constructor(val state:String,val policyRevision:L
     override fun toString()="AdminActivation([redacted])"
 }
 class AdminDeviceSummary internal constructor(val device:String,val policyRevision:Long,val desiredRevision:Long,
-    val report:AdminActivation) {
+    val report:AdminActivation,val reportValidUntilMs:Long?) {
     override fun toString()="AdminDeviceSummary([redacted])"
 }
-class AdminDevicePage internal constructor(devices:List<AdminDeviceSummary>,val next:String,val observedAtMs:Long,private val wire:String) {
+class AdminDevicePage internal constructor(devices:List<AdminDeviceSummary>,val next:String,val observedAtMs:Long,
+    private val wire:String,val reportExpiry:Boolean) {
     val devices:List<AdminDeviceSummary> = Collections.unmodifiableList(ArrayList(devices))
     fun wireJson()=wire
     override fun toString()="AdminDevicePage([redacted])"
 }
+class AdminReportTiming internal constructor(val observedAtMs:Long,val validUntilMs:Long) {
+    override fun toString()="AdminReportTiming([redacted])"
+}
 /** Read-only metadata projection. Explicit wire handoff is for the authorized private UI, never global status/logging. */
 class AdminDeviceConfiguration internal constructor(val device:String,val state:String,val revision:Long,
     val policyRevision:Long,val mode:String,val publicationSource:String?,val activation:AdminActivation?,
-    private val completeDocument:String) {
+    private val completeDocument:String,val reportTiming:AdminReportTiming?) {
     fun wireJson()=completeDocument
     override fun toString()="AdminDeviceConfiguration([redacted])"
 }
@@ -44,7 +48,8 @@ internal object AdminControl {
         RUNTIME("configuration.runtime.get",4096)
     }
     fun id(raw:String)=raw.matches(Regex("[A-Za-z0-9_-]{1,64}"))
-    fun request(read:Read,target:String,prefix:String=""):ByteArray {
+    fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false):ByteArray {
+        require(!includeReportExpiry || read==Read.DEVICES || read==Read.CONFIGURATION)
         require(id(target) || read==Read.DEVICES && target.isEmpty())
         require(prefix.isEmpty() || read==Read.DEVICES && id(prefix))
         return Canonical.encode(buildJsonObject {
@@ -52,6 +57,7 @@ internal object AdminControl {
             put("payload",buildJsonObject {
                 put(if(read==Read.DEVICES)"after" else "id",target)
                 if(prefix.isNotEmpty())put("prefix",prefix)
+                if(includeReportExpiry)put("includeReportExpiry",true)
             })
         }).toByteArray(Charsets.UTF_8).also {require(it.size<=8192)}
     }
@@ -86,26 +92,35 @@ internal object AdminControl {
         }
         return AdminActivation(state,policy,outcome,active,received)
     }
-    fun devices(value:JsonObject,after:String,time:TimeWindow,wire:String,prefix:String=""):AdminDevicePage {
-        shape(value,setOf("devices","next","observedAtMs"))
+    fun devices(value:JsonObject,after:String,time:TimeWindow,wire:String,prefix:String="",
+        includeReportExpiry:Boolean=false):AdminDevicePage {
+        shape(value,setOf("devices","next","observedAtMs"),setOf("reportExpiry"))
+        // Older servers can return a snapshot even when the optional field was requested.
+        val timed="reportExpiry" in value
+        if(timed)require(includeReportExpiry && value.getValue("reportExpiry").boolean())
         val observed=value.number("observedAtMs",1);observation(observed,time)
         val entries=value.getValue("devices").jsonArray;require(entries.size<=32)
         var previous=after
         val devices=entries.map {
-            val row=it.jsonObject;shape(row,setOf("device","policyRevision","desiredRevision","report"))
+            val row=it.jsonObject
+            shape(row,setOf("device","policyRevision","desiredRevision","report"),setOf("reportValidUntilMs"))
             val device=row.getValue("device").text()
             require(id(device) && device>previous && device.startsWith(prefix,ignoreCase=true))
             previous=device
             val policy=row.number("policyRevision");val desired=row.number("desiredRevision")
-            AdminDeviceSummary(device,policy,desired,activation(row.getValue("report").jsonObject,policy,time))
+            val report=activation(row.getValue("report").jsonObject,policy,time)
+            require(("reportValidUntilMs" in row)==(timed && report.state=="reported"))
+            val until=row["reportValidUntilMs"]?.let {row.number("reportValidUntilMs",observed+1)}
+            AdminDeviceSummary(device,policy,desired,report,until)
         }
         val next=value.getValue("next").text()
         require(next.isEmpty() || devices.size==32 && next==devices.last().device)
-        return AdminDevicePage(devices,next,observed,wire)
+        return AdminDevicePage(devices,next,observed,wire,timed)
     }
-    fun configuration(value:JsonObject,target:String,time:TimeWindow,wire:String):AdminDeviceConfiguration {
+    fun configuration(value:JsonObject,target:String,time:TimeWindow,wire:String,
+        includeReportExpiry:Boolean=false):AdminDeviceConfiguration {
         shape(value,setOf("device","owner","state","revision","hash","policyRevision","mode","approvalUntilMs","layers","currentRevision"),
-            setOf("issuedSettings","publicationSource","effective","historical","activation"))
+            setOf("issuedSettings","publicationSource","effective","historical","activation","reportTiming"))
         val device=value.getValue("device").text();require(device==target && id(value.getValue("owner").text()))
         val revision=value.number("revision");require(value.number("currentRevision")==revision)
         val policy=value.number("policyRevision");val approval=value.number("approvalUntilMs")
@@ -120,8 +135,16 @@ internal object AdminControl {
         require(publication==null || publication in setOf("not_issued","unlinked","different_revision","matches_desired"))
         require(publication!="not_issued" || policy==0L)
         val activation=value["activation"]?.let {activation(it.jsonObject,policy,time)}
+        val timing=value["reportTiming"]?.let {
+            require(includeReportExpiry && activation?.state=="reported")
+            val fields=it.jsonObject
+            shape(fields,setOf("observedAtMs","validUntilMs"))
+            val observed=fields.number("observedAtMs",1)
+            observation(observed,time)
+            AdminReportTiming(observed,fields.number("validUntilMs",observed+1))
+        }
         // All nested layer/effective/issued fields survive privately; this is not their compiler/schema validator.
-        return AdminDeviceConfiguration(device,state,revision,policy,mode,publication,activation,wire)
+        return AdminDeviceConfiguration(device,state,revision,policy,mode,publication,activation,wire,timing)
     }
     fun runtime(value:JsonObject,target:String,time:TimeWindow,wire:String):AdminDeviceRuntime {
         shape(value,setOf("device","observedAtMs","state"),setOf("report"))

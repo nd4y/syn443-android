@@ -37,6 +37,25 @@ class AdminControlTest {
         assertEquals(f.calls.size,f.calls.map {Identity.objectJSON(checkNotNull(it.body).decodeToString()).getValue("requestId").jsonPrimitive.content}.toSet().size)
         assertEquals(f.calls.size,f.calls.map {f.claims(it).getValue("jti").jsonPrimitive.content}.toSet().size)
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
+        assertFalse(page.reportExpiry);assertNull(page.devices.single().reportValidUntilMs);assertNull(config.reportTiming)
+        val until=f.oauth.wall+60_000
+        val listWire=f.page(expiry=JsonPrimitive(true),until=JsonPrimitive(until))
+        f.handler={f.reply(listWire)}
+        val timed=f.client.listDevices("synthetic-a",session,IdentityScope(),"Syn",includeReportExpiry=true)
+        assertTrue(timed.reportExpiry);assertEquals(until,checkNotNull(timed.devices.single().reportValidUntilMs))
+        assertEquals(listWire,timed.wireJson())
+        f.verify(f.calls.last(),session,"synthetic-a","Syn",includeReportExpiry=true)
+        val cardWire=" \n"+f.timedConfiguration(f.timing(until))+"\n "
+        f.handler={f.reply(cardWire)}
+        val card=f.client.deviceConfiguration(f.device,session,IdentityScope(),includeReportExpiry=true)
+        val timing=checkNotNull(card.reportTiming)
+        assertEquals(cardWire,card.wireJson());assertTrue(card.wireJson().contains("opaqueNested"))
+        assertEquals(f.oauth.wall,timing.observedAtMs);assertEquals(until,timing.validUntilMs)
+        assertFalse(timing.toString().contains(until.toString()))
+        f.verify(f.calls.last(),session,includeReportExpiry=true)
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminControl.request(AdminControl.Read.RUNTIME,f.device,includeReportExpiry=true)
+        }
         assertThrows(UnsupportedOperationException::class.java){(page.devices as MutableList<*>).clear()}
         for(view in listOf(page,page.devices.single(),report,config,runtime,checkNotNull(runtime.report))) {
             assertFalse(view.toString().contains(f.device));assertTrue(view.toString().contains("[redacted]"))
@@ -100,6 +119,63 @@ class AdminControlTest {
         assertEquals(9L,f.client.listDevices("",session,IdentityScope()).devices.single().report.policyRevision)
         f.handler={f.reply(f.page(report=buildJsonObject {put("state","awaiting_report");put("activePolicyRevision",0)}))}
         assertEquals("awaiting_report",f.client.listDevices("",session,IdentityScope()).devices.single().report.state)
+
+        val timed=JsonPrimitive(true)
+        val future=JsonPrimitive(f.oauth.wall+60_000)
+        val historical=JsonObject(f.activation()+("state" to JsonPrimitive("historical")))
+        val pending=buildJsonObject {put("state","awaiting_report");put("activePolicyRevision",0)}
+        fun list(wire:String,request:Boolean=true):AdminDevicePage {
+            f.handler={f.reply(wire)}
+            return f.client.listDevices("",session,IdentityScope(),includeReportExpiry=request)
+        }
+        fun card(wire:String,request:Boolean=true):AdminDeviceConfiguration {
+            f.handler={f.reply(wire)}
+            return f.client.deviceConfiguration(f.device,session,IdentityScope(),includeReportExpiry=request)
+        }
+        val count=f.calls.size
+        assertFalse(list(f.page()).reportExpiry)
+        assertNull(card(f.configuration()).reportTiming)
+        assertEquals(count+2,f.calls.size) // Legacy successful snapshots require no second HTTP call.
+        for(report in listOf(historical,pending)) {
+            val row=list(f.page(report=report,expiry=timed)).devices.single()
+            assertNull(row.reportValidUntilMs)
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {list(f.page(report=report,expiry=timed,until=future))}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {card(f.timedConfiguration(f.timing(),report))}
+        }
+        val lower=f.oauth.wall+1
+        for(until in listOf(lower,AdminControl.MAX_INTEGER)) {
+            val page=list(f.page(expiry=timed,until=JsonPrimitive(until)))
+            assertEquals(until,checkNotNull(page.devices.single().reportValidUntilMs))
+            assertEquals(until,checkNotNull(card(f.timedConfiguration(f.timing(until))).reportTiming).validUntilMs)
+        }
+        val withExpiry=f.page(expiry=timed,until=future)
+        val withTiming=f.timedConfiguration(f.timing())
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {list(withExpiry,request=false)}
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {card(withTiming,request=false)}
+        for(bad in listOf(JsonPrimitive(f.oauth.wall),JsonPrimitive(f.oauth.wall-1),JsonPrimitive("1"),JsonNull,timed)) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {list(f.page(expiry=timed,until=bad))}
+            val timing=JsonObject(f.timing()+("validUntilMs" to bad))
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {card(f.timedConfiguration(timing))}
+        }
+        for(wire in listOf(f.page(expiry=timed),f.page(until=future),f.page(expiry=JsonPrimitive(false)),
+            f.page(expiry=JsonPrimitive("true"),until=future),f.page(expiry=JsonNull),
+            withExpiry.replace(future.toString(),"9007199254740992"))) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {list(wire)}
+        }
+        for(timing in listOf(JsonNull,f.timing(observed=f.oauth.wall-60_000),
+            JsonObject(f.timing()-"observedAtMs"),JsonObject(f.timing()+("extra" to timed)),
+            JsonObject(f.timing()+("observedAtMs" to JsonPrimitive(f.oauth.wall.toString()))))) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {card(f.timedConfiguration(timing))}
+        }
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {card(withTiming.replace(future.toString(),"9007199254740992"))}
+        for((outcome,active) in listOf("committed" to 3,"degraded" to 0,"rolled_back" to 4,"rolled_back" to 5)) {
+            val report=JsonObject(f.activation()+mapOf("outcome" to JsonPrimitive(outcome),"activePolicyRevision" to JsonPrimitive(active)))
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {list(f.page(report=report,expiry=timed,until=future))}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {card(f.timedConfiguration(f.timing(),report))}
+        }
+        val rollback=JsonObject(f.activation()+mapOf("outcome" to JsonPrimitive("rolled_back"),"activePolicyRevision" to JsonPrimitive(0)))
+        assertEquals(0L,list(f.page(report=rollback,expiry=timed,until=future)).devices.single().report.activePolicyRevision)
+        assertEquals(0L,checkNotNull(card(f.timedConfiguration(f.timing(),rollback)).activation).activePolicyRevision)
     }
     @Test fun runtimeReadsValidateRequestedIdentityReportClockAndRecentStaleNoneSemantics() {
         val f=AdminControlFixture();val session=f.login()
@@ -172,6 +248,37 @@ class AdminControlTest {
         f.handler={f.reply(f.runtime()).also {f.client.logout(session)}}
         AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE){f.client.deviceRuntime(f.device,session,IdentityScope())}
         assertFalse(session.available())
+
+        for(mode in listOf("cancel","retired","expired","sign","write","logoutAtWrite","response")) {
+            val owner=AdminControlFixture();val access=owner.login();val scope=IdentityScope()
+            owner.beforeWrite={child->
+                if(mode=="write" && owner.calls.size==1)owner.oauth.elapsed+=20_000
+                if(mode=="logoutAtWrite" && owner.calls.size==1)owner.client.logout(access)
+                child.admitRequestWrite()
+            }
+            owner.handler={
+                if(owner.calls.size==1) {
+                    when(mode) {
+                        "cancel"->scope.cancel()
+                        "retired"->owner.signHook={owner.client.logout(access)}
+                        "expired"->owner.oauth.elapsed+=20_000
+                        "sign"->owner.signHook={owner.oauth.elapsed+=20_000}
+                        "response"->owner.oauth.elapsed+=10_000
+                    }
+                    owner.reply("""{"code":"catalog_invalid"}""",400)
+                } else {
+                    owner.oauth.elapsed+=10_001
+                    owner.reply(owner.page())
+                }
+            }
+            val reason=when(mode) {
+                "cancel"->AdminFailure.CANCELLED
+                "retired","logoutAtWrite"->AdminFailure.REAUTHENTICATE
+                else->AdminFailure.INVALID_REPLY
+            }
+            AdminAuthFixture.failure(reason){owner.client.listDevices("",access,scope,includeReportExpiry=true)}
+            assertEquals(if(mode=="response")2 else 1,owner.calls.size)
+        }
     }
     @Test fun finiteServerErrorsAndDpopNonceChallengesNeverRetryOrRotateTokens() {
         val f=AdminControlFixture();val session=f.login();val oauth=f.oauth.calls.size
@@ -185,6 +292,48 @@ class AdminControlTest {
         f.handler={throw DeliveryException(DeliveryFailure.TRANSPORT)}
         AdminAuthFixture.failure(AdminFailure.TRANSPORT){f.client.listDevices("",session,IdentityScope())}
         assertTrue(session.available())
+
+        val unsupported="""{"code":"catalog_invalid"}"""
+        for(configuration in listOf(false,true)) {
+            val before=f.calls.size
+            val wire=if(configuration)f.configuration() else f.page()
+            // The schema error must not supply a clock or reuse the already consumed proof.
+            f.handler={if(f.calls.size==before+1)f.reply(unsupported,400,at=f.oauth.wall+60_000) else f.reply(wire)}
+            val result=if(configuration)f.client.deviceConfiguration(f.device,session,IdentityScope(),includeReportExpiry=true).wireJson()
+                else f.client.listDevices("synthetic-a",session,IdentityScope(),"Syn",includeReportExpiry=true).wireJson()
+            assertEquals(wire,result)
+            val pair=f.calls.drop(before);assertEquals(2,pair.size)
+            pair.forEachIndexed {index,call->f.verify(call,session,"synthetic-a","Syn",includeReportExpiry=index==0)}
+            val requests=pair.map {Identity.objectJSON(checkNotNull(it.body).decodeToString())}
+            assertEquals(requests.first().getValue("action"),requests.last().getValue("action"))
+            assertNotEquals(requests.first().getValue("requestId"),requests.last().getValue("requestId"))
+            assertNotEquals(f.claims(pair.first()).getValue("jti"),f.claims(pair.last()).getValue("jti"))
+        }
+        fun noRepeat(reply:Reply,reason:AdminFailure=AdminFailure.INVALID_REPLY,request:Boolean=true) {
+            val before=f.calls.size
+            f.handler={reply}
+            AdminAuthFixture.failure(reason){f.client.listDevices("",session,IdentityScope(),includeReportExpiry=request)}
+            assertEquals(before+1,f.calls.size)
+        }
+        noRepeat(f.reply(unsupported,400),request=false)
+        noRepeat(f.reply(unsupported,400,mapOf("DPoP-Nonce" to listOf("synthetic-control-nonce"))))
+        noRepeat(f.reply(unsupported,400,mapOf("content-type" to listOf("text/plain"))))
+        noRepeat(f.reply("""{"code":"catalog_invalid","extra":1}""",400))
+        noRepeat(f.reply("""{"code":"catalog_invalid","code":"catalog_invalid"}""",400))
+        noRepeat(f.reply("""{"code":"catalog_denied"}""",400))
+        noRepeat(f.reply(unsupported,401),AdminFailure.REAUTHENTICATE)
+        noRepeat(f.reply(unsupported,403),AdminFailure.ACCESS_DENIED)
+        noRepeat(f.reply(unsupported,429))
+        noRepeat(f.reply(unsupported,503),AdminFailure.TRANSPORT)
+        noRepeat(f.reply(unsupported))
+        noRepeat(f.reply(f.page(expiry=JsonPrimitive(true))))
+        for(second in listOf(f.reply(unsupported,400),f.reply(f.page(expiry=JsonPrimitive(true),until=JsonPrimitive(f.oauth.wall+1))))) {
+            val before=f.calls.size
+            f.handler={if(f.calls.size==before+1)f.reply(unsupported,400) else second}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listDevices("",session,IdentityScope(),includeReportExpiry=true)}
+            assertEquals(before+2,f.calls.size)
+        }
+        assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
     }
     @Test fun replyBoundsDuplicateJsonWrongContentAndStaleDatesCannotReachThePrivateMailbox() {
         val f=AdminControlFixture();val session=f.login()
@@ -341,6 +490,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
     var enabled=true
     var publicOverride:ECPublicKey?=null
     var signHook:(()->Unit)?=null
+    var beforeWrite:((BoundedHttp.Scope)->Unit)?=null
     var signatures=0
     private val key=object:ProofKey {
         override val publicKey:ECPublicKey get()=publicOverride?:oauth.key.publicKey
@@ -354,6 +504,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
     }
     private val exchange=IdentityExchange {method,url,headers,body,scope,max->
         if(url==oauth.metadata.apiOrigin+AdminControl.PATH) {
+            beforeWrite?.invoke(scope)
             val call=Call(method,url,headers.toMap(),body?.copyOf(),max);calls+=call
             handler(call).also {lastWire=it.body.decodeToString()}
         } else oauth.exchange.request(method,url,headers,body,scope,max)
@@ -368,7 +519,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
             "code" to "synthetic-code","state" to pending.state,"iss" to oauth.metadata.issuer)),pending,7,issuer,IdentityScope())
     }
     fun claims(call:Call)=Identity.objectJSON(Policy.utf8(Policy.decode64(call.headers.getValue("DPoP").split('.')[1])))
-    fun verify(call:Call,session:AdminSession,after:String="",prefix:String="") {
+    fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false) {
         assertEquals("POST",call.method);assertEquals(oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("DPoP "+session.accessToken,call.headers["Authorization"])
         assertFalse(call.headers.keys.any {it.equals("origin",true)})
@@ -382,6 +533,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
                 put("after",after)
                 if(prefix.isNotEmpty())put("prefix",prefix)
             } else put("id",device)
+            if(includeReportExpiry)put("includeReportExpiry",true)
         }
         assertEquals(expected,payload)
         assertEquals(if(action=="configuration.devices.list")32_768 else if(action=="configuration.inventory.get")524_288 else 4096,call.max)
@@ -405,10 +557,20 @@ internal class AdminControlFixture(lifetime:Long=3600) {
     fun activation()=buildJsonObject {
         put("state","reported");put("policyRevision",4);put("outcome","committed");put("activePolicyRevision",4);put("receivedAtMs",oauth.wall-500)
     }
-    fun page(ids:List<String> = listOf(device),next:String="",report:JsonObject=activation())=Canonical.encode(buildJsonObject {
-        put("devices",JsonArray(ids.map {buildJsonObject {put("device",it);put("policyRevision",4);put("desiredRevision",2);put("report",report)}}))
+    fun page(ids:List<String> = listOf(device),next:String="",report:JsonObject=activation(),
+        expiry:JsonElement?=null,until:JsonElement?=null)=Canonical.encode(buildJsonObject {
+        put("devices",JsonArray(ids.map {buildJsonObject {
+            put("device",it);put("policyRevision",4);put("desiredRevision",2);put("report",report)
+            if(until!=null)put("reportValidUntilMs",until)
+        }}))
         put("next",next);put("observedAtMs",oauth.wall)
+        if(expiry!=null)put("reportExpiry",expiry)
     })
+    fun timing(until:Long=oauth.wall+60_000,observed:Long=oauth.wall)=buildJsonObject {
+        put("observedAtMs",observed);put("validUntilMs",until)
+    }
+    fun timedConfiguration(timing:JsonElement,report:JsonObject=activation())=
+        changed(configuration(),mapOf("reportTiming" to timing,"activation" to report))
     fun configuration()=Canonical.encode(buildJsonObject {
         put("device",device);put("owner","synthetic-owner");put("state","assigned");put("revision",2);put("hash","a".repeat(64))
         put("policyRevision",4);put("mode","wifi");put("approvalUntilMs",oauth.wall+600_000);put("currentRevision",2)

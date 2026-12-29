@@ -18,6 +18,21 @@ bytes. Decoding, JSON parsing and chunking run on IO, never the main thread.
 Runtime labels describe the last report as recent/stale/missing. An activation
 receipt never becomes a claim that a device is connected now.
 
+The issues filter counts only reported rollbacks or restrictions that the
+server can date and bound. A legacy response without timing and a receipt
+newer than its list observation appear as dated snapshots. When the receipt
+expires, the app archives it and clears the active revision indicator.
+A zero revision after a rollback means that no policy was active at the
+time of the report.
+
+The app subtracts the entire read time, starting before Binder, from the
+server interval. It uses elapsed time on the phone and schedules one alarm
+for the earliest deadline among the page and the card. It checks again on
+resume, before handling a card action and when a suspended read completes.
+This requires no background polling. An expired issue leaves the filtered
+list and its card closes. Search, page position, favorites and an independent
+editor session survive this transition.
+
 Choose **Обновить карточку** to keep the current page, search and filter.
 The app clears both documents and any publication details before reading
 the selected ID again. It accepts only an exact match on the returned page,

@@ -14,6 +14,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import org.json.JSONObject
+import java.text.DateFormat
+import java.util.Date
 import java.util.UUID
 import java.util.Locale
 
@@ -25,19 +27,36 @@ internal enum class AdminPolicyOutcome(val label:String) {
     DEGRADED("Политика применена с ограничениями"),
     ROLLED_BACK("Выполнен откат политики"),
 }
+private fun policyAtReport(active: Long) = if (active == 0L) "На момент отчёта активной политики не было."
+    else "На момент отчёта действовала политика $active."
+
 internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val desiredRevision:Long,val report:String,
     val currentOutcome:AdminPolicyOutcome?=null,val activePolicyRevision:Long?=null,val receivedAtMs:Long?=null,
-    val needsRefresh:Boolean=false) {
+    val needsRefresh:Boolean=false,val validUntilElapsedMs:Long?=null) {
     // Keep only the navigation anchor if the card is being rechecked or the read failed.
     fun withoutReport() = AdminDeviceRow(id, 0, 0, "", needsRefresh = true)
     val hasPolicyIssue:Boolean get()=currentOutcome==AdminPolicyOutcome.DEGRADED || currentOutcome==AdminPolicyOutcome.ROLLED_BACK
+    fun expire(nowMs: Long): AdminDeviceRow {
+        val deadline = validUntilElapsedMs ?: return this
+        if (nowMs in 0L until deadline) return this
+        val detail = activePolicyRevision?.let { " " + policyAtReport(it) }.orEmpty()
+        return copy(report = "Архивный отчёт. $report.$detail Текущее состояние неизвестно.",
+            currentOutcome = null, activePolicyRevision = null, validUntilElapsedMs = null)
+    }
     override fun toString()="AdminDeviceRow([redacted])"
 }
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
     fun withRow(row: AdminDeviceRow) = copy(devices = devices.map { if (it.id == row.id) row else it })
     override fun toString()="AdminDevicesPage([redacted])"
 }
-internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null) {
+internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null,
+    val validUntilElapsedMs:Long?=null) {
+    fun expire(nowMs: Long): AdminDocument {
+        val deadline = validUntilElapsedMs ?: return this
+        if (nowMs in 0L until deadline) return this
+        return copy(summary = "Архивный отчёт. Срок подтверждения истёк. $summary Текущее состояние неизвестно.",
+            validUntilElapsedMs = null)
+    }
     override fun toString()="AdminDocument([redacted])"
 }
 internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:Long) {
@@ -189,11 +208,15 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         }
     }
     override suspend fun devices(generation:Long,after:String,prefix:String)=withContext(Dispatchers.IO) {
-        AdminWire.page(read(generation,AdminReadAction.DEVICES,after,prefix),after,prefix)
+        val started = SystemClock.elapsedRealtime()
+        val raw = read(generation, AdminReadAction.DEVICES, after, prefix)
+        try { AdminWire.page(raw, after, prefix, started) } finally { raw.fill(0) }
     }
     override suspend fun document(generation:Long,action:AdminReadAction,target:String)=withContext(Dispatchers.IO) {
         require(action in setOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME))
-        AdminWire.document(read(generation,action,target),action,target)
+        val started = SystemClock.elapsedRealtime()
+        val raw = read(generation, action, target)
+        try { AdminWire.document(raw, action, target, started) } finally { raw.fill(0) }
     }
     override suspend fun publication(generation:Long,reference:AdminPublicationRef)=withContext(Dispatchers.IO) {
         val raw=read(generation,AdminReadAction.PUBLICATION,reference.device,publication=reference)
@@ -317,60 +340,150 @@ internal object AdminWire {
         require(raw.size in 1..MAX_BODY)
         return Policy.utf8(raw)
     }
-    fun page(raw:ByteArray,after:String,prefix:String=""):AdminDevicesPage {
+    private fun number(value: JsonElement): Long = value.jsonPrimitive.let {
+        require(!it.isString)
+        it.long
+    }.also { require(it in 0..9_007_199_254_740_991L) }
+
+    // The device clock need not agree with the server clock. Charge the whole
+    // Binder read (including queueing and transport) against the server interval.
+    private fun deadline(start: Long, observed: Long, until: Long): Long {
+        require(observed > 0 && until > observed)
+        val duration = until - observed
+        require(start in 0L..Long.MAX_VALUE - duration)
+        return start + duration
+    }
+
+    private fun readTime(start: Long, now: Long?) =
+        (now ?: SystemClock.elapsedRealtime()).also { require(start in 0L..it) }
+
+    private fun date(time: Long) =
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(time))
+
+    private fun activation(device: String, issued: Long, desired: Long, report: JsonObject,
+        observed: Long?, expires: Long?): AdminDeviceRow {
+        val state = report["state"]?.jsonPrimitive?.let { require(it.isString); it.content }
+        require(state == "reported" || expires == null)
+        if (state == "awaiting_report" || state == "not_issued") {
+            require((state == "not_issued") == (issued == 0L))
+            // Go normally omits empty optional fields. The core also accepts
+            // their explicit zero values, never a partial activation.
+            require(report["activePolicyRevision"] == JsonPrimitive(0L))
+            require(report.all { (key, value) ->
+                when (key) {
+                    "state", "activePolicyRevision" -> true
+                    "policyRevision", "receivedAtMs" -> value == JsonPrimitive(0L)
+                    "outcome" -> value == JsonPrimitive("")
+                    else -> false
+                }
+            })
+            return AdminDeviceRow(device, issued, desired,
+                if (state == "not_issued") "Политика ещё не выдана" else "Ожидается отчёт о применении")
+        }
+        require(state == "historical" || state == "reported")
+        require(report.keys == setOf("state", "policyRevision", "activePolicyRevision", "receivedAtMs", "outcome"))
+        val policy = number(report.getValue("policyRevision"))
+        val active = number(report.getValue("activePolicyRevision"))
+        val received = number(report.getValue("receivedAtMs"))
+        require(policy > 0 && received > 0 && (state != "reported" || policy == issued))
+        val outcome = when (report.getValue("outcome").jsonPrimitive.let { require(it.isString); it.content }) {
+            "committed" -> AdminPolicyOutcome.COMMITTED
+            "degraded" -> AdminPolicyOutcome.DEGRADED
+            "rolled_back" -> AdminPolicyOutcome.ROLLED_BACK
+            else -> throw IllegalArgumentException("invalid_activation_outcome")
+        }
+        if (outcome == AdminPolicyOutcome.ROLLED_BACK) require(active < policy) else require(active == policy)
+        if (expires != null && observed != null && received <= observed) {
+            return AdminDeviceRow(device, issued, desired, outcome.label, outcome, active, received,
+                validUntilElapsedMs = expires)
+        }
+        // A previous server may omit the deadline. The list can also include a
+        // receipt newer than the timestamp at which the server began its query.
+        val kind = if (state == "historical") "Есть только исторический отчёт" else "Снимок"
+        val label = "$kind от ${date(received)} по политике $policy. ${outcome.label}. " +
+            policyAtReport(active) + " Текущее состояние неизвестно."
+        return AdminDeviceRow(device, issued, desired, label)
+    }
+
+    fun page(raw:ByteArray,after:String,prefix:String="",startedElapsedMs:Long=SystemClock.elapsedRealtime(),
+        nowElapsedMs:Long?=null):AdminDevicesPage {
         val value=Canonical.parse(text(raw)).jsonObject
-        require(value.keys==setOf("devices","next","observedAtMs"))
-        fun number(value:JsonElement):Long=value.jsonPrimitive.let {require(!it.isString);it.long}.also {require(it in 0..9_007_199_254_740_991L)}
+        require(value.keys - "reportExpiry" == setOf("devices","next","observedAtMs"))
+        val timed = "reportExpiry" in value
+        if (timed) require(value.getValue("reportExpiry") == JsonPrimitive(true))
+        val observed = number(value.getValue("observedAtMs"))
+        require(observed > 0)
         val rows=value.getValue("devices").jsonArray
         require(rows.size<=32)
         val devices=rows.map {entry->
             val row=entry.jsonObject
-            require(row.keys==setOf("device","policyRevision","desiredRevision","report"))
+            require(row.keys - "reportValidUntilMs" == setOf("device","policyRevision","desiredRevision","report"))
             val device=row.getValue("device").jsonPrimitive.let {require(it.isString);it.content}
             require(id.matches(device) && device>after && device.startsWith(prefix,ignoreCase=true))
             val issued=number(row.getValue("policyRevision"))
             val desired=number(row.getValue("desiredRevision"))
             val report=row.getValue("report").jsonObject
-            val state=report.getValue("state").jsonPrimitive.let {require(it.isString);it.content}
-            if(state=="reported") {
-                // Only a current receipt can provide the active revision. A rollback
-                // can legitimately leave the recipient without any active policy.
-                require(report.keys==setOf("state","policyRevision","activePolicyRevision","receivedAtMs","outcome"))
-                require(issued>0 && number(report.getValue("policyRevision"))==issued)
-                val active=number(report.getValue("activePolicyRevision"))
-                val received=number(report.getValue("receivedAtMs"))
-                require(received>0)
-                val outcome=when(report.getValue("outcome").jsonPrimitive.let {require(it.isString);it.content}) {
-                    "committed"->AdminPolicyOutcome.COMMITTED
-                    "degraded"->AdminPolicyOutcome.DEGRADED
-                    "rolled_back"->AdminPolicyOutcome.ROLLED_BACK
-                    else->throw IllegalArgumentException("invalid_activation_outcome")
-                }
-                if(outcome==AdminPolicyOutcome.ROLLED_BACK)require(active<issued) else require(active==issued)
-                AdminDeviceRow(device,issued,desired,outcome.label,outcome,active,received)
-            } else {
-                val label=when(state) {
-                    "historical"->"Есть только исторический отчёт о применении"
-                    "awaiting_report"->"Ожидается отчёт о применении"
-                    "not_issued"->"Политика ещё не выдана"
-                    else->"Состояние применения неизвестно"
-                }
-                AdminDeviceRow(device,issued,desired,label)
-            }
+            val expires = row["reportValidUntilMs"]?.let { deadline(startedElapsedMs, observed, number(it)) }
+            require((expires != null) == (timed && report["state"] == JsonPrimitive("reported")))
+            activation(device, issued, desired, report, observed, expires)
         }
         require(devices.map {it.id}.distinct().size==devices.size && devices.zipWithNext().all {it.first.id<it.second.id})
         val next=value.getValue("next").jsonPrimitive.let {require(it.isString);it.content}
         require(next.isEmpty() || devices.size==32 && next==devices.last().id)
-        return AdminDevicesPage(devices.toList(),next,number(value.getValue("observedAtMs")))
+        val now = readTime(startedElapsedMs, nowElapsedMs)
+        return AdminDevicesPage(devices.map { it.expire(now) }, next, observed)
     }
-    fun document(raw:ByteArray,action:AdminReadAction,target:String):AdminDocument {
+    // The full configuration supports wide effective-field maps. Only lift the
+    // two small activation objects here, without JSON number/string coercion.
+    private fun flat(value: Any?): JsonObject {
+        require(value is JSONObject && value.length() <= 5)
+        return buildJsonObject {
+            for (key in value.keys()) {
+                when (val item = value.get(key)) {
+                    is String -> put(key, item)
+                    is Int -> put(key, item)
+                    is Long -> put(key, item)
+                    else -> throw IllegalArgumentException("invalid_activation_field")
+                }
+            }
+        }
+    }
+
+    private fun cardReceipt(root: JSONObject, device: String, start: Long): AdminDeviceRow? {
+        if (!root.has("activation")) {
+            require(!root.has("reportTiming"))
+            return null
+        }
+        val revision = root.opt("policyRevision")
+        require(revision is Int || revision is Long)
+        val issued = (revision as Number).toLong()
+        require(issued in 0..9_007_199_254_740_991L)
+        val report = flat(root.opt("activation"))
+        val timing = if (root.has("reportTiming")) flat(root.opt("reportTiming")) else null
+        if (timing == null) return activation(device, issued, 0, report, null, null)
+        require(timing.keys == setOf("observedAtMs", "validUntilMs"))
+        val observed = number(timing.getValue("observedAtMs"))
+        val expires = deadline(start, observed, number(timing.getValue("validUntilMs")))
+        return activation(device, issued, 0, report, observed, expires)
+    }
+
+    fun document(raw:ByteArray,action:AdminReadAction,target:String,startedElapsedMs:Long=SystemClock.elapsedRealtime(),
+        nowElapsedMs:Long?=null):AdminDocument {
         require(action in setOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME) && id.matches(target))
         val text=text(raw)
         val root=JSONObject(text)
         require(root.get("device") is String && root.getString("device")==target)
-        val summary=if(action==AdminReadAction.CONFIGURATION)
-            "Конфигурация сервера. Применение политики не подтверждает текущее соединение."
-        else when(root.optString("state")) {
+        require(action == AdminReadAction.CONFIGURATION || !root.has("reportTiming"))
+        val receipt = if (action == AdminReadAction.CONFIGURATION) cardReceipt(root, target, startedElapsedMs) else null
+        val summary=if(action==AdminReadAction.CONFIGURATION) {
+            val detail = when {
+                receipt == null -> "Статус применения неизвестен."
+                receipt.currentOutcome == null -> receipt.report.trimEnd('.') + "."
+                else -> "Отчёт от ${date(requireNotNull(receipt.receivedAtMs))} по политике ${receipt.policyRevision}. " +
+                    receipt.report + ". " + policyAtReport(requireNotNull(receipt.activePolicyRevision))
+            }
+            "Конфигурация сервера. $detail Применение политики не подтверждает текущее соединение."
+        } else when(root.optString("state")) {
             "recent"->"Последний отчёт устройства: недавний. Текущее соединение не проверялось."
             "stale"->"Последний отчёт устройства устарел. Текущее состояние неизвестно."
             else->"Отчёт устройства отсутствует. Текущее состояние неизвестно."
@@ -390,6 +503,7 @@ internal object AdminWire {
                 AdminPublicationRef(target,revision,root.getString("hash"))
             }
         } else null
-        return AdminDocument(chunks.toList(),summary,publication)
+        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs)
+            .expire(readTime(startedElapsedMs, nowElapsedMs))
     }
 }

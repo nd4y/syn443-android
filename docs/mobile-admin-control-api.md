@@ -1,20 +1,20 @@
 # Typed read-only native administrative API
 
-This source slice adds three administrative reads on the guarded
-`AdminProtocol`: `listDevices(after, session, scope)`,
-`deviceConfiguration(id, session, scope)` and `deviceRuntime(id, session, scope)`.
-It adds no Android screen, controller mailbox, key/journal restoration, user
-search, draft edit, publication, rollback or configuration mutation. Executable
-tests and builds belong in Actions; injected protocol outcomes are not live
-Keycloak/ACL/gateway or physical native-admin acceptance.
+The [mobile administrator screen](mobile-admin-native-ui.md) uses three
+typed reads on `AdminProtocol`. They list devices, retrieve a configuration
+and read the last runtime report. Publishing and editing use separate calls.
+GitHub Actions covers the protocol with injected replies. Live Keycloak,
+permissions, gateway access and physical acceptance are tracked separately.
 
 Every call targets exactly the signed `AdminBootstrap.apiOrigin` plus
 `/v1/control/action`. There is no arbitrary public action/body/URL method,
-browser-origin fallback or device-token promotion. The closed version1 request
-has a fresh43-character request ID, one fixed action and a closed payload:
-`after` for `configuration.devices.list`, or `id` for
-`configuration.inventory.get` / `configuration.runtime.get`. IDs follow the
-server's ASCII1..64 object-ID contract. Requests are POST `application/json`,
+browser-origin fallback or device-token promotion. A version 1 request has
+a fresh 43-character request ID and one fixed action. The list takes `after`
+and an optional `prefix`. Configuration and runtime reads take an `id`.
+The mobile panel requests `includeReportExpiry=true` only for
+`configuration.devices.list` and `configuration.inventory.get`. Other callers
+keep the existing default. IDs follow the server's 1 to 64 character ASCII
+contract. Requests are POST `application/json`,
 with DPoP Authorization, ES256 proof, access-token `ath`, exact UTF-8 request-body
 `req_hash` and a fresh `jti`. No Origin header or control-API nonce retry is used.
 Successful server replies are direct response objects, not result envelopes.
@@ -25,9 +25,14 @@ access token. A still-live refresh token does not authorize a read after access
 expiry. Current trust, key, clock, family and expiry are checked after signing
 immediately before HTTP, after HTTP and after parsing. Cancellation before
 signing sends nothing; cancellation or logout during a read publishes no result.
-Reads never consume or rotate refresh ownership and never start hidden refresh
-or retry. HTTP401 returns finite reauthentication,403 access denied and5xx
-transport failure. Error text/nonce challenges do not create another request.
+Reads preserve refresh ownership. HTTP 401 requires reauthentication,
+403 indicates denied access and 5xx indicates a transport failure.
+A server that rejects the optional timing field can receive one read without
+it. This requires HTTP 400, an exact JSON error containing only
+`code=catalog_invalid` and no DPoP nonce challenge. Both reads share the same
+20-second budget, administrative session and cancellation scope. The second
+request has a new ID, a new proof and an independent dispatch check.
+This compatibility path never repeats an edit or publication.
 
 HTTPS Date is observed against the session and latest admitted clock floor.
 After validated parsing and the final cancellation check, the existing private
@@ -55,8 +60,14 @@ Configuration exposes a small read-only metadata projection. Its complete
 accepted original JSON is retained, including nested layer/effective/issued
 fields. Those nested documents are not recompiled or claimed fully validated by
 this reader; full editor/schema/permission enforcement remains future work.
-Activation `reported`/`historical` values are publication observations, not
-current connectivity. Runtime `none`/`recent`/`stale` validates the server's
+The list indicates timing with `reportExpiry=true`. Each reported row in
+that format requires `reportValidUntilMs` after the page observation.
+A configuration can carry a `reportTiming` observation and deadline pair
+only for a reported activation. A rollback must have an active revision
+lower than the attempted revision. Applied and degraded outcomes require
+equality. Only a timed, unexpired receipt at or before its observation may
+appear in the current issue filter. Activation reports describe publication
+outcomes. Runtime `none`/`recent`/`stale` validates the server's
 sample/receipt freshness rule and finite client report, not independent traffic
 or live-TUN proof. Historical activation revisions need not equal current issued
 policy; only the server's `reported` state requires equality.

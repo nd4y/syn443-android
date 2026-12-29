@@ -541,8 +541,8 @@ internal class AdminController private constructor(private val context:Applicati
                     }
                 }
                 val body=when(kind) {
-                    "devices"->owned.protocol.listDevices(target,session,scope,prefix).wireJson()
-                    "configuration"->owned.protocol.deviceConfiguration(target,session,scope).wireJson()
+                    "devices"->owned.protocol.listDevices(target,session,scope,prefix,includeReportExpiry=true).wireJson()
+                    "configuration"->owned.protocol.deviceConfiguration(target,session,scope,includeReportExpiry=true).wireJson()
                     "publication"->{
                         val request=AdminLayerControl.publication(target,publicationRevision,publicationHash,Identity.random())
                         val view=owned.protocol.layerAction(request,session,scope) as? AdminLayerInventory
