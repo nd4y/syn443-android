@@ -39,47 +39,52 @@ internal fun AdminRestoreControl(model: AdminUiModel, restore: (String) -> Unit)
     // A replacement of the card, an operation, or retirement of a filtered
     // row disposes the whole confirmation, including any queued submission.
     key(model.status.generation, owner, reference) {
-        val scope = rememberCoroutineScope()
-        var pending by remember { mutableStateOf<Any?>(null) }
-        OutlinedButton(
-            shapes = ButtonDefaults.shapes(),
-            onClick = { if (scope.isActive && pending == null) pending = Any() },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin-restore-device"),
-        ) { Text("Вернуть предыдущие настройки") }
-        val confirmation = pending ?: return@key
-        fun dismiss() {
-            if (pending === confirmation) pending = null
-        }
-        AlertDialog(
-            onDismissRequest = ::dismiss,
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-            title = { Text("Восстановить настройки устройства?") },
-            text = {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Устройство: " + reference.device)
-                    Text("Текущая версия: " + reference.revision)
-                    Text("Вернуть настройки из версии " + (reference.revision - 1))
-                    Text("Переносятся только индивидуальные настройки. Общие правила, права и срок действия сохранятся.")
-                    Text("Будет создан локальный черновик. На устройстве ничего не изменится до отдельной публикации.")
-                }
-            },
-            confirmButton = {
-                Button(
-                    shapes = ButtonDefaults.shapes(),
-                    onClick = {
-                        if (scope.isActive && pending === confirmation) {
-                            pending = null
-                            restore(AdminRestoreBinding.of(owner, reference))
-                        }
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin-restore-confirm"),
-                ) { Text("Создать локальный черновик") }
-            },
-            dismissButton = {
-                TextButton(onClick = ::dismiss, shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin-restore-cancel")) { Text("Отмена") }
-            },
-        )
+        AdminRestoreConfirmation(owner, reference, restore)
     }
+}
+
+@Composable
+private fun AdminRestoreConfirmation(owner: String, reference: AdminPublicationRef, restore: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<Any?>(null) }
+    OutlinedButton(
+        shapes = ButtonDefaults.shapes(),
+        onClick = { if (scope.isActive && pending == null) pending = Any() },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin-restore-device"),
+    ) { Text("Вернуть предыдущие настройки") }
+    val confirmation = pending ?: return
+    fun dismiss() {
+        if (pending === confirmation) pending = null
+    }
+    AlertDialog(
+        onDismissRequest = ::dismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text("Восстановить настройки устройства?") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Устройство: " + reference.device)
+                Text("Текущая версия: " + reference.revision)
+                Text("Вернуть настройки из версии " + (reference.revision - 1))
+                Text("Переносятся только индивидуальные настройки. Общие правила, права и срок действия сохранятся.")
+                Text("Будет создан локальный черновик. На устройстве ничего не изменится до отдельной публикации.")
+            }
+        },
+        confirmButton = {
+            Button(
+                shapes = ButtonDefaults.shapes(),
+                onClick = {
+                    if (scope.isActive && pending === confirmation) {
+                        pending = null
+                        restore(AdminRestoreBinding.of(owner, reference))
+                    }
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("admin-restore-confirm"),
+            ) { Text("Создать локальный черновик") }
+        },
+        dismissButton = {
+            TextButton(onClick = ::dismiss, shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("admin-restore-cancel")) { Text("Отмена") }
+        },
+    )
 }
