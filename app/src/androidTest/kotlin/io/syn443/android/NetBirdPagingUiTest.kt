@@ -21,6 +21,7 @@ import io.syn443.android.vpn.NetBirdCommandOwner
 import io.syn443.android.vpn.NetBirdControls
 import io.syn443.android.vpn.NetBirdPageButtons
 import io.syn443.android.vpn.NetBirdStart
+import io.syn443.android.vpn.rememberNetBirdPages
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -362,11 +363,14 @@ class NetBirdPagingUiTest {
         val report = mutableStateOf(NetBirdReportFixture.overlay())
         val commands = mutableListOf<JSONObject>()
         var nextPeer: (() -> Unit)? = null
+        val expanded = mutableStateOf(true)
         compose.setContent {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            val snapshot = status(report.value, epoch = owner.value.toLong())
+            val pages = rememberNetBirdPages(snapshot)
+            if (expanded.value) Column(Modifier.verticalScroll(rememberScrollState())) {
                 key(owner.value) {
-                    val displayed = checkNotNull(NetBirdCommandOwner.read(status(report.value, epoch = owner.value.toLong())))
-                    NetBirdControls(report.value, pager = { page ->
+                    val displayed = checkNotNull(NetBirdCommandOwner.read(snapshot))
+                    NetBirdControls(report.value, pages = pages, pager = { page ->
                         if (page.section == "peers") SideEffect { nextPeer = page.next }
                         NetBirdPageButtons(page)
                     }) { method, raw ->
@@ -409,16 +413,38 @@ class NetBirdPagingUiTest {
         val originalAction = compose.runOnIdle { checkNotNull(nextPeer) }
         val peer = request("peers")
         val result = request("diagnostics")
-        expire()
+        fun expand(value: Boolean) {
+            compose.runOnIdle { expanded.value = value }
+            advanceRendering()
+        }
+        expand(false)
+        next("peers").assertDoesNotExist()
+        next("diagnostics").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(4_000)
+        expand(true)
+        for (section in listOf("peers", "diagnostics")) {
+            waiting(section).assertExists()
+            next(section).assertIsNotEnabled()
+        }
+        compose.runOnIdle {
+            originalAction()
+            assertEquals(2, commands.size)
+        }
+        compose.mainClock.advanceTimeBy(4_200)
+        advanceRendering()
+        warning("peers").assertExists()
+        warning("diagnostics").assertExists()
         show(NetBirdReportFixture.overlay(peerRequest = result, diagnosticRequest = peer))
         warning("peers").assertExists()
         warning("diagnostics").assertExists()
+        val sameFrameTap = compose.runOnIdle { checkNotNull(nextPeer) }
         // The peer list shrank. The requested page is gone, but this echo is valid.
         show(NetBirdReportFixture.overlay(total = 3, peerRequest = peer))
         warning("peers").assertDoesNotExist()
         warning("diagnostics").assertExists()
         compose.runOnIdle {
             assertNull(nextPeer)
+            sameFrameTap()
             originalAction()
             assertEquals(2, commands.size)
         }
@@ -465,9 +491,13 @@ class NetBirdPagingUiTest {
             assertEquals(6, commands.size)
         }
         val newPeer = request("peers")
-        show(NetBirdReportFixture.overlay(peerPage = 1, peerRequest = oldPeer))
+        expand(false)
+        compose.runOnIdle { report.value = NetBirdReportFixture.overlay(peerPage = 1, peerRequest = oldPeer) }
+        expand(true)
         waiting("peers").assertExists()
-        show(NetBirdReportFixture.overlay(peerPage = 1, peerRequest = newPeer))
+        expand(false)
+        compose.runOnIdle { report.value = NetBirdReportFixture.overlay(peerPage = 1, peerRequest = newPeer) }
+        expand(true)
         waiting("peers").assertDoesNotExist()
         expire()
         warning("peers").assertDoesNotExist()

@@ -136,6 +136,8 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
 
         failure = "document_failed"
         val plan = trafficPlan(uid, port, fallbackPort)
+        var seededAt = 0L
+        var rotatedAt = 0L
         // The datagram trial starts on a fresh install. Seed the encrypted
         // journal before scheduling, with both next downloads at least 59 min
         // away. These unreachable VLESS entries are never used for test traffic.
@@ -146,6 +148,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 check(!store.hasStoredConfig() && store.localRoutesWritable())
                 check(store.saveLocalRoutes(plan, "none", 0L).digest == plan.digest)
                 val then = System.currentTimeMillis() - 10_000L
+                seededAt = then
                 seedAddress(plan, 0, 1, then)
                 seedAddress(plan, 1, 8, then)
                 check(store.subscriptionSchedule(checkNotNull(store.subscriptionTarget()), then)
@@ -164,6 +167,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                     check(!reviewed.getJSONArray("subscriptions").getJSONObject(i).has("vpnAddresses"))
                     val saved = confirmed.getJSONArray("subscriptions").getJSONObject(i)
                     check(saved.opt("result") == "ok" && !saved.has("vpnAddresses"))
+                    check(seededAt > 0L && saved.getLong("updatedAt") == seededAt)
                 }
             }
         }
@@ -191,11 +195,16 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 failure = "traffic_addresses_failed"
                 val rows = state.getJSONArray("subscriptions")
                 check(rows.length() == 2)
+                if (rotated && rotatedAt == 0L) {
+                    rotatedAt = rows.getJSONObject(0).getLong("updatedAt")
+                    check(rotatedAt > seededAt)
+                }
                 for (index in 0..1) {
                     val row = rows.getJSONObject(index)
                     check(row.opt("index") == index && row.opt("result") == "ok")
                     val expectedState = if (index == 1 && rotated) "pending" else "current"
                     check(row.opt("vpnAddresses") == expectedState)
+                    check(row.getLong("updatedAt") == if (rotated) rotatedAt else seededAt)
                     check(!row.has("addresses") && !row.has("server") && !row.has("id"))
                 }
                 failure = if (starting) "traffic_selection_failed" else "traffic_match_failed"

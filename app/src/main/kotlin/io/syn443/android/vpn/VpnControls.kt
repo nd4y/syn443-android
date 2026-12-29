@@ -155,6 +155,7 @@ fun VpnControls(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val displayedCheckContext=status.optJSONObject("routeHealth")?.optString("checkContext").orEmpty()
+    val netBirdPages = rememberNetBirdPages(status)
     val displayedNetBird = if (detailsOpen && statusAvailable == true) NetBirdCommandOwner.read(status) else null
     fun command(method: String, arg: String? = null): Bundle? {
         val extras = when {
@@ -372,7 +373,8 @@ fun VpnControls(
         if (detailsOpen) {
             val heading = remember { BringIntoViewRequester() }
             var headingPlaced by remember { mutableStateOf(false) }
-            VpnSnapshotDiagnostics(status, statusAvailable, showRouteHistory = currentHistoryView === historyView, routeHeading = {
+            VpnSnapshotDiagnostics(status, statusAvailable, netBirdPages = netBirdPages,
+                showRouteHistory = currentHistoryView === historyView, routeHeading = {
                 RouteHeading(Modifier.bringIntoViewRequester(heading).onGloballyPositioned { headingPlaced = true })
             }) { method, arg ->
                 command(method, arg)
@@ -526,6 +528,7 @@ private fun resourceSnapshotText(snapshot: JSONObject): String = buildString {
 @Composable
 internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
     showRouteHistory: Boolean = false, routeHeading: @Composable () -> Unit = { RouteHeading() },
+    netBirdPages: NetBirdPages = rememberNetBirdPages(status),
     command: (String, String?) -> Unit) {
     val locked = available == true && status.opt("phase") == "NeedsUnlock"
     if (available != true || locked) {
@@ -587,7 +590,8 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
     val start = NetBirdStart.shared(LocalContext.current).action(status)
     status.optJSONObject("netbird")?.let { overlay ->
         key(status.opt("configRevision"), status.opt("generation"), status.opt("networkEpoch")) {
-            NetBirdControls(overlay, cancel, start, status.optJSONObject("routeHealth"), command = command)
+            NetBirdControls(overlay, cancel, start, status.optJSONObject("routeHealth"),
+                pages = netBirdPages, command = command)
         }
     }
 }

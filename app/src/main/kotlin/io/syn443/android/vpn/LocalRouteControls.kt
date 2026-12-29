@@ -362,7 +362,8 @@ internal fun LocalRouteControls(
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->
-                    LocalSubscriptionControls(sources, digest, writable) { change ->
+                    LocalSubscriptionControls(sources, digest, writable,
+                        showVpnAddresses = current && desiredOn && engineActive) { change ->
                         if (writable) runOnce {
                             val reply = withContext(Dispatchers.IO) { call("subscription", change) }
                             completed(reply, "Способ обновления подписки сохранён.")
@@ -370,7 +371,9 @@ internal fun LocalRouteControls(
                     }
                 }
             }
-            if (available && !writable && current && !busy) Text("Остановите VPN для импорта и смены домашнего режима.")
+            if (available && !writable && current && !busy) Text(
+                if (desiredOn) "Остановите VPN для импорта и смены домашнего режима."
+                else "Проверяем состояние VPN. Изменения пока недоступны.")
             if (available) {
                 Button(onClick = {
                     if (writable && !busy && transfer == null) {
@@ -737,7 +740,8 @@ internal fun LocalNetworkPermissionPrompt(
 private val subscriptionTime = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
 
 @Composable
-internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean, save: (Bundle) -> Unit) {
+internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean,
+                                      showVpnAddresses: Boolean, save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
     Text("Фоновая загрузка выбранным способом продолжается, даже когда VPN SYN443 отключён. " +
@@ -791,7 +795,7 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                     else -> "Время обновления неизвестно"
                 }, Modifier.testTag("$tag-time"), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!writable && source.has("vpnAddresses")) {
+                if (!writable && showVpnAddresses && source.has("vpnAddresses")) {
                     Text(when (source.opt("vpnAddresses")) {
                         "current" -> "Адреса совпадают с настройками работающего VPN."
                         "pending" -> "Сейчас в VPN настроены другие адреса. Изменения вступят в силу при переподключении."

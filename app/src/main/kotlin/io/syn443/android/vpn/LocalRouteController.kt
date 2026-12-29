@@ -72,7 +72,10 @@ internal class LocalRouteController(private val context: Context) {
                 description.put("meshEnrolled", store.localMeshEnrolled())
             }
             if (plan != null && !pending && plan.subscriptions.isNotEmpty()) {
-                description.put("subscriptions", readback?.subscriptions ?: store.subscriptionStatus(plan, running))
+                // Stop can commit before the old engine has retired. Editing
+                // remains locked, but there is no longer an intended live VPN.
+                description.put("subscriptions", readback?.subscriptions
+                    ?: store.subscriptionStatus(plan, running && cp.desiredOn))
                 LocalSubscriptionWork.completedEditPasses()?.let { description.put("scheduleEditsApplied", it) }
             }
             return description.put("available", true).put("ok", true)

@@ -23,8 +23,35 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import org.json.JSONObject
 
-private data class NetBirdViewRequest(val id: String, val page: Int, val timedOut: Boolean = false) {
+internal data class NetBirdViewRequest(val id: String, val page: Int, val timedOut: Boolean = false) {
     override fun toString() = "NetBirdViewRequest([redacted])"
+}
+
+/** These two opaque receipts belong to the VPN session. They never hold a
+ * peer, a report or a target name and do not initiate work on their own. */
+internal class NetBirdPages {
+    val peers = mutableStateOf<NetBirdViewRequest?>(null)
+    val diagnostics = mutableStateOf<NetBirdViewRequest?>(null)
+}
+
+@Composable
+internal fun rememberNetBirdPages(status: JSONObject? = null): NetBirdPages {
+    val owner = status?.let { NetBirdCommandOwner.read(it) }
+    val pages = remember(status?.opt("configRevision"), owner?.generation, owner?.epoch) { NetBirdPages() }
+    // A collapsed diagnostics panel is not a new network. Keep the two
+    // original deadlines running, even if neither section is visible.
+    NetBirdPageClock(pages.peers)
+    NetBirdPageClock(pages.diagnostics)
+    return pages
+}
+
+@Composable
+private fun NetBirdPageClock(slot: MutableState<NetBirdViewRequest?>) {
+    val request = slot.value ?: return
+    if (!request.timedOut) LaunchedEffect(slot, request.id) {
+        delay(8_000)
+        if (slot.value === request) slot.value = request.copy(timedOut = true)
+    }
 }
 
 // Keep the receipt deadline independent of any SDK sample on the same report.
@@ -134,6 +161,7 @@ internal fun NetBirdControls(
     routeHealth: JSONObject? = null,
     resourceClock: () -> Long = android.os.SystemClock::elapsedRealtime,
     wallClock: () -> Long = System::currentTimeMillis,
+    pages: NetBirdPages = rememberNetBirdPages(),
     pager: @Composable (NetBirdPager) -> Unit = { NetBirdPageButtons(it) },
     command: (String, String?) -> Unit,
 ) {
@@ -189,7 +217,7 @@ internal fun NetBirdControls(
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
             Text("Обновить статус NetBird")
         }
-        NetBirdSection("peers", "Пиры", model.peers, pager, command)
+        NetBirdSection("peers", "Пиры", model.peers, pages.peers, pager, command)
         Text("Путь пира показан отдельно от способа подключения NetBird. Для ICE указаны локальный и удалённый типы кандидатов.")
         for ((index, row) in model.peers.rows.withIndex()) {
             val state = when (row.state) {
@@ -260,7 +288,7 @@ internal fun NetBirdControls(
             Text("$scope\nОтветили ${page.replies} · без ответа ICMP ${page.noReply} · без результата ${page.withoutResult}",
                 Modifier.testTag("netbird-probe-counts"))
         }
-        NetBirdSection("diagnostics", "Результаты", model.diagnostics, pager, command)
+        NetBirdSection("diagnostics", "Результаты", model.diagnostics, pages.diagnostics, pager, command)
         for ((index, row) in model.diagnostics.rows.withIndex()) {
             val name = (row.fqdn ?: "н/д") + if (row.truncated) " (имя сокращено)" else ""
             val label = if (model.diagnosticWarning != null && row.state in setOf("checking", "queued"))
@@ -332,10 +360,11 @@ internal fun NetBirdPageButtons(pager: NetBirdPager) {
 
 @Composable
 private fun NetBirdSection(section: String, title: String, value: NetBirdPresentation.Section,
-    pager: @Composable (NetBirdPager) -> Unit, command: (String, String?) -> Unit) {
+    slot: MutableState<NetBirdViewRequest?>, pager: @Composable (NetBirdPager) -> Unit,
+    command: (String, String?) -> Unit) {
     val view = value.view
     val owner = rememberCoroutineScope()
-    var latest by remember(section) { mutableStateOf<NetBirdViewRequest?>(null) }
+    var latest by slot
     val current = latest
     // The host can publish a matching page after the UI wait expires. Keep
     // only this section's last ID until its echo, a new tap or owner disposal.
@@ -346,12 +375,8 @@ private fun NetBirdSection(section: String, title: String, value: NetBirdPresent
     if (confirmed) SideEffect {
         if (latest === current) latest = null
     }
-    if (pending && current != null) LaunchedEffect(current.id) {
-        delay(8_000)
-        if (latest === current) latest = current.copy(timedOut = true)
-    }
     // A queued click also belongs to one displayed page within this owner.
-    val frame = remember(section, view?.page, view?.pages, view?.request, current) { Any() }
+    val frame = remember(slot, section, view?.page, view?.pages, view?.request, current) { Any() }
     val shown by rememberUpdatedState(frame)
     fun request(page: Int) {
         if (!owner.isActive || frame !== shown || page !in 0..63 || latest?.timedOut == false) return

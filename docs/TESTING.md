@@ -44,9 +44,13 @@ unused VLESS entries. Their addresses are compared with the launch plan
 before and after the live selector change. Only the debug AVD has a
 non-exported, same-UID fixture in the controller process. It rejects a
 stopped VPN and a different base. For the two fixed test sources it
-confirms the first address again and changes only the second. The host
-requires the ordered comparison receipt before the UDP exchange. The test
-must still see current/pending afterwards. It does not dial either VLESS
+confirms the first address again and changes only the second. Both update
+times must stay at the seed value through both refused rotations and the
+selector change. Both must advance together on the accepted update. The
+host requires the ordered comparison receipt before the UDP exchange.
+The test must still see current/pending and the same two update times
+afterwards. A separate UI check keeps edits disabled while Stop retires
+the engine and removes both comparison labels. It does not dial either VLESS
 entry or prove a provider refresh. The separate HTTPS trial checks the
 delivery modes, stale data and a projected new launch.
 
@@ -689,7 +693,11 @@ that any particular proxy caused a failure on a physical network.
 
 The page request includes the displayed VPN generation and network epoch
 on the private Android call. Lifecycle tests check that a missing or stale
-owner cannot dispatch a page and that the current network can. The debug
+owner cannot dispatch a page and that the current network can. Both
+pending requests retain their original eight-second deadlines while the
+diagnostic panel is collapsed. Reopening must neither send new commands
+nor re-enable an outstanding page. A current echo received while hidden
+resolves the request on reopening. An old echo cannot do so. The debug
 CLI retains its separate empty-extras contract. Compose tests retire a
 cancel callback across a close and reopen of the same job. A cancellation
 already submitted keeps its own acknowledgement and timeout. The test

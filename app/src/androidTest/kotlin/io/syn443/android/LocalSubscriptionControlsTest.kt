@@ -30,6 +30,7 @@ class LocalSubscriptionControlsTest {
     private val digest = "d".repeat(64)
     private val sources = mutableStateOf(JSONArray())
     private val writable = mutableStateOf(true)
+    private val running = mutableStateOf(false)
     private val changes = mutableListOf<Bundle>()
 
     private fun source(index: Int, mode: String = "panel", result: String = "waiting", at: Long = 0L) =
@@ -42,7 +43,7 @@ class LocalSubscriptionControlsTest {
         ui.setContent {
             Syn443Theme {
                 Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
-                    LocalSubscriptionControls(sources.value, digest, writable.value) { changes.add(it) }
+                    LocalSubscriptionControls(sources.value, digest, writable.value, running.value) { changes.add(it) }
                 }
             }
         }
@@ -116,6 +117,7 @@ class LocalSubscriptionControlsTest {
     }
 
     @Test fun disablesModeChangesWhileVpnIsActive() {
+        running.value = true
         writable.value = false
         render(JSONArray().put(source(0, "direct")))
         ui.onNodeWithTag("local-subscriptions-locked").assertTextContains("VPN выключен", substring = true)
@@ -158,7 +160,14 @@ class LocalSubscriptionControlsTest {
         }
         first.assertTextEquals(current)
         second.assertTextEquals(unknown)
-        ui.runOnIdle { writable.value = true }
+        // The user stopped the VPN. A retiring process can keep edits locked.
+        // Do not attribute its last addresses to a currently running VPN.
+        ui.runOnIdle { running.value = false }
+        first.assertDoesNotExist()
+        second.assertDoesNotExist()
+        ui.onNodeWithTag("local-subscription-0-direct").assertIsNotEnabled()
+        ui.onNodeWithTag("local-subscription-1-panel").assertIsNotEnabled()
+        ui.runOnIdle { running.value = true; writable.value = true }
         first.assertDoesNotExist()
         second.assertDoesNotExist()
         ui.onNodeWithTag("local-subscriptions-locked").assertDoesNotExist()
