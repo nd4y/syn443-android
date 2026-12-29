@@ -330,6 +330,11 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {**context, 'identities': observed})
 
+    def test_route_resume_requires_exact_browser_inventory_and_home_lease_outcomes(self):
+        self.assert_named_outcome_gate('ROUTE_RESUME_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact route resume and scope withdrawal outcomes')
+
     def test_admin_transfer_requires_profile_expiry_browser_and_layer_numbers(self):
         self.assert_named_outcome_gate('ADMIN_TRANSFER_REQUIRED', [
             ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),

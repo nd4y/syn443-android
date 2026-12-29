@@ -95,7 +95,7 @@ class AdminServiceBridgeTest {
             var ticket: String? = null
             val resolver = resolver { method, arg, extras ->
                 calls.add(method)
-                if (method == "admin-status") {
+                if (method == "admin-status" || method == "auth-status") {
                     assertNull(arg)
                     assertNull(extras)
                 } else {
@@ -116,6 +116,7 @@ class AdminServiceBridgeTest {
                         "admin-browser-result" -> putString("json", """{"state":"gone","reason":""}""")
                         "admin-status" -> putString("json", JSONObject().put("generation", generation)
                             .put("phase", phase).put("busy", false).put("reason", "").toString())
+                        "auth-status" -> putString("json", status().toString())
                         "admin-browser-cancel" -> putBoolean("admitted", false)
                         else -> throw AssertionError("Unexpected administrative operation")
                     }
@@ -124,7 +125,7 @@ class AdminServiceBridgeTest {
             val bridge = ResolverAdminUiBridge(resolver, selected)
             val failure = assertThrows(AdminUiFailure::class.java) { runBlocking { bridge.browser(41L) } }
             assertEquals(reason, failure.code)
-            assertEquals(listOf("admin-browser-start", "admin-browser-result", "admin-status", "admin-browser-cancel"), calls)
+            assertEquals(listOf("admin-browser-start", "admin-browser-result", "admin-status", "auth-status", "admin-browser-cancel"), calls)
         }
     }
 
@@ -132,6 +133,42 @@ class AdminServiceBridgeTest {
         .put("generation", selected.generation).put("profileReady", true).put("profilePanel", true)
         .put("busy", false).put("serviceAdminSelection", selected.selection)
         .put("controlPanelConfigured", false).put("registrationMayExist", false)
+
+    @Test fun restoredServiceCannotAdoptAnotherSelectionEvenWithTheSameGeneration() {
+        var current = status()
+        val calls = mutableListOf<String>()
+        val resolver = resolver { method, arg, extras ->
+            assertNull(arg)
+            assertNull(extras)
+            calls.add(method)
+            val state = when (method) {
+                "auth-status" -> current
+                "admin-status" -> JSONObject().put("generation", 17).put("phase", "AUTHENTICATED")
+                    .put("busy", false).put("reason", "")
+                else -> throw AssertionError("Unexpected action")
+            }
+            Bundle().apply { putString("json", state.toString()) }
+        }
+        val screen = ResolverAdminUiBridge(resolver, selected)
+        val ready = AdminUiStatus(17, AdminUiPhase.AUTHENTICATED)
+        assertEquals(ready, runBlocking { screen.status() })
+        assertEquals(listOf("admin-status", "auth-status"), calls)
+        for (replacement in listOf(
+            status().put("serviceAdminSelection", "b".repeat(32)),
+            status().put("generation", selected.generation + 1),
+            status().apply { remove("serviceAdminSelection") },
+            status().put("phase", "POLICY_CACHED"),
+        )) {
+            calls.clear()
+            current = replacement
+            val failure = assertThrows(AdminUiFailure::class.java) { runBlocking { screen.status() } }
+            assertEquals("SERVICE_CHANGED", failure.code)
+            assertEquals(listOf("admin-status", "auth-status"), calls)
+        }
+        calls.clear()
+        assertEquals(ready, runBlocking { ResolverAdminUiBridge(resolver).status() })
+        assertEquals(listOf("admin-status"), calls)
+    }
 
     @Test fun selectedServicePortalRequiresTheSameSelectionBeforeAndAfterResolution() {
         val origin = "https://panel.example.invalid"
@@ -170,7 +207,7 @@ class AdminServiceBridgeTest {
             if (success) assertEquals(origin, runBlocking { bridge.webPanel() })
             else {
                 val failure = assertThrows(AdminUiFailure::class.java) { runBlocking { bridge.webPanel() } }
-                assertEquals("UNAVAILABLE", failure.code)
+                assertEquals(if (admitted) "SERVICE_CHANGED" else "UNAVAILABLE", failure.code)
             }
             assertEquals(expected, calls)
         }

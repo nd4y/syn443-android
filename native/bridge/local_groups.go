@@ -115,9 +115,11 @@ func (e *Runtime) LocalGroups() string {
 			if entry.manual || !slices.Equal(selected.All(), entry.members) {
 				return "[]"
 			}
-			// Now falls back to UDP while the TCP probe is still pending.
-			row.Selected = slices.Index(entry.members, selected.NowTCP())
-			row.UDP = slices.Index(entry.members, selected.NowUDP())
+			// A failed dial can retire a candidate before the next scan
+			// publishes its winners. Report what a new connection can use.
+			tcp, udp := selected.PassiveSelection()
+			row.Selected = slices.Index(entry.members, tcp)
+			row.UDP = slices.Index(entry.members, udp)
 		default:
 			return "[]"
 		}

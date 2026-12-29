@@ -87,6 +87,20 @@ screen, that a new visit requires a new tap, and that the VPN owner, configurati
 routing and device registration stay unchanged through login and logout.
 The portal-only descriptor must still offer browser access without native sign-in.
 
+## Returning to the browser and the current network
+
+Four additional emulator cases cover a browser return without a stop,
+a stale service selection after controller recreation, retiring the screen
+instead of retrying against that selection, and dropping card contents and
+favorites on an authoritative list withdrawal. The API fixture separately
+tests scoped and complete withdrawal without ending the OIDC session.
+
+Two local home cases advance elapsed time across an uptime pause, deliver
+a late TLS success, and check a DNS response against its original deadline
+even after a valid early renewal. The native tests compare the TCP and UDP
+choices on screen to the next dial after a failure, before the next scan.
+No Android alarm is added. Real Wi-Fi handover still requires hardware.
+
 ## Mobile administrative entry and card refresh
 
 Five mandatory AdminOperationRouteTest cases cover registration withdrawal.

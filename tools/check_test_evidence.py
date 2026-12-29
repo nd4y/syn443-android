@@ -2208,6 +2208,21 @@ ADMIN_TRANSFER_REQUIRED = {
 if mode in ADMIN_TRANSFER_REQUIRED:
     assert set(ADMIN_TRANSFER_REQUIRED[mode]) <= set(identities), "Missing exact administrator delivery or inventory cases"
 
+# Resume without a fresh browser launch, retire stale inventory and fence
+# DNS exchanges when an optional home TLS proof elapses in deep sleep.
+ROUTE_RESUME_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.HomeWiFiProofTest', 'localTlsExpiryRetiresLateSuccessBeforeTimerAndAllowsFreshFallback'),
+        ('io.syn443.android.HomeWiFiProofTest', 'localDnsUsesOriginalDeadlineAcrossRenewalAndIgnoresUnscopedModes'),
+        ('io.syn443.android.AdminServiceBridgeTest', 'restoredServiceCannotAdoptAnotherSelectionEvenWithTheSameGeneration'),
+        ('io.syn443.android.AdminOperationRouteTest', 'browserResumeWithoutStopRefreshesOnlyPendingLogin'),
+        ('io.syn443.android.AdminOperationRouteTest', 'retiredServiceRequiresAnExplicitReturnInsteadOfRetryingLogin'),
+        ('io.syn443.android.AdminOperationRouteTest', 'inventoryWithdrawalDiscardsDetailsAndShortcutsWithoutSigningOut'),
+    ],
+}
+if mode in ROUTE_RESUME_REQUIRED:
+    assert set(ROUTE_RESUME_REQUIRED[mode]) <= set(identities), "Missing exact route resume and scope withdrawal outcomes"
+
 # Explicit anonymous service refresh is not a token, role or device-authority update.
 ADMIN_SERVICE_REFRESH_REQUIRED = {
     'identity': [

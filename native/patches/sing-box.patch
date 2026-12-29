@@ -1947,10 +1947,10 @@ index 730040f..c738a2c 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..0037261
+index 0000000..504e59f
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,508 @@
+@@ -0,0 +1,529 @@
 +package group
 +
 +import (
@@ -1978,6 +1978,27 @@ index 0000000..0037261
 +		}
 +	}
 +	return ""
++}
++
++// PassiveSelection reports verified candidates for new connections without
++// starting a probe, publishing a selection or interrupting existing traffic.
++func (s *URLTest) PassiveSelection() (tcp, udp string) {
++	g := s.group
++	if g == nil {
++		return "", ""
++	}
++	g.selectionAccess.RLock()
++	defer g.selectionAccess.RUnlock()
++	if g.probeCtx.Err() != nil {
++		return "", ""
++	}
++	if member, verified := g.selectLocked(N.NetworkTCP); verified && member != nil {
++		tcp = member.Tag()
++	}
++	if member, verified := g.selectLocked(N.NetworkUDP); verified && member != nil {
++		udp = member.Tag()
++	}
++	return tcp, udp
 +}
 +
 +func (g *URLTestGroup) selected(network string) adapter.Outbound {
@@ -3200,10 +3221,10 @@ index 0000000..f9a2b97
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..28b366e
+index 0000000..39894b6
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1521 @@
+@@ -0,0 +1,1570 @@
 +package group
 +
 +import (
@@ -3473,6 +3494,55 @@ index 0000000..28b366e
 +	udp, _, err = g.selectReady(ctx, N.NetworkUDP)
 +	if err != nil || udp.Tag() != "b" {
 +		t.Fatalf("udp after network reset: %v %v", udp, err)
++	}
++}
++
++func TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate(t *testing.T) {
++	g := newHealthGroup(t, unavailable, unavailable)
++	g.udpLink = "udp://127.0.0.1:53"
++	s := &URLTest{group: g}
++	expect := func(tcp, udp string) {
++		t.Helper()
++		if stream, packet := s.PassiveSelection(); stream != tcp || packet != udp || g.checking.Load() {
++			t.Fatal("passive selection disagreed with verified history or started a scan")
++		}
++	}
++	expect("", "")
++	now := time.Now()
++	g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: now, Delay: 10})
++	g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: now, Delay: 500})
++	g.udpHistory.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: now, Delay: 500})
++	g.udpHistory.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: now, Delay: 10})
++	expect("a", "b")
++	if s.NowTCP() != "" || s.NowUDP() != "" {
++		t.Fatal("passive read published a choice during a scan")
++	}
++	g.performUpdateCheck()
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	failed := func(network, tag string) {
++		t.Helper()
++		g.forgetFailedDial(ctx, g.generation.Load(), network, tag, errors.New("offline"))
++	}
++	ready := func(network, tag string) {
++		t.Helper()
++		member, _, err := g.selectReady(ctx, network)
++		if err != nil || member == nil || member.Tag() != tag {
++			t.Fatal("passive choice differed from the next connection")
++		}
++	}
++	failed(N.NetworkTCP, "a")
++	expect("b", "b")
++	ready(N.NetworkTCP, "b")
++	failed(N.NetworkUDP, "b")
++	expect("b", "a")
++	ready(N.NetworkUDP, "a")
++	failed(N.NetworkTCP, "b")
++	expect("", "a")
++	failed(N.NetworkUDP, "a")
++	expect("", "")
++	if s.NowTCP() != "a" || s.NowUDP() != "b" {
++		t.Fatal("passive read overwrote the published members before the next scan")
 +	}
 +}
 +

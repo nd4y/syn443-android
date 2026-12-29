@@ -25,11 +25,18 @@ configuration publication is established by preparing these files.
 - «Войти как администратор в приложении» открывает экран управления устройствами.
   Эта кнопка появляется, если файл содержит и адрес панели, и настройки
   мобильного входа. На экране входа нажмите «Войти как администратор».
-  Если браузер не открылся, нажмите «Продолжить вход в браузере».
+  Когда вход будет подготовлен, нажмите «Продолжить вход в браузере».
 
-Завершите вход в Keycloak и вернитесь в приложение. Когда появится надпись
-«Административный вход подтверждён», откройте список. Пустой список возможен,
-если у оператора нет действующего права на просмотр ни одного устройства.
+Завершите вход в Keycloak и вернитесь в приложение. После сообщения
+«Административный вход подтверждён» загрузится список. Если приложение
+показало «Выбор сервиса устарел», нажмите «Назад» и повторно откройте вход
+в разделе «Управление». Если кнопки нет, откройте действующий файл сервиса.
+
+Если доступ остался только к другим ресурсам, полный список устройств
+будет пустым. Если сервер запретил просмотр списка, приложение уберёт
+карточку и избранное и покажет сообщение о нехватке прав. При частичном
+поиске отсутствие строки само по себе не удаляет её из избранного.
+
 Для выхода из мобильной сессии нажмите «Выйти из административной сессии».
 Сеанс веб-панели завершается отдельно.
 
@@ -230,23 +237,31 @@ active policy facts; leaving the selected review discards that RAM-only result.
 
 The bridge dispatches `admin-status`, `admin-login`, `admin-logout` and
 `admin-callback` through `content://io.syn443.control`.
-Reads use a fresh32-hex operation ID plus captured administrative generation:
+Reads use a fresh 32-hex operation ID and the captured administrative generation.
 `admin-read-start` carries generation/action/target; `admin-read-result` returns
 finite state JSON and a UTF-8 `body` byte array; `admin-read-cancel` addresses only
 that operation/generation. The controller retains its own single-worker,
 authority and cancellation guarantees. UI polling exists only while foreground
-and an operation is pending, at one-second intervals with a60-second bound.
+and an operation is pending, at one-second intervals with a 60-second bound.
 Leaving the foreground cancels that UI job and clears RAM device/documents.
 No body is logged, automatically copied, saved in state or passed as an Intent
 extra. An explicit text-selection gesture is the only configuration copy path.
 
-The full web-panel shortcut captures the ordinary device login generation,
+On a phone with an enrolled VPN, the full web-panel shortcut captures
+the ordinary device login generation,
 checks `auth-admin-panel` and requests at most one `auth-admin-poll`, then polls
 only that captured generation while foreground. It does not borrow the native
 administrative generation or session. Origins are never carried in status.
 
-An explicit browser tap starts one fresh32-hex `admin-browser-start` handoff,
-then polls `admin-browser-result` at one-second intervals for at most30 seconds
+Before enrollment the native screen uses the selected service instead.
+It compares the current service generation and selection on each status
+read, and again before and after the portal lookup. A retired selection
+leaves only the Back action. A pause without a stop during an idle browser
+handoff causes a single status refresh on resume. It can load a list only
+for that same login. An ordinary stop and start already refresh the screen.
+
+An explicit browser tap starts one fresh 32-hex `admin-browser-start` handoff,
+then polls `admin-browser-result` at one-second intervals for at most 30 seconds
 while foreground. The controller revalidates current signed discovery and
 authorization on its worker before exposing the one-use URL. There is no cached
 `admin-browser` fallback. The UI carries the controller's original

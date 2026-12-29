@@ -124,14 +124,21 @@ test roots separately and rejects the API with both system trust and the
 issuer root before sending any authorization data.
 
 The fixture creates two approved devices under a separate synthetic account.
-One read grant allows the mobile operator to list one device and open its
-unassigned card. After refresh, the operator obtains the same list with
-the same proof key and a new access token. The fixture removes that one
-grant before the fourth request. The next list must be empty even while
-the session is valid. The fixture checks consumption of all four proofs,
-three list audit entries and the unchanged device records.
+The mobile operator has a read grant for one device and an independent
+read grant for a template. The first three requests list the visible
+device, open its unassigned card and confirm the same list after token
+rotation using the same DPoP key. Three further requests check withdrawal.
 
-The workflow checks the four actual server interactions and the JVM
+1. With only the template grant left, the device list must be empty.
+2. Reading the previous card by exact ID must return HTTP 403.
+3. After the template grant is withdrawn, the list must also return HTTP 403.
+
+Both denials must have exactly the catalog denial response. Five unique
+proofs must be consumed. The sixth is verified and refused before insertion
+because the actor has no active grants. The fixture checks three successful
+list audit entries, a valid mobile session and both unchanged device records.
+
+The workflow checks all six server interactions and the JVM
 outcome independently. A skipped Go case or a missing completion marker
 fails the job. The fixture covers the core protocol and service boundary.
 A platform browser, hardware key, actual deployment and on-device VPN still

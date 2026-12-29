@@ -1446,6 +1446,12 @@ class TunnelService : VpnService() {
                 retire(false)
                 return
             }
+            // Handler delays use uptime. A local TLS lease uses elapsed time
+            // and can expire in deep sleep before the scheduled renewal runs.
+            if (!retiring && localRouteSession && dispatchReceipt != null && localRoutes.expired()) {
+                retire(false)
+                return
+            }
             policyTick()
             if (retiring) return
             val now = SystemClock.uptimeMillis()
@@ -2055,8 +2061,12 @@ class TunnelService : VpnService() {
             val selectedGeneration = boundGeneration
             val selected = checkNotNull(network)
             val selectedEpoch = epoch
+            // A timely renewal may keep the route, but cannot extend a DNS
+            // exchange that already entered under the previous deadline.
+            val localDeadline = if (localRouteSession) localRoutes.captureDeadline() else null
             fun current() = !destroyed && !retiring && boundGeneration == selectedGeneration &&
-                session == token && selected == network && selectedEpoch == epoch
+                session == token && selected == network && selectedEpoch == epoch &&
+                (localDeadline == null || localRoutes.allowsNewSocket(localDeadline))
             check(query.size in 12..4096 && current() && Recovery.current(store.checkpoint(), selectedGeneration))
             val response = physicalDns.exchange(current = ::current) { cancellation, answer ->
                 android.net.DnsResolver.getInstance().rawQuery(selected, query, android.net.DnsResolver.FLAG_NO_RETRY,
@@ -2065,8 +2075,7 @@ class TunnelService : VpnService() {
                         override fun onError(error: android.net.DnsResolver.DnsException) { answer.completeExceptionally(error) }
                     })
             }
-            check(Recovery.current(store.checkpoint(), selectedGeneration) && current())
-            check(response.size <= 65535)
+            check(response.size <= 65535 && Recovery.current(store.checkpoint(), selectedGeneration) && current())
             return response
         }
         override fun protect(fd: ParcelFileDescriptor, session: String): Boolean = fd.use {

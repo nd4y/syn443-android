@@ -111,6 +111,7 @@ internal class AdminUiFailure(code:String):Exception("administrative_operation_f
 internal fun adminErrorText(code:String)=when(code.uppercase(Locale.ROOT)) {
     "REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"->"Сессия завершена. Войдите как администратор снова."
     "ACCESS_DENIED"->"Недостаточно прав для этого действия."
+    "SERVICE_CHANGED"->"Нажмите «Назад» и заново откройте вход администратора в разделе «Управление». Если кнопки нет, откройте действующий файл сервиса."
     "BUSY"->"Другая операция ещё выполняется. Повторите попытку."
     "TRANSPORT"->"Сервер управления недоступен. Проверьте сеть и повторите попытку."
     "CANCELLED"->"Операция отменена."
@@ -175,6 +176,9 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
         val phase=value.getValue("phase").jsonPrimitive.let {require(it.isString);AdminUiPhase.valueOf(it.content)}
         val busy=value.getValue("busy").jsonPrimitive.let {require(!it.isString);it.boolean}
         val reason=value.getValue("reason").jsonPrimitive.let {require(it.isString && it.content.length<=64);it.content}
+        // The saved Activity intent can outlive the controller's service
+        // selection. Never present a different selection's session or actions.
+        service?.let { requireSelection(it) }
         AdminUiStatus(generation,phase,busy,reason)
     }
     override suspend fun login(generation:Long)=rpc("admin-login",generation.toString(),service?.extras()).getBoolean("admitted")
@@ -520,20 +524,20 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
             withContext(NonCancellable+Dispatchers.IO) {runCatching {rpc("admin-read-cancel",id,resultInput)}}
         }
     }
+    private suspend fun requireSelection(entry: AdminServiceEntry) {
+        val raw = rpc("auth-status").getString("json") ?: throw AdminUiFailure("UNAVAILABLE")
+        if (JSONObject(raw).serviceAdminSelection(entry.generation) != entry.selection)
+            throw AdminUiFailure("SERVICE_CHANGED")
+    }
     private suspend fun serviceOrigin(entry:AdminServiceEntry):String {
-        suspend fun requireSelection() {
-            val json=rpc("auth-status").getString("json") ?:throw AdminUiFailure("UNAVAILABLE")
-            if(JSONObject(json).serviceAdminSelection(entry.generation)!=entry.selection)
-                throw AdminUiFailure("UNAVAILABLE")
-        }
-        requireSelection()
+        requireSelection(entry)
         val ticket=UUID.randomUUID().toString().replace("-","")
         val request=Bundle().apply {putLong("generation",entry.generation)}
         if(!rpc("auth-portal-start",ticket,request).getBoolean("admitted"))throw AdminUiFailure("UNAVAILABLE")
         repeat(50) {
             val origin=rpc("auth-portal-result",ticket).getString("origin")
             if(origin!=null) {
-                requireSelection()
+                requireSelection(entry)
                 return origin
             }
             delay(100)

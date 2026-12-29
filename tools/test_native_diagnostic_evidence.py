@@ -20,6 +20,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                      'TestWireGuardLocalIPv6DNSViaURLTest',
                      'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
                      'TestLocalActivityTracksTUNRuleIdentityAndDefault',
+                     'TestLocalGroupsHideFailedURLTestChoiceBeforeNextScan',
                      'TestLocalGroupsObserveURLTestButCannotOverrideIt',
                      'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
                      'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
@@ -56,11 +57,27 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         for marker in ('upload-artifact', 'workflow_run:', 'pull_request_target:', 'id-token:'):
             self.assertNotIn(marker, workflow)
 
+    def test_passive_group_selection_requires_ordinary_and_race_outcomes(self):
+        script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
+        name = 'TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate'
+        pattern = re.search(r"-run '([^']+)' github.com/sagernet/sing-box/protocol/group ", script)
+        self.assertIsNotNone(pattern)
+        for test in (name, 'TestURLTestEarlyTCPAdmission', 'TestURLTestEarlyTCPReserve'):
+            self.assertRegex(test, pattern[1])
+        gates = re.findall(r'for test in ([^;]+); do\n([^\n]+)', script)
+        streams = [body for names, body in gates if name in names.split()]
+        self.assertEqual(len(streams), 2)
+        for body, stream in zip(streams, ('early-tcp-tests', 'native-patched-race-tests')):
+            self.assertIn(f'"$work/{stream}.jsonl"', body)
+            self.assertIn('.Package == "github.com/sagernet/sing-box/protocol/group"', body)
+            self.assertIn('.Test == $test', body)
+            self.assertIn('== ["run","pass"]', body)
+
     def test_transport_matrix_cannot_omit_leaf_or_replace_package(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(241, verify(rows, names, package))
+        self.assertEqual(242, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):

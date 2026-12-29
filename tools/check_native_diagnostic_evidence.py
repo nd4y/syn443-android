@@ -17,6 +17,7 @@ TRANSPORT_REQUIRED = {
     'TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements',
     'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
     'TestLocalGroupsAreIndexedAndBoundToOneLiveSession',
+    'TestLocalGroupsHideFailedURLTestChoiceBeforeNextScan',
     'TestLocalGroupsObserveURLTestButCannotOverrideIt',
     'TestLocalRoutesMixedDNSRejectsInvalidBindings',
     'TestLocalRoutesMixedDNSRouting',
