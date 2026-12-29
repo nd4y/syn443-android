@@ -152,7 +152,7 @@ adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 # Observe it from the app UID before the long instrumentation matrix starts.
 python3 tools/run_enrolled_vpn.py --prepare-wifi
 # API 37 observed 442 s across the login and two admin classes alone.
-# Run the 52 admin UI cases next, before chat storage/media and local routes.
+# Run the complete admin UI set next, before chat storage/media and local routes.
 # All six phases are mandatory. Their individual ceilings can sum to more
 # than this independent wall-clock limit, which includes wrapper overhead.
 # The separate Actions job deadline is unchanged.
