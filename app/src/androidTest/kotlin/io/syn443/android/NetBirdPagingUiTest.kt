@@ -412,6 +412,8 @@ class NetBirdPagingUiTest {
 
         val originalAction = compose.runOnIdle { checkNotNull(nextPeer) }
         val peer = request("peers")
+        // The two clocks must remain independent while the panel is hidden.
+        compose.mainClock.advanceTimeBy(1_500)
         val result = request("diagnostics")
         fun expand(value: Boolean) {
             compose.runOnIdle { expanded.value = value }
@@ -430,7 +432,14 @@ class NetBirdPagingUiTest {
             originalAction()
             assertEquals(2, commands.size)
         }
-        compose.mainClock.advanceTimeBy(4_200)
+        compose.mainClock.advanceTimeBy(2_800)
+        advanceRendering()
+        warning("peers").assertExists()
+        next("peers").assertIsEnabled()
+        waiting("diagnostics").assertExists()
+        next("diagnostics").assertIsNotEnabled()
+        warning("diagnostics").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(1_500)
         advanceRendering()
         warning("peers").assertExists()
         warning("diagnostics").assertExists()
@@ -493,10 +502,14 @@ class NetBirdPagingUiTest {
         val newPeer = request("peers")
         expand(false)
         compose.runOnIdle { report.value = NetBirdReportFixture.overlay(peerPage = 1, peerRequest = oldPeer) }
+        advanceRendering()
+        next("peers").assertDoesNotExist()
         expand(true)
         waiting("peers").assertExists()
         expand(false)
         compose.runOnIdle { report.value = NetBirdReportFixture.overlay(peerPage = 1, peerRequest = newPeer) }
+        advanceRendering()
+        next("peers").assertDoesNotExist()
         expand(true)
         waiting("peers").assertDoesNotExist()
         expire()

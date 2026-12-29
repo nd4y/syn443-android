@@ -31,7 +31,10 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     private var rootRotationPhase: String? = null
     private var localRoutePhase: String? = null
     private var localFeedArguments: Bundle? = null
+    private var packagedSshArguments: Bundle? = null
     override fun onCreate(args:Bundle?) {
+        packagedSshArguments = args?.takeIf { it.keySet().any { key -> key.startsWith("packagedSsh") } }
+            ?.let { Bundle(it) }
         localFeedArguments = args?.takeIf { it.containsKey("localFeedPort") || it.containsKey("localFeedCa") }
         if (args?.containsKey("localRoutePhase") == true) {
             localRoutePhase = args.getString("localRoutePhase").orEmpty()
@@ -121,6 +124,14 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     }
 
     override fun onStart() {
+        packagedSshArguments?.let { args ->
+            val fixture = PackagedSshFixture()
+            val port = runCatching { fixture.run(args) }.getOrNull()
+            finish(if (port == null) 0 else android.app.Activity.RESULT_OK, Bundle().apply {
+                putString("packagedSsh", if (port == null) "failed-${fixture.stage}" else "passed-$port")
+            })
+            return
+        }
         localFeedArguments?.let { args ->
             val outcome = LocalFeedHttpsFixture(targetContext).run(args)
             finish(if (outcome == "ok") android.app.Activity.RESULT_OK else 0,

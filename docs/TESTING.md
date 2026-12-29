@@ -1226,6 +1226,30 @@ provider credentials, VPN permission, configuration import or enrollment change.
 The fixture covers the packaged dialer and diagnostics, without opening a TUN
 or qualifying an external provider or XHTTP/TLS deployment.
 
+### Packaged VLESS and SSH
+
+On API 35 the Actions runner prepares a separate loopback SSH peer using
+the same pinned SSH module as the engine. A fresh instrumentation install
+runs two independent JNI checks through a VLESS entry in the emulator.
+The peer creates a temporary Ed25519 host key and a second unrelated public
+pin. Only public test values and the loopback port cross ADB.
+
+For the matching key, the runner accepts one synthetic password and exactly
+one direct-tcpip channel. Its target is an assertion inside the server.
+The server sends the expected SSH banner and never opens a target socket.
+The device and host must report the same destination port. For the other
+pin, the peer must have sent a signed handshake and observed a disconnect
+before any authentication attempt. The app must report a completed dial
+failure without a timeout or refusal cause. The VLESS entry checks the
+declared SSH destination. Listeners at both apparent destinations must
+remain untouched throughout both attempts.
+
+The harness requires fresh, inactive controller state before and after the
+trial. It checks the peer executable against the preparation digest and
+requires the peer to exit successfully. No fixture is shipped in the app.
+This proves an Android diagnostic path on the test image. Real-provider
+interoperability, TUN forwarding and network handover have separate gates.
+
 ### Route attribution during a selector change
 
 The native test covers a stable selector, a selector that changes during dial,

@@ -29,6 +29,12 @@ failed; that failure is distinct from the native protocol result.
 | SOCKS5 UDP over HTTP entry | Unsupported packet path must fail without physical UDP escape |
 | SSH | Actual SSH password/key handshake, pinned generated host key, direct-tcpip channel and target payload; wrong key/password/refused endpoint cannot reach target |
 
+A separate [packaged SSH check](TESTING.md#packaged-vless-and-ssh)
+runs on the API 35 emulator. The Android runtime must reach a pinned SSH
+server through a VLESS entry, receive data on one forwarding channel and
+reject the other pin before authentication. The runner and device verify
+the outcome independently. Direct connections fail this check.
+
 The Android importer and managed activation require `host_key` for every SSH
 outbound. A previously saved SSH profile without a pin must be updated with an
 independently verified server public key before reuse. The client never learns

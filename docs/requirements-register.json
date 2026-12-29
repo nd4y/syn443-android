@@ -796,9 +796,13 @@
         "tools/run_route_lifecycle.py",
         "tools/test_enrolled_driver.py",
         "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
-        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
+        "tools/run_packaged_ssh.py",
+        "tools/test_run_packaged_ssh.py",
+        "tools/packaged_ssh_fixture/main.go"
       ],
-      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal."
+      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination."
     },
     {
       "id": "PROTO-02",
@@ -837,9 +841,13 @@
         "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go",
         "tools/check_native_diagnostic_evidence.py",
         "tools/test_native_diagnostic_evidence.py",
-        "tools/test_run_local_route_traffic.py"
+        "tools/test_run_local_route_traffic.py",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
+        "tools/run_packaged_ssh.py",
+        "tools/test_run_packaged_ssh.py",
+        "tools/packaged_ssh_fixture/main.go"
       ],
-      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery.",
+      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination.",
       "remainingScope": "Physical verification and comparable evidence for all managed transport combinations remain open."
     },
     {
@@ -3651,9 +3659,13 @@
         "tools/run_enrolled_vpn.py",
         "tools/run_route_lifecycle.py",
         "tools/test_enrolled_driver.py",
-        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
+        "tools/run_packaged_ssh.py",
+        "tools/test_run_packaged_ssh.py",
+        "tools/packaged_ssh_fixture/main.go"
       ],
-      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery.",
+      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination.",
       "remainingScope": "Physical endpoint and handover checks, and coverage of the full declared transport matrix remain open."
     },
     {

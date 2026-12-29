@@ -35,7 +35,7 @@ import org.junit.Test
 class PackagedProxyChainTest {
     private val loopback = InetAddress.getByName("127.0.0.1")
     private val banner = "SSH-2.0-SYN443-Fixture\r\n".toByteArray(Charsets.US_ASCII)
-    private val uuid = UUID.randomUUID()
+    internal val uuid = UUID.randomUUID()
 
     private fun listener() = ServerSocket(0, 2, loopback).apply { soTimeout = 8000 }
     private fun withEndpoints(test: (ServerSocket, ServerSocket, ServerSocket) -> Unit) {
@@ -69,7 +69,7 @@ class PackagedProxyChainTest {
         error("oversized CONNECT headers")
     }
 
-    private fun expectVless(socket: Socket, port: Int) {
+    internal fun expectVless(socket: Socket, port: Int) {
         expectVless(DataInputStream(socket.getInputStream()), port)
     }
 
@@ -95,7 +95,7 @@ class PackagedProxyChainTest {
         return completedCheck(config, request, listOf("route-2", "route-1"))
     }
 
-    private fun completedCheck(config: String, request: String, expectedPath: List<String>, wifi: Network? = null): JSONObject {
+    internal fun completedCheck(config: String, request: String, expectedPath: List<String>, wifi: Network? = null): JSONObject {
         val protector = object : Protector {
             override fun protect(socket: Int) {
                 check(socket >= 0)

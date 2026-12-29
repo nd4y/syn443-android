@@ -1,0 +1,208 @@
+"""Verify the packaged VLESS to SSH path on a fresh Actions AVD, without a VPN or enrollment."""
+import base64
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import re
+import selectors
+import subprocess
+import sys
+import time
+
+from run_local_route_import import DRIVER, FixtureError, adb, check_target
+from run_local_route_traffic import remaining, stage
+from run_vpn_process_faults import call, pid
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "tools" / "packaged_ssh_fixture"
+PROGRAM = "syn443-packaged-ssh"
+MARKER = "Packaged VLESS and pinned SSH channel, wrong host pin and direct-path traps passed"
+KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+
+
+def runner():
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Linux"
+            or os.environ.get("SYN443_CI_AVD") != "syn443-ci" or not os.environ.get("RUNNER_TEMP")):
+        raise FixtureError("disposable Linux Actions runner required")
+    base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if base == base.parent or not base.is_dir():
+        raise FixtureError("temporary directory unavailable")
+    return base
+
+
+def source_pins():
+    """The host peer uses the same SSH module and checksums as the Android engine."""
+    bridge = ROOT / "native" / "bridge"
+    current = (MODULE / "go.mod").read_text(encoding="utf-8")
+    main = (bridge / "go.mod").read_text(encoding="utf-8")
+    sums = (MODULE / "go.sum").read_text(encoding="utf-8").splitlines()
+    known = (bridge / "go.sum").read_text(encoding="utf-8").splitlines()
+    expected = []
+    for name in ("golang.org/x/crypto", "golang.org/x/sys"):
+        pattern = r"(?m)^[ \t]*(?:require )?" + re.escape(name) + r" (v[0-9.]+)(?: // indirect)?$"
+        versions = re.findall(pattern, current)
+        if len(versions) != 1 or versions != re.findall(pattern, main):
+            raise FixtureError("SSH module pin mismatch")
+        for suffix in (" ", "/go.mod "):
+            lines = [line for line in known if line.startswith(name + " " + versions[0] + suffix)]
+            if len(lines) != 1:
+                raise FixtureError("SSH module checksum unavailable")
+            expected.extend(lines)
+    if sorted(sums) != sorted(expected) or re.search(r"(?m)^\s*(replace|exclude)\b", current):
+        raise FixtureError("SSH module checksum mismatch")
+
+
+def binary_digest(binary):
+    if (binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK)
+            or not 1 <= binary.stat().st_size <= 32 * 1024 * 1024):
+        raise FixtureError("missing SSH fixture")
+    return hashlib.sha256(binary.read_bytes()).hexdigest()
+
+
+def build(base):
+    binary = base / PROGRAM
+    pin = binary.with_suffix(".sha256")
+    if any(p.exists() or p.is_symlink() for p in (binary, pin)):
+        raise FixtureError("destination already used")
+    source_pins()
+    env = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", CGO_ENABLED="0")
+    for args in (["go", "vet", "-mod=readonly", "./..."],
+                 ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", str(binary), "."]):
+        subprocess.run(args, cwd=MODULE, env=env, timeout=160, check=True)
+    digest = binary_digest(binary)
+    with pin.open("x", encoding="ascii") as output:
+        output.write(digest)
+
+
+def port(value):
+    if not re.fullmatch(rb"[1-9][0-9]{3,4}", value) or not 1024 <= int(value) <= 65535:
+        raise FixtureError("unexpected fixture port")
+    return value.decode("ascii")
+
+
+def launch_args(data):
+    match = re.fullmatch(rb"READY ([0-9]{4,5}) ([A-Za-z0-9+/]{68}) ([A-Za-z0-9+/]{68})\n", data)
+    if not match or match[2] == match[3]:
+        raise FixtureError("invalid server startup receipt")
+    for value in (match[2], match[3]):
+        key = base64.b64decode(value, validate=True)
+        if len(key) != 51 or not key.startswith(KEY_PREFIX) or key[-32:] == bytes(32):
+            raise FixtureError("invalid public fixture key")
+    # Only the ephemeral public pins and a loopback port cross into the AVD.
+    return ("shell", "am", "instrument", "-w", "-e", "packagedSshPort", port(match[1]),
+            "-e", "packagedSshHost", match[2].decode("ascii"),
+            "-e", "packagedSshOther", match[3].decode("ascii"), DRIVER)
+
+
+def device_channel(device):
+    lines = [s for s in device.replace(b"\r\n", b"\n").split(b"\n") if s] if len(device) <= 4096 else []
+    empty = b"INSTRUMENTATION_RESULT: stream="
+    if empty in lines[:-1]:
+        lines.remove(empty)
+    if len(lines) == 2 and lines[1] == b"INSTRUMENTATION_CODE: 0":
+        failure = re.fullmatch(
+            rb"INSTRUMENTATION_RESULT: packagedSsh=failed-"
+            rb"(setup|(?:valid|invalid)-(?:entry|header|check|outcome|outbound|inbound|traps))", lines[0])
+        if failure:
+            raise FixtureError("device rejected at " + failure[1].decode("ascii"))
+    if len(lines) != 2 or lines[1] != b"INSTRUMENTATION_CODE: -1":
+        raise FixtureError("missing device success")
+    match = re.fullmatch(rb"INSTRUMENTATION_RESULT: packagedSsh=passed-([0-9]{4,5})", lines[0])
+    if not match:
+        raise FixtureError("missing device channel")
+    port(match[1])
+    return match[1]
+
+
+def verify_receipts(device, host):
+    if host != b"PASS " + device_channel(device) + b"\n":
+        raise FixtureError("unmatched SSH channel")
+
+
+def read_reply(stream, deadline, startup):
+    """Use one unbuffered pipe. Require EOF after the single terminal receipt."""
+    data = bytearray()
+    limit = 192 if startup else 16
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        while True:
+            if not selector.select(remaining(deadline)):
+                raise FixtureError("SSH peer deadline exceeded")
+            part = os.read(stream.fileno(), limit + 1 - len(data))
+            if not part:
+                if startup:
+                    raise FixtureError("SSH peer did not start")
+                return bytes(data)
+            data.extend(part)
+            if len(data) > limit:
+                raise FixtureError("excessive SSH peer output")
+            if startup and b"\n" in data:
+                return bytes(data)
+
+
+@contextmanager
+def peer(base):
+    binary = base / PROGRAM
+    pin = binary.with_suffix(".sha256")
+    if (pin.is_symlink() or not pin.is_file() or pin.stat().st_size != 64
+            or pin.read_text(encoding="ascii") != binary_digest(binary)):
+        raise FixtureError("unverified SSH fixture")
+    with subprocess.Popen([str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          bufsize=0, stderr=subprocess.DEVNULL) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def fresh():
+    check_target()
+    if adb("shell", "getprop", "ro.build.version.sdk") != b"35":
+        raise FixtureError("unexpected fixture API")
+    # A new controller has no phase until its first intent.
+    state = call("status", timeout=12)
+    if not (state.get("desiredOn") is False and state.get("phase", "Off") == "Off"
+            and type(state.get("generation")) is int and state["generation"] == 0
+            and state.get("engineStateKnown") is True and state.get("engineActive") is False
+            and not pid(":engine", timeout=5)):
+        raise FixtureError("unexpected engine authority")
+
+
+def run(base):
+    with stage("preflight"):
+        fresh()
+    with stage("host and packaged SSH"), peer(base) as server:
+        deadline = time.monotonic() + 70
+        args = launch_args(read_reply(server.stdout, time.monotonic() + 5, True))
+        reply = adb(*args, timeout=min(54, remaining(deadline)))
+        # Do not keep a waiting listener alive on an early device failure.
+        device_channel(reply)
+        result = read_reply(server.stdout, deadline, False)
+        if server.wait(timeout=remaining(deadline)) != 0:
+            raise FixtureError("SSH fixture refused the exchange")
+        verify_receipts(reply, result)
+    with stage("retirement"):
+        fresh()
+    print(MARKER, flush=True)
+
+
+def main(args):
+    try:
+        if args == ["prepare"]:
+            build(runner())
+        elif args == ["run"]:
+            run(runner())
+        else:
+            raise FixtureError("unknown mode")
+        return 0
+    except FixtureError as error:
+        print("Packaged SSH failed:", str(error), file=sys.stderr)
+    except Exception:
+        print("Packaged SSH failed: runner unavailable", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
