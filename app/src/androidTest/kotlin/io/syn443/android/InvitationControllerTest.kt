@@ -62,6 +62,12 @@ class InvitationControllerTest {
         private val manifest=signService(descriptor)
         val portalLink=BootstrapTrust.SERVICE_PREFIX+signService(descriptor.copy(controlPanelOrigin="https://panel.example.invalid"))
         val serviceLink=BootstrapTrust.SERVICE_PREFIX+manifest
+        val adminLink by lazy {
+            val admin=AdminBootstrap("https://admin-id.example.invalid/realms/control",AdminBootstrap.CLIENT_ID,
+                AdminBootstrap.AUDIENCE,"https://admin-api.example.invalid",AdminBootstrap.ASSURANCE_ACR)
+            BootstrapTrust.SERVICE_PREFIX+signService(descriptor.copy(
+                controlPanelOrigin="https://panel.example.invalid",adminBootstrap=admin))
+        }
         val updatedRealmLink=BootstrapTrust.SERVICE_PREFIX+signService(descriptor.copy(
             revision=2,issuer="https://id.example.invalid/realms/member",controlPanelOrigin="https://panel.example.invalid"))
         private inner class Recipient(pairCode:String) {
@@ -174,6 +180,8 @@ class InvitationControllerTest {
             controller.shutdownTest();File(context.noBackupFilesDir,"login/$namespace").deleteRecursively()
             android.util.AtomicFile(File(context.noBackupFilesDir,"$namespace-bootstrap.json")).delete()
             android.util.AtomicFile(File(context.noBackupFilesDir,"$namespace-trust.bin")).delete()
+            context.noBackupFilesDir.listFiles {file->file.name.startsWith("$namespace-trust-admin-") &&
+                file.name.endsWith(".bin")}?.forEach {android.util.AtomicFile(it).delete()}
         }
     }
     @Test fun manualInvitationStaysLocalUntilConfirmationAndThenUsesOrdinarySession()=fixture {server,controller,journal,_->
@@ -535,6 +543,8 @@ class InvitationControllerTest {
         controller.recover();idle()
         assertTrue(controller.accountStatus().getBoolean("profilePanel"))
         assertFalse(controller.status().has("profilePanel"))
+        assertFalse(controller.accountStatus().has("serviceAdminSelection"))
+        assertNull(controller.adminServiceContext(AdminServiceEntry(state.generation,id)))
         val open=ticket()
         assertFalse(controller.requestPortal(open,state.generation+1))
         assertTrue(controller.requestPortal(open,state.generation));idle()
@@ -546,6 +556,64 @@ class InvitationControllerTest {
         assertTrue(controller.requestPortal(stale,state.generation));idle()
         controller.start(state.generation);idle()
         assertNull(controller.consumePortal(stale))
+        assertTrue(server.paths.isEmpty())
+    }
+
+    @Test fun selectedAdminServiceNeverConsumesADeviceLoginOrPublicStatus()=fixture {server,controller,journal,_->
+        val state=journal.snapshot()
+        fun ticket()=UUID.randomUUID().toString().replace("-","")
+        fun idle()=until{!controller.status().getBoolean("busy")}
+        val id=ticket()
+        assertTrue(controller.previewInvitation(id,server.adminLink));idle()
+        assertFalse(controller.accountStatus().has("serviceAdminSelection"))
+        controller.startInvitation(id,false,true);idle()
+        val account=controller.accountStatus()
+        assertTrue(account.getBoolean("profileReady"))
+        val service=AdminServiceEntry(state.generation,account.getString("serviceAdminSelection"))
+        assertFalse(service.selection==id)
+        assertFalse(service.toString().contains(service.selection))
+        assertFalse(controller.status().toString().contains(service.selection))
+        assertFalse(controller.status().has("serviceAdminSelection"))
+        assertNull(controller.adminBootstrapContext())
+        assertNull(controller.adminDiscoveryContext())
+        assertNull(controller.adminServiceContext(AdminServiceEntry(state.generation,ticket())))
+        assertNull(controller.adminServiceContext(AdminServiceEntry(state.generation+1,service.selection)))
+        val authority=checkNotNull(controller.adminServiceContext(service))
+        val portal=ticket()
+        assertTrue(controller.requestPortal(portal,state.generation));idle()
+        assertEquals("https://panel.example.invalid",controller.consumePortal(portal))
+        val again=checkNotNull(controller.adminServiceContext(service))
+        assertTrue(again.binding==authority.binding && again.discovery.binding==authority.discovery.binding)
+        assertEquals(state,journal.snapshot())
+        assertTrue(server.paths.isEmpty())
+    }
+
+    @Test fun selectedAdminServiceCannotCrossARepeatedSelectionRecoveryOrOrdinaryStart()=fixture {server,controller,journal,_->
+        val state=journal.snapshot()
+        fun idle()=until{!controller.status().getBoolean("busy")}
+        fun selection()=AdminServiceEntry(state.generation,controller.accountStatus().getString("serviceAdminSelection"))
+        fun choose():AdminServiceEntry {
+            val id=UUID.randomUUID().toString().replace("-","")
+            assertTrue(controller.previewInvitation(id,server.adminLink));idle()
+            controller.startInvitation(id,false,true);idle()
+            return selection()
+        }
+        val first=choose()
+        val binding=checkNotNull(controller.adminServiceContext(first)).binding
+        val second=choose()
+        assertNull(controller.adminServiceContext(first))
+        assertTrue(first.selection!=second.selection)
+        assertTrue(checkNotNull(controller.adminServiceContext(second)).binding!=binding)
+        controller.recover();idle()
+        val third=selection()
+        assertEquals("",controller.accountStatus().getString("profileTicket"))
+        assertNull(controller.adminServiceContext(second))
+        assertNotNull(controller.adminServiceContext(third))
+        assertEquals(state,journal.snapshot())
+        controller.start(state.generation);idle()
+        assertEquals(LoginPhase.BROWSER,journal.snapshot().phase)
+        assertNull(controller.adminServiceContext(third))
+        assertFalse(controller.accountStatus().has("serviceAdminSelection"))
         assertTrue(server.paths.isEmpty())
     }
 

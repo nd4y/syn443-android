@@ -94,6 +94,8 @@ class AdminControllerTest {
         @Volatile var deviceBinding=Identity.hash("synthetic-device-context-one".toByteArray())
         @Volatile var onSource:(()->Unit)?=null
         @Volatile var onExchange:((Call)->Reply)?=null
+        @Volatile var selectedService: AdminServiceEntry? = null
+        val serviceReads = AtomicInteger()
         @Volatile var onMetadata:(()->AdminDeviceContext?)?=null
         val metadataCalls=AtomicInteger()
         private val calls=Collections.synchronizedList(mutableListOf<Call>())
@@ -156,7 +158,13 @@ class AdminControllerTest {
                     assertTrue(maxBody in 1..524_288)
                     reply
                 }catch(error:AssertionError) {verifierFailure.compareAndSet(null,error);throw error}
-            },{boot},{elapsed},refreshDiscovery={metadataCalls.incrementAndGet();onMetadata?.invoke()})
+            },{boot},{elapsed},refreshDiscovery={metadataCalls.incrementAndGet();onMetadata?.invoke()},
+                serviceSource = { requested ->
+                    serviceReads.incrementAndGet()
+                    val current = selectedService
+                    if (current == null || current.generation != requested.generation ||
+                        current.selection != requested.selection) null else verifiedContext()
+                })
             idle()
         }
         fun verifiedContext()=checkNotNull(BootstrapTrust.adminDiscovery(manifest,anchor,floor,projected,wall/1000))
@@ -1506,6 +1514,128 @@ class AdminControllerTest {
             assertFalse(f.controller.readStart(id(),f.gen(),"devices",""))
         }
     }
+    @Test fun selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin() {
+        Fixture().use { f ->
+            val selected = AdminServiceEntry(21L, id())
+            val deviceReads = AtomicInteger()
+            f.onSource = { deviceReads.incrementAndGet() }
+            f.enabled = false
+            f.selectedService = selected
+            assertFalse(f.controller.start(f.gen() + 1, selected))
+            assertEquals(0, f.serviceReads.get())
+            assertTrue(f.controller.start(f.gen(), selected))
+            f.phase("BROWSER")
+            val reserved = f.record()
+            val beforeBrowser = f.serviceReads.get()
+            assertTrue(beforeBrowser > 0)
+            assertFalse(f.controller.start(f.gen()))
+            f.handoff()
+            val beforeCallback = f.serviceReads.get()
+            assertTrue(beforeCallback > beforeBrowser)
+            val route=checkNotNull(f.controller.offerCallback(f.callback()))
+            assertSame(selected,route.service)
+            assertFalse(route.toString().contains(selected.selection))
+            f.phase("AUTHENTICATED")
+            assertNull(f.controller.offerCallback(f.callback()))
+            val beforeRead = f.serviceReads.get()
+            assertTrue(beforeRead > beforeCallback)
+            assertEquals("done", f.read().state)
+            assertTrue(f.serviceReads.get() > beforeRead)
+            f.elapsed = 275_000L
+            val beforeRefresh = f.serviceReads.get()
+            assertEquals("done", f.read().state)
+            assertTrue(f.serviceReads.get() > beforeRefresh)
+            assertEquals(1, f.refreshCalls())
+            assertEquals(2, f.controlCalls())
+            assertTrue(f.record().alias == reserved.alias)
+            assertFalse(f.snapshot().toString().contains(selected.selection))
+            assertTrue(f.controller.logout(reserved.generation))
+            f.phase("SIGNED_OUT")
+            f.signedOutKeyAbsent(reserved.alias)
+            assertFalse(f.controller.readStart(id(), reserved.generation, "devices", ""))
+            assertEquals(0, deviceReads.get())
+            assertEquals(0, f.metadataCalls.get())
+
+            val serviceReads = f.serviceReads.get()
+            f.selectedService = null
+            f.enabled = true
+            f.login()
+            assertTrue(f.gen() > reserved.generation)
+            assertTrue(f.record().alias != reserved.alias)
+            assertEquals("done", f.read().state)
+            assertTrue(deviceReads.get() > 0)
+            assertEquals(serviceReads, f.serviceReads.get())
+            f.assertVpnPreserved()
+        }
+    }
+
+    @Test fun missingOrChangedServiceCannotBorrowDeviceDiscoveryOrPublishLateResults() {
+        Fixture().use { f ->
+            val deviceReads = AtomicInteger()
+            f.onSource = { deviceReads.incrementAndGet() }
+            f.onMetadata = { f.verifiedContext() }
+            val first = AdminServiceEntry(21L, id())
+            for (deviceAvailable in listOf(false, true)) {
+                f.enabled = deviceAvailable
+                assertTrue(f.controller.start(f.gen(), first))
+                f.phase("REAUTHENTICATE")
+                f.assertNoAdminReservation()
+                assertEquals(0, f.callCount())
+                assertEquals(0, deviceReads.get())
+                assertEquals(0, f.metadataCalls.get())
+            }
+
+            // Even the same verified metadata on the ordinary path cannot replace a retired selection.
+            f.selectedService = first
+            assertTrue(f.controller.start(f.gen(), first))
+            f.phase("BROWSER")
+            val pending = f.record()
+            val second = AdminServiceEntry(first.generation + 1, first.selection)
+            f.selectedService = second
+            val handoff = id()
+            assertTrue(f.controller.prepareBrowser(handoff, pending.generation))
+            f.phase("REAUTHENTICATE")
+            assertEquals("gone", f.controller.browserResult(handoff, pending.generation).state)
+            f.signedOutKeyAbsent(pending.alias)
+
+            assertTrue(f.controller.start(f.gen(), second))
+            f.phase("BROWSER")
+            val browser = f.record()
+            f.handoff()
+            val third = AdminServiceEntry(second.generation, id())
+            f.selectedService = third
+            assertTrue(f.controller.callback(f.callback()))
+            f.phase("REAUTHENTICATE")
+            assertEquals(0, f.tokenCalls())
+            f.signedOutKeyAbsent(browser.alias)
+
+            assertTrue(f.controller.start(f.gen(), third))
+            f.phase("BROWSER")
+            f.handoff()
+            assertTrue(f.controller.callback(f.callback()))
+            f.phase("AUTHENTICATED")
+            val signedIn = f.record()
+            val gate = f.gate()
+            f.onExchange = { call -> f.normal(call).also { gate.hold() } }
+            val operation = id()
+            assertTrue(f.controller.readStart(operation, signedIn.generation, "devices", ""))
+            gate.reached()
+            assertEquals(1, f.controlCalls())
+            f.deviceBinding = Identity.hash("changed-synthetic-service-binding".toByteArray())
+            assertFalse(f.controller.start(f.gen()))
+            gate.release.countDown()
+            f.phase("REAUTHENTICATE")
+            val result = f.controller.readResult(operation, signedIn.generation)
+            assertEquals("gone", result.state)
+            assertTrue(result.bodyBytes().isEmpty())
+            f.signedOutKeyAbsent(signedIn.alias)
+            assertEquals(AdminKeyPhase.SIGNED_OUT, f.record().phase)
+            assertEquals(0, deviceReads.get())
+            assertEquals(0, f.metadataCalls.get())
+            assertEquals(1, f.controlCalls())
+        }
+    }
+
     @Test fun missingMetadataWaitsForFreshVerifiedSourceBeforeReservingAnAdminKey() {
         Fixture().use {f ->
             f.enabled=false;val trust=f.trustFingerprint();val gate=f.gate()

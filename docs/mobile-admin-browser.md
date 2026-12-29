@@ -14,9 +14,19 @@ then opens the authorized Custom Tab. While provisioning is incomplete
 only the web option is available and the shortcut still opens it directly.
 Dismissing the choice makes no request. A repeated tap cannot start a second
 navigation. Changing the account, visit or permission retires stale actions.
-Ordinary
-accounts without a grant have neither shortcut. The service portal displayed
-before device login has its own signed profile and independent browser login.
+Ordinary accounts without a grant have neither shortcut. A signed profile
+can offer the web portal before device login. If the selected profile also
+provides signed native administrator metadata, the account screen offers
+**Войти как администратор в приложении**. This explicit action works with
+a running local VPN and leaves the device enrollment journal alone. The operator
+authenticates with the mobile Keycloak client. The server still checks permissions.
+
+The current controller owns the return route. If Android recreates the screen
+during login, only the original signed selection can supply that route. The
+callback URI supplies no selection. Both browser actions require the same
+resumed visit from tap to launch. The full panel in this mode opens the signed
+portal without a device fragment. An obsolete selection cannot switch to the
+ordinary device workflow.
 Collapsed account settings retain a separate native administrator sign-in.
 Returning from the background disables that action until the current visit
 has a fresh account snapshot. An ordinary web grant is unnecessary.

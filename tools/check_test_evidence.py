@@ -2173,6 +2173,25 @@ ADMIN_INVITATION_REQUIRED = {
 if mode in ADMIN_INVITATION_REQUIRED:
     assert set(ADMIN_INVITATION_REQUIRED[mode]) <= set(identities), "Missing mobile invitation outcomes"
 
+# Separate service login cannot borrow an enrolled device or an unsigned web hint.
+ADMIN_SELECTED_SERVICE_REQUIRED = [
+    ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRequiresExactStoredServiceAndNeverRepairsFiles'),
+    ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRejectsUnselectedProfilesAndStaleTrust'),
+    ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceNeverConsumesADeviceLoginOrPublicStatus'),
+    ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceCannotCrossARepeatedSelectionRecoveryOrOrdinaryStart'),
+    ('io.syn443.android.AdminControllerTest', 'selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin'),
+    ('io.syn443.android.AdminControllerTest', 'missingOrChangedServiceCannotBorrowDeviceDiscoveryOrPublishLateResults'),
+    ('io.syn443.android.ServiceAdminEntryTest', 'selectedServiceOpensOnlyItsNativeAdminWithoutStoppingVpn'),
+    ('io.syn443.android.ServiceAdminEntryTest', 'changedSelectionOrVisitRejectsLateNativeAdminActions'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'selectedServiceExtrasBelongOnlyToExplicitAdminLogin'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'selectedServicePortalRequiresTheSameSelectionBeforeAndAfterResolution'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'recreatedAdminScreenUsesOnlyTheControllerSelectedReturnRoute'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'malformedServiceExtrasAndIntentsCannotDowngradeToOrdinaryLogin'),
+    ('io.syn443.android.AdminOperationRouteTest', 'browserAndServicePanelDropLateRepliesAcrossPauseAndResume'),
+]
+if mode == "emulator":
+    assert set(ADMIN_SELECTED_SERVICE_REQUIRED) <= set(identities), "Missing independent administrator entry outcomes"
+
 # Explicit anonymous service refresh is not a token, role or device-authority update.
 ADMIN_SERVICE_REFRESH_REQUIRED = {
     'identity': [
@@ -2492,6 +2511,7 @@ ADMIN_OPERATION_RECONCILE_REQUIRED = {
         ('io.syn443.android.AdminOperationRouteTest', 'favoritesRejectLateAccountChange'),
         ('io.syn443.android.AdminOperationRouteTest', 'busyLookupStopAndRapidResumeDropLateSealPermissionWithoutAutomaticReplay'),
         ('io.syn443.android.AdminOperationRouteTest', 'failedLookupRetainsLocalTextAndWebFallbackWhileReauthenticationClearsOnlyUiRam'),
+        ('io.syn443.android.AdminOperationRouteTest', 'browserAndServicePanelDropLateRepliesAcrossPauseAndResume'),
         ('io.syn443.android.AdminEditorOwnerMigrationTest', 'exactCurrentLegacyMigrationPreservesPendingBytesCasAndExistingAesKey'),
         ('io.syn443.android.AdminEditorOwnerMigrationTest', 'stableRecoveryAndClosedTombstonesStayReadOnlyUntilAnExplicitNewCreate'),
         ('io.syn443.android.AdminEditorOwnerMigrationTest', 'unknownPastFloorsForeignActorsAndMissingCurrentProofNeverRebindOrExposePending'),

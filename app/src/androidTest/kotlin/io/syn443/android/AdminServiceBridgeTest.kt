@@ -1,0 +1,214 @@
+package io.syn443.android
+
+import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.net.Uri
+import android.os.Bundle
+import androidx.core.net.toUri
+import androidx.test.core.app.ApplicationProvider
+import io.syn443.android.admin.AdminActivity
+import io.syn443.android.admin.AdminUiFailure
+import io.syn443.android.admin.ResolverAdminUiBridge
+import io.syn443.android.vpn.AdminServiceEntry
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Only the in-process provider below receives calls. No account, browser or device login is opened. */
+class AdminServiceBridgeTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val selected = AdminServiceEntry(7L, "a".repeat(32))
+
+    private fun resolver(answer: (String, String?, Bundle?) -> Bundle): ContentResolver {
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = error("unused")
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = error("unused")
+            override fun getType(uri: Uri): String? = error("unused")
+            override fun update(uri: Uri, values: ContentValues?, selection: String?,
+                selectionArgs: Array<out String>?): Int = error("unused")
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = error("unused")
+            override fun call(method: String, arg: String?, extras: Bundle?) = answer(method, arg, extras)
+        }
+        provider.attachInfo(context, ProviderInfo().apply { authority = "io.syn443.control" })
+        return ContentResolver.wrap(provider)
+    }
+
+    @Test fun selectedServiceExtrasBelongOnlyToExplicitAdminLogin() {
+        val calls = mutableListOf<String>()
+        val resolver = resolver { method, arg, extras ->
+            calls.add(method)
+            assertEquals(listOf("41", "41", "42", "43", "44")[calls.lastIndex], arg)
+            if (calls.size <= 2) {
+                assertEquals("admin-login", method)
+                val input = checkNotNull(extras)
+                assertEquals(setOf("profileGeneration", "profileSelection"), input.keySet())
+                val entry = AdminServiceEntry.decode(input)
+                assertEquals(selected.generation, entry.generation)
+                assertTrue(entry.selection == selected.selection)
+            } else assertNull(extras)
+            Bundle().apply {
+                putBoolean("ok", true)
+                // A declined service login must not retry with an ordinary login.
+                putBoolean("admitted", calls.size != 1)
+            }
+        }
+        val service = ResolverAdminUiBridge(resolver, selected)
+        val ordinary = ResolverAdminUiBridge(resolver)
+        assertTrue(service.servicePortal)
+        assertFalse(ordinary.servicePortal)
+        runBlocking {
+            assertFalse(service.login(41L))
+            assertEquals(listOf("admin-login"), calls)
+            assertTrue(service.login(41L))
+            assertTrue(service.logout(42L))
+            assertTrue(ordinary.login(43L))
+            assertTrue(ordinary.logout(44L))
+        }
+        assertEquals(listOf("admin-login", "admin-login", "admin-logout", "admin-login", "admin-logout"), calls)
+    }
+
+    private fun status() = JSONObject().put("phase", "SIGNED_OUT").put("configured", true)
+        .put("generation", selected.generation).put("profileReady", true).put("profilePanel", true)
+        .put("busy", false).put("serviceAdminSelection", selected.selection)
+        .put("controlPanelConfigured", false).put("registrationMayExist", false)
+
+    @Test fun selectedServicePortalRequiresTheSameSelectionBeforeAndAfterResolution() {
+        val origin = "https://panel.example.invalid"
+        val complete = listOf("auth-status", "auth-portal-start", "auth-portal-result", "auth-status")
+        fun checkPanel(before: JSONObject, after: JSONObject, expected: List<String>,
+            admitted: Boolean = true, success: Boolean = false) {
+            val calls = mutableListOf<String>()
+            var ticket: String? = null
+            val resolver = resolver { method, arg, extras ->
+                calls.add(method)
+                when (method) {
+                    "auth-status" -> {
+                        assertNull(arg)
+                        assertNull(extras)
+                        val state = if (calls.size == 1) before else after
+                        Bundle().apply { putBoolean("ok", true); putString("json", state.toString()) }
+                    }
+                    "auth-portal-start" -> {
+                        assertNull(ticket)
+                        assertTrue(arg != null && arg.matches(Regex("[0-9a-f]{32}")))
+                        ticket = arg
+                        val input = checkNotNull(extras)
+                        assertEquals(setOf("generation"), input.keySet())
+                        assertEquals(selected.generation, input.getLong("generation", -1L))
+                        Bundle().apply { putBoolean("admitted", admitted) }
+                    }
+                    "auth-portal-result" -> {
+                        assertTrue(ticket != null && ticket == arg)
+                        assertNull(extras)
+                        Bundle().apply { putString("origin", origin) }
+                    }
+                    else -> throw AssertionError("Unexpected device or administrative operation")
+                }
+            }
+            val bridge = ResolverAdminUiBridge(resolver, selected)
+            if (success) assertEquals(origin, runBlocking { bridge.webPanel() })
+            else {
+                val failure = assertThrows(AdminUiFailure::class.java) { runBlocking { bridge.webPanel() } }
+                assertEquals("UNAVAILABLE", failure.code)
+            }
+            assertEquals(expected, calls)
+        }
+        checkPanel(status(), status(), complete, success = true)
+        checkPanel(status(), status(), complete.take(2), admitted = false)
+        for (invalid in listOf(
+            status().put("generation", selected.generation + 1),
+            status().put("generation", selected.generation.toString()),
+            status().put("generation", 7.5),
+            status().put("serviceAdminSelection", "b".repeat(32)),
+            status().apply { remove("serviceAdminSelection") },
+            status().put("serviceAdminSelection", 1),
+            status().put("phase", "POLICY_CACHED"),
+            status().put("configured", false),
+            status().put("configured", "true"),
+            status().put("profileReady", false),
+            status().put("profileReady", "true"),
+            status().put("profilePanel", false),
+            status().put("profilePanel", "true"),
+        )) {
+            checkPanel(invalid, status(), complete.take(1))
+            checkPanel(status(), invalid, complete)
+        }
+    }
+
+    @Test fun recreatedAdminScreenUsesOnlyTheControllerSelectedReturnRoute() {
+        val input = "syn443://admin/oauth/callback?state=synthetic"
+        fun result() = Bundle().apply { putBoolean("ok", true); putBoolean("admitted", true) }
+        fun route(reply: Bundle): Intent? {
+            val bridge = ResolverAdminUiBridge(resolver { method, arg, extras ->
+                assertEquals("admin-callback", method)
+                assertEquals(input, arg)
+                assertNull(extras)
+                reply
+            })
+            return runBlocking { bridge.returnFromBrowser(input)?.intent(context) }
+        }
+        val intent = checkNotNull(route(result().apply { putBundle("selection", selected.extras()) }))
+        assertNull(intent.data)
+        val retained = checkNotNull(AdminServiceEntry.fromIntent(intent))
+        assertTrue(retained.generation == selected.generation && retained.selection == selected.selection)
+        assertEquals(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP, intent.flags)
+        val ordinary = checkNotNull(route(result()))
+        assertFalse(AdminServiceEntry.requested(ordinary))
+        assertNull(ordinary.extras)
+        assertNull(route(result().apply { putBoolean("admitted", false) }))
+        assertTrue(runCatching { route(result().apply { putBundle("selection", Bundle()) }) }.isFailure)
+        assertTrue(runCatching { route(result().apply { putString("untrusted", "value") }) }.isFailure)
+    }
+
+    @Test fun malformedServiceExtrasAndIntentsCannotDowngradeToOrdinaryLogin() {
+        fun rejected(intent: Intent) {
+            assertTrue(AdminServiceEntry.requested(intent))
+            assertNull(AdminServiceEntry.fromIntent(intent))
+        }
+        val ordinary = Intent(context, AdminActivity::class.java)
+        assertFalse(AdminServiceEntry.requested(ordinary))
+        assertNull(AdminServiceEntry.fromIntent(ordinary))
+        for (generation in listOf(0L, 9_007_199_254_740_991L)) {
+            val entry = AdminServiceEntry(generation, selected.selection)
+            val intent = entry.intent(context)
+            assertTrue(AdminServiceEntry.requested(intent))
+            val restored = checkNotNull(AdminServiceEntry.fromIntent(intent))
+            assertEquals(generation, restored.generation)
+            assertTrue(entry.selection == restored.selection)
+            assertFalse(restored.toString().contains(entry.selection))
+        }
+        for (bad in listOf(
+            Bundle(),
+            selected.extras().apply { remove("profileGeneration") },
+            selected.extras().apply { remove("profileSelection") },
+            selected.extras().apply { putLong("profileGeneration", -1L) },
+            selected.extras().apply { putLong("profileGeneration", 9_007_199_254_740_992L) },
+            selected.extras().apply { putString("profileGeneration", "7") },
+            selected.extras().apply { putInt("profileGeneration", 7) },
+            selected.extras().apply { putLong("profileSelection", 1L) },
+            selected.extras().apply { putString("profileSelection", "A".repeat(32)) },
+            selected.extras().apply { putString("profileSelection", "a".repeat(31)) },
+            selected.extras().apply { putString("profileSelection", "a".repeat(33)) },
+            selected.extras().apply { putString("profileSelection", "g".repeat(32)) },
+            selected.extras().apply { putBoolean("admin", true) },
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { AdminServiceEntry.decode(bad) }
+            rejected(selected.intent(context).replaceExtras(bad))
+        }
+        rejected(selected.intent(context).setAction(Intent.ACTION_VIEW))
+        rejected(selected.intent(context).setAction(null))
+        rejected(selected.intent(context).setComponent(null))
+        rejected(selected.intent(context).setData("https://panel.example.invalid".toUri()))
+        rejected(selected.intent(context).apply { clipData = ClipData.newPlainText("fixture", "value") })
+        rejected(selected.intent(context).apply { selector = Intent(Intent.ACTION_VIEW) })
+    }
+}

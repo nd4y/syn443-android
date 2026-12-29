@@ -38,6 +38,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -254,19 +255,45 @@ internal fun LoginControls(
     // no invitation or session. The portal has a separate browser identity.
     var openingPortal by remember(generation,foregroundVisit) {mutableStateOf(false)}
     var startingLogin by remember(generation,foregroundVisit) { mutableStateOf(false) }
+    var serviceOffer by remember(generation, foregroundVisit) { mutableStateOf<Any?>(Any()) }
+    val offer = serviceOffer
     val signedOut = phase == "SIGNED_OUT"
     val configured = status.opt("configured") as? Boolean
     val current = visible && panelForeground && statusVisit == foregroundVisit
+    val selection = status.serviceAdminSelection(generation)
+    val entryReady = current && offer != null && !openingPortal && !startingLogin && launchGeneration == null
     SignedOutSection(
         visible = signedOut && configured != null && generation >= 0,
         configured = configured == true,
         vpnStopped = vpnStopped,
         portal = status.optBoolean("profilePanel"),
-        portalEnabled = current && !loginBusy && !openingPortal && !startingLogin && launchGeneration == null,
-        loginReady = current && !status.optBoolean("busy", true) && !openingPortal && !startingLogin && launchGeneration == null,
+        portalEnabled = entryReady && !loginBusy,
+        loginReady = entryReady && !status.optBoolean("busy", true),
         message = message,
+        serviceAdmin = {
+            if (selection != null && current) key(frame, offer, entryReady) {
+                ServiceAdminLoginButton(entryReady && status.opt("busy") == false) {
+                    val live = published
+                    if (entryReady && scope.isActive && offer != null && serviceOffer === offer && live === frame &&
+                        visible && panelForeground && foregroundVisit == statusVisit && live.visit == statusVisit &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        !openingPortal && !startingLogin && launchGeneration == null && live.status.opt("busy") == false &&
+                        live.status.serviceAdminSelection(generation) == selection) {
+                        // Consume before startActivity, even if a second tap arrives in this frame.
+                        serviceOffer = null
+                        message = ""
+                        try {
+                            context.startActivity(AdminServiceEntry(generation, selection).intent(context))
+                        } catch (_: Exception) {
+                            serviceOffer = Any()
+                            message = "Не удалось открыть вход администратора. Повторите попытку."
+                        }
+                    }
+                }
+            }
+        },
         onPortal = openPortal@{
-            if (openingPortal || startingLogin) return@openPortal
+            if (openingPortal || startingLogin || serviceOffer == null) return@openPortal
             val visit=foregroundVisit
             openingPortal=true
             message=""
@@ -301,17 +328,19 @@ internal fun LoginControls(
             }
         },
         onLogin = {
-            if (!startingLogin && !openingPortal) scope.launch {
-                startingLogin=true
-                try {
-                    message = ""
-                    launchAfterRevision = null
-                    val admitted = startLogin?.invoke(generation)
-                        ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
-                    if (admitted)
-                        launchGeneration = generation + 1
-                    else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
-                } finally { startingLogin=false }
+            if (!startingLogin && !openingPortal && serviceOffer != null && launchGeneration == null) {
+                startingLogin = true
+                scope.launch {
+                    try {
+                        message = ""
+                        launchAfterRevision = null
+                        val admitted = startLogin?.invoke(generation)
+                            ?: (command("auth-start", generation.toString())?.getBoolean("ok") == true)
+                        if (admitted)
+                            launchGeneration = generation + 1
+                        else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
+                    } finally { startingLogin=false }
+                }
             }
         },
         onInvitation = {
@@ -673,22 +702,33 @@ private fun SignedOutSection(
     portalEnabled: Boolean,
     loginReady: Boolean,
     message: String,
+    serviceAdmin: @Composable () -> Unit,
     onPortal: () -> Unit,
     onLogin: () -> Unit,
     onInvitation: () -> Unit,
 ) {
     if (!visible) return
-    ServicePortalSection(configured && portal, portalEnabled, onPortal)
+    ServicePortalSection(configured && portal, portalEnabled, onPortal, serviceAdmin)
     SignInEntry(configured, vpnStopped, loginReady, onLogin, onInvitation)
     if (message.isNotEmpty()) Text(message)
 }
 
 @Composable
-private fun ServicePortalSection(visible: Boolean, enabled: Boolean, onOpen: () -> Unit) {
+private fun ServicePortalSection(visible: Boolean, enabled: Boolean, onOpen: () -> Unit, serviceAdmin: @Composable () -> Unit) {
     if (!visible) return
     Text("Управление", style = MaterialTheme.typography.titleLargeEmphasized)
     ServicePortalEntry(enabled, onOpen)
+    serviceAdmin()
     Text("VPN на этом телефоне", style = MaterialTheme.typography.titleMediumEmphasized)
+}
+
+@Composable
+private fun ServiceAdminLoginButton(enabled: Boolean, onOpen: () -> Unit) {
+    FilledTonalButton(
+        shapes = ButtonDefaults.shapes(), onClick = onOpen, enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("auth-service-admin"),
+    ) { Text("Войти как администратор в приложении") }
+    Text("Вход администратора не привязывает этот телефон. Отключать VPN не нужно.", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -717,7 +757,7 @@ internal fun SignInEntry(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
         Text(when {
-            !vpnStopped -> "Для входа сначала отключите VPN в SYN443."
+            !vpnStopped -> "Чтобы получить настройки VPN для этого телефона, сначала отключите VPN в SYN443."
             configured -> "Войдите в браузере, чтобы получить настройки VPN."
             else -> "Выберите сервис один раз по ссылке, файлу или QR-коду. Персональное приглашение не требуется."
         }, modifier = Modifier.testTag("auth-sign-in-help"), style = MaterialTheme.typography.bodyMedium)

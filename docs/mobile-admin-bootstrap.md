@@ -1,5 +1,24 @@
 # Signed administrative metadata foundation
 
+## Separate access without enrolling the phone
+
+On a signed-out phone select and save a service file authenticated by the
+installed root. Include both **controlPanelOrigin** and **adminBootstrap** for
+mobile administration. An invitation, an unsaved preview and a portal-only
+profile do not offer native sign-in. Saving a service uses the existing setup
+checks. Once saved, this separate sign-in does not stop or start a local VPN.
+
+Each selection gets a fresh in-memory handle, including after process restart.
+Only the private account reply contains it. The controller checks the signed
+selection, service authority, exact floor, retained manifest and expiry under one
+trust-store lock. An unfinished write, a retired root or a changed selection
+invalidates the source. It cannot install a root or fetch anonymous metadata.
+The ordinary device and administrator journals, keys and sessions stay separate.
+Authorization still requires Keycloak, proof of possession and current server
+permissions. A sign-in option makes no assertion about a user's role.
+
+## Signed descriptor format
+
 Android v83 / `0.9.55-admin-trust` adds optional offline-root-signed
 `ServiceDescriptor.adminBootstrap` metadata. Its closed object contains exactly
 `issuer`, `clientId`, `audience`, `apiOrigin`, `assuranceAcr`. The issuer accepts

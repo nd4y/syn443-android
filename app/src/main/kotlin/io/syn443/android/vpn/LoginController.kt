@@ -137,7 +137,15 @@ class LoginController private constructor(private val context:android.app.Applic
     private val setup=AtomicFile(File(loginBase,if(namespace=="device-login-v1")"identity-bootstrap.json" else "$namespace-bootstrap.json"))
     private var observedStaleRefresh:Pair<Long,Long>?=null // Login worker only.
     @Volatile private var configured=false
-    private class ServiceEntry(val panel:Boolean,val expires:Long,val ticket:String)
+    private class ServiceEntry(d:ServiceDescriptor,val ticket:String) {
+        val panel=d.controlPanelOrigin.isNotEmpty()
+        val expires=d.expires
+        val admin=d.takeIf {panel && it.adminBootstrap!=null}?.copy(roots=d.roots.toMap())
+        // Deliberately distinct from the profile receipt. On cold start that
+        // receipt is empty, while old administrative launches must be stale.
+        val selection=admin?.let {java.util.UUID.randomUUID().toString().replace("-","")}
+        override fun toString()="ServiceEntry([redacted])"
+    }
     @Volatile private var selectedEntry:ServiceEntry?=null
     private class Portal(val ticket:String,val generation:Long,val until:Long,val origin:String)
     private var portal:Portal?=null
@@ -1124,6 +1132,42 @@ class LoginController private constructor(private val context:android.app.Applic
         activeAdminContext(state) && adminContextBinding(state)==binding && owned!=null &&
             adminContextBinding(owned.first)==binding
     }
+    private fun serviceAdminAvailable(s:LoginIntent,entry:ServiceEntry)=
+        s.phase==LoginPhase.SIGNED_OUT && !s.maybeRegistered && s.deviceId.isEmpty() &&
+        s.keyAlias.isEmpty() && s.thumbprint.isEmpty() && s.ownerTag.isEmpty() &&
+        cancelledGeneration!=s.generation && cached==null && workingAlias.isEmpty() &&
+        configured && selectedEntry===entry && entry.selection!=null &&
+        entry.expires>System.currentTimeMillis()/1000
+
+    /** This alternative source has no device session, bootstrap refresh,
+     * registration or VPN side effect. Never hold the intent lock while
+     * verifying trust, decrypting storage, or reading managed configuration. */
+    internal fun adminServiceContext(service:AdminServiceEntry):AdminDeviceContext? {
+        adminContextWorker()
+        return try {
+            fun matches(entry:ServiceEntry):Boolean {
+                val s=journal.snapshot()
+                return s.generation==service.generation && entry.selection==service.selection &&
+                    serviceAdminAvailable(s,entry)
+            }
+            val (entry,epoch)=synchronized(commands) {
+                val current=selectedEntry ?:return null
+                if(!matches(current))return null
+                current to commandEpoch
+            }
+            if(hasExplicitSetup() || ManagedPolicyStore.get(context).managed())return null
+            val discovery=bootstrapTrust.selectedAdminDiscovery(entry.admin ?:return null) ?:return null
+            val binding=Identity.hash(Canonical.encode(buildJsonObject {
+                put("domain","syn443.admin-selected-service.v1")
+                put("generation",service.generation);put("epoch",epoch)
+                put("selection",service.selection);put("discovery",discovery.binding)
+            }).toByteArray(Charsets.UTF_8))
+            if(hasExplicitSetup())return null
+            synchronized(commands) {
+                if(epoch==commandEpoch && matches(entry))AdminDeviceContext(binding,discovery) else null
+            }
+        } catch(_:Exception){null}
+    }
     /** Worker-only ordinary context. Validation/KeyFactory happens outside the
      * command lock; only public intent fields and copied roots are captured there. */
     internal fun adminBootstrapContext():AdminBootstrapContext? {
@@ -1380,6 +1424,7 @@ class LoginController private constructor(private val context:android.app.Applic
             .also {
                 if(privateAccount && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
                     it.put("profileReady",true).put("profileTicket",available.ticket).put("profilePanel",available.panel)
+                    if(serviceAdminAvailable(s,available))it.put("serviceAdminSelection",available.selection)
                 }
             }
             .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else loginFailure(s))
@@ -1480,7 +1525,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 it.expires>System.currentTimeMillis()/1000 }==true}
     }
     private fun selectEntry(d:ServiceDescriptor,id:String) {
-        selectedEntry=ServiceEntry(d.controlPanelOrigin.isNotEmpty(),d.expires,id)
+        selectedEntry=ServiceEntry(d,id)
         configured=true
     }
     private fun requireNoDeviceKey() {

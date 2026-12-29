@@ -9,7 +9,7 @@ internal class AdminBootstrapContext(val binding:String,bootstrap:Bootstrap) {
     override fun toString()="AdminBootstrapContext([redacted])"
 }
 
-/** Worker-only owned-device fence and current signed administrative discovery.
+/** Worker-only device or explicit service binding and verified administrative discovery.
  * It is neither a role grant nor an administrative credential. */
 internal class AdminDeviceContext(val binding:String,val discovery:AdminDiscovery) {
     override fun toString()="AdminDeviceContext([redacted])"

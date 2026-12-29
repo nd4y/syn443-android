@@ -1382,6 +1382,79 @@ class AdminOperationRouteTest {
         compose.runOnIdle {assertEquals(listOf(Kind.OPEN,Kind.CHECK_OUTCOME,Kind.OPEN),bridge.commands.map {it.kind})}
     }
 
+    @Test fun browserAndServicePanelDropLateRepliesAcrossPauseAndResume() {
+        val inventory = Bridge().apply { status = AdminUiStatus(8, AdminUiPhase.BROWSER) }
+        val panelReply = CompletableDeferred<Unit>()
+        val browserReply = CompletableDeferred<Unit>()
+        val panelReturned = AtomicBoolean()
+        val browserReturned = AtomicBoolean()
+        val panelDispatches = AtomicInteger()
+        val browserCalls = AtomicInteger()
+        // Intentionally invalid targets make reaching either real launcher observable
+        // as BROWSER_UNAVAILABLE, without ever starting a browser.
+        val bridge = object : AdminUiBridge by inventory {
+            override val servicePortal: Boolean
+                get() {
+                    panelDispatches.incrementAndGet()
+                    return true
+                }
+
+            override suspend fun webPanel(): String {
+                inventory.webCalls.incrementAndGet()
+                panelReply.await()
+                panelReturned.set(true)
+                return "invalid-origin"
+            }
+
+            override suspend fun browser(generation: Long): AdminBrowserLaunch {
+                check(generation == inventory.status.generation)
+                browserCalls.incrementAndGet()
+                browserReply.await()
+                browserReturned.set(true)
+                return AdminBrowserLaunch("invalid-login", Long.MAX_VALUE)
+            }
+        }
+        compose.setContent { MaterialTheme { AdminRoute(bridge) } }
+        val scenario = compose.activityRule.scenario
+        val panel = "admin-content"
+        clickInventory("admin-full-web")
+        compose.waitUntil(5000) { inventory.webCalls.get() == 1 }
+        scenario.moveToState(Lifecycle.State.STARTED)
+        panelReply.complete(Unit)
+        compose.waitUntil(5000) { panelReturned.get() }
+        scenario.onActivity { assertEquals(Lifecycle.State.STARTED, it.lifecycle.currentState) }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, "admin-browser")
+        assertEquals(0, panelDispatches.get())
+        compose.onNodeWithTag("admin-error").assertDoesNotExist()
+
+        clickInventory("admin-browser")
+        compose.waitUntil(5000) { browserCalls.get() == 1 }
+        val reads = inventory.reads.toList()
+        scenario.moveToState(Lifecycle.State.STARTED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        browserReply.complete(Unit)
+        compose.waitUntil(5000) { browserReturned.get() }
+        waitEnabled(panel, "admin-browser")
+        assertEquals(reads, inventory.reads.toList())
+        compose.onNodeWithTag("admin-error").assertDoesNotExist()
+        assertEquals(1, inventory.webCalls.get())
+        assertEquals(1, browserCalls.get())
+
+        // Fresh explicit taps still reach both validators in this visit.
+        clickInventory("admin-browser")
+        waitEnabled(panel, "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("BROWSER_UNAVAILABLE"))
+        assertEquals(2, browserCalls.get())
+        assertEquals(reads + "status", inventory.reads.toList())
+        clickInventory("admin-full-web")
+        waitEnabled(panel, "admin-full-web")
+        assertEquals(2, inventory.webCalls.get())
+        assertEquals(1, panelDispatches.get())
+        waitEnabled(panel, "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("BROWSER_UNAVAILABLE"))
+    }
+
     @Test fun failedLookupRetainsLocalTextAndWebFallbackWhileReauthenticationClearsOnlyUiRam() {
         val bridge=Bridge();val reauthenticate=AtomicBoolean(false)
         bridge.intercept={command->if(command.kind==Kind.CHECK_OUTCOME)

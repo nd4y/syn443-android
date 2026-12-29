@@ -458,9 +458,13 @@ class ControlProvider : ContentProvider() {
                 "admin-login", "admin-logout" -> {
                     require(caller==Process.myUid())
                     val generation=requireNotNull(arg?.toLongOrNull()).also {require(it>=0)}
+                    val service=extras?.let {
+                        require(method=="admin-login")
+                        AdminServiceEntry.decode(it)
+                    }
                     val admin=AdminController.get(context)
                     return Bundle().apply {
-                        val admitted=if(method=="admin-login")admin.start(generation) else admin.logout(generation)
+                        val admitted=if(method=="admin-login")admin.start(generation,service) else admin.logout(generation)
                         putBoolean("ok",true);putBoolean("admitted",admitted)
                     }
                 }
@@ -483,9 +487,13 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "admin-callback" -> {
-                    require(caller==Process.myUid())
+                    require(caller==Process.myUid() && extras==null)
                     val callback=requireNotNull(arg).also {require(it.length in 1..8192)}
-                    return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).callback(callback))}
+                    val route=AdminController.get(context).offerCallback(callback)
+                    return Bundle().apply {
+                        putBoolean("ok",true);putBoolean("admitted",route!=null)
+                        route?.service?.let {putBundle("selection",it.extras())}
+                    }
                 }
                 "admin-editor-start" -> {
                     require(caller==Process.myUid())

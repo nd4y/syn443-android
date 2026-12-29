@@ -66,6 +66,17 @@ a scoped account, confirmation on the receiving phone, an independent
 status check, and inspection of the system clipboard preview. Never
 withdraw a real registration to test invitation withdrawal.
 
+## Separate sign-in on a phone with a local VPN
+
+Thirteen mandatory emulator cases cover the signed service selection, read-only
+trust store, account journal, independent administrator login, portal and callback
+routing, and foreground changes. A repeated selection or a recreated controller
+invalidates a previous launch. The UI tests offer the administrator action with
+the local VPN on. Confirm on hardware that browser Back returns to the current
+screen, that a new visit requires a new tap, and that the VPN owner, configuration,
+routing and device registration stay unchanged through login and logout.
+The portal-only descriptor must still offer browser access without native sign-in.
+
 ## Mobile administrative entry and card refresh
 
 Five mandatory AdminOperationRouteTest cases cover registration withdrawal.
@@ -795,7 +806,7 @@ The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs six bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 A slow API 37 run reached the 25-minute limit with 1,159 of 1,179 ordinary
-cases completed. The 50 administration UI methods in ten classes now run
+cases completed. The 52 administration UI methods in eleven classes now run
 in their own mandatory 6-minute phase immediately after the ordinary suite.
 All 24 chat storage methods run next with a 4-minute budget. They include
 real media encoding and an encrypted 25 MiB round trip. A slow ordinary

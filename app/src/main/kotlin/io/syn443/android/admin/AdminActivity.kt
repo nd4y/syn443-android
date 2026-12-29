@@ -36,6 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import io.syn443.android.vpn.AdminPanelBrowser
+import io.syn443.android.vpn.AdminServiceEntry
 import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -45,8 +46,12 @@ import kotlinx.coroutines.launch
 class AdminActivity:ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        // The separate, non-exported entry is the only source of this selection.
+        // An external redirect can deliver a code, but never choose a service.
+        val service=AdminServiceEntry.fromIntent(intent)
+        if(service==null && AdminServiceEntry.requested(intent)) {finish();return}
         setContent {Syn443Theme {Surface(Modifier.fillMaxSize()) {
-            val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver)}
+            val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver,service)}
             val advisory=remember {ResolverAdvisoryReset(applicationContext.contentResolver)}
             AdminRoute(bridge, advisory)
         }}}
@@ -99,6 +104,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
     val context=LocalContext.current
+    val host=androidx.activity.compose.LocalActivity.current
     val focusManager = LocalFocusManager.current
     val lifecycle=(context as LifecycleOwner).lifecycle
     val scope=rememberCoroutineScope()
@@ -676,6 +682,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    // A translucent screen can pause us without stopping this session.
+    val browserVisit = resumedVisit
+    fun browserForeground() = browserVisit > 0L && browserVisit == resumedVisit &&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
     val actions=AdminUiActions(
         invitations = {
             if (cardActionAllowed() && selectedDevice.isEmpty() && displayedFilter === model.userFilter &&
@@ -774,9 +785,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(!bridge.login(observed.generation))throw AdminUiFailure("BUSY")
             refresh(ticket)
         }},
-        browser={val generation=model.status.generation;execute {ticket->
+        browser={val generation=model.status.generation;if(browserForeground())execute {ticket->
             val launch=bridge.browser(generation) // one fresh, one-use handoff per explicit tap.
+            if(!browserForeground())return@execute
             val observed=status(ticket)
+            if(!browserForeground())return@execute
             if(current(ticket,generation) && observed.phase==AdminUiPhase.BROWSER && !observed.busy) {
                 if(!launch.fresh(SystemClock.elapsedRealtime()))throw AdminUiFailure("UNAVAILABLE")
                 try {AdminLoginBrowser.open(context,launch,toolbar,navigation)}
@@ -822,11 +835,14 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             }
         },
         select={device->openCard(device, refreshRow = false)},
-        web={execute {ticket->
+        web={if(browserForeground())execute {ticket->
             model=model.copy(publication=null)
             val url=bridge.webPanel()
-            if(current(ticket)) {
-                try {AdminPanelBrowser.open(context,url,toolbar,navigation)}
+            if(current(ticket) && browserForeground()) {
+                try {
+                    if(bridge.servicePortal) AdminPanelBrowser.openService(checkNotNull(host),url)
+                    else AdminPanelBrowser.open(context,url,toolbar,navigation)
+                }
                 catch(_:Exception){throw AdminUiFailure("BROWSER_UNAVAILABLE")}
             }
         }},

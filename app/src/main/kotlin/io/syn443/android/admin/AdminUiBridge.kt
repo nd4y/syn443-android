@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.net.toUri
+import io.syn443.android.vpn.AdminReturnRoute
+import io.syn443.android.vpn.AdminServiceEntry
+import io.syn443.android.vpn.serviceAdminSelection
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.coroutines.CancellationException
@@ -139,12 +142,15 @@ internal interface AdminUiBridge {
     suspend fun invitation(generation: Long, screen: String, command: AdminInviteCommand): AdminInviteView =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun discardInvitation(generation: Long, screen: String) {}
+    val servicePortal:Boolean get()=false
     suspend fun webPanel():String
 }
 
 /** All RPCs, UTF-8 decoding, JSON work and chunking stay on IO. No credential,
  * operation body or response is logged, persisted or put in an Activity extra. */
-internal class ResolverAdminUiBridge(private val resolver:ContentResolver):AdminUiBridge {
+internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
+    private val service:AdminServiceEntry?=null):AdminUiBridge {
+    override val servicePortal:Boolean get()=service!=null
     private val uri="content://io.syn443.control".toUri()
     private suspend fun rpc(method:String,arg:String?=null,extras:Bundle?=null):Bundle=withContext(Dispatchers.IO) {
         try {resolver.call(uri,method,arg,extras)?:throw AdminUiFailure("UNAVAILABLE")}
@@ -164,7 +170,7 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val reason=value.getValue("reason").jsonPrimitive.let {require(it.isString && it.content.length<=64);it.content}
         AdminUiStatus(generation,phase,busy,reason)
     }
-    override suspend fun login(generation:Long)=rpc("admin-login",generation.toString()).getBoolean("admitted")
+    override suspend fun login(generation:Long)=rpc("admin-login",generation.toString(),service?.extras()).getBoolean("admitted")
     override suspend fun logout(generation:Long)=rpc("admin-logout",generation.toString()).getBoolean("admitted")
     override suspend fun browser(generation:Long):AdminBrowserLaunch=withContext(Dispatchers.IO) {
         val id=UUID.randomUUID().toString().replace("-","")
@@ -204,9 +210,18 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         if(!ready.fresh(SystemClock.elapsedRealtime()))throw AdminUiFailure("UNAVAILABLE")
         ready
     }
-    override suspend fun callback(raw:String) {
+    override suspend fun callback(raw:String) {returnFromBrowser(raw)}
+
+    internal suspend fun returnFromBrowser(raw:String):AdminReturnRoute? {
         require(raw.length in 1..8192)
-        rpc("admin-callback",raw)
+        val reply=rpc("admin-callback",raw)
+        if(!reply.getBoolean("ok") || !reply.getBoolean("admitted"))return null
+        val service=when(reply.keySet()) {
+            setOf("ok","admitted")->null
+            setOf("ok","admitted","selection")->AdminServiceEntry.decode(requireNotNull(reply.getBundle("selection")))
+            else->throw AdminUiFailure("INVALID_REPLY")
+        }
+        return AdminReturnRoute(service)
     }
     private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null,
         owner:String="",windowId:String=""):ByteArray {
@@ -479,7 +494,29 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
             withContext(NonCancellable+Dispatchers.IO) {runCatching {rpc("admin-read-cancel",id,resultInput)}}
         }
     }
+    private suspend fun serviceOrigin(entry:AdminServiceEntry):String {
+        suspend fun requireSelection() {
+            val json=rpc("auth-status").getString("json") ?:throw AdminUiFailure("UNAVAILABLE")
+            if(JSONObject(json).serviceAdminSelection(entry.generation)!=entry.selection)
+                throw AdminUiFailure("UNAVAILABLE")
+        }
+        requireSelection()
+        val ticket=UUID.randomUUID().toString().replace("-","")
+        val request=Bundle().apply {putLong("generation",entry.generation)}
+        if(!rpc("auth-portal-start",ticket,request).getBoolean("admitted"))throw AdminUiFailure("UNAVAILABLE")
+        repeat(50) {
+            val origin=rpc("auth-portal-result",ticket).getString("origin")
+            if(origin!=null) {
+                requireSelection()
+                return origin
+            }
+            delay(100)
+        }
+        throw AdminUiFailure("UNAVAILABLE")
+    }
+
     override suspend fun webPanel():String=withContext(Dispatchers.IO) {
+        service?.let { return@withContext serviceOrigin(it) }
         // Ordinary device navigation has its own generation and server hint.
         // Never substitute the separate administrative session generation.
         fun generation(raw:String):Long=Canonical.parse(raw).jsonObject.getValue("generation").jsonPrimitive.long

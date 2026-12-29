@@ -810,6 +810,36 @@ class CoverageEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 verify_classes(self.report('<report>' + contents + '</report>'), required)
 
+    def test_selected_service_admin_bootstrap_and_return_keep_all_thirteen_device_receipts(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        declarations = [node for node in ast.parse(source).body if isinstance(node, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == 'ADMIN_SELECTED_SERVICE_REQUIRED' for t in node.targets)]
+        self.assertEqual(1, len(declarations))
+        actual = ast.literal_eval(declarations[0].value)
+        self.assertEqual(13, len(actual))
+        expected = {
+            ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRequiresExactStoredServiceAndNeverRepairsFiles'),
+            ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRejectsUnselectedProfilesAndStaleTrust'),
+            ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceNeverConsumesADeviceLoginOrPublicStatus'),
+            ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceCannotCrossARepeatedSelectionRecoveryOrOrdinaryStart'),
+            ('io.syn443.android.AdminControllerTest', 'selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin'),
+            ('io.syn443.android.AdminControllerTest', 'missingOrChangedServiceCannotBorrowDeviceDiscoveryOrPublishLateResults'),
+            ('io.syn443.android.ServiceAdminEntryTest', 'selectedServiceOpensOnlyItsNativeAdminWithoutStoppingVpn'),
+            ('io.syn443.android.ServiceAdminEntryTest', 'changedSelectionOrVisitRejectsLateNativeAdminActions'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'selectedServiceExtrasBelongOnlyToExplicitAdminLogin'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'selectedServicePortalRequiresTheSameSelectionBeforeAndAfterResolution'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'recreatedAdminScreenUsesOnlyTheControllerSelectedReturnRoute'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'malformedServiceExtrasAndIntentsCannotDowngradeToOrdinaryLogin'),
+            ('io.syn443.android.AdminOperationRouteTest', 'browserAndServicePanelDropLateRepliesAcrossPauseAndResume'),
+        }
+        self.assertEqual(expected, set(actual))
+        self.assertIn('if mode == "emulator":\n    assert set(ADMIN_SELECTED_SERVICE_REQUIRED) <= set(identities)', source)
+        for owner, method in actual:
+            file = root / 'app/src/androidTest/kotlin' / (owner.replace('.', '/') + '.kt')
+            methods = re.findall(r'@Test\s+fun\s+(\w+)\s*\(', file.read_text(encoding='utf-8'))
+            self.assertEqual(1, methods.count(method), (owner, method))
+
     def test_service_refresh_roots_match_eight_jvm_and_six_existing_android_methods(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
@@ -981,9 +1011,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
                 'AdminOperationVersionTest': 9, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
-            ('emulator', 47, 562, 'app/src/androidTest/kotlin/io/syn443/android', {
+            ('emulator', 48, 562, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,
-                'AdminOperationWireTest': 3, 'AdminOperationRouteTest': 21, 'AdminEditorOwnerMigrationTest': 5}),
+                'AdminOperationWireTest': 3, 'AdminOperationRouteTest': 22, 'AdminEditorOwnerMigrationTest': 5}),
         ]:
             expected = set()
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
