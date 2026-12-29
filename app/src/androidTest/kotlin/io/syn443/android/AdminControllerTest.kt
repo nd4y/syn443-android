@@ -30,6 +30,7 @@ import io.syn443.policy.Policy
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -1902,6 +1903,248 @@ class AdminControllerTest {
         f.signedOutKeyAbsent(owned.alias)
         assertEquals(0, f.refreshCalls())
     }
+    private fun comparisonInput(f: Fixture) = Bundle().apply {
+        putLong("generation", f.gen())
+        putString("action", "comparison")
+        putString("target", f.device)
+        putLong("publicationRevision", 2L)
+        putString("publicationHash", "a".repeat(64))
+    }
+
+    // One inherited setting becomes a device override. Neither document is IPC data.
+    private fun comparisonHistory(f: Fixture, head: Boolean): JSONObject {
+        val template = JSONObject("""{
+            "schemaVersion":1,
+            "graph":{"balancers":{},"chains":{},"final":"direct","profiles":{}},
+            "network":{"dnsFinal":"system","dnsStrategy":"prefer_ipv4","requiredNetworks":["tcp"],"schemaVersion":1},
+            "activation":{"allowDegraded":false,"checks":[
+                {"id":"internet","required":true,"target":"https://health.example.invalid/generate_204","type":"https_204"}],
+                "timeoutSeconds":60}
+        }""")
+        val changes = JSONArray()
+        for (key in listOf("schemaVersion", "graph", "network", "activation")) {
+            changes.put(JSONObject().put("path", "/$key").put("operation", "set").put("value", template.get(key)))
+        }
+        val path = "/network/dnsStrategy"
+        val revision = if (head) 2L else 1L
+        val document = JSONObject(template.toString())
+        val overrides = JSONArray()
+        if (head) {
+            document.getJSONObject("network").put("dnsStrategy", "prefer_ipv6")
+            overrides.put(JSONObject().put("path", path).put("operation", "set").put("value", "prefer_ipv6"))
+        }
+        val permission = JSONObject().put("path", path).put("mode", "free")
+        val parent = JSONObject().put("id", "template-a").put("kind", "template").put("priority", 0)
+            .put("revision", 1).put("changes", changes).put("permissions", JSONArray().put(permission))
+        val active = JSONObject().put("id", f.device).put("kind", "device").put("priority", 0)
+            .put("revision", revision).put("changes", overrides).put("permissions", JSONArray())
+        val origin = JSONObject().put("layerId", "template-a").put("kind", "template").put("revision", 1)
+        val own = JSONObject().put("layerId", f.device).put("kind", "device").put("revision", revision)
+        val fields = JSONObject()
+        for (leaf in listOf("/activation/allowDegraded", "/activation/checks", "/activation/timeoutSeconds",
+            "/graph/balancers", "/graph/chains", "/graph/final", "/graph/profiles",
+            "/network/dnsFinal", path, "/network/requiredNetworks", "/network/schemaVersion", "/schemaVersion")) {
+            fields.put(leaf, if (head && leaf == path) own else origin)
+        }
+        val restriction = JSONObject().put("permission", permission).put("origin", origin)
+        val effective = JSONObject().put("document", document).put("fields", fields)
+            .put("restrictions", JSONArray().put(restriction))
+        return JSONObject().put("device", f.device).put("owner", Identity.hash("synthetic-owner".toByteArray()))
+            .put("state", "assigned").put("revision", revision).put("currentRevision", 2).put("historical", true)
+            .put("hash", (if (head) "a" else "b").repeat(64)).put("policyRevision", 0)
+            .put("mode", "wifi").put("approvalUntilMs", NOW + 3_600_000)
+            .put("layers", JSONArray().put(parent).put(active)).put("effective", effective).apply {
+                if (head) put("previous", JSONObject().put("revision", 1).put("hash", "b".repeat(64)))
+            }
+    }
+
+    @Test fun publicationComparisonReadsOnlyTheBoundHistoryPairAndReturnsClosedFacts() {
+        Fixture().use { f ->
+            f.login()
+            val generation = f.gen()
+            val original = f.record()
+            val controller = f.controller
+            val initial = f.callCount()
+            fun reject(change: Bundle.() -> Unit) {
+                assertFalse(controller.startAdminRead(id(), comparisonInput(f).apply(change)))
+            }
+            reject { putLong("publicationRevision", 1L) }
+            reject { putLong("publicationRevision", 9_007_199_254_740_992L) }
+            reject { putInt("publicationRevision", 2) }
+            reject { remove("publicationHash") }
+            reject { putString("publicationHash", "A".repeat(64)) }
+            reject { putString("prefix", "x") }
+            reject { putString("owner", Identity.random()) }
+            reject { putBoolean("includePrevious", true) }
+            reject { putLong("generation", generation + 1) }
+            assertEquals(initial, f.callCount())
+
+            val ids = mutableSetOf<String>()
+            fun read(head: JSONObject = comparisonHistory(f, true), prior: JSONObject = comparisonHistory(f, false),
+                status: Int = 200, expected: Int = 2): AdminController.ReadResult {
+                val before = f.controlCalls()
+                f.onExchange = { call ->
+                    assertEquals("POST", call.method)
+                    assertEquals(f.metadata.apiOrigin + "/v1/control/action", call.url)
+                    val envelope = Identity.objectJSON(Policy.utf8(checkNotNull(call.body)))
+                    assertEquals(setOf("action", "version", "requestId", "payload"), envelope.keys)
+                    assertEquals(JsonPrimitive(1), envelope["version"])
+                    assertEquals(JsonPrimitive("configuration.history.get"), envelope["action"])
+                    val requestId = envelope.getValue("requestId").jsonPrimitive.content
+                    assertTrue(Policy.decode64(requestId).size == 32 && ids.add(requestId))
+                    val first = f.controlCalls() - before == 1
+                    val payload = buildJsonObject {
+                        put("id", f.device)
+                        put("revision", if (first) 2 else 1)
+                        put("hash", (if (first) "a" else "b").repeat(64))
+                        if (first) put("includePrevious", true)
+                    }
+                    assertEquals(payload, envelope["payload"])
+                    if (first) f.reply(head.toString()) else if (status == 200) f.reply(prior.toString())
+                    else f.reply(status = status)
+                }
+                val operation = id()
+                assertTrue(controller.startAdminRead(operation, comparisonInput(f)))
+                f.phase("AUTHENTICATED")
+                assertEquals(before + expected, f.controlCalls())
+                val result = controller.readResult(operation, generation)
+                assertTrue(controller.readCancel(operation, generation))
+                assertEquals("gone", controller.readResult(operation, generation).state)
+                return result
+            }
+            val result = read()
+            assertEquals("done", result.state)
+            val bytes = result.bodyBytes()
+            assertTrue(bytes.size in 1..16_384)
+            val summary = Identity.objectJSON(Policy.utf8(bytes))
+            val decoded = AdminPublicationDelta.decode(bytes, f.device, 2L, "a".repeat(64))
+            assertEquals(summary, Identity.objectJSON(decoded.wireJson()))
+            assertEquals(setOf("device", "revision", "hash", "owner", "beforeMode", "afterMode",
+                "beforeUntilMs", "afterUntilMs", "total", "rows"), summary.keys)
+            assertEquals(JsonPrimitive(f.device), summary["device"])
+            assertEquals(JsonPrimitive(2), summary["revision"])
+            assertEquals(JsonPrimitive("a".repeat(64)), summary["hash"])
+            assertEquals(JsonPrimitive(Identity.hash("synthetic-owner".toByteArray())), summary["owner"])
+            for (key in listOf("beforeMode", "afterMode")) assertEquals(JsonPrimitive("wifi"), summary[key])
+            for (key in listOf("beforeUntilMs", "afterUntilMs")) assertEquals(JsonPrimitive(NOW + 3_600_000), summary[key])
+            assertEquals(JsonPrimitive(1), summary["total"])
+            val row = summary.getValue("rows").jsonArray.single().jsonObject
+            assertEquals(setOf("path", "kind"), row.keys)
+            assertEquals(JsonPrimitive("/network/dnsStrategy"), row["path"])
+            assertEquals(JsonPrimitive("changed_origin"), row["kind"])
+            fun failed(reply: AdminController.ReadResult, reason: String) {
+                assertEquals("failed", reply.state)
+                assertEquals(reason, reply.reason)
+                assertTrue(reply.bodyBytes().isEmpty())
+            }
+            failed(read(head = comparisonHistory(f, true).put("currentRevision", 3), expected = 1), "CONFLICT")
+            failed(read(prior = comparisonHistory(f, false).put("currentRevision", 3)), "CONFLICT")
+            failed(read(head = comparisonHistory(f, true).put("device", "foreign-device"), expected = 1), "INVALID_REPLY")
+            failed(read(prior = comparisonHistory(f, false).put("device", "foreign-device")), "INVALID_REPLY")
+            failed(read(prior = comparisonHistory(f, false).put("hash", "c".repeat(64))), "INVALID_REPLY")
+            failed(read(prior = comparisonHistory(f, false).put("owner", Identity.hash("other-owner".toByteArray()))),
+                "INVALID_REPLY")
+            failed(read(status = 403), "ACCESS_DENIED")
+            assertEquals(0, f.refreshCalls())
+            assertEquals(original, f.record())
+            f.assertVpnPreserved()
+        }
+    }
+
+    @Test fun publicationComparisonDropsCancelledExpiredOrRetiredReads() {
+        Fixture().use { f ->
+            f.login()
+            val generation = f.gen()
+            val controller = f.controller
+            val head = comparisonHistory(f, true).toString()
+            val prior = comparisonHistory(f, false).toString()
+            fun start(blockAfter: Int, gate: Gate?): String {
+                val before = f.controlCalls()
+                f.onExchange = { call ->
+                    val step = f.controlCalls() - before
+                    assertTrue(step in 1..2)
+                    assertEquals(f.metadata.apiOrigin + "/v1/control/action", call.url)
+                    f.reply(if (step == 1) head else prior).also {
+                        // Pause on the controller's post-response context check, outside the transport.
+                        if (step == blockAfter && gate != null) f.onSource = { f.onSource = null; gate.hold() }
+                    }
+                }
+                val operation = id()
+                assertTrue(controller.startAdminRead(operation, comparisonInput(f)))
+                return operation
+            }
+            for (step in 1..2) {
+                val before = f.controlCalls()
+                val gate = f.gate()
+                val operation = start(step, gate)
+                gate.reached()
+                assertTrue(controller.readCancel(operation, generation))
+                assertTrue(f.snapshot().getBoolean("busy"))
+                gate.release.countDown()
+                f.phase("AUTHENTICATED")
+                assertEquals(before + step, f.controlCalls())
+                assertEquals("gone", controller.readResult(operation, generation).state)
+            }
+            // Retire a completed comparison before the UI reads its first byte.
+            val beforeReady = f.controlCalls()
+            val ready = start(0, null)
+            f.phase("AUTHENTICATED")
+            assertEquals(beforeReady + 2, f.controlCalls())
+            assertTrue(controller.readCancel(ready, generation))
+            assertFalse(controller.readCancel(ready, generation))
+            val cancelled = controller.readResult(ready, generation)
+            assertEquals("gone", cancelled.state)
+            assertTrue(cancelled.bodyBytes().isEmpty())
+            val beforeExpiry = f.controlCalls()
+            val expiry = f.gate()
+            val expired = start(1, expiry)
+            expiry.reached()
+            f.elapsed += 60_001L
+            expiry.release.countDown()
+            f.phase("AUTHENTICATED")
+            assertEquals(beforeExpiry + 1, f.controlCalls())
+            assertEquals("gone", controller.readResult(expired, generation).state)
+
+            // The token has less time left than a fresh mailbox, but does not yet need rotation.
+            f.elapsed += 200_000L
+            val timely = start(0, null)
+            f.phase("AUTHENTICATED")
+            assertEquals("done", controller.readResult(timely, generation).state)
+            assertEquals(0, f.refreshCalls())
+            f.elapsed += 41_000L
+            assertEquals("gone", controller.readResult(timely, generation).state)
+
+            f.onExchange = null
+            assertEquals("done", f.read().state)
+            assertEquals(1, f.refreshCalls())
+            val beforeLogout = f.controlCalls()
+            val logout = f.gate()
+            val retiring = start(1, logout)
+            logout.reached()
+            assertTrue(controller.logout(generation))
+            assertEquals("gone", controller.readResult(retiring, generation).state)
+            logout.release.countDown()
+            f.phase("SIGNED_OUT")
+            assertEquals(beforeLogout + 1, f.controlCalls())
+            assertEquals("gone", controller.readResult(retiring, generation).state)
+
+            f.onExchange = null
+            f.login()
+            val nextGeneration = f.gen()
+            assertNotEquals(generation, nextGeneration)
+            val beforeChange = f.controlCalls()
+            val changed = f.gate()
+            val late = start(2, changed)
+            changed.reached()
+            f.deviceBinding = Identity.hash("changed-device-context".toByteArray())
+            changed.release.countDown()
+            f.phase("REAUTHENTICATE")
+            assertEquals(beforeChange + 2, f.controlCalls())
+            assertEquals("gone", controller.readResult(late, nextGeneration).state)
+            f.assertVpnPreserved()
+        }
+    }
+
     @Test fun publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts() {
         Fixture().use {f->
             restoreEditorIpc(f)

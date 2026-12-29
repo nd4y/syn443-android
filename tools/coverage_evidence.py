@@ -18,6 +18,7 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'AdminLayerDiscarded', 'AdminLayerPublishedHead', 'AdminLayerPreview', 'AdminLayerJob',
     'AdminLayerJson', 'AdminLayerJson.Reader', 'AdminLayerJson.Document', 'AdminLayerOwnership',
     'AdminLayerConflict', 'AdminLayerDifference', 'AdminLayerDiff', 'AdminLayerComparison', 'AdminLayerInitial', 'AdminLayerRestore',
+    'AdminPublicationDelta', 'AdminPublicationDelta.Row', 'AdminPublicationDelta.Companion',
     'AdminLayerComparison.Inputs', 'AdminLayerComparison.Row', 'AdminLayerComparison.Companion',
     'AdminLayerProjectionException', 'AdminLayerProjection', 'AdminLayerValues', 'AdminLayerProjector',
     'AdminOperationRequest', 'AdminOperationJob', 'AdminOperationReceipt', 'AdminOperationReconcile',

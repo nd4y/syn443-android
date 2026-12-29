@@ -2219,6 +2219,11 @@ if mode in ADMIN_SERVICE_REFRESH_REQUIRED:
 # Publication provenance is a separately requested exact historical read, never an activation signal.
 ADMIN_PUBLICATION_REQUIRED = {
     'identity': [
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'comparesAdjacentPublicationsWithoutExposingValues'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'separatesModeAndLifetimeFromSemanticChanges'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'rejectsStaleOrUnlinkedHistoryAndFalseProjections'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'truncatesOnlyAfterCountingFieldsAndRestrictions'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'rejectsAmbiguousOrUnboundWireRows'),
         ('io.syn443.identity.AdminPublicationTest', 'publicationReadOptsInWithoutChangingLegacyHistoryOrCreatingAuthority'),
         ('io.syn443.identity.AdminPublicationTest', 'publicationFactsBindExactSelectedRevisionDeviceHashAndTrustedTime'),
         ('io.syn443.identity.AdminPublicationTest', 'publicationMetadataRejectsMalformedUnsolicitedFutureAndCrossScopeReplies'),
@@ -2227,6 +2232,13 @@ ADMIN_PUBLICATION_REQUIRED = {
         ('io.syn443.identity.AdminPublicationTest', 'publicationProtocolRejectsGoneScopeAndKeepsMalformedFailureClosed'),
     ],
     'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'publicationComparisonReadsOnlyTheBoundHistoryPairAndReturnsClosedFacts'),
+        ('io.syn443.android.AdminControllerTest', 'publicationComparisonDropsCancelledExpiredOrRetiredReads'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonRequiresOneExplicitReadAndShowsOriginsAndMetadata'),
+        ('io.syn443.android.AdminPublicationUiTest', 'firstPublicationExplainsWhyThereIsNoComparison'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonRejectsStaleAndForeignCardBindings'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonDiscardsALateReplyAfterSessionReplacement'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonClearsOnCardRefreshAndLogoutWithoutAutomaticRetry'),
         ('io.syn443.android.AdminControllerTest', 'publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts'),
         ('io.syn443.android.AdminControllerTest', 'publicationReadDropsCancelledLoggedOutLateOrMissingMetadata'),
         ('io.syn443.android.AdminPublicationUiTest', 'publicationFactsRequireOneExplicitActionAndKeepDesiredAndActiveLabelsSeparate'),
@@ -2237,7 +2249,7 @@ ADMIN_PUBLICATION_REQUIRED = {
     ],
 }
 if mode in ADMIN_PUBLICATION_REQUIRED:
-    assert set(ADMIN_PUBLICATION_REQUIRED[mode]) <= set(identities), "Missing exact publication provenance protocol, controller or foreground outcomes"
+    assert set(ADMIN_PUBLICATION_REQUIRED[mode]) <= set(identities), "Missing exact publication provenance or comparison protocol, controller or foreground outcomes"
 
 # Layer edits require exact encrypted ownership, current admin proof and explicit review.
 ADMIN_LAYER_EDITOR_REQUIRED = {

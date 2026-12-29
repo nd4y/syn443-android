@@ -440,8 +440,8 @@ class CoverageEvidenceTest(unittest.TestCase):
         required = ast.literal_eval(declaration.value)
         self.assertEqual({'identity', 'emulator'}, set(required))
         gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
-        for mode, count, folder in [('identity', 6, 'core/identity/src/test/kotlin/io/syn443/identity'),
-                                    ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android')]:
+        for mode, count, folder in [('identity', 11, 'core/identity/src/test/kotlin/io/syn443/identity'),
+                                    ('emulator', 14, 'app/src/androidTest/kotlin/io/syn443/android')]:
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
@@ -458,6 +458,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 check(set())
         for classname, folder, mode in [
             ('AdminPublicationTest', 'core/identity/src/test/kotlin/io/syn443/identity', 'identity'),
+            ('AdminPublicationDeltaTest', 'core/identity/src/test/kotlin/io/syn443/identity', 'identity'),
             ('AdminPublicationUiTest', 'app/src/androidTest/kotlin/io/syn443/android', 'emulator'),
         ]:
             methods = set(re.findall(r'@Test\s+fun\s+(\w+)', (root / folder / (classname + '.kt')).read_text(encoding='utf-8')))
@@ -875,11 +876,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             'AdminLayerDiscarded', 'AdminLayerPublishedHead', 'AdminLayerPreview', 'AdminLayerJob',
             'AdminLayerJson', 'AdminLayerJson.Reader', 'AdminLayerJson.Document', 'AdminLayerOwnership',
             'AdminLayerConflict', 'AdminLayerDifference', 'AdminLayerDiff', 'AdminLayerComparison', 'AdminLayerInitial', 'AdminLayerRestore',
+            'AdminPublicationDelta', 'AdminPublicationDelta.Row', 'AdminPublicationDelta.Companion',
             'AdminLayerComparison.Inputs', 'AdminLayerComparison.Row', 'AdminLayerComparison.Companion',
             'AdminLayerProjectionException', 'AdminLayerProjection', 'AdminLayerValues', 'AdminLayerProjector',
         }
         required = {'io.syn443.identity.' + name for name in names}
-        self.assertEqual(32, len(required))
+        self.assertEqual(35, len(required))
         self.assertTrue(required <= IDENTITY_CLASSES)
         gradle = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
         self.assertTrue(required <= set(re.findall(r'"(io\.syn443\.identity\.[\w.]+)"', gradle)))

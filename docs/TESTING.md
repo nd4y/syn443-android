@@ -816,12 +816,19 @@ The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs six bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 A slow API 37 run reached the 25-minute limit with 1,159 of 1,179 ordinary
-cases completed. The 52 administration UI methods in eleven classes now run
+cases completed. The 57 administration UI methods in eleven classes now run
 in their own mandatory 6-minute phase immediately after the ordinary suite.
 All 24 chat storage methods run next with a 4-minute budget. They include
 real media encoding and an encrypted 25 MiB round trip. A slow ordinary
 suite on API 29 reached its deadline after 1,056 completions. Timing the
 storage work separately helps isolate its contribution.
+The publication comparison requires five JVM tests and seven instrumented
+methods covering adjacent revisions, identity and origin checks, bounded
+results, and cancellation or replacement of the selected card. The UI
+counts field and restriction changes separately, shows at most eight rows,
+and distinguishes the network mode and the approval deadline. The report
+contains no setting values and does not attest activation on a device.
+
 The 15 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time

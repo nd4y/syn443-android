@@ -8,6 +8,7 @@ import androidx.core.net.toUri
 import io.syn443.android.vpn.AdminReturnRoute
 import io.syn443.android.vpn.AdminServiceEntry
 import io.syn443.android.vpn.serviceAdminSelection
+import io.syn443.identity.AdminPublicationDelta
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.coroutines.CancellationException
@@ -49,6 +50,10 @@ internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val des
     override fun toString()="AdminDeviceRow([redacted])"
 }
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
+    // A case-insensitive prefix may fill a whole page with neighbouring IDs.
+    // A partial page establishes neither membership nor loss of access.
+    fun requireExact(device: String): AdminDeviceRow = devices.singleOrNull { it.id == device }
+        ?: throw AdminUiFailure(if (next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
     fun withRow(row: AdminDeviceRow) = copy(devices = devices.map { if (it.id == row.id) row else it })
     override fun toString()="AdminDevicesPage([redacted])"
 }
@@ -76,7 +81,7 @@ internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:
 }
 internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
     DEVICES("devices",32_768), CONFIGURATION("configuration",AdminWire.MAX_BODY), RUNTIME("runtime",4096),
-    PUBLICATION("publication",1024), USERS("users",4096), OWNER_DEVICES("user-devices",32_768),
+    PUBLICATION("publication",1024), COMPARISON("comparison",16_384), USERS("users",4096), OWNER_DEVICES("user-devices",32_768),
     DIAGNOSTIC_WINDOW("diagnostic-window",4096), DIAGNOSTIC_RESULT("diagnostic-result",4096),
     REVOCATION("revocation",1024);
 
@@ -94,7 +99,7 @@ internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
                 (prefix.isEmpty() || prefix.length<=43 && AdminWire.id.matches(prefix))
             DEVICES, OWNER_DEVICES -> (target.isEmpty() || AdminWire.id.matches(target)) &&
                 (prefix.isEmpty() || AdminWire.id.matches(prefix))
-            CONFIGURATION, RUNTIME, PUBLICATION, DIAGNOSTIC_WINDOW, DIAGNOSTIC_RESULT, REVOCATION ->
+            CONFIGURATION, RUNTIME, PUBLICATION, COMPARISON, DIAGNOSTIC_WINDOW, DIAGNOSTIC_RESULT, REVOCATION ->
                 prefix.isEmpty() && AdminWire.id.matches(target)
         }
     }
@@ -129,6 +134,8 @@ internal interface AdminUiBridge {
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun discardRevocation(generation:Long,reviewHandle:String) {}
     suspend fun diagnostics(generation:Long,device:String,windowId:String=""):AdminDiagnosticView =
+        throw AdminUiFailure("UNAVAILABLE")
+    suspend fun publicationDelta(generation: Long, reference: AdminPublicationRef): AdminPublicationDelta =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
@@ -226,7 +233,11 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
     private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null,
         owner:String="",windowId:String=""):ByteArray {
         require(generation>=0 && action.accepts(target,prefix,owner,windowId))
-        require(if(action==AdminReadAction.PUBLICATION)publication?.device==target else publication==null)
+        require(when (action) {
+            AdminReadAction.PUBLICATION -> publication?.device == target
+            AdminReadAction.COMPARISON -> publication != null && publication.device == target && publication.revision >= 2L
+            else -> publication == null
+        })
         val id=UUID.randomUUID().toString().replace("-","")
         val extras=Bundle().apply {
             putLong("generation",generation);putString("action",action.wire);putString("target",target)
@@ -384,6 +395,18 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
         val raw=read(generation,AdminReadAction.PUBLICATION,reference.device,publication=reference)
         try {AdminPublicationWire.decode(raw,reference)} finally {raw.fill(0)}
     }
+    override suspend fun publicationDelta(generation: Long, reference: AdminPublicationRef): AdminPublicationDelta =
+        withContext(Dispatchers.IO) {
+            val raw = read(generation, AdminReadAction.COMPARISON, reference.device, publication = reference)
+            try {
+                AdminPublicationDelta.decode(raw, reference.device, reference.revision, reference.hash)
+            } catch (_: Exception) {
+                throw AdminUiFailure("INVALID_REPLY")
+            } finally {
+                raw.fill(0)
+            }
+        }
+
     internal fun editorInput(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):Bundle {
         require(generation>=0 && command.pages.size<=64 && command.pages.all {it.length<=8192} &&
             command.pages.sumOf {it.toByteArray(Charsets.UTF_8).size}<=262_144)

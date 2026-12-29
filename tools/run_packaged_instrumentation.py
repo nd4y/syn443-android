@@ -26,7 +26,7 @@ ADMIN_UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
     'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
 ))
-ADMIN_UI_COUNT = 52
+ADMIN_UI_COUNT = 57
 ADMIN_UI_SECONDS = 360
 # A separate bounded invocation on the same APK pair. No retries or source
 # exclusions from the final identity inventory. The evidence gate independently

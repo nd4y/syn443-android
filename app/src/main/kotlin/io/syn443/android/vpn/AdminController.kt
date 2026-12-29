@@ -62,7 +62,7 @@ internal class AdminController private constructor(private val context:Applicati
         val tokenPosts:AtomicInteger,var session:AdminSession?=null) {
         val generation:Long get()=record.generation
     }
-    private class Mailbox(val id:String,val generation:Long,val createdAt:Long,val expiresAt:Long,
+    private class Mailbox(val id:String,val generation:Long,val createdAt:Long,var expiresAt:Long,
         var state:String="pending",var reason:String="",var body:ByteArray=ByteArray(0),
         var review:RevocationReview?=null, val inviteScreen:String="", var invitation:InvitationReview?=null)
     private class InvitationReview(
@@ -673,13 +673,25 @@ internal class AdminController private constructor(private val context:Applicati
             observed-result.receivedAtMs>=86_400_000L)changed()
         return body.put("outcome","available").put("result",JSONObject(result.wireJson())).toString()
     }
+    // Under commands, bind both history reads and the returned summary to the same live session.
+    // The mailbox may outlive the worker, but must never extend the access lease.
+    private fun checkComparisonOwner(admitted:Long,owned:Owner,session:AdminSession,scope:IdentityScope,id:String) {
+        requireCurrent(admitted)
+        val ticket=mailbox
+        if(phase!=Phase.AUTHENTICATED || owner!==owned || owned.session!==session || activeScope!==scope ||
+            activeRead!=id || ticket?.id!=id || ticket.generation!=owned.generation)
+            throw AdminException(AdminFailure.CANCELLED)
+        ticket.expiresAt=minOf(ticket.expiresAt,session.accessUntilElapsedMs-1,session.sessionUntilElapsedMs-1)
+        if(elapsed() !in ticket.createdAt..ticket.expiresAt)throw AdminException(AdminFailure.CANCELLED)
+    }
     fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String="",publicationRevision:Long=0,
         publicationHash:String="",userOwner:String="",windowId:String="",prepareRevocation:Boolean=false):Boolean {
         val action=AdminReadAction.entries.singleOrNull { it.wire==kind } ?: return false
         if(prepareRevocation && action!=AdminReadAction.REVOCATION)return false
         if(!operationID.matches(id) || !action.accepts(target,prefix,userOwner,windowId))return false
-        if(action==AdminReadAction.PUBLICATION) {
-            if(publicationRevision !in 1..9_007_199_254_740_991L || !publicationHash.matches(Regex("[0-9a-f]{64}")))return false
+        if(action==AdminReadAction.PUBLICATION || action==AdminReadAction.COMPARISON) {
+            val minimum=if(action==AdminReadAction.COMPARISON)2L else 1L
+            if(publicationRevision !in minimum..9_007_199_254_740_991L || !publicationHash.matches(Regex("[0-9a-f]{64}")))return false
         } else if(publicationRevision!=0L || publicationHash.isNotEmpty())return false
         val selected=synchronized(commands) {
             if(busy || retirementRequested || phase!=Phase.AUTHENTICATED || generation!=expectedGeneration)return false
@@ -721,6 +733,21 @@ internal class AdminController private constructor(private val context:Applicati
                         JSONObject().put("device",view.device).put("revision",view.revision).put("hash",view.hash)
                             .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
                     }
+                    AdminReadAction.COMPARISON->{
+                        fun history(request:AdminLayerRequest):AdminLayerInventory {
+                            val view=owned.protocol.layerAction(request,session,scope) as? AdminLayerInventory
+                                ?:throw AdminException(AdminFailure.INVALID_REPLY)
+                            if(view.device!=target)throw AdminException(AdminFailure.INVALID_REPLY)
+                            if(view.currentRevision!=publicationRevision)throw AdminException(AdminFailure.CONFLICT)
+                            return view
+                        }
+                        val head=history(AdminLayerControl.restoreHead(target,publicationRevision,publicationHash,Identity.random()))
+                        val previous=head.previous ?:throw AdminException(AdminFailure.INVALID_REPLY)
+                        context(admitted,owned.binding)
+                        synchronized(commands) {checkComparisonOwner(admitted,owned,session,scope,id)}
+                        val prior=history(AdminLayerControl.history(target,previous.revision,previous.hash,Identity.random()))
+                        AdminPublicationDelta.compare(head,prior).wireJson()
+                    }
                     AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope,includeSelectedRoute=true).wireJson()
                     AdminReadAction.REVOCATION-> {
                         val status = owned.protocol.revocationStatus(target,session,scope)
@@ -741,6 +768,7 @@ internal class AdminController private constructor(private val context:Applicati
                     val maxBytes = if (prepareRevocation) AdminRevocationIpc.REVIEW_BYTES else action.maxBytes
                     require(body.size in 1..maxBytes);context(admitted,owned.binding)
                     synchronized(commands) {
+                        if(action==AdminReadAction.COMPARISON)checkComparisonOwner(admitted,owned,session,scope,id)
                         val ticket=mailbox
                         val ended=elapsed()
                         if(current(admitted) && ticket?.id==id && ticket.generation==expectedGeneration && ended in ticket.createdAt..ticket.expiresAt) {

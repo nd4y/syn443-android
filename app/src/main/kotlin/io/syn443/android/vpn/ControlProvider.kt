@@ -86,7 +86,7 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
     } else ""
     var revision=0L
     var hash=""
-    if(action==AdminReadAction.PUBLICATION) {
+    if(action==AdminReadAction.PUBLICATION || action==AdminReadAction.COMPARISON) {
         fields+=setOf("publicationRevision","publicationHash")
         revision=input.get("publicationRevision") as? Long ?: return false
         hash=input.get("publicationHash") as? String ?: return false
