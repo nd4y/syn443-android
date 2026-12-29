@@ -68,16 +68,38 @@ class MobileDestinationsTest {
     @Test fun invalidSearchExplainsWhySubmissionIsDisabled() {
         val model = mutableStateOf(AdminUiModel(status = session, searchText = "bad prefix"))
         val requests = mutableListOf<String>()
+        val lookups = mutableListOf<Pair<String, Boolean>>()
         compose.setContent {
-            Syn443Theme { AdminScreen(model.value, AdminUiActions(search = { requests.add(it) })) }
+            Syn443Theme {
+                AdminScreen(model.value, AdminUiActions(
+                    search = { requests.add(it) }, checkAccess = { id, card -> lookups.add(id to card) },
+                ))
+            }
         }
-        // The text field merges its label and supporting text for accessibility.
-        compose.onNodeWithTag("admin-content", useUnmergedTree = true)
-            .performScrollToNode(hasTestTag("admin-prefix-error"))
-        compose.onNodeWithTag("admin-prefix-error", useUnmergedTree = true)
-            .assertIsDisplayed().assertTextEquals("Проверьте начало ID устройства.")
-        reveal("admin-search")
-        compose.onNodeWithTag("admin-search").assertIsNotEnabled()
+        val longest = "Aa_9" + "-".repeat(60)
+        for (invalid in listOf("bad prefix", longest + "Z")) {
+            compose.runOnIdle { model.value = model.value.copy(searchText = invalid) }
+            // The text field merges its label and supporting text for accessibility.
+            compose.onNodeWithTag("admin-content", useUnmergedTree = true)
+                .performScrollToNode(hasTestTag("admin-prefix-error"))
+            compose.onNodeWithTag("admin-prefix-error", useUnmergedTree = true)
+                .assertIsDisplayed().assertTextEquals("Допустимы от 1 до 64 латинских букв, цифр, дефисов и подчёркиваний.")
+            for (tag in listOf("admin-search", "admin-access-exact")) {
+                reveal(tag)
+                compose.onNodeWithTag(tag).assertIsNotEnabled()
+            }
+        }
+        compose.runOnIdle {
+            assertEquals(0, requests.size)
+            assertEquals(0, lookups.size)
+            model.value = model.value.copy(searchText = longest)
+        }
+        reveal("admin-access-exact")
+        compose.onNodeWithTag("admin-access-exact").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(longest to false), lookups)
+            assertEquals(0, requests.size)
+        }
         compose.runOnIdle { model.value = model.value.copy(searchText = "device-1") }
         reveal("admin-search")
         compose.onNodeWithTag("admin-prefix-error", useUnmergedTree = true).assertDoesNotExist()
