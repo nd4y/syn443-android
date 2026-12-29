@@ -206,7 +206,10 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
                         break
                     }
                     "failed"->throw AdminUiFailure(meta["reason"]?.jsonPrimitive?.content?:"UNAVAILABLE")
-                    "gone"->throw AdminUiFailure("UNAVAILABLE")
+                    "gone"->{
+                        val current=status()
+                        throw AdminUiFailure(if(current.generation!=generation || current.phase!=AdminUiPhase.BROWSER)"REAUTHENTICATE" else "UNAVAILABLE")
+                    }
                     else->throw AdminUiFailure("INVALID_REPLY")
                 }
             }

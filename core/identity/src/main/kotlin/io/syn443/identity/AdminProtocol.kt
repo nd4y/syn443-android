@@ -64,6 +64,10 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         admission?.check(requireDiscovered=true)
         identity.authorization(pending,generation,thumbprint,boot(),elapsed()).also {admission?.check(requireDiscovered=true)}
     }
+    /** Worker-only deadline for a verified reply. It cannot authorize another request. */
+    fun handoffUntilElapsedMs():Long =
+        admission?.handoffUntilElapsedMs() ?:throw AdminException(AdminFailure.REAUTHENTICATE)
+
     /** Discovery is anchored only to the signed administrative issuer. No browser/device-origin fallback. */
     fun discover(scope:IdentityScope,floor:TrustedTime?=null):AdminIssuerState=checked {
         floor?.window(boot(),elapsed())

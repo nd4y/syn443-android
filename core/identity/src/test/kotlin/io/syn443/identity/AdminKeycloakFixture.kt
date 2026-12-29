@@ -30,6 +30,7 @@ object AdminKeycloakFixture {
     private enum class Stage {
         INPUT, CERTIFICATE, NEGATIVE_TLS, DESCRIPTOR, DISCOVERY, AUTHORIZATION, BROWSER, EXCHANGE,
         ASSURANCE, REFRESH, ROTATION, RETIREMENT,
+        CONTROL_TLS, CONTROL_LIST, CONTROL_CARD, CONTROL_REFRESHED, CONTROL_REVOKED,
         DISCOVERY_HTTP, DISCOVERY_TYPE, DISCOVERY_JSON, DISCOVERY_NO_DATE, DISCOVERY_DATE,
         DISCOVERY_CLOCK, DISCOVERY_WIDTH, DISCOVERY_ISSUER, DISCOVERY_AUTH, DISCOVERY_TOKEN,
         DISCOVERY_JWKS, DISCOVERY_RS256, DISCOVERY_ES256, DISCOVERY_S256, JWKS_HTTP, JWKS_TYPE,
@@ -72,7 +73,7 @@ object AdminKeycloakFixture {
 
     private class Input(
         val issuer: String, val caDer: ByteArray, val username: String, val userId: String,
-        val password: String, val otpSecret: String
+        val password: String, val otpSecret: String, val controlOrigin: String, val controlDer: ByteArray
     )
 
     private fun input(): Input {
@@ -83,16 +84,21 @@ object AdminKeycloakFixture {
         } finally {
             raw.fill(0)
         }
-        require(fields.size == 6)
+        require(fields.size == 8)
         val issuer = fields[0]
         val match = checkNotNull(Regex("""https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})/realms/syn443-test""").matchEntire(issuer))
         require(match.groupValues[1].toInt() in 1024..65535)
         val ca = Base64.getDecoder().decode(fields[1])
-        require(ca.size in 1..8192 && Base64.getEncoder().encodeToString(ca) == fields[1])
+        require(ca.size in 1..4096 && Base64.getEncoder().encodeToString(ca) == fields[1])
         for (index in 2..3) require(fields[index].length in 1..256 && fields[index].all { it.code in 33..126 })
         require(fields[4].length in 16..256 && fields[4].all { it.code in 32..126 })
         require(Regex("[A-Za-z0-9]{32}").matches(fields[5]))
-        return Input(issuer, ca, fields[2], fields[3], fields[4], fields[5])
+        val api = checkNotNull(Regex("""https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})""").matchEntire(fields[6]))
+        require(api.groupValues[1].toInt() in 1024..65535 && api.groupValues[1] != match.groupValues[1])
+        val controlDer = Base64.getDecoder().decode(fields[7])
+        require(controlDer.size in 1..4096 && Base64.getEncoder().encodeToString(controlDer) == fields[7])
+        require(!controlDer.contentEquals(ca))
+        return Input(issuer, ca, fields[2], fields[3], fields[4], fields[5], fields[6], controlDer)
     }
 
     private fun trust(caDer: ByteArray): SSLSocketFactory {
@@ -117,7 +123,7 @@ object AdminKeycloakFixture {
         sign()
     }
 
-    private fun signedService(issuer: String): () -> AdminDiscovery? {
+    private fun signedService(issuer: String, controlOrigin: String): () -> AdminDiscovery? {
         val root = ecKey()
         val anchor = TrustAnchor("fixture-root", Base64.getEncoder().encodeToString(root.public.encoded), 1)
         val now = System.currentTimeMillis() / 1000
@@ -127,7 +133,7 @@ object AdminKeycloakFixture {
             mapOf("publication" to Base64.getEncoder().encodeToString(ecKey().public.encoded)),
             now - 30, now - 30, now + 900, controlPanelOrigin = "https://console.example.invalid",
             adminBootstrap = AdminBootstrap(issuer, AdminBootstrap.CLIENT_ID, AdminBootstrap.AUDIENCE,
-                "https://control.example.invalid", AdminBootstrap.ASSURANCE_ACR)
+                controlOrigin, AdminBootstrap.ASSURANCE_ACR)
         )
         val header = """{"alg":"ES256","kid":"${anchor.id}","typ":"syn443-bootstrap+jws"}"""
         val payload = Canonical.encode(Canonical.parse(Canonical.json.encodeToString(descriptor)))
@@ -277,6 +283,15 @@ object AdminKeycloakFixture {
         val rejected = runCatching { http.exchange("GET", discovery) }.exceptionOrNull()
         check(rejected is DeliveryException && rejected.reason == DeliveryFailure.TLS)
 
+        stage = Stage.CONTROL_TLS
+        val controlFactory = trust(input.controlDer)
+        val endpointUrl = input.controlOrigin + "/v1/control/action"
+        // Neither the JVM default nor the independent issuer CA is an API trust root.
+        for (roots in listOf(SSLSocketFactory.getDefault() as SSLSocketFactory, factory)) {
+            val denied = runCatching { http.exchange("GET", endpointUrl, factory = roots) }.exceptionOrNull()
+            check(denied is DeliveryException && denied.reason == DeliveryFailure.TLS)
+        }
+
         stage = Stage.DESCRIPTOR
         val proof = ecKey()
         val key = object : ProofKey {
@@ -287,10 +302,21 @@ object AdminKeycloakFixture {
         val start = System.nanoTime()
         fun elapsed() = (System.nanoTime() - start) / 1_000_000L
         var calls = 0
-        val source = signedService(input.issuer)
+        val source = signedService(input.issuer, input.controlOrigin)
         val trace = Trace(checkNotNull(source()).identity(), thumbprint)
+        var controlCalls = 0
         val transport = IdentityExchange { method, url, headers, body, scope, limit ->
             calls++
+            if (url == endpointUrl) {
+                val expectedStages = listOf(Stage.CONTROL_LIST, Stage.CONTROL_CARD, Stage.CONTROL_REFRESHED, Stage.CONTROL_REVOKED)
+                check(controlCalls < expectedStages.size && expectedStages[controlCalls] == stage)
+                check(method == "POST" && body != null && body.size in 1..8192)
+                check(limit == if (stage == Stage.CONTROL_CARD) 524_288 else 32_768)
+                check(headers.keys == setOf("Content-Type", "Cache-Control", "Authorization", "DPoP"))
+                check(headers["Authorization"]?.startsWith("DPoP ") == true && !headers["DPoP"].isNullOrEmpty())
+                controlCalls++
+                return@IdentityExchange http.exchange(method, url, headers, body, scope, maxBody = limit, factory = controlFactory)
+            }
             require(limit == 65_536 && headers.keys.none { it.equals("Authorization", ignoreCase = true) })
             val endpoint = when (url) {
                 discovery -> Endpoint.DISCOVERY
@@ -328,6 +354,14 @@ object AdminKeycloakFixture {
         check(calls in 3..4 && first.available())
         stage = Stage.ASSURANCE
         val authenticatedAt = checkNotNull(checkAccess(first, issuer, input, thumbprint, elapsed()))
+        stage = Stage.CONTROL_LIST
+        checkInventory(client, first, available = true)
+        stage = Stage.CONTROL_CARD
+        val card = client.deviceConfiguration("fixture-visible", first, IdentityScope(), includeReportExpiry = true)
+        check(card.device == "fixture-visible" && card.state == "unassigned" && card.revision == 0L)
+        check(card.policyRevision == 0L && card.activation?.state == "not_issued")
+        check(controlCalls == 2)
+
         stage = Stage.REFRESH
         trace.previous = first
         trace.clock = first.time
@@ -340,6 +374,12 @@ object AdminKeycloakFixture {
         check(first.subject == next.subject && first.authority == next.authority && first.family === next.family)
         check(next.sessionUntilElapsedMs <= first.sessionUntilElapsedMs && next.accessUntilElapsedMs > elapsed())
         checkAccess(next, issuer, input, thumbprint, elapsed(), authenticatedAt)
+        stage = Stage.CONTROL_REFRESHED
+        checkInventory(client, next, available = true)
+        stage = Stage.CONTROL_REVOKED
+        checkInventory(client, next, available = false)
+        check(controlCalls == 4)
+
         stage = Stage.RETIREMENT
         check(!first.available() && next.available())
         val afterRefresh = calls
@@ -348,6 +388,18 @@ object AdminKeycloakFixture {
         check(calls == afterRefresh && next.available())
         client.logout(next)
         check(calls == afterRefresh && !next.available())
+    }
+
+    private fun checkInventory(client: AdminProtocol, session: AdminSession, available: Boolean) {
+        val page = client.listDevices("", session, IdentityScope(), includeReportExpiry = true)
+        check(page.reportExpiry && page.observedAtMs > 0L && page.next.isEmpty())
+        if (!available) {
+            check(page.devices.isEmpty())
+            return
+        }
+        val only = page.devices.single()
+        check(only.device == "fixture-visible" && only.policyRevision == 0L && only.desiredRevision == 0L)
+        check(only.report.state == "not_issued" && only.reportValidUntilMs == null)
     }
 
     /** Independently verify the signature before checking the Keycloak-specific assurance claims. */

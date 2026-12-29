@@ -7,6 +7,7 @@ on:
       - 'core/identity/**'
       - 'core/policy/**'
       - 'tools/*admin_keycloak*.py'
+      - 'tools/fixtures/mobile_admin_api_test.go.txt'
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,7 +17,7 @@ concurrency:
 jobs:
   identity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -37,9 +38,25 @@ jobs:
           cmdline-tools-version: '15859902'
           packages: 'platform-tools platforms;android-37.1 build-tools;36.0.0'
       - run: python3 -m unittest discover -s tools -p 'test_admin_keycloak_runner.py' -v
-      - run: ./gradlew :core:identity:test --tests io.syn443.identity.AdminProtocolTest --console=plain
-      - name: Verify native admin sign-in and refresh with a disposable HTTPS Keycloak
-        timeout-minutes: 10
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: |
+          ./gradlew :core:identity:test --console=plain \
+            --tests io.syn443.identity.AdminProtocolTest \
+            --tests io.syn443.identity.AdminHandoffTest \
+            --tests io.syn443.identity.AdminControlTest \
+            --tests 'io.syn443.identity.AdminPublication*Test'
+      - name: Check out the tested Control Plane for the isolated mobile API
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: nd4y/syn443-control-plane
+          ref: 7c0ce36655977c777f10adb224659c813b37a69c
+          path: .control-inventory
+          persist-credentials: false
+      - name: Verify native sign-in and scoped reads against temporary Keycloak and PostgreSQL
+        timeout-minutes: 16
         env:
           SYN443_RUNNER: ${{ runner.environment }}
         run: python3 -B tools/run_admin_keycloak.py

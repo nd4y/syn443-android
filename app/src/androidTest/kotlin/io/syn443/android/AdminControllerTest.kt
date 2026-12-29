@@ -1515,6 +1515,56 @@ class AdminControllerTest {
             assertFalse(f.controller.readStart(id(),f.gen(),"devices",""))
         }
     }
+    @Test fun selectedServiceExpiryBoundsPreparedBrowserAndCompletedRead() {
+        for (read in listOf(false, true)) Fixture().use { f ->
+            val selected = AdminServiceEntry(21L, id())
+            f.selectedService = selected
+            f.enabled = false
+            // Start four seconds before the signed profile expires. The one-second Date
+            // precision and one millisecond of drift leave a 2,999 ms exclusive window.
+            f.elapsed += 86_396_000L
+            val end = f.elapsed + 2_999L
+            assertTrue(f.controller.start(f.gen(), selected))
+            f.phase("BROWSER")
+            val generation = f.record().generation
+            assertEquals(end, f.handoff().expiresAtElapsedMs)
+            val operation = id()
+            if (read) {
+                assertTrue(f.controller.callback(f.callback()))
+                f.phase("AUTHENTICATED")
+                assertTrue(f.controller.readStart(operation, generation, "devices", ""))
+                f.phase("AUTHENTICATED")
+            } else {
+                assertTrue(f.controller.prepareBrowser(operation, generation))
+                f.phase("BROWSER")
+            }
+            val requests = f.callCount()
+            val sourceReads = f.serviceReads.get()
+            if (read) {
+                f.elapsed = end - 1
+                val ready = f.controller.readResult(operation, generation)
+                assertEquals("done", ready.state)
+                assertTrue(ready.bodyBytes().isNotEmpty())
+            }
+            for (at in listOf(end, end - 1)) {
+                // Expiry consumes the handoff even if a later clock sample regresses.
+                f.elapsed = at
+                if (read) {
+                    val result = f.controller.readResult(operation, generation)
+                    assertEquals("gone", result.state)
+                    assertTrue(result.bodyBytes().isEmpty())
+                } else {
+                    val result = f.controller.browserResult(operation, generation)
+                    assertEquals("gone", result.state)
+                    assertNull(result.url)
+                }
+            }
+            assertEquals(if (read) 1 else 0, f.controlCalls())
+            assertEquals(requests, f.callCount())
+            assertEquals(sourceReads, f.serviceReads.get())
+        }
+    }
+
     @Test fun selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin() {
         Fixture().use { f ->
             val selected = AdminServiceEntry(21L, id())

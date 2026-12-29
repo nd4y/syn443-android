@@ -69,7 +69,7 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
         body = fixture.read_bytes().split(b"private enum class Stage {", 1)[1].split(b"}", 1)[0]
         stages = [word.strip().lower() for word in body.split(b",") if word.strip()]
         self.assertEqual(len(stages), len(set(stages)))
-        self.assertEqual(67, len(stages))
+        self.assertEqual(72, len(stages))
         self.assertEqual(runner.STAGES, set(stages))
         for marker in (b"discovery_rs256", b"discovery_width", b"jwks_keys", b"refresh_cnf"):
             with self.assertRaises(RuntimeError) as failure:
@@ -100,15 +100,119 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
                     raise RuntimeError("synthetic failure")
             self.assertEqual(("docker", "rm", "-f", expected.decode()), calls.call_args.args)
 
-    def test_six_fields_disallow_an_appended_line(self):
+    def test_eight_fields_disallow_an_appended_line(self):
         issuer = runner.origin(37731) + "/realms/syn443-test"
         values = ("user", "subject", "p" * 30, "t" * 32)
-        self.assertEqual(6, len(runner.fixture_input(issuer, b"ca", values).splitlines()))
+        api = runner.origin(37732), b"control-root"
+        payload = runner.fixture_input(issuer, b"ca", values, api)
+        self.assertEqual(8, len(payload.splitlines()))
+        self.assertEqual([api[0].encode(), base64.b64encode(api[1])], payload.splitlines()[-2:])
+        for destination in [(runner.origin(37731), api[1]), (api[0], b"ca"),
+                            (api[0] + "/redirect", api[1]), (api[0] + "\nextra", api[1]),
+                            (api[0], b""), (api[0], b"a" * 4097)]:
+            with self.assertRaises(ValueError):
+                runner.fixture_input(issuer, b"ca", values, destination)
         for index in range(len(values)):
             invalid = list(values)
             invalid[index] += "\nseventh"
             with self.assertRaises(ValueError):
-                runner.fixture_input(issuer, b"ca", invalid)
+                runner.fixture_input(issuer, b"ca", invalid, api)
+
+
+class AdminControlFixtureTest(unittest.TestCase):
+    issuer = runner.origin(37481) + ingress.REALM
+    subject = "a13d4248-5556-4199-bbcd-afd5367ffe6f"
+    credentials = ("fiction", subject, "w" * 24, "z" * 32)
+
+    def test_api_receives_only_disposable_public_issuer_data(self):
+        value = runner.control.control_input(self.issuer, 37482, self.subject, b"issuer-cert")
+        record = json.loads(value)
+        self.assertEqual({"issuer": self.issuer, "backend": 37482, "subject": self.subject,
+                          "ca": base64.b64encode(b"issuer-cert").decode()}, record)
+        self.assertEqual(1, value.count(b"\n"))
+        for text in (self.credentials[0], *self.credentials[2:]):
+            self.assertNotIn(text.encode(), value)
+        for address, port, sub in [
+            (self.issuer.replace("127.0.0.1", "localhost"), 37482, self.subject),
+            (self.issuer + "?realm=other", 37482, self.subject),
+            (self.issuer.replace("37481", "99999"), 37482, self.subject),
+            (self.issuer, 37481, self.subject), (self.issuer, 443, self.subject),
+            (self.issuer, 37482, "not-an-id"), (self.issuer, 37482, self.subject + "\nmore"),
+        ]:
+            with self.assertRaises((ValueError, RuntimeError)):
+                runner.control.control_input(address, port, sub, b"issuer-cert")
+
+    def test_test_api_requires_exact_port_fresh_ca_and_no_more_lines(self):
+        control = runner.control
+        good = b"READY 37483 " + base64.b64encode(b"separate") + b"\n"
+        self.assertEqual((runner.origin(37483), b"separate"),
+                         control.parse_start(good, self.issuer, 37482, b"issuer-cert"))
+        for bad in [good + b"extra", good * 2, good.replace(b"READY", b"OTHER"),
+                    good.replace(b"37483", b"37481"), good.replace(b"37483", b"37482"),
+                    good.replace(b"37483", b"65536"), good.replace(b"37483", b"443"),
+                    b"READY 37483 AAA\n", b"READY 37483 " + base64.b64encode(b"issuer-cert") + b"\n",
+                    b"READY 37483 " + base64.b64encode(b"a" * 4097) + b"\n"]:
+            with self.assertRaisesRegex(RuntimeError, "^control_ready$"):
+                control.parse_start(bad, self.issuer, 37482, b"issuer-cert")
+
+    def test_handshake_has_a_size_limit_and_fails_on_eof(self):
+        def read(value):
+            r, w = os.pipe()
+            with os.fdopen(r, "rb") as stream:
+                with os.fdopen(w, "wb") as writer:
+                    writer.write(value)
+                return runner.control.read_start(stream)
+        self.assertEqual(b"hello\n", read(b"hello\n"))
+        for raw in (b"", b"truncated", b"a" * 6000):
+            with self.assertRaisesRegex(RuntimeError, "^control_ready$"):
+                read(raw)
+
+    def test_no_missing_or_duplicate_results_or_unredacted_child_errors(self):
+        check = runner.control.checked_completion
+        good = b"CONTROL_OK\nPASS\n"
+        check(0, good, b"")
+        for code, out, err in [(0, b"PASS\n", b""), (0, good * 2, b""), (0, b"CONTROL_OK\n", b""),
+                               (0, good, b"private detail"), (1, good, b""), (0, b"private" + good, b"")]:
+            with self.assertRaises(RuntimeError) as failure:
+                check(code, out, err)
+            self.assertIn(str(failure.exception), runner.control.CONTROL_FAILURES)
+
+    def test_postgres_is_loopback_only_and_cleaned_up_on_failure(self):
+        control = runner.control
+        args = control.database_args("synthetic")
+        self.assertEqual(args[-1], control.POSTGRES)
+        self.assertRegex(control.POSTGRES, r"^postgres@sha256:[0-9a-f]{64}$")
+        self.assertIn("127.0.0.1::5432", args)
+        self.assertIn("POSTGRES_PASSWORD", args)
+        self.assertNotIn("POSTGRES_HOST_AUTH_METHOD=trust", args)
+        self.assertIn("--log-driver=none", args)
+        self.assertIn("--tmpfs", args)
+        for raw in [b"0.0.0.0:37483", b"127.0.0.1:99", b"127.0.0.1:65536",
+                    b"127.0.0.1:37483\n127.0.0.1:37484", b"localhost:37483"]:
+            with self.assertRaisesRegex(RuntimeError, "^control_database$"):
+                control.database_endpoint(raw)
+        identifier = "c" * 64
+        reply = identifier.encode()
+        command = Mock(side_effect=[reply, reply, b"127.0.0.1:37483", reply])
+        with patch.object(control.subprocess, "run", return_value=Mock(returncode=0)):
+            with self.assertRaisesRegex(ValueError, "synthetic"):
+                with control.database(command, {}) as env:
+                    self.assertNotIn("POSTGRES_PASSWORD", env)
+                    self.assertEqual("postgres://postgres@127.0.0.1:37483/postgres?sslmode=disable",
+                                     env["SYN443_TEST_DATABASE"])
+                    self.assertNotIn(env["PGPASSWORD"], command.call_args_list[0].args)
+                    self.assertEqual(env["PGPASSWORD"], command.call_args_list[0].kwargs["env"]["POSTGRES_PASSWORD"])
+                    raise ValueError("synthetic")
+        command.assert_called_with("docker", "rm", "-f", "-v", identifier)
+
+    def test_workflows_require_the_same_control_plane_as_the_fixture(self):
+        for workflow in ("ci.yml", "admin-https.yml"):
+            text = (runner.ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+            self.assertEqual(1, text.count("ref: " + runner.control.CONTROL_SOURCE + "\n"))
+            self.assertEqual(1, text.count("path: .control-inventory"))
+            self.assertEqual(1, text.count("python3 -B tools/run_admin_keycloak.py"))
+            self.assertLess(text.index("path: .control-inventory"), text.index("python3 -B tools/run_admin_keycloak.py"))
+            self.assertIn("persist-credentials: false", text.split("path: .control-inventory", 1)[1].split("- name:", 1)[0])
 
 
 class AdminKeycloakGatewayTest(unittest.TestCase):

@@ -56,6 +56,28 @@ internal class AdminDiscoveryGuard(private val initial:AdminDiscovery,private va
         catch(_:Exception) {throw AdminException(AdminFailure.REAUTHENTICATE)}
         return prior
     }
+    /** Exclusive handoff limit for an already admitted result. Never look up or renew the service here. */
+    fun handoffUntilElapsedMs():Long {
+        val time=discovered.get() ?:throw AdminException(AdminFailure.REAUTHENTICATE)
+        return try {
+            val currentBoot=boot()
+            var valid=elapsed()
+            initial.covers(time.window(currentBoot,valid))
+            val expiry=Math.multiplyExact(initial.expiresSeconds,1000L)
+            // Even without drift this instant is too late. Find the first unusable millisecond
+            // with the same drift and maximum anchor age as the original admission.
+            var invalid=Math.addExact(time.elapsedMs,expiry-time.upperMs)
+            while(invalid-valid>1L) {
+                val probe=valid+(invalid-valid)/2
+                if(time.isCurrent(currentBoot,probe) && time.window(currentBoot,probe).upperMs<expiry)
+                    valid=probe
+                else invalid=probe
+            }
+            invalid
+        } catch(_:Exception) {
+            throw AdminException(AdminFailure.REAUTHENTICATE)
+        }
+    }
     // Publish only after the enclosing IdentityScope has completed its final cancellation check.
     fun record(time:TrustedTime):TrustedTime {
         val currentBoot=boot();val now=elapsed()

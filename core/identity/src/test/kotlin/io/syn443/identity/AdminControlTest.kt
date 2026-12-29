@@ -1035,6 +1035,75 @@ class AdminControlTest {
         AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceConfiguration(f.device,session,IdentityScope())}
         assertTrue(session.available())
     }
+    @Test fun configurationCardAdmitsOnlyVerifiedLayerNumbersAndKeepsIntegerMetadata() {
+        val f = AdminControlFixture()
+        val session = f.login()
+        val metadata = Identity.objectJSON(f.timedConfiguration(f.timing()))
+        val prefix = JsonObject(metadata - "layers" - "effective").toString().dropLast(1)
+        val device = f.device
+        val template = """{"layerId":"base","kind":"template","revision":1}"""
+        val own = """{"layerId":"$device","kind":"device","revision":2}"""
+        val fields = buildJsonObject {
+            for (path in listOf("/schemaVersion", "/graph/final", "/graph/profiles", "/graph/chains",
+                "/graph/balancers", "/network/dnsStrategy", "/network/dnsFinal", "/network/requiredNetworks",
+                "/activation/checks")) put(path, Identity.objectJSON(template))
+            for (path in listOf("/activation/timeoutSeconds", "/network/schemaVersion")) put(path, Identity.objectJSON(own))
+        }
+        // Go retains the original numeric lexemes in the changes and permission choices.
+        // The effective network plan has integer values after the device overrides.
+        fun inventory(version: String = "1e0", timeout: String = "30.125", alternative: String = "30.125",
+                      finalVersion: String = "1"): String {
+            val graph = """{"final":"direct","profiles":{},"chains":{},"balancers":{}}"""
+            fun network(n: String) = """{"schemaVersion":$n,"dnsStrategy":"prefer_ipv4","dnsFinal":"system","requiredNetworks":["tcp"]}"""
+            fun activation(n: String) = """{"timeoutSeconds":$n,"checks":[{"id":"internet","required":true,"type":"https_204","target":"https://health.example.invalid/generate_204"}]}"""
+            val permission = """{"path":"/activation/timeoutSeconds","mode":"choice","choices":[30,$alternative]}"""
+            val changes = """[{"path":"/schemaVersion","operation":"set","value":1},{"path":"/graph","operation":"set","value":$graph},{"path":"/network","operation":"set","value":${network(version)}},{"path":"/activation","operation":"set","value":${activation(timeout)}}]"""
+            val base = """{"id":"base","kind":"template","priority":0,"revision":1,"changes":$changes,"permissions":[$permission]}"""
+            val overrides = """[{"path":"/network/schemaVersion","operation":"set","value":$finalVersion},{"path":"/activation/timeoutSeconds","operation":"set","value":30}]"""
+            val layer = """{"id":"$device","kind":"device","priority":0,"revision":2,"changes":$overrides,"permissions":null}"""
+            val result = """{"schemaVersion":1,"graph":$graph,"network":${network(finalVersion)},"activation":${activation("30")}}"""
+            return """$prefix,"layers":[$base,$layer],"effective":{"document":$result,"fields":$fields,"restrictions":[{"permission":$permission,"origin":$template}]}}"""
+        }
+        val raw = inventory()
+        val longest = "1." + "0".repeat(62)
+        for (wire in listOf(raw, inventory("1", "30", "1e-308"), inventory(longest, "30", "60"), inventory("1", "30", longest))) {
+            f.handler = { f.reply(wire) }
+            val card = f.client.deviceConfiguration(device, session, IdentityScope(), includeReportExpiry = true)
+            assertEquals(wire, card.wireJson())
+            assertEquals(2L, card.revision)
+            assertEquals(f.oauth.wall + 60_000, checkNotNull(card.reportTiming).validUntilMs)
+            f.verify(f.calls.last(), session, includeReportExpiry = true)
+        }
+        assertThrows(Exception::class.java) { Canonical.parse(raw) }
+        for (read in listOf(AdminControl.Read.DEVICES, AdminControl.Read.RUNTIME)) {
+            assertThrows(Exception::class.java) { AdminControl.objectReply(raw, read) }
+        }
+        val timing = f.oauth.wall + 60_000
+        val invalid = listOf(
+            inventory(finalVersion = "1e0"), inventory("1e309"), inventory("1e-309"), inventory(longest + "0"),
+            inventory("9007199254740992.0"), inventory("1."), inventory("1e"), inventory("1e0,\"schemaVersion\":1"),
+            raw.replace("\"currentRevision\":2", "\"currentRevision\":2.0"),
+            raw.replace("\"validUntilMs\":$timing", "\"validUntilMs\":$timing.0"),
+            raw.replace("\"opaqueNested\":\"retained\"", "\"opaqueNested\":[1e0]"),
+            raw.replace("\"priority\":0", "\"priority\":0.0"),
+            raw.replace("\"revision\":1", "\"revision\":1e0"),
+            raw.replace("\"mode\":\"choice\",\"choices\":[30,30.125]", "\"mode\":\"range\",\"minimum\":1.0"),
+            raw.replaceFirst("\"choices\":[30,30.125]", "\"choices\":[30,30.125,45]"),
+            raw.replace("\"permissions\":null", "\"permissions\":null,\"other\":1.5"),
+            raw.replaceFirst("\"operation\":\"set\"", "\"operation\":\"delete\""),
+        )
+        for (wire in invalid) {
+            assertNotEquals(raw, wire)
+            f.handler = { f.reply(wire) }
+            val count = f.calls.size
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {
+                f.client.deviceConfiguration(device, session, IdentityScope(), includeReportExpiry = true)
+            }
+            assertEquals(count + 1, f.calls.size)
+        }
+        assertTrue(session.available())
+    }
+
     @Test fun configurationJsonKeepsExactBoundsGrammarAndUnrelatedParserLimits() {
         fun members(count:Int)= (0 until count).joinToString(",","{","}"){"\"k$it\":0"}
         fun items(count:Int)=(0 until count).joinToString(",","[","]"){"0"}

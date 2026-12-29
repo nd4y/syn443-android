@@ -65,12 +65,20 @@ The retrieval-clock fixture requires an explicit synthetic anchor/profile,
 debug build, test namespace and emulator hardware. It changes no device
 admission or VPN lease clock and is unavailable on a physical phone.
 
-GitHub Actions requires all six named outcomes. Each API 29/35/37 matrix must
-produce at least 287 unique Android outcomes with no failures, errors or skips.
-This source change has not been executed locally or physically accepted. The
-native administrative OAuth flow, separate local DPoP keys/sessions, API client
-and quick-screen UI remain unimplemented. Server grants remain mandatory;
-signed discovery metadata provides no administrative authority.
+GitHub Actions requires all six named outcomes as part of the complete
+instrumentation inventory on API 29, 35 and 37. The operator session has
+its own DPoP key, sign-in flow and control API. Server grants remain
+mandatory. Possession of a signed profile grants no access to another device.
+
+The controller limits the prepared browser link and completed read to the
+remaining signed service lifetime, including the clock uncertainty at handoff.
+If a link is retired, the screen checks the same controller generation and
+phase once. It never silently starts a second authorization.
+
+When a configuration contains a decimal or exponent in a raw layer value
+or a choice, the reader uses the layer parser and verifies that the complete
+projection agrees with the effective document. Integer-only metadata and
+final configuration fields keep their original restrictions.
 
 ## HTTPS login conformance in Actions
 
@@ -105,3 +113,26 @@ The generated credentials enter the test JVM through stdin. Certificate
 files stay in a private tmpfs directory. The container has no log driver.
 Only a fixed outcome or a known failure label reaches Actions. The test
 classes and the temporary CA are excluded from the app.
+
+## Reading another device with the mobile protocol
+
+A second HTTPS listener runs the pinned Go control API in the same Actions
+job, backed by an isolated PostgreSQL container. The test binary uses the
+upstream schema and separate application database role. Only the API sees
+the private key of its temporary CA. The Android test JVM trusts the two
+test roots separately and rejects the API with both system trust and the
+issuer root before sending any authorization data.
+
+The fixture creates two approved devices under a separate synthetic account.
+One read grant allows the mobile operator to list one device and open its
+unassigned card. After refresh, the operator obtains the same list with
+the same proof key and a new access token. The fixture removes that one
+grant before the fourth request. The next list must be empty even while
+the session is valid. The fixture checks consumption of all four proofs,
+three list audit entries and the unchanged device records.
+
+The workflow checks the four actual server interactions and the JVM
+outcome independently. A skipped Go case or a missing completion marker
+fails the job. The fixture covers the core protocol and service boundary.
+A platform browser, hardware key, actual deployment and on-device VPN still
+require separate acceptance.

@@ -330,6 +330,12 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {**context, 'identities': observed})
 
+    def test_admin_transfer_requires_profile_expiry_browser_and_layer_numbers(self):
+        self.assert_named_outcome_gate('ADMIN_TRANSFER_REQUIRED', [
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact administrator delivery or inventory cases')
+
     def test_split_dns_requires_the_distinct_device_uid_case(self):
         self.assert_named_outcome_gate('SPLIT_DNS_TUN_REQUIRED', [
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),

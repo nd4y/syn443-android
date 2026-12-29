@@ -62,7 +62,7 @@ internal class AdminController private constructor(private val context:Applicati
         val tokenPosts:AtomicInteger,var session:AdminSession?=null) {
         val generation:Long get()=record.generation
     }
-    private class Mailbox(val id:String,val generation:Long,val createdAt:Long,var expiresAt:Long,
+    private class Mailbox(val id:String,val generation:Long,var createdAt:Long,var expiresAt:Long,
         var state:String="pending",var reason:String="",var body:ByteArray=ByteArray(0),
         var review:RevocationReview?=null, val inviteScreen:String="", var invitation:InvitationReview?=null)
     private class InvitationReview(
@@ -570,15 +570,18 @@ internal class AdminController private constructor(private val context:Applicati
                 context(admitted,owned.binding)
                 val url=owned.protocol.authorization(owned.pending,owned.generation)
                 context(admitted,owned.binding)
+                val profileUntil=owned.protocol.handoffUntilElapsedMs()
                 synchronized(commands) {
                     requireCurrent(admitted)
                     val ticket=checkNotNull(browserTicket);val now=elapsed()
                     check(ticket.id==id && ticket.epoch==admitted && ticket.generation==expectedGeneration)
-                    if(now !in ticket.createdAt..ticket.expiresAt || now<owned.pending.startedElapsedMs ||
+                    if(now>=profileUntil)throw AdminException(AdminFailure.REAUTHENTICATE)
+                    if(now !in ticket.createdAt until ticket.expiresAt || now<owned.pending.startedElapsedMs ||
                         now-owned.pending.startedElapsedMs>=300_000) {
                         clearBrowser()
                     } else {
-                        ticket.createdAt=now;ticket.expiresAt=minOf(now+5000,owned.pending.startedElapsedMs+300_000)
+                        ticket.createdAt=now
+                        ticket.expiresAt=minOf(ticket.expiresAt,profileUntil,now+5000,owned.pending.startedElapsedMs+300_000)
                         ticket.url=url;ticket.state="done"
                     }
                 }
@@ -767,11 +770,16 @@ internal class AdminController private constructor(private val context:Applicati
                 try {
                     val maxBytes = if (prepareRevocation) AdminRevocationIpc.REVIEW_BYTES else action.maxBytes
                     require(body.size in 1..maxBytes);context(admitted,owned.binding)
+                    val profileUntil=owned.protocol.handoffUntilElapsedMs()
                     synchronized(commands) {
                         if(action==AdminReadAction.COMPARISON)checkComparisonOwner(admitted,owned,session,scope,id)
                         val ticket=mailbox
                         val ended=elapsed()
                         if(current(admitted) && ticket?.id==id && ticket.generation==expectedGeneration && ended in ticket.createdAt..ticket.expiresAt) {
+                            if(ended>=profileUntil)throw AdminException(AdminFailure.REAUTHENTICATE)
+                            // The shared mailbox uses an inclusive end. A ready reply cannot predate its publication.
+                            ticket.createdAt=ended
+                            ticket.expiresAt=minOf(ticket.expiresAt,profileUntil-1L)
                             ticket.review=review
                             ticket.body=body.copyOf();ticket.state="done"
                         }

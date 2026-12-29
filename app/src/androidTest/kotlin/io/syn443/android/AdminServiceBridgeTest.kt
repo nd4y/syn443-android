@@ -85,6 +85,49 @@ class AdminServiceBridgeTest {
         assertEquals(listOf("admin-login", "admin-login", "admin-logout", "admin-login", "admin-logout"), calls)
     }
 
+    @Test fun goneBrowserHandoffRechecksTheSessionWithoutAnotherLaunch() {
+        for ((generation, phase, reason) in listOf(
+            Triple(41L, "BROWSER", "UNAVAILABLE"),
+            Triple(42L, "BROWSER", "REAUTHENTICATE"),
+            Triple(41L, "REAUTHENTICATE", "REAUTHENTICATE")
+        )) {
+            val calls = mutableListOf<String>()
+            var ticket: String? = null
+            val resolver = resolver { method, arg, extras ->
+                calls.add(method)
+                if (method == "admin-status") {
+                    assertNull(arg)
+                    assertNull(extras)
+                } else {
+                    if (method == "admin-browser-start") {
+                        assertNull(ticket)
+                        assertTrue(arg != null && arg.matches(Regex("[0-9a-f]{32}")))
+                        ticket = arg
+                    }
+                    assertTrue(ticket != null && ticket == arg)
+                    val request = checkNotNull(extras)
+                    assertEquals(setOf("generation"), request.keySet())
+                    assertEquals(41L, request.getLong("generation", -1L))
+                }
+                Bundle().apply {
+                    putBoolean("ok", true)
+                    when (method) {
+                        "admin-browser-start" -> putBoolean("admitted", true)
+                        "admin-browser-result" -> putString("json", """{"state":"gone","reason":""}""")
+                        "admin-status" -> putString("json", JSONObject().put("generation", generation)
+                            .put("phase", phase).put("busy", false).put("reason", "").toString())
+                        "admin-browser-cancel" -> putBoolean("admitted", false)
+                        else -> throw AssertionError("Unexpected administrative operation")
+                    }
+                }
+            }
+            val bridge = ResolverAdminUiBridge(resolver, selected)
+            val failure = assertThrows(AdminUiFailure::class.java) { runBlocking { bridge.browser(41L) } }
+            assertEquals(reason, failure.code)
+            assertEquals(listOf("admin-browser-start", "admin-browser-result", "admin-status", "admin-browser-cancel"), calls)
+        }
+    }
+
     private fun status() = JSONObject().put("phase", "SIGNED_OUT").put("configured", true)
         .put("generation", selected.generation).put("profileReady", true).put("profilePanel", true)
         .put("busy", false).put("serviceAdminSelection", selected.selection)

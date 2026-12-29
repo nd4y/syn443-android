@@ -18,6 +18,7 @@ import time
 
 from admin_keycloak_gateway import GATEWAY_FAILURES, Gateway, LOOPBACK, REALM, origin
 from admin_keycloak_realm import configure
+import admin_keycloak_control as control
 
 # Same public distribution and digest as the control plane's OIDC tests.
 IMAGE = ("quay.io/keycloak/keycloak:26.8.2@sha256:"
@@ -28,7 +29,7 @@ _COMMON = b"http type json no_date date clock".split()
 _TOKEN = b"challenge nonce pair ttl access id cnf scope auth_time hash expiry".split()
 STAGES = frozenset(
     b"input certificate negative_tls descriptor discovery authorization browser "
-    b"exchange assurance refresh rotation retirement".split()
+    b"exchange assurance refresh rotation retirement control_tls control_list control_card control_refreshed control_revoked".split()
     + [prefix + b"_" + label for prefix, extra in (
         (b"discovery", b"width issuer auth token jwks rs256 es256 s256".split()),
         (b"jwks", [b"keys"]), (b"exchange", _TOKEN), (b"refresh", _TOKEN),
@@ -148,15 +149,21 @@ def local_issuer(folder, port, password, public):
             raise RuntimeError("Test container cleanup failed")
 
 
-def fixture_input(issuer, der, credentials):
+def fixture_input(issuer, der, credentials, api):
     user, subject, password, otp = credentials
-    if not (1 <= len(der) <= 8192 and re.fullmatch(r"[!-~]{1,256}", user)
+    endpoint, root = api
+    port = re.fullmatch(r"https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})", endpoint)
+    keycloak = re.fullmatch(r"https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})" + REALM, issuer)
+    if not (port and keycloak and endpoint == origin(int(port[1])) and issuer == origin(int(keycloak[1])) + REALM
+            and endpoint + REALM != issuer and 1 <= len(root) <= 4096 and der != root
+            and 1 <= len(der) <= 4096 and re.fullmatch(r"[!-~]{1,256}", user)
             and re.fullmatch(r"[!-~]{1,256}", subject)
             and re.fullmatch(r"[!-~]{16,256}", password)
             and re.fullmatch(r"[a-zA-Z0-9]{32}", otp)):
         raise ValueError("Invalid fixture input")
     fields = [issuer.encode("ascii"), base64.b64encode(der), user.encode("ascii"),
-              subject.encode("ascii"), password.encode("ascii"), otp.encode("ascii")]
+              subject.encode("ascii"), password.encode("ascii"), otp.encode("ascii"),
+              endpoint.encode("ascii"), base64.b64encode(root)]
     return b"\n".join(fields) + b"\n"
 
 
@@ -166,6 +173,7 @@ ADMITTED = {"native_" + stage.decode("ascii") for stage in STAGES}
 ADMITTED.update("native_" + (stage + b"_" + why).decode("ascii") for stage in STAGES for why in REASONS)
 ADMITTED.add("native_gradle")
 ADMITTED.update(GATEWAY_FAILURES)
+ADMITTED.update(control.CONTROL_FAILURES)
 ADMITTED.update("keycloak_fixture_" + stage for stage in
                 ("admission", "bootstrap", "realm", "user", "otp", "flow", "client"))
 
@@ -182,19 +190,19 @@ def verify_result(code, raw):
     raise RuntimeError("native_gradle")
 
 
-def verify(port, context, der, password, gateway):
+def verify(port, context, der, password, gateway, binary, database_env):
     # Setup goes directly to Keycloak over verified TLS. No realm admin paths
     # or bootstrap credentials can be routed through the browser ingress.
     ready(port, context, gateway.port)
     credentials = configure(origin(port) + REALM, context, password)
     issuer = origin(gateway.port) + REALM
-    with gateway.serving(port):
+    with control.serve(binary, database_env, issuer, port, credentials[1], der) as api, gateway.serving(port):
         # No issuer password, cookie, credential, callback or token on the command line.
         result = subprocess.run(
             ["./gradlew", "--offline", "--quiet", "--console=plain", "--no-configuration-cache",
              "--no-build-cache", ":core:identity:verifyAdminKeycloak"],
             cwd=ROOT, timeout=215, env=environment(),
-            input=fixture_input(issuer, der, credentials), capture_output=True)
+            input=fixture_input(issuer, der, credentials, api), capture_output=True)
         verify_result(result.returncode, result.stdout)
 
 
@@ -208,6 +216,7 @@ def main():
         raise RuntimeError("Unsupported runner")
     signal.signal(signal.SIGTERM, stop)
     os.umask(0o077)
+    binary = control.compile_control(ROOT, Path(os.environ["RUNNER_TEMP"]), command, environment())
     with tempfile.TemporaryDirectory(prefix="syn443-auth-", dir="/dev/shm") as folder:
         server, context, der = certificates(Path(folder))
         with Gateway(Path(folder), context) as gateway:
@@ -216,8 +225,10 @@ def main():
                 port = sock.getsockname()[1]
             password = secrets.token_hex(32)
             with local_issuer(server, port, password, gateway.port):
-                verify(port, context, der, password, gateway)
+                with control.database(command, environment()) as database_env:
+                    verify(port, context, der, password, gateway, binary, database_env)
     print(OK.decode("ascii"))
+    print(control.PROOF.decode("ascii"))
 
 
 if __name__ == "__main__":

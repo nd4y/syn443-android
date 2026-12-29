@@ -174,8 +174,15 @@ jobs:
       - run: python3 tools/check_test_evidence.py observability
       - run: python3 tools/check_test_evidence.py health
       - run: python3 tools/check_test_evidence.py identity
-      - name: Verify native admin sign-in and refresh with a disposable HTTPS Keycloak
-        timeout-minutes: 10
+      - name: Check out the tested Control Plane for the isolated mobile API
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: nd4y/syn443-control-plane
+          ref: 7c0ce36655977c777f10adb224659c813b37a69c
+          path: .control-inventory
+          persist-credentials: false
+      - name: Verify native sign-in and scoped reads against temporary Keycloak and PostgreSQL
+        timeout-minutes: 16
         env:
           SYN443_RUNNER: ${{ runner.environment }}
         run: python3 -B tools/run_admin_keycloak.py

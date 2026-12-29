@@ -2193,6 +2193,21 @@ ADMIN_SELECTED_SERVICE_REQUIRED = [
 if mode == "emulator":
     assert set(ADMIN_SELECTED_SERVICE_REQUIRED) <= set(identities), "Missing independent administrator entry outcomes"
 
+# Keep the signed foreground result and full inventory parsing separately verifiable.
+ADMIN_TRANSFER_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AdminControlTest', 'configurationCardAdmitsOnlyVerifiedLayerNumbersAndKeepsIntegerMetadata'),
+        ('io.syn443.identity.AdminHandoffTest', 'handoffUsesOnlyItsOwnAcceptedClockAndRejectsExpiryOrBootChange'),
+        ('io.syn443.identity.AdminHandoffTest', 'verifiedControlTimeCanOnlyShortenHandoffAndDriftBoundsTheLastMillisecond'),
+    ],
+    'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'selectedServiceExpiryBoundsPreparedBrowserAndCompletedRead'),
+        ('io.syn443.android.AdminServiceBridgeTest', 'goneBrowserHandoffRechecksTheSessionWithoutAnotherLaunch'),
+    ],
+}
+if mode in ADMIN_TRANSFER_REQUIRED:
+    assert set(ADMIN_TRANSFER_REQUIRED[mode]) <= set(identities), "Missing exact administrator delivery or inventory cases"
+
 # Explicit anonymous service refresh is not a token, role or device-authority update.
 ADMIN_SERVICE_REFRESH_REQUIRED = {
     'identity': [
