@@ -2,7 +2,7 @@
 
 ## Source usage and scheduling
 
-The local subscription inventory requires 40 journal, 12 scheduling and
+The local subscription inventory requires 41 journal, 12 scheduling and
 9 control outcomes on each emulator. Verify fresh and spent uint64 counters,
 independent quota ages, missing or contradictory evidence, separate readers,
 clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
@@ -12,6 +12,9 @@ provider response and two panel receipts. It rejects a usage request header
 on a direct connection and verifies the accepted measurements after reopening
 the encrypted journal. The cold scheduling scenario checks an initial bounded
 delay and verifies that recorded attempts retain their exact next due time.
+A separate encrypted-journal case commits two responses out of receipt order
+at millisecond precision. It checks both lifetime bounds after a delayed
+write, a real backward adjustment, cold reopen and an already expired lease.
 
 ## Mobile invitations
 

@@ -37,7 +37,8 @@ internal object LocalSubscriptionRefresh {
 
     // A provider measurement is independent of permission to replace a route.
     // Keep counters out of public status, work metadata and the route document.
-    internal class Usage(val bytes: SubscriptionLimits.Usage, val observedAtMs: Long)
+    internal class Usage(val bytes: SubscriptionLimits.Usage, val observedAtMs: Long,
+                         val receivedElapsedMs: Long? = null)
 
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
@@ -111,7 +112,7 @@ internal object LocalSubscriptionRefresh {
     ): Boolean? {
         val job = currentCoroutineContext()
         return refreshDue(selected, { store.ownsSubscription(target) },
-            { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
+            { store.subscriptionPoll(target, selected) },
             { source, update ->
                 store.storeSubscription(target, source.index, update)
             }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
@@ -155,7 +156,8 @@ internal object LocalSubscriptionRefresh {
                     try {
                         decoding.withLock {
                             route.check()
-                            observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
+                            val received = android.os.SystemClock.elapsedRealtime()
+                            observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt, received)
                                 .also { route.check() }
                         }
                     } finally { response.body.fill(0) }
@@ -201,7 +203,8 @@ internal object LocalSubscriptionRefresh {
     }
 
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
-                         at: Long, previousSeconds: Long, requestStartedAt: Long = at): Observation {
+                         at: Long, previousSeconds: Long, requestStartedAt: Long = at,
+                         receivedElapsedMs: Long? = null): Observation {
         val claim = panelClaim(reply, source.isPanel)
         val age = cacheAge(reply, source.isPanel)
         fun observedAt(ms: Long?): Long =
@@ -223,14 +226,14 @@ internal object LocalSubscriptionRefresh {
             if (!source.isPanel) {
                 if (direct == null || direct.spent != spent ||
                     reply.headers.keys.any { it.equals("SYN443-Feed-Usage", true) }) return null
-                return Usage(direct, requestStartedAt)
+                return Usage(direct, requestStartedAt, receivedElapsedMs)
             }
             if (claim == null || claim.quota != (if (spent) "spent" else "ok")) return null
             val (bytes, ms) = SubscriptionLimits.panelUsage(reply) ?: return null
             val seen = observedAt(ms)
             val confirmed = if (spent && claim.expires > 0) bounds?.quotaAt else evidenceTime
             if (bytes.spent != spent || seen <= 0L || seen != confirmed) return null
-            return Usage(bytes, seen)
+            return Usage(bytes, seen, receivedElapsedMs)
         }
         val access = try {
             inspect(reply, source.isPanel, at / 1000, previousSeconds, claim)

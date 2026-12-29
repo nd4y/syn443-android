@@ -286,10 +286,10 @@ class StateStore private constructor(private val application: Application) {
         return localAddresses.schedule(target.plan, now)
     }
 
-    @Synchronized internal fun subscriptionPoll(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): LocalSubscriptionPoll? {
+    @Synchronized internal fun subscriptionPoll(target: LocalSubscriptionTarget, source: LocalSubscription): LocalSubscriptionPoll? {
         require(ownsSubscription(target) && source === target.plan.subscriptions[source.index])
         require(target.request == null || target.request.slot == source.index)
-        return localAddresses.poll(source, now)
+        return localAddresses.poll(source, System.currentTimeMillis())
     }
 
     @Synchronized internal fun admitSubscription(target: LocalSubscriptionTarget, index: Int): Boolean {
@@ -320,7 +320,9 @@ class StateStore private constructor(private val application: Application) {
         val selected = if (update.patch == null) current else try {
             stored.effective(current, localSelectorState::apply)
         } catch (_: LocalMeshMaterial.SelectionUnavailable) { null }
-        localAddresses.record(current, index, update, selected)
+        // Another slot may have committed between response capture and this lock.
+        // Its clock must not be checked against this slot's earlier reply.
+        localAddresses.record(current, index, update, selected, maintenanceAtMs = System.currentTimeMillis())
     }
 
     @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =

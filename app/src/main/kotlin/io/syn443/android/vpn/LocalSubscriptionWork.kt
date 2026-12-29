@@ -287,11 +287,11 @@ internal object LocalSubscriptionWork {
                 jobs.addListener({
                     try {
                         val existing = jobs.get()
-                        val now = System.currentTimeMillis()
-                        val (target, desired) = store.serialized {
+                        val (target, desired, now) = store.serialized {
                             val live = store.subscriptionTarget()
-                            val schedule = if (live == null) emptyList() else store.subscriptionSchedule(live, now)
-                            live to schedule
+                            val at = System.currentTimeMillis()
+                            val schedule = if (live == null) emptyList() else store.subscriptionSchedule(live, at)
+                            Triple(live, schedule, at)
                         }
                         applyChanges(changes(desired, existing, now, hints), {
                             LifecycleAccess.unlocked(app) &&

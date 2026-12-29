@@ -229,6 +229,90 @@ class LocalSubscriptionJournalTest {
         assertEquals(digest, open(dir).project(base, 1001L).digest)
     }
 
+    @Test fun delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance() {
+        val panel = twoSources(60, 1440)
+        val other = listOf(8, 8, 8, 8).joinToString(".")
+        val firstPatch = mapOf(0 to mapOf(key to address()))
+        val both = panel.withAddresses(firstPatch + (1 to mapOf(panel.subscriptions[1].expected.single() to other)))
+        val boot = 13
+        val firstTick = 7_000_001L
+        var tick = firstTick
+        fun open(dir: File) = LocalSubscriptionJournal(dir, { boot }, { tick }) { secret }
+        fun response(index: Int, at: Long, age: Long, expiry: Long, receivedTick: Long? = null): LocalSubscriptionRefresh.Observation {
+            val source = panel.subscriptions[index]
+            val reply = accessReply("v1;quota=ok;expires=$expiry", slot = source.expected.single())
+                .withPanelServer(if (index == 0) address() else other).withAge(age.toString())
+                .withUsage("v1;used=${index + 1};total=10;ageMs=$age")
+            return LocalSubscriptionRefresh.observe(panel, source, reply, at, 0,
+                receivedElapsedMs = receivedTick).also {
+                assertEquals("ok", it.result)
+                assertEquals(at - age, checkNotNull(it.usage).observedAtMs)
+            }
+        }
+
+        // Both replies arrived before the first source acquired the journal lock.
+        // With a measured receipt, a longer monotonic pause cannot extend the counter's lifetime.
+        for (extraPause in listOf(0L, 240L)) {
+            val dir = folder.newFolder()
+            val first = response(0, 100_001L, 11L, 4000L, if (extraPause == 0L) null else firstTick)
+            val second = response(1, 100_002L, 17L, 7200L)
+            tick = firstTick + 1L
+            open(dir).record(panel, 1, second)
+            val committed = 100_010L
+            tick = firstTick + (committed - first.at) + extraPause
+            open(dir).record(panel, 0, first, maintenanceAtMs = committed)
+
+            fun verify(wall: Long, visible: Boolean) {
+                val rows = open(dir).describeAt(panel, wall, running = true, activePlan = both)
+                for ((index, update) in listOf(first, second).withIndex()) {
+                    val row = rows.getJSONObject(index)
+                    assertEquals("ok", row.getString("result"))
+                    assertEquals("current", row.getString("vpnAddresses"))
+                    assertEquals(update.at, row.getLong("updatedAt"))
+                    assertEquals(update.at, row.getLong("attemptedAtMs"))
+                    assertEquals(update.expiry, row.getLong("effectiveUntilSeconds"))
+                    assertEquals(visible, row.has("usage"))
+                    if (!visible) continue
+                    val usage = row.getJSONObject("usage")
+                    val observed = checkNotNull(update.usage).observedAtMs
+                    val until = if (index == 0) observed + 3_600_000L else 7_200_000L
+                    val receivedTick = firstTick + index
+                    assertEquals((index + 1).toString(), usage.get("used"))
+                    assertEquals("10", usage.get("total"))
+                    assertEquals(observed, usage.getLong("observedAtMs"))
+                    assertEquals(update.at, usage.getLong("receivedAtMs"))
+                    assertEquals(until, usage.getLong("validUntilMs"))
+                    assertEquals(receivedTick + until - update.at, usage.getLong("validUntilElapsedMs"))
+                }
+            }
+            verify(committed, true)
+            tick++
+            verify(first.at - 1L, false)
+            tick++
+            verify(committed + 1L, false)
+            assertEquals(both.digest, open(dir).project(panel, 101L).digest)
+        }
+
+        // The first read after a delayed commit already sees corrected wall time.
+        // Neither the counter period nor a retired address lease can restart on that read.
+        for (leaseExpired in listOf(false, true)) {
+            val dir = folder.newFolder()
+            val late = response(0, 3_700_999L, if (leaseExpired) 0L else 3_599_999L,
+                if (leaseExpired) 3701L else 4000L)
+            tick = 10_601_001L
+            open(dir).record(panel, 0, late.result, late.at, late.expiry, late.patch, late.quotaVerified,
+                late.evidenceTimeMs, reportedExpiry = late.reportedExpiry, usage = late.usage,
+                maintenanceAtMs = 3_701_001L)
+            val row = open(dir).describeAt(panel, late.at).getJSONObject(0)
+            assertFalse(row.has("usage"))
+            assertEquals(late.at, row.getLong("attemptedAtMs"))
+            assertEquals(late.expiry, row.getLong("effectiveUntilSeconds"))
+            assertEquals(if (leaseExpired) "expired" else "ok", row.getString("result"))
+            val expected = if (leaseExpired) panel else panel.withAddresses(firstPatch)
+            assertEquals(expected.digest, open(dir).project(panel, 3701L).digest)
+        }
+    }
+
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
         val feed = base.subscriptions.single()

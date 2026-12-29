@@ -75,6 +75,7 @@ internal class LocalSubscriptionJournal(
 
     private fun JSONObject.replaceUsage(
         evidence: LocalSubscriptionRefresh.Usage?, source: LocalSubscription, now: Long, exhausted: Boolean,
+        maintenanceAtMs: Long, maintenanceTick: Long,
     ) {
         remove("usage")
         val sample = evidence ?: return
@@ -85,9 +86,16 @@ internal class LocalSubscriptionJournal(
             now !in observed until (observed + period)) return
         val bound = optLong("until", 0L)
         val valid = if (bound in 1L..253_402_300_799L) minOf(bound * 1000L, observed + period) else observed + period
-        if (valid <= now || currentBoot < 0) return
-        val receivedElapsedMs = elapsed()
-        if (receivedElapsedMs !in 0L..(Long.MAX_VALUE - period)) return
+        if (maintenanceAtMs !in now until valid || currentBoot < 0) return
+        // Time waiting for the store and decoder counts against freshness.
+        // A slower wall clock must not extend the elapsed lifetime.
+        val delay = maintenanceAtMs - now
+        if (maintenanceTick < delay) return
+        val sampled = sample.receivedElapsedMs ?: maintenanceTick
+        if (sampled !in 0L..maintenanceTick) return
+        val receivedElapsedMs = minOf(sampled, maintenanceTick - delay)
+        if (receivedElapsedMs > Long.MAX_VALUE - period ||
+            maintenanceTick - receivedElapsedMs >= valid - now) return
         put("usage", JSONObject().put("used", sample.bytes.used.toString()).put("total", sample.bytes.total.toString())
             .put("boot", currentBoot).put("receivedElapsedMs", receivedElapsedMs)
             .put("observedAtMs", observed).put("receivedAtMs", now).put("validUntilMs", valid))
@@ -379,15 +387,16 @@ internal class LocalSubscriptionJournal(
     }
 
     fun record(plan: LocalRoutePlan, index: Int, update: LocalSubscriptionRefresh.Observation,
-               selected: LocalRoutePlan? = plan) =
+               selected: LocalRoutePlan? = plan, maintenanceAtMs: Long = update.at) =
         record(plan, index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
-            update.evidenceTimeMs, update.bounds, update.reportedExpiry, selected, update.usage)
+            update.evidenceTimeMs, update.bounds, update.reportedExpiry, selected, update.usage, maintenanceAtMs)
 
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
                expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
                evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null,
                reportedExpiry: Long = 0, selected: LocalRoutePlan? = plan,
-               usage: LocalSubscriptionRefresh.Usage? = null) {
+               usage: LocalSubscriptionRefresh.Usage? = null, maintenanceAtMs: Long = now) {
+        val maintenanceTick = if (usage == null) 0L else elapsed()
         val source = plan.subscriptions[index]
         require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
@@ -402,7 +411,9 @@ internal class LocalSubscriptionJournal(
         // Discard all previous source scopes on the next commit.
         for (s in plan.subscriptions) {
             val current = state.entry(s)
-            current.retireExpired(now)
+            // Observation time belongs to this slot alone. Siblings may have
+            // finished in the opposite order while this writer awaited the lock.
+            current.retireExpired(if (s.index == index) now else maintenanceAtMs)
             clean.put(s.id, current)
         }
         val row = clean.entry(source)
@@ -443,7 +454,8 @@ internal class LocalSubscriptionJournal(
                     row.put("quotaBlocked", true)
                     row.remove("addresses")
                     row.noteRestriction(bounds.quotaAt)
-                    row.replaceUsage(usage.takeIf { bounds.quotaAt > renewAfter }, source, now, true)
+                    row.replaceUsage(usage.takeIf { bounds.quotaAt > renewAfter }, source, now, true,
+                        maintenanceAtMs, maintenanceTick)
                 }
                 if (bounds.expiryAt > projectionAt && confirmsLimit) {
                     row.put("until", expiry)
@@ -456,7 +468,7 @@ internal class LocalSubscriptionJournal(
                 row.remove("usage")
             row.put("attempt", now).put("mode", source.mode)
                 .put("result", if (comparable) "panel_stale" else "panel_unverified")
-            row.retireExpired(now)
+            row.retireExpired(maintenanceAtMs)
             return write(clean)
         }
         // An omitted expiry or inherited ceiling can look usable again
@@ -513,9 +525,9 @@ internal class LocalSubscriptionJournal(
             result == "exhausted" && (!source.isPanel || (bounds?.quotaAt ?: observed) > renewAfter) -> usage
             else -> null
         }
-        row.replaceUsage(measured, source, now, status == "exhausted")
+        row.replaceUsage(measured, source, now, status == "exhausted", maintenanceAtMs, maintenanceTick)
         row.put("attempt", now).put("mode", source.mode).put("result", status)
-        row.retireExpired(now)
+        row.retireExpired(maintenanceAtMs)
         write(clean)
     }
 }
