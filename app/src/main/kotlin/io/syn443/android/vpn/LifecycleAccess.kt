@@ -62,6 +62,8 @@ object LifecycleAccess {
         )
     }
     internal fun ownsReadyEngine(generation: Long): Boolean = service?.get()?.ownsReadyEngine(generation) == true
+    internal fun ownsOverlayNetwork(generation: Long, epoch: Long): Boolean =
+        service?.get()?.ownsOverlayNetwork(generation, epoch) == true
 
     internal fun assignedRouteDiagnosticEngine(authority: AssignedRouteDiagnosticAuthority): AssignedRouteDiagnosticEngine? {
         val owner = service?.get() ?: return null

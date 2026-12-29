@@ -7,6 +7,7 @@ import org.json.JSONObject
 /** Controller RAM only. Peer identifiers must never enter durable event logs. */
 object OverlaySnapshot {
     private var payload: String? = null
+    private var owner: ReadyConfig? = null
     private var received = 0L
     private var generation = -1L
     private var epoch = -1L
@@ -19,6 +20,7 @@ object OverlaySnapshot {
         require(NetBirdPresentation.validUnicode(raw))
         JSONObject(raw)
         payload = raw
+        owner = ReadyConfig.current
         received = SystemClock.elapsedRealtime()
         this.generation = generation
         this.epoch = epoch
@@ -36,30 +38,37 @@ object OverlaySnapshot {
 
     @Synchronized fun clear() {
         payload = null
+        owner = null
         received = 0
         generation = -1
         epoch = -1
         boundaryWall = System.currentTimeMillis()
         boundaryElapsed = SystemClock.elapsedRealtime()
     }
+    private fun unknown() = JSONObject().put("phase", "Unknown")
+
     @Synchronized fun read(): JSONObject = payload?.let {
         JSONObject(it).put("snapshotAgeMs", SystemClock.elapsedRealtime() - received)
-    } ?: JSONObject().put("phase", "Unknown")
+    } ?: unknown()
 
     @Synchronized internal fun forStatus(generation: Long, epoch: Long, desiredOn: Boolean, engineReady: Boolean): JSONObject {
         val before = ReadyConfig.current
-        val report = read()
-        val declaration = before?.netBirdFor(generation, desiredOn, engineReady)
-        val result = withProfile(report, if (before === ReadyConfig.current) declaration else null)
+        // Stop can commit before retirement clears the cache. A replacement
+        // engine can also reuse both numbers. Fence all sections, including
+        // completed diagnostics, without clearing a newer owner's snapshot.
+        val current = desiredOn && engineReady && generation >= 0 && epoch >= 0 &&
+            this.generation == generation && this.epoch == epoch && owner === before &&
+            (before == null || before.generation == generation)
+        val report = if (current) read() else unknown()
+        val result = withProfile(report, before?.netBirdFor(generation, desiredOn, engineReady))
         if (result.opt("configuredInRunningProfile") == true) {
-            val current = this.generation == generation && this.epoch == epoch && epoch >= 0
             val elapsed = SystemClock.elapsedRealtime()
             val state = if (current) NetBirdConnectionState.from(result,
                 elapsed - received, System.currentTimeMillis(), boundaryWall, elapsed - boundaryElapsed)
                 else NetBirdConnectionState.UNKNOWN
             result.put("connectionState", state.name)
         }
-        return result
+        return if (before === ReadyConfig.current) result else withProfile(unknown(), null)
     }
 
     internal fun withProfile(report: JSONObject, declaration: Boolean?): JSONObject {

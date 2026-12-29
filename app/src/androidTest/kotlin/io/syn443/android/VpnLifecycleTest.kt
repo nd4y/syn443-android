@@ -1399,11 +1399,30 @@ class VpnLifecycleTest {
         }
     }
 
+    private fun overlayPageAdmission(applied: Boolean) {
+        // Only dispatch is under test. The loopback fixture has no NetBird
+        // peers and requesting a cached page never launches a diagnostic.
+        val command = """{"kind":"overlay-view","section":"peers","page":0,"request":"same-window"}"""
+        val response = checkNotNull(context.contentResolver.call(uri, "netbird-view", command, null))
+        assertEquals(applied, response.getBoolean("ok"))
+        if (applied) {
+            val receipt = JSONObject(checkNotNull(response.getString("json")))
+            assertTrue(receipt.getBoolean("pending"))
+            assertEquals("same-window", receipt.getString("request"))
+        } else {
+            assertEquals("command_rejected", response.getString("error"))
+            val snapshot = status().getJSONObject("netbird")
+            for (field in listOf("snapshotAgeMs", "peer_state", "diagnostics", "mode"))
+                assertFalse(field, snapshot.has(field))
+        }
+    }
+
     private fun reconnectWithReadyNetworkLookupFault(): JSONObject {
         val previousEpoch = status().getLong("networkEpoch")
         try {
             shell("svc wifi disable")
             await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
+            overlayPageAdmission(false)
         } finally {
             enableFixtureWiFi()
         }
@@ -1413,6 +1432,7 @@ class VpnLifecycleTest {
             selectedEpoch > previousEpoch && current.optLong("testReadyNetworkBlockedEpoch", -1) == selectedEpoch &&
                 current.optString("phase") == "Recovering"
         }
+        overlayPageAdmission(false)
         return status()
     }
 
@@ -1484,6 +1504,7 @@ class VpnLifecycleTest {
                 await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
                 assertEquals(owner, pid())
                 assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+                overlayPageAdmission(true)
             } finally {
                 try { call("test-native-start", "release") } finally { call("operator-read-access", "revoke") }
             }

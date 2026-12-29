@@ -411,7 +411,7 @@ class EngineHostService : Service() {
                     val update = latestNetwork
                     if (runtime != null && update != null) sampleFinalTcp(session, runtime, update, owner)
                 }
-                engine?.netBirdStatus()?.let { callback?.overlayState(session, it) }
+                if (!assignedNetworkPending) engine?.netBirdStatus()?.let { callback?.overlayState(session, it) }
                 if(routePoll==null)engine?.routeCheckStatus()?.let { callback?.routeState(session, it) }
                 // Only the controller can confirm the durable local handoff for this session.
                 // Keep the managed proof path independent from this acknowledgement.

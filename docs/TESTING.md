@@ -1363,6 +1363,14 @@ B checks the deliveries and the original peer independently. The public
 job emits only fixed milestones and a final outcome after both peers exit.
 This does not test the Android permission dialog or a provider account.
 
+NetBird reports and page requests require the current running owner and an
+applied physical path. The lifecycle suite exercises live page admission
+during link loss, missing interface and lookup failure, then after the
+native acknowledgement. The fixture has no external peer. A separate
+report test uses a completed diagnostics page and an open proxy path to
+verify that Stop, owner replacement and generation or network changes
+discard every section in the status response.
+
 ## Interrupted NetBird registration
 
 Exercise setup admission at the real management client call site with an

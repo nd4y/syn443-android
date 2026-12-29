@@ -852,7 +852,7 @@ class ControlProvider : ContentProvider() {
                     val state = store.read()
                     val checkpoint = store.checkpoint(state)
                     val epoch = state.optLong("networkEpoch", -1)
-                    require(epoch >= 0 && checkpoint.desiredOn && LifecycleAccess.ownsReadyEngine(checkpoint.generation))
+                    require(epoch >= 0 && checkpoint.desiredOn && LifecycleAccess.ownsOverlayNetwork(checkpoint.generation, epoch))
                     val view = requireNotNull(OverlayViewRequest.parse(arg))
                     context.startService(Intent(context, TunnelService::class.java).setAction(method)
                         .putExtra("viewRequest", arg).putExtra("viewGeneration", checkpoint.generation)
