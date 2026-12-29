@@ -321,6 +321,10 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         controlRead(AdminControl.Read.RUNTIME,id,session,scope,includeSelectedRoute=includeSelectedRoute) {document,time,wire,requested->
             AdminControl.runtime(document,id,time,wire,requested)
         }
+    fun revocationStatus(id:String,session:AdminSession,scope:IdentityScope):AdminRevocationStatus =
+        controlRead(AdminControl.Read.REVOCATION,id,session,scope) {document,time,wire,_->
+            AdminControl.revocationStatus(document,id,time,wire)
+        }
     fun diagnosticWindow(id:String,session:AdminSession,scope:IdentityScope):AdminDiagnosticWindow =
         controlRead(AdminControl.Read.DIAGNOSTIC_WINDOW,id,session,scope) {document,time,wire,_->
             AdminDiagnostics.window(document,id,time,wire)

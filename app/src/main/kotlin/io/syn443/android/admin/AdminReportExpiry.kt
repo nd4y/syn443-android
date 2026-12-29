@@ -28,7 +28,7 @@ internal fun AdminUiModel.expireReports(nowMs: Long): AdminUiModel {
         refreshed?.devices?.none { it.id == selected && it.hasPolicyIssue } == true) {
         return copy(page = refreshed, selected = "", configuration = null, runtime = null,
             showConfiguration = false, showRuntime = false, publication = null, cardFilteredOut = true,
-            diagnostics = null, diagnosticError = "")
+            diagnostics = null, diagnosticError = "", access = null)
     }
     return copy(page = refreshed, configuration = document, runtime = service, diagnostics = measured)
 }

@@ -110,6 +110,13 @@ class AdminOperationRouteTest {
             diagnosticReads += windowId
             return checkNotNull(readDiagnostic).invoke(windowId)
         }
+        val accessReads = CopyOnWriteArrayList<String>()
+        @Volatile var readAccess: (suspend (String) -> AdminAccessView)? = null
+        override suspend fun revocationStatus(generation: Long, device: String): AdminAccessView {
+            check(generation == status.generation)
+            accessReads += device
+            return checkNotNull(readAccess).invoke(device)
+        }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
             check(generation==status.generation && target==device);reads+=action.name
             if (action == AdminReadAction.RUNTIME) beforeRuntime?.invoke()
@@ -310,6 +317,168 @@ class AdminOperationRouteTest {
         assertEquals(listOf("", key, key, "", "", key), bridge.diagnosticReads.toList())
         assertTrue(bridge.commands.isEmpty())
         assertEquals(0, bridge.webCalls.get())
+    }
+
+    private fun closeAccessDialog() {
+        val tag = "admin-access-clear"
+        waitNode(tag)
+        compose.onNodeWithTag(tag).performScrollTo().assertIsEnabled().performClick()
+        compose.waitUntil(5000L) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+    }
+
+    @Test fun explicitRegistrationReceiptRetiresTheRevokedCardAndAllowsExactLookupAfterRemoval() {
+        val bridge = Bridge()
+        val device = bridge.device
+        val row = "admin-device-$device"
+        val panel = "admin-content"
+        val card = "admin-card-access"
+        val exact = "admin-access-exact"
+        val input = compose.onNodeWithTag("admin-prefix")
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-favorite-mark-0")
+        clickInventory(row)
+        waitEnabled(panel, card)
+        assertTrue(bridge.accessReads.isEmpty())
+        bridge.readAccess = { AdminAccessView(it, "active", "confirmed", 2200L) }
+        clickInventory(card)
+        waitNode("admin-access-registration")
+        compose.onNodeWithTag("admin-access-registration").assertTextContains("активна", substring = true)
+        compose.onNodeWithTag("admin-access-peer").assertTextContains("Отзыв пира подтверждён", substring = true)
+        closeAccessDialog()
+        waitEnabled(panel, "admin-config-summary")
+        bridge.readAccess = { AdminAccessView(it, "revoked", "pending", 2400L) }
+        clickInventory(card)
+        waitNode("admin-access-registration")
+        compose.onNodeWithTag("admin-access-registration").assertTextContains("отозвана", substring = true)
+        compose.onNodeWithTag("admin-access-peer").assertTextContains("ещё не подтверждена", substring = true)
+        closeAccessDialog()
+        waitEnabled(panel, "admin-devices-empty")
+        assertCardDataRetired()
+        assertNoInventoryNode(hasTestTag(card) or hasTestTag(row) or hasTestTag("admin-favorites"))
+
+        // An overlong edit must not silently submit the previous valid identifier.
+        waitEnabled(panel, "admin-prefix")
+        input.performTextReplacement("x".repeat(64))
+        input.performTextReplacement("x".repeat(65))
+        scroll(panel, exact)
+        compose.onNodeWithTag(exact).assertIsNotEnabled()
+        assertEquals(listOf(device, device), bridge.accessReads.toList())
+        waitEnabled(panel, "admin-prefix")
+        input.performTextReplacement(device)
+        clickInventory(exact)
+        waitNode("admin-access-device")
+        compose.onNodeWithTag("admin-access-device").assertTextContains(device, substring = true)
+        closeAccessDialog()
+        assertCardDataRetired()
+        assertEquals(listOf(device, device, device), bridge.accessReads.toList())
+        assertEquals(listOf("" to ""), bridge.searches.toList())
+        assertTrue(bridge.commands.isEmpty())
+        assertTrue(bridge.diagnosticReads.isEmpty())
+    }
+
+    @Test fun registrationLookupChecksUserMembershipAndDiscardsAnAnswerAfterAdminTurnover() {
+        val bridge = Bridge()
+        val panel = "admin-content"
+        val owner = bridge.owners.last()
+        val device = bridge.device
+        val exact = "admin-access-exact"
+        val input = compose.onNodeWithTag("admin-prefix")
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-user-picker")
+        waitEnabled(panel, "admin-user-prefix")
+        compose.onNodeWithTag("admin-user-prefix").performTextReplacement(owner)
+        clickInventory("admin-user-search")
+        clickInventory("admin-user-0")
+        waitEnabled(panel, "admin-device-$device")
+        waitEnabled(panel, "admin-prefix")
+        input.performTextReplacement("not-in-scope")
+        scroll(panel, exact)
+        compose.onNodeWithTag(exact).assertIsNotEnabled()
+        assertTrue(bridge.accessReads.isEmpty())
+        waitEnabled(panel, "admin-prefix")
+        input.performTextReplacement(device)
+        bridge.readAccess = {
+            bridge.scopedDevices = emptyList()
+            AdminAccessView(it, "active", "managed", 3000L)
+        }
+        clickInventory(exact)
+        waitNode("admin-access-error")
+        compose.onNodeWithTag("admin-access-receipt").assertDoesNotExist()
+        closeAccessDialog()
+        waitEnabled(panel, "admin-devices-unknown")
+        waitEnabled(panel, "admin-user-scope")
+        compose.onNodeWithTag("admin-user-scope").assertTextEquals(owner)
+        assertEquals(listOf(Triple(owner, "", ""), Triple(owner, "", device), Triple(owner, "", device)),
+            bridge.scopedSearches.toList())
+        assertEquals(listOf("" to ""), bridge.searches.toList())
+
+        bridge.scopedDevices = listOf(device)
+        clickInventory("admin-refresh")
+        waitEnabled(panel, "admin-device-$device")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        bridge.readAccess = {
+            entered.complete(Unit)
+            release.await()
+            AdminAccessView(it, "active", "confirmed", 3100L)
+        }
+        try {
+            waitEnabled(panel, "admin-prefix")
+            input.performTextReplacement(device)
+            clickInventory(exact)
+            compose.waitUntil(5000L) { entered.isCompleted }
+            bridge.status = bridge.status.copy(generation = 9)
+            release.complete(Unit)
+            waitEnabled(panel, "admin-devices-unknown")
+            compose.onNodeWithTag("admin-access-receipt").assertDoesNotExist()
+            compose.onNodeWithTag("admin-access-error").assertDoesNotExist()
+            assertEquals(listOf(device, device), bridge.accessReads.toList())
+            assertEquals(listOf("" to ""), bridge.searches.toList())
+            assertTrue(bridge.commands.isEmpty())
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun failedCardReadsDropStaleOwnersAndClearDocumentsWhenLocalStatusIsUnavailable() {
+        val bridge = Bridge()
+        val panel = "admin-content"
+        val row = "admin-device-" + bridge.device
+        content(bridge, mutableStateOf(true))
+        clickInventory(row)
+        bridge.readAccess = {
+            bridge.status = bridge.status.copy(generation = 9)
+            throw AdminUiFailure("ACCESS_DENIED")
+        }
+        clickInventory("admin-card-access")
+        waitEnabled(panel, "admin-devices-unknown")
+        compose.onNodeWithTag("admin-access-error").assertDoesNotExist()
+        assertCardDataRetired()
+        clickInventory("admin-refresh")
+        clickInventory(row)
+        bridge.readDiagnostic = {
+            bridge.status = bridge.status.copy(generation = 10)
+            throw AdminUiFailure("TRANSPORT")
+        }
+        clickInventory("admin-diagnostics-window")
+        waitEnabled(panel, "admin-devices-unknown")
+        assertCardDataRetired()
+        clickInventory("admin-refresh")
+        clickInventory(row)
+        bridge.readAccess = {
+            bridge.readStatus = { throw AdminUiFailure("UNAVAILABLE") }
+            throw AdminUiFailure("TRANSPORT")
+        }
+        clickInventory("admin-card-access")
+        waitEnabled(panel, "admin-error")
+        compose.onNodeWithTag("admin-access-error").assertDoesNotExist()
+        compose.onNodeWithTag("admin-devices-title").assertDoesNotExist()
+        assertCardDataRetired()
+        assertEquals(listOf(bridge.device, bridge.device), bridge.accessReads.toList())
+        assertEquals(listOf(""), bridge.diagnosticReads.toList())
+        assertTrue(bridge.commands.isEmpty())
     }
 
     @Test fun resumeAndAlarmAgeTheCardAndEachFilteredRowWithoutNetworkReads() {

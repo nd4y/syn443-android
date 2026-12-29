@@ -579,6 +579,7 @@ internal class AdminController private constructor(private val context:Applicati
                             .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
                     }
                     AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope,includeSelectedRoute=true).wireJson()
+                    AdminReadAction.REVOCATION->owned.protocol.revocationStatus(target,session,scope).wireJson()
                     AdminReadAction.DIAGNOSTIC_WINDOW,AdminReadAction.DIAGNOSTIC_RESULT->
                         diagnosticRead(owned,session,scope,target,windowId)
                 }.toByteArray(Charsets.UTF_8)

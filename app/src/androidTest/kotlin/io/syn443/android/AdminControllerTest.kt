@@ -604,9 +604,95 @@ class AdminControllerTest {
             f.signedOutKeyAbsent(owned.alias)
         }
     }
+    private fun revocationReadChecks(f: Fixture) {
+        val generation = f.gen()
+        val before = f.controlCalls()
+        fun input(device: String = f.device) = Bundle().apply {
+            putLong("generation", generation)
+            putString("action", "revocation")
+            putString("target", device)
+        }
+        val digest = Identity.hash("synthetic selection".toByteArray())
+        for (invalid in listOf(
+            input().apply { putLong("generation", generation + 1) },
+            input().apply { remove("target") },
+            input().apply { putLong("target", 1L) },
+            input(""), input("device-a "), input("d".repeat(65)),
+            input().apply { putString("prefix", "") },
+            input().apply { putString("prefix", "device") },
+            input().apply { putString("owner", digest) },
+            input().apply { putString("windowId", digest) },
+            input().apply { putLong("publicationRevision", 1L); putString("publicationHash", "a".repeat(64)) },
+            input().apply { putBoolean("revoke", true) },
+        )) assertFalse(f.controller.startAdminRead(id(), invalid))
+        assertEquals(before, f.controlCalls())
+
+        val requestIds = mutableSetOf<String>()
+        fun read(device: String, raw: String, status: Int = 200, cancel: Boolean = false): AdminController.ReadResult {
+            val gate = if (cancel) f.gate() else null
+            val count = f.controlCalls()
+            f.onExchange = { call ->
+                assertEquals(f.metadata.apiOrigin + "/v1/control/action", call.url)
+                val envelope = Identity.objectJSON(checkNotNull(call.body).decodeToString())
+                assertEquals(setOf("version", "action", "requestId", "payload"), envelope.keys)
+                assertEquals(JsonPrimitive(1), envelope.getValue("version"))
+                assertEquals(JsonPrimitive("configuration.revocation.get"), envelope.getValue("action"))
+                assertTrue(requestIds.add(envelope.getValue("requestId").jsonPrimitive.content))
+                assertEquals(buildJsonObject { put("id", device) }, envelope.getValue("payload"))
+                f.reply(raw, status).also { gate?.hold() }
+            }
+            val operation = id()
+            assertTrue(f.controller.startAdminRead(operation, input(device)))
+            if (gate != null) {
+                gate.reached()
+                assertTrue(f.controller.readCancel(operation, generation))
+                gate.release.countDown()
+            }
+            f.phase("AUTHENTICATED")
+            assertEquals(count + 1, f.controlCalls())
+            val result = f.controller.readResult(operation, generation)
+            if (!cancel) assertTrue(f.controller.readCancel(operation, generation))
+            assertEquals("gone", f.controller.readResult(operation, generation).state)
+            return result
+        }
+        fun response(device: String, access: String, peer: String) =
+            """{"device":"$device","controlAccess":"$access","netbirdPeer":"$peer","proxyRevocation":"unsupported","observedAtMs":${f.wall}}"""
+        // A revoked registration need not be present in device inventory.
+        for ((device, access, peer) in listOf(Triple("A", "active", "managed"),
+            Triple("D-_" + "x".repeat(61), "revoked", "pending"))) {
+            val raw = (response(device, access, peer) + "\n").padEnd(1024)
+            val reply = read(device, raw)
+            assertEquals("done", reply.state)
+            val bytes = reply.bodyBytes()
+            try {
+                assertArrayEquals(raw.toByteArray(), bytes)
+                val view = io.syn443.android.admin.accessView(bytes, device)
+                assertEquals(device, view.device)
+                assertEquals(access, view.controlAccess)
+                assertEquals(peer, view.netbirdPeer)
+                assertEquals(f.wall, view.observedAtMs)
+            } finally { bytes.fill(0) }
+        }
+        val denied = read(f.device, """{"code":"catalog_denied"}""", 403)
+        assertEquals("failed", denied.state)
+        assertEquals("ACCESS_DENIED", denied.reason)
+        assertTrue(denied.bodyBytes().isEmpty())
+        val stale = read(f.device, response("another-device", "active", "managed"))
+        assertEquals("failed", stale.state)
+        assertEquals("INVALID_REPLY", stale.reason)
+        assertTrue(stale.bodyBytes().isEmpty())
+        val canceled = read(f.device, response(f.device, "revoked", "confirmed"), cancel = true)
+        assertEquals("gone", canceled.state)
+        assertTrue(canceled.bodyBytes().isEmpty())
+        assertFalse(f.snapshot().toString().contains(f.device))
+        f.onExchange = null
+        f.assertVpnPreserved()
+    }
     @Test fun readDenialAndTransportFailurePreserveValidSessionButUnauthorizedReadRetiresIt() {
         Fixture().use {f ->
             f.login();val owned=f.record()
+            revocationReadChecks(f)
+            assertEquals(owned, f.record())
             for(code in listOf(403,503,-1)) {
                 f.onExchange={call ->if(call.url==f.metadata.apiOrigin+"/v1/control/action") {
                     if(code<0)throw DeliveryException(DeliveryFailure.TRANSPORT) else f.reply(status=code)

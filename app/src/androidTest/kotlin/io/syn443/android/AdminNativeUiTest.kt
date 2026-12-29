@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -156,6 +157,7 @@ class AdminNativeUiTest {
                 if (state == "requested") 35_000L else null, if (available) 86_347_000L else null)
         }
         val model = mutableStateOf<AdminDiagnosticView?>(null)
+        val access = mutableStateOf<AdminAccessView?>(null)
         val enabled = mutableStateOf(true)
         val calls = mutableListOf<String>()
         compose.setContent {
@@ -165,7 +167,15 @@ class AdminNativeUiTest {
                     // A 320 dp card viewport after AdminScreen's horizontal insets.
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                            AdminDiagnosticControls(model.value, enabled.value, { calls += "window" }, { calls += it })
+                            val result = access.value
+                            if (result == null) {
+                                AdminDiagnosticControls(model.value, enabled.value, { calls += "window" }, { calls += it })
+                            } else {
+                                AdminAccessReceipt(result, enabled.value) {
+                                    calls += "clear"
+                                    access.value = null
+                                }
+                            }
                         }
                     }
                 }
@@ -220,17 +230,7 @@ class AdminNativeUiTest {
             val counter = node("counter-$tag").performScrollTo().assertIsDisplayed()
                 .assertTextEquals("$label - ${values[index]}")
             assertEquals(index, counter.fetchSemanticsNode().config[SemanticsProperties.CollectionItemInfo].rowIndex)
-            val layouts = mutableListOf<TextLayoutResult>()
-            counter.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            val layout = layouts.single()
-            assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
-            assertFalse(layout.didOverflowHeight || layout.multiParagraph.didExceedMaxLines)
-            assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
-            for (line in 0 until layout.lineCount) {
-                assertFalse(layout.isLineEllipsized(line))
-                val width = layout.getLineRight(line) - layout.getLineLeft(line)
-                assertTrue(width in 0f..layout.size.width.toFloat())
-            }
+            assertFullText(counter)
         }
         for (privateValue in listOf(device, first, second)) {
             compose.onAllNodes(hasText(privateValue, substring = true) or
@@ -251,6 +251,81 @@ class AdminNativeUiTest {
         node("state").assertDoesNotExist()
         node("result").assertDoesNotExist()
         hidden()
+        verifyAccessReceipt(access, enabled, calls)
+    }
+
+    private fun assertFullText(node: SemanticsNodeInteraction) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
+        assertFalse(layout.didOverflowHeight || layout.multiParagraph.didExceedMaxLines)
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
+        for (line in 0 until layout.lineCount) {
+            assertFalse(layout.isLineEllipsized(line))
+            val width = layout.getLineRight(line) - layout.getLineLeft(line)
+            assertTrue(width in 0f..layout.size.width.toFloat())
+        }
+    }
+
+    private fun verifyAccessReceipt(
+        access: MutableState<AdminAccessView?>,
+        enabled: MutableState<Boolean>,
+        calls: List<String>,
+    ) {
+        val id = "Wa_-" + "W".repeat(60)
+        val checked = 1_700_000_123_000L
+        val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM)
+            .format(java.util.Date(checked))
+        fun node(suffix: String) = compose.onNodeWithTag("admin-access-$suffix")
+        fun show(device: String, registration: String, peer: String) = compose.runOnIdle {
+            access.value = AdminAccessView(device, registration, peer, checked)
+        }
+        node("receipt").assertDoesNotExist()
+        show(id, "active", "managed")
+        node("receipt").assertWidthIsEqualTo(280.dp)
+        compose.onNodeWithText("Результат проверки доступа")
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        assertFullText(node("device").performScrollTo().assertIsDisplayed().assertTextEquals("ID устройства - $id"))
+        node("time").assertTextEquals("Проверено $time")
+        node("registration").assertTextEquals("Регистрация в SYN443 активна.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        node("peer").assertTextEquals("NetBird. Пир зарегистрирован.")
+        compose.onAllNodes(hasClickAction()).assertCountEquals(1)
+        compose.onNodeWithText("Проверка не показывает, работает ли VPN и очищен ли кеш устройства.").assertExists()
+        compose.onNodeWithText("SYN443 не отзывает доступ к внешним прокси. Для отзыва обратитесь к провайдеру.")
+            .assertExists()
+        compose.runOnIdle { enabled.value = false }
+        node("clear").assertIsNotEnabled()
+        compose.runOnIdle { enabled.value = true }
+
+        // Registration and the outcome of an operation on a peer are independent.
+        val cases = listOf(
+            "untracked" to "Нет сведений об операциях с пиром.",
+            "never_issued" to "В учтённых операциях пир не был зарегистрирован.",
+            "pending" to "Операция с пиром ещё не подтверждена.",
+            "blocked" to "Операция с пиром заблокирована. Требуется проверка администратора.",
+            "confirmed" to "Отзыв пира подтверждён.",
+        )
+        for (registration in listOf("active", "revoked")) {
+            for ((peer, text) in cases) {
+                show("device-b", registration, peer)
+                node("device").assertTextEquals("ID устройства - device-b")
+                node("registration").assertTextEquals(if (registration == "active")
+                    "Регистрация в SYN443 активна." else "Регистрация в SYN443 отозвана.")
+                node("peer").assertTextEquals("NetBird. $text")
+                if (peer == "blocked") assertFullText(node("peer").performScrollTo().assertIsDisplayed())
+                if (peer != "confirmed") compose.onNodeWithText("Отзыв пира подтверждён.", substring = true)
+                    .assertDoesNotExist()
+            }
+        }
+        compose.onNodeWithText(id, substring = true).assertDoesNotExist()
+        node("clear").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            .assertTextEquals("Скрыть результат").assertIsEnabled().assertHasClickAction().performClick()
+        node("receipt").assertDoesNotExist()
+        node("device").assertDoesNotExist()
+        node("peer").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, calls.count { it == "clear" }) }
     }
 
     private fun verifyRuntimeReceipts(): Unit = runBlocking(Dispatchers.IO) {

@@ -74,7 +74,8 @@ internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:
 internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
     DEVICES("devices",32_768), CONFIGURATION("configuration",AdminWire.MAX_BODY), RUNTIME("runtime",4096),
     PUBLICATION("publication",1024), USERS("users",4096), OWNER_DEVICES("user-devices",32_768),
-    DIAGNOSTIC_WINDOW("diagnostic-window",4096), DIAGNOSTIC_RESULT("diagnostic-result",4096);
+    DIAGNOSTIC_WINDOW("diagnostic-window",4096), DIAGNOSTIC_RESULT("diagnostic-result",4096),
+    REVOCATION("revocation",1024);
 
     // A lost owner on the private IPC must never broaden a scoped read to the full device list.
     fun accepts(target:String,prefix:String="",owner:String="",windowId:String=""):Boolean {
@@ -90,7 +91,8 @@ internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
                 (prefix.isEmpty() || prefix.length<=43 && AdminWire.id.matches(prefix))
             DEVICES, OWNER_DEVICES -> (target.isEmpty() || AdminWire.id.matches(target)) &&
                 (prefix.isEmpty() || AdminWire.id.matches(prefix))
-            else -> prefix.isEmpty() && AdminWire.id.matches(target)
+            CONFIGURATION, RUNTIME, PUBLICATION, DIAGNOSTIC_WINDOW, DIAGNOSTIC_RESULT, REVOCATION ->
+                prefix.isEmpty() && AdminWire.id.matches(target)
         }
     }
 }
@@ -119,6 +121,7 @@ internal interface AdminUiBridge {
     suspend fun devicesForOwner(generation:Long,owner:String,after:String="",prefix:String=""):AdminDevicesPage =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument
+    suspend fun revocationStatus(generation:Long,device:String):AdminAccessView = throw AdminUiFailure("UNAVAILABLE")
     suspend fun diagnostics(generation:Long,device:String,windowId:String=""):AdminDiagnosticView =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
@@ -262,6 +265,10 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val started = SystemClock.elapsedRealtime()
         val raw = read(generation, action, target)
         try { AdminWire.document(raw, action, target, started) } finally { raw.fill(0) }
+    }
+    override suspend fun revocationStatus(generation:Long,device:String)=withContext(Dispatchers.IO) {
+        val raw=read(generation,AdminReadAction.REVOCATION,device)
+        try { accessView(raw,device) } finally { raw.fill(0) }
     }
     override suspend fun diagnostics(generation:Long,device:String,windowId:String)=withContext(Dispatchers.IO) {
         val action=if(windowId.isEmpty())AdminReadAction.DIAGNOSTIC_WINDOW else AdminReadAction.DIAGNOSTIC_RESULT

@@ -101,6 +101,65 @@ class AdminActivationInventoryTest {
         assertTrue(runCatching { parse() }.isFailure)
     }
 
+    @Test fun registrationReceiptBindsOneExactDeviceAndSeparatesBrokerFromVpnState() {
+        val device = "Example_id-1"
+        val raw = JSONObject().put("device", device).put("controlAccess", "active")
+            .put("netbirdPeer", "managed").put("proxyRevocation", "unsupported").put("observedAtMs", 2L)
+        fun text(value: String = raw.toString(), id: String = device) = accessView(value.encodeToByteArray(), id)
+        val active = text(raw.toString().padEnd(1024))
+        assertEquals(device, active.device)
+        assertFalse(active.toString().contains(device))
+        fun invalid(edit: JSONObject.() -> Unit) {
+            assertTrue(runCatching { text(JSONObject(raw.toString()).apply(edit).toString()) }.isFailure)
+        }
+        invalid { put("later", false) }
+        invalid { put("device", device.lowercase()) }
+        invalid { put("controlAccess", "revoked") }
+        invalid { put("controlAccess", "enabled") }
+        invalid { put("netbirdPeer", "issued") }
+        invalid { put("proxyRevocation", "confirmed") }
+        invalid { put("observedAtMs", "2") }
+        invalid { put("observedAtMs", true) }
+        invalid { put("observedAtMs", 0) }
+        invalid { put("observedAtMs", 9_007_199_254_740_992L) }
+        invalid { remove("observedAtMs") }
+        assertTrue(runCatching { text(raw.toString().padEnd(1025)) }.isFailure)
+        assertTrue(runCatching { text(raw.toString().replace("\"observedAtMs\":2", "\"observedAtMs\":2.0")) }.isFailure)
+        assertTrue(runCatching { text("{\"netbirdPeer\":\"managed\"," + raw.toString().drop(1)) }.isFailure)
+        assertTrue(runCatching { text(id = "Example_id") }.isFailure)
+        assertTrue(runCatching { accessView(byteArrayOf(0xc3.toByte()), device) }.isFailure)
+        for (access in listOf("active", "revoked")) {
+            for (peer in listOf("untracked", "never_issued", "managed", "pending", "blocked", "confirmed")) {
+                if (access == "revoked" && peer == "managed") continue
+                raw.put("controlAccess", access).put("netbirdPeer", peer)
+                assertEquals(AdminAccessView(device, access, peer, 2), text())
+            }
+        }
+
+        val row = AdminDeviceRow(device, 4L, 5L, "Synthetic")
+        val owner = "A".repeat(43)
+        val data = AdminDocument(listOf("fixture"), "Synthetic", owner = owner)
+        val model = AdminUiModel(status = AdminUiStatus(1, AdminUiPhase.AUTHENTICATED),
+            page = AdminDevicesPage(listOf(row, row.copy(id = "Other")), "cursor", 10L),
+            configuration = data, runtime = data, selected = device, showConfiguration = true, showRuntime = true,
+            favorites = listOf(device, "Other"), favoritesOpen = true, userFilter = AdminUserFilter(owner = owner))
+        assertTrue(model.hasAccessTarget(device, true))
+        assertFalse(model.hasAccessTarget(device, false))
+        assertFalse(model.copy(configuration = data.copy(owner = "Other")).hasAccessTarget(device, true))
+        assertFalse(model.copy(page = null).hasAccessTarget(device, true))
+        assertSame(data, model.withAccessReceipt(active).configuration)
+        val changed = model.withAccessReceipt(AdminAccessView(device, "revoked", "pending", 3L))
+        assertTrue(changed.selected.isEmpty())
+        assertNull(changed.configuration)
+        assertNull(changed.runtime)
+        assertFalse(changed.showConfiguration || changed.showRuntime)
+        assertEquals(listOf("Other"), changed.favorites)
+        assertEquals(listOf("Other"), changed.page!!.devices.map { it.id })
+        assertEquals("cursor", changed.page!!.next)
+        assertFalse(changed.copy(searchText = device).hasAccessTarget(device, false))
+        assertTrue(changed.copy(searchText = device, userFilter = AdminUserFilter()).hasAccessTarget(device, false))
+    }
+
     private fun report(outcome:String,active:Long=4L,state:String="reported")=
         JSONObject().put("state",state).put("policyRevision",4).put("activePolicyRevision",active)
             .put("receivedAtMs",900).put("outcome",outcome)

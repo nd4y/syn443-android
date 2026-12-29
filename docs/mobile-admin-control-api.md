@@ -6,6 +6,23 @@ the last runtime report. Two separate actions read diagnostics. Publishing and e
 GitHub Actions covers the protocol with injected replies. Live Keycloak,
 permissions, gateway access and physical acceptance are tracked separately.
 
+The access check uses `configuration.revocation.get` with exactly one
+device ID. It uses the administrator session and a fresh DPoP proof.
+A response contains only the device ID, its registration state, the
+NetBird broker outcome, the external revocation limit and the server
+timestamp. The protocol and IPC decoders both cap the reply at 1024
+bytes and validate all five fields. Server records can show an active
+registration with a confirmed peer retirement. A revoked registration
+cannot have a managed peer. An unfinished operation could concern
+initial issuance.
+
+The authorization to read this status does not restore inventory,
+draft or configuration access to a revoked device. While filtered by
+a user, the device must already appear on the current page. Two fresh
+owner-scoped reads must confirm that membership around the status
+query. A disappearance clears the scoped inventory. An administrator
+change discards any reply in flight. No read can revoke access.
+
 The card sends `diagnostics.window.get` only on an explicit check. A
 second action reads `diagnostics.window.result.read` for the displayed
 device and window. Each server read uses a fresh DPoP proof, the

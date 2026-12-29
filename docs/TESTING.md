@@ -42,6 +42,17 @@ When the emulator shows an error dialog, an unparseable event can identify
 only a bounded field category and a possible focus category. These diagnostics
 cannot establish ownership, permit a click or turn an error into a pass.
 
+## Mobile access checks
+
+The identity tests exercise all eleven admitted pairs of registration
+and broker states. The controller fixture checks the exact request,
+reply bounds, cancellation, and denial. Named emulator cases verify
+the IPC decoder, retirement of an open card, an explicit check after
+removal, and changes of user scope and session during the request. Failed
+reads must drop old documents if a fresh local session check fails.
+The result also runs at 280 dp and double font scale. No test issues
+a device revocation on a live server.
+
 ## Mobile diagnostic results
 
 Two named instrumentation cases cover the private reply decoder and the

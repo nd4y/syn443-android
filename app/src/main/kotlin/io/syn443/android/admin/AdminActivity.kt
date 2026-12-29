@@ -63,7 +63,7 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false,
     val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false,
     val userFilter:AdminUserFilter=AdminUserFilter(), val diagnostics:AdminDiagnosticView?=null,
-    val diagnosticError:String="") {
+    val diagnosticError:String="",val access:AdminAccessNotice?=null) {
     override fun toString()="AdminUiModel([redacted])"
 }
 
@@ -91,7 +91,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val filterIssues:(Boolean)->Unit={},
     val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
     val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions(),
-    val restoreDevice:(String)->Unit={}, val loadDiagnostics:(String)->Unit={})
+    val restoreDevice:(String)->Unit={}, val loadDiagnostics:(String)->Unit={},
+    val checkAccess:(String,Boolean)->Unit={_,_->}, val clearAccess:()->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
@@ -134,7 +135,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         sequence++
         val ticket=sequence
         operation=scope.launch {
-            model=model.copy(working=true,message="",cardFilteredOut=false,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
+            model=model.copy(working=true,message="",cardFilteredOut=false,access=null,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
             try {block(ticket)}
             catch(e:CancellationException){throw e}
             catch(e:Exception) {if(current(ticket)) {
@@ -318,7 +319,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val favoriteVisit = foregroundSession
     fun inventoryActionAllowed() = visible && favoriteVisit == foregroundSession &&
         favoriteOwner == model.status.generation && model.status.phase == AdminUiPhase.AUTHENTICATED &&
-        !model.status.busy && !model.working && model.editor == null
+        !model.status.busy && !model.working && model.editor == null && model.access == null
 
     suspend fun loadFavorite(ticket: Long, device: String) {
         suspend fun currentOwner(): Boolean {
@@ -379,6 +380,28 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if (!observed.busy) return true
         }
         throw AdminUiFailure("BUSY")
+    }
+
+    // A failed read can arrive after a generation change just like a
+    // successful one. Only the local session check may be repeated.
+    suspend fun verifiedFailure(ticket: Long, cause: Exception): AdminUiFailure? {
+        if (cause is CancellationException) throw cause
+        if (!current(ticket, favoriteOwner) || favoriteVisit != foregroundSession) return null
+        val error = cause as? AdminUiFailure ?: AdminUiFailure("UNAVAILABLE")
+        if (error.code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+        return try {
+            if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner)) error else null
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (statusFailure: Exception) {
+            val code = (statusFailure as? AdminUiFailure)?.code ?: "UNAVAILABLE"
+            if (code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw statusFailure
+            if (current(ticket, favoriteOwner)) {
+                model = AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE),
+                    working = true, message = adminErrorText(code))
+            }
+            null
+        }
     }
 
     fun openCard(device: String, refreshRow: Boolean) {
@@ -466,8 +489,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     throw AdminUiFailure("CONFLICT")
                 }
                 model = model.copy(diagnostics = view.aged(readClock()))
-            } catch (error: AdminUiFailure) {
-                if (error.code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+            } catch (cause: Exception) {
+                val error = verifiedFailure(ticket, cause) ?: return@execute
                 if (!stillOpen()) return@execute
                 // Diagnostics have a separate permission. A failure is never a
                 // request to rediscover the device outside the selected scope.
@@ -483,7 +506,53 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    val displayedAccess = model.access
+    val displayedQuery = model.searchText
+    fun loadAccess(id: String, fromCard: Boolean) {
+        if (!cardActionAllowed() || !model.hasAccessTarget(id, fromCard) || model.access != null) return
+        if (!fromCard && displayedQuery != id) return
+        val owner = displayedFilter.owner
+        focusManager.clearFocus()
+        execute { ticket ->
+            fun stillOpen(): Boolean {
+                expireReceipts()
+                return current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
+                    model.userFilter.owner == owner && selectedDevice == model.selected && model.hasAccessTarget(id, fromCard)
+            }
+            suspend fun verified(afterRead: Boolean = true): Boolean =
+                stillOpen() && checkCardOwner(ticket, selectedDevice, owner, afterRead) && stillOpen()
+            suspend fun verifyScope(): Boolean {
+                if (owner.isEmpty()) return true
+                // The exact-ID receipt cannot itself establish the selected user.
+                val page = devicesFor(favoriteOwner, owner, after = "", prefix = id)
+                if (!verified()) return false
+                if (page.devices.singleOrNull { it.id == id } == null) throw AdminUiFailure("ACCESS_DENIED")
+                return true
+            }
+            try {
+                if (!verified(afterRead = false) || !verifyScope()) return@execute
+                val result = bridge.revocationStatus(favoriteOwner, id)
+                if (!verified()) return@execute
+                if (result.device != id) throw AdminUiFailure("INVALID_REPLY")
+                if (!verifyScope()) return@execute
+                model = model.withAccessReceipt(result)
+            } catch (cause: Exception) {
+                val error = verifiedFailure(ticket, cause) ?: return@execute
+                if (!stillOpen()) return@execute
+                val failure = AdminAccessNotice(error = error.code)
+                model = if (error.code == "ACCESS_DENIED" || owner.isNotEmpty())
+                    AdminUiModel(status = model.status, working = true, userFilter = AdminUserFilter(owner = owner), access = failure)
+                else model.copy(access = failure)
+            }
+        }
+    }
+
     val actions=AdminUiActions(
+        checkAccess = ::loadAccess,
+        clearAccess = {
+            if (displayedAccess != null && displayedAccess === model.access && current(cardTicket, favoriteOwner) &&
+                favoriteVisit == foregroundSession && !model.working) model = model.copy(access = null)
+        },
         loadDiagnostics = ::loadDiagnostics,
         users = AdminUserActions(
             expand = { expanded ->
@@ -593,7 +662,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 else model.copy(issuesOnly=enabled, cardFilteredOut=false)
             }
         },
-        typePrefix={text->if(cardActionAllowed() && text.length<=64)model=model.copy(searchText=text)},
+        typePrefix={text->if(cardActionAllowed())model=model.copy(searchText=text.take(65))},
         search={prefix->
             if(cardActionAllowed() && (prefix.isEmpty() || (prefix == model.searchText && AdminWire.id.matches(prefix)))) {
                 focusManager.clearFocus()
@@ -714,7 +783,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     LaunchedEffect(model.selected, model.after, model.activePrefix, model.userFilter.owner, model.userFilter.after) {
         inventory.scrollToItem(0)
     }
-    BackHandler(enabled = selected) { if (!busy) actions.closeSelection() }
+    if (authenticated && model.access != null) {
+        key(status.generation, model.access) { AdminAccessDialog(model.access, !model.working, actions.clearAccess) }
+    }
+    BackHandler(enabled = selected && model.access == null) { if (!busy) actions.closeSelection() }
     LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp).testTag("admin-content"),
         state = inventory,
         verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {
@@ -769,6 +841,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                         modifier = Modifier.fillMaxWidth().testTag("admin-card-refresh")) { Text("Обновить карточку") }
                 }
                 if(model.configuration!=null && model.runtime!=null)item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick=actions.edit,enabled=!busy,modifier=Modifier.testTag("admin-edit-configuration")) {Text("Редактировать конфигурацию")}}
+                if (model.configuration != null && model.runtime != null) item(key = "card-access") {
+                    AdminAccessButton(model, fromCard = true, enabled = !busy, check = actions.checkAccess)
+                }
                 if (model.restoreReference() != null) item(key = "card-restore") {
                     AdminRestoreControl(model, actions.restoreDevice)
                 }
@@ -840,11 +915,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 val invalid = model.searchText.isNotEmpty() && !AdminWire.id.matches(model.searchText)
                 OutlinedTextField(model.searchText,actions.typePrefix,singleLine=true,enabled=!busy,
                     isError=invalid,
-                    supportingText=if(invalid) {{ Text("Проверьте начало ID устройства.",Modifier.testTag("admin-prefix-error")) }} else null,
+                    supportingText=if(invalid) {{ Text("Допустимы от 1 до 64 латинских букв, цифр, дефисов и подчёркиваний.",Modifier.testTag("admin-prefix-error")) }} else null,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Ascii,imeAction=ImeAction.Search),
                     keyboardActions=KeyboardActions(onSearch={
                         if(!busy && AdminWire.id.matches(model.searchText))actions.search(model.searchText)
-                    }),label={Text("Начало ID устройства")},modifier=Modifier.fillMaxWidth().testTag("admin-prefix"))
+                    }),label={Text("ID устройства или его начало")},modifier=Modifier.fillMaxWidth().testTag("admin-prefix"))
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Button(shapes = ButtonDefaults.shapes(), onClick={actions.search(model.searchText)},enabled=!busy && AdminWire.id.matches(model.searchText),
                         modifier=Modifier.testTag("admin-search")) {Text("Найти")}
@@ -853,6 +928,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                             Text(if (model.userFilter.owner.isEmpty()) "Все устройства" else "Все устройства пользователя")
                         }
                 }
+                if (model.selected.isEmpty() && model.searchText.isNotEmpty())
+                    AdminAccessButton(model, fromCard = false, enabled = !busy, check = actions.checkAccess)
                 if(model.activePrefix.isNotEmpty())Text("Поиск по началу ID «${model.activePrefix}»")
             }
             if(model.page==null)item {Text("Список устройств ещё не загружен.",Modifier.testTag("admin-devices-unknown"))}

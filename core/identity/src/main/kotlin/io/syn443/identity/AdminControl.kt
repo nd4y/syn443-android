@@ -62,7 +62,8 @@ internal object AdminControl {
         RUNTIME("configuration.runtime.get",4096),
         USERS("configuration.users.list",4096),
         DIAGNOSTIC_WINDOW("diagnostics.window.get",1024),
-        DIAGNOSTIC_RESULT("diagnostics.window.result.read",1024)
+        DIAGNOSTIC_RESULT("diagnostics.window.result.read",1024),
+        REVOCATION("configuration.revocation.get",1024)
     }
     fun id(raw:String)=raw.matches(Regex("[A-Za-z0-9_-]{1,64}"))
     fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
@@ -193,6 +194,21 @@ internal object AdminControl {
         }
         // All nested layer/effective/issued fields survive privately; this is not their compiler/schema validator.
         return AdminDeviceConfiguration(device,state,revision,policy,mode,publication,activation,wire,timing)
+    }
+    fun revocationStatus(value:JsonObject,target:String,time:TimeWindow,wire:String):AdminRevocationStatus {
+        shape(value,setOf("device","controlAccess","netbirdPeer","proxyRevocation","observedAtMs"))
+        val device=value.getValue("device").text()
+        require(device==target && id(device))
+        val access=value.getValue("controlAccess").text()
+        require(access=="active" || access=="revoked")
+        val peer=value.getValue("netbirdPeer").text()
+        require(peer in setOf("untracked","never_issued","managed","pending","blocked","confirmed"))
+        require(access!="revoked" || peer!="managed")
+        val proxy=value.getValue("proxyRevocation").text()
+        require(proxy=="unsupported")
+        val observed=value.number("observedAtMs",1)
+        require(observed<=time.upperMs)
+        return AdminRevocationStatus(device,access,peer,proxy,observed,wire)
     }
     private fun selectedRoute(route:JsonObject,sample:RuntimeObservation.Report,received:Long,
         observed:Long,until:Long):AdminSelectedRoute {

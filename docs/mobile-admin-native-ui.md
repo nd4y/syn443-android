@@ -22,6 +22,22 @@ clears the device prefix. **Сбросить выбор пользователя
 authorized inventory. An access denial clears the results. Signing out or
 leaving the foreground discards the selection and both search fields.
 
+## Check device registration
+
+Choose «Проверить регистрацию и статус NetBird» on a device card.
+If the device has left the active inventory, enter its complete ID
+in the device search field and choose «Проверить доступ по точному ID».
+The ordinary «Найти» button still searches by prefix. A user filter
+limits the exact check to the displayed user's devices.
+
+A dated result separates SYN443 registration from the last recorded
+NetBird operation. Missing permission leaves registration unknown.
+A confirmed registration withdrawal closes the card, removes its
+favorite and retires its displayed documents. An untracked peer may
+still exist outside managed enrollment. This check cannot prove the
+VPN stopped, cached configuration was erased, or an external proxy
+provider disabled a credential. Closing the result discards it.
+
 ## Read a diagnostic result
 
 Open a device card and use «Проверить запрос» to see whether a diagnostic

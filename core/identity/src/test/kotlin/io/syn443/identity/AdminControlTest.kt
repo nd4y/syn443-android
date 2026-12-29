@@ -66,7 +66,36 @@ class AdminControlTest {
             assertFalse(view.toString().contains(f.device));assertTrue(view.toString().contains("[redacted]"))
         }
         verifyDiagnosticRequests(f,session)
+        verifyRevocationRequests(f,session)
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
+    }
+
+    private fun verifyRevocationRequests(f:AdminControlFixture,session:AdminSession) {
+        val peers=listOf("untracked","never_issued","managed","pending","blocked","confirmed")
+        for(access in listOf("active","revoked"))for(peer in peers) {
+            if(access=="revoked" && peer=="managed")continue
+            val observed=if(access=="active")f.oauth.wall-7 else f.oauth.wall+1_000
+            val wire=(" \n"+f.revocation(access,peer,observed)+"\n").padEnd(1024)
+            val before=f.calls.size
+            f.handler={f.reply(wire)}
+            val status=f.client.revocationStatus(f.device,session,IdentityScope())
+            assertEquals(f.device,status.device);assertEquals(access,status.controlAccess)
+            assertEquals(peer,status.netbirdPeer);assertEquals("unsupported",status.proxyRevocation)
+            assertEquals(observed,status.observedAtMs);assertEquals(wire,status.wireJson())
+            assertEquals("AdminRevocationStatus([redacted])",status.toString())
+            val call=f.calls.drop(before).single()
+            val envelope=Identity.objectJSON(checkNotNull(call.body).decodeToString())
+            assertEquals(JsonPrimitive("configuration.revocation.get"),envelope.getValue("action"))
+            assertEquals("no-store",call.headers["Cache-Control"])
+            f.verify(call,session)
+        }
+        assertEquals(f.calls.size,f.calls.map {f.claims(it).getValue("jti")}.toSet().size)
+        assertEquals(f.calls.size,f.calls.map {Identity.objectJSON(checkNotNull(it.body).decodeToString()).getValue("requestId")}.toSet().size)
+        val before=f.calls.size;val signatures=f.signatures
+        for(id in listOf("","bad/device","x".repeat(65))) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.revocationStatus(id,session,IdentityScope())}
+        }
+        assertEquals(before,f.calls.size);assertEquals(signatures,f.signatures)
     }
 
     private fun verifyDiagnosticRequests(f:AdminControlFixture,session:AdminSession) {
@@ -572,7 +601,28 @@ class AdminControlTest {
         }
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
         verifyDiagnosticDenials(f,session)
+        verifyRevocationDenials(f,session)
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
+    }
+
+    private fun verifyRevocationDenials(f:AdminControlFixture,session:AdminSession) {
+        val invalid="""{"code":"catalog_invalid"}"""
+        for((reply,reason) in listOf(
+            f.reply("""{"code":"catalog_denied"}""",403) to AdminFailure.ACCESS_DENIED,
+            f.reply("""{"code":"catalog_reauthentication_required"}""",403) to AdminFailure.REAUTHENTICATE,
+            f.reply(invalid,401) to AdminFailure.REAUTHENTICATE,
+            f.reply(invalid,400) to AdminFailure.INVALID_REPLY,
+            f.reply(invalid,400,mapOf("DPoP-Nonce" to listOf("synthetic-nonce"))) to AdminFailure.INVALID_REPLY,
+            f.reply("""{"code":"diagnostic_result_unavailable"}""",404) to AdminFailure.INVALID_REPLY,
+            f.reply(invalid,503) to AdminFailure.TRANSPORT
+        )) {
+            f.handler={reply};val before=f.calls.size
+            AdminAuthFixture.failure(reason){f.client.revocationStatus(f.device,session,IdentityScope())}
+            assertEquals(before+1,f.calls.size)
+        }
+        val canceled=IdentityScope()
+        f.handler={canceled.cancel();f.reply(f.revocation())}
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.revocationStatus(f.device,session,canceled)}
     }
 
     private fun verifyDiagnosticDenials(f:AdminControlFixture,session:AdminSession) {
@@ -629,6 +679,37 @@ class AdminControlTest {
         f.handler={f.reply("x".repeat(4097))}
         AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceRuntime(f.device,session,IdentityScope())}
         verifyDiagnosticBounds(f,session)
+        verifyRevocationBounds(f,session)
+    }
+
+    private fun verifyRevocationBounds(f:AdminControlFixture,session:AdminSession) {
+        // Exercise the exact integer limit separately from the shorter HTTP Date range.
+        val maximum=9_007_199_254_740_991L
+        for((id,at) in listOf("_" to 1L,("A-_"+"x".repeat(61)) to maximum)) {
+            val wire=f.revocation(id=id,at=at)
+            val value=AdminControl.objectReply(wire,AdminControl.Read.REVOCATION)
+            val status=AdminControl.revocationStatus(value,id,TimeWindow(at,at),wire)
+            assertEquals(id,status.device);assertEquals(at,status.observedAtMs)
+        }
+        val raw=f.revocation()
+        val document=Identity.objectJSON(raw)
+        fun change(field:String,value:JsonElement)=f.changed(raw,mapOf(field to value))
+        val bad=document.keys.map {Canonical.encode(JsonObject(document-it))}+listOf(
+            raw.padEnd(1025),raw.replaceFirst("{","{\"proxyRevocation\":\"unsupported\","),
+            change("device",JsonPrimitive("other")),change("device",JsonNull),
+            change("controlAccess",JsonPrimitive("denied")),change("controlAccess",JsonPrimitive(true)),
+            change("netbirdPeer",JsonPrimitive("unknown")),change("netbirdPeer",JsonPrimitive(1)),
+            change("netBirdPeer",JsonPrimitive("confirmed")),change("proxyRevocation",JsonPrimitive("confirmed")),
+            change("proxyRevocation",JsonNull),f.revocation("revoked","managed"),
+            change("observedAtMs",JsonPrimitive(f.oauth.wall.toString())),change("observedAtMs",JsonPrimitive(false)),
+            f.revocation(at=0),f.revocation(at=-1),f.revocation(at=f.oauth.wall+1_001),f.revocation(at=maximum+1),
+            raw.replace(f.oauth.wall.toString(),"1.0"),raw.replace(f.oauth.wall.toString(),"1e3")
+        )
+        for(wire in bad) {
+            f.handler={f.reply(wire)};val before=f.calls.size
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.revocationStatus(f.device,session,IdentityScope())}
+            assertEquals(before+1,f.calls.size)
+        }
     }
 
     private fun verifyDiagnosticBounds(f:AdminControlFixture,session:AdminSession) {
@@ -889,7 +970,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
         assertEquals(when(action) {
             "configuration.devices.list"->32_768
             "configuration.inventory.get"->524_288
-            "diagnostics.window.get","diagnostics.window.result.read"->1024
+            "diagnostics.window.get","diagnostics.window.result.read","configuration.revocation.get"->1024
             else->4096
         },call.max)
         val raw=call.headers.getValue("DPoP").split('.')
@@ -948,6 +1029,11 @@ internal class AdminControlFixture(lifetime:Long=3600) {
         put("policyRevision",0);put("mode","");put("approvalUntilMs",0);put("layers",JsonArray(emptyList()));put("currentRevision",0)
         put("publicationSource","not_issued");put("activation",buildJsonObject {put("state","not_issued");put("activePolicyRevision",0)})
     })
+    fun revocation(access:String="active",peer:String="managed",at:Long=oauth.wall,id:String=device)=
+        Canonical.encode(buildJsonObject {
+            put("device",id);put("controlAccess",access);put("netbirdPeer",peer)
+            put("proxyRevocation","unsupported");put("observedAtMs",at)
+        })
     val diagnosticId=Identity.hash("synthetic-diagnostic-window".toByteArray())
     fun diagnosticWindow(start:Long=oauth.wall-1_234,end:Long=start+60_000,state:String="requested")=
         Canonical.encode(buildJsonObject {
