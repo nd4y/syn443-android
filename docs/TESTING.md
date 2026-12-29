@@ -673,15 +673,21 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) require 38 named
+[Bounded NetBird report views](netbird-report-views.md) require 41 named
 Android outcomes plus the separate path checks. Three model cases and two
 profile cases verify that the selection for future dials can differ from the
 leaf serving open TCP connections. They exercise stale and contradictory
 evidence, display changes and byte limits. Both native streams must include
-36 source-bound module roots and five bridge roots plus both package
+39 source-bound module roots and five bridge roots plus both package
 completions. The hosted VLESS peer also requires at least one tracked TCP
 connection through its expected exit. The direct peer must report no VLESS
 socket observation. Physical carrier checks remain separate.
+
+Three native tests follow explicit 1,024 + 1,024 + 1 peer windows, verify
+terminal job eligibility and reject malformed or contradictory echo counts.
+Three Android cases compare the same job across pages, cover partial tails
+and reject contradictory counts while retaining valid page evidence. A new
+snapshot must not prolong the finished check in the UI.
 The optional local peer service has seven named native tests in both Go
 streams. They require a single dial on the captured SDK, a uniquely assigned
 peer, no application writes and no success after cancellation or a network,

@@ -87,18 +87,23 @@ type connectionReport struct {
 	View            reportView     `json:"view"`
 	MetadataUnknown bool           `json:"metadata_unknown"`
 }
+type reportEchoCounts struct {
+	Replies int `json:"replies"`
+	NoReply int `json:"no_reply"`
+}
 type diagnosticReport struct {
-	PeerService     string         `json:"peer_service,omitempty"`
-	HasMore         bool           `json:"has_more"`
-	JobID           string         `json:"job_id,omitempty"`
-	Stale           bool           `json:"stale"`
-	State           string         `json:"state"`
-	Started         time.Time      `json:"started"`
-	Finished        time.Time      `json:"finished"`
-	Results         []ProbeResult  `json:"results"`
-	View            reportView     `json:"view"`
-	Coverage        reportCoverage `json:"coverage"`
-	MetadataUnknown bool           `json:"metadata_unknown"`
+	EchoCounts      *reportEchoCounts `json:"echo_counts,omitempty"`
+	PeerService     string            `json:"peer_service,omitempty"`
+	HasMore         bool              `json:"has_more"`
+	JobID           string            `json:"job_id,omitempty"`
+	Stale           bool              `json:"stale"`
+	State           string            `json:"state"`
+	Started         time.Time         `json:"started"`
+	Finished        time.Time         `json:"finished"`
+	Results         []ProbeResult     `json:"results"`
+	View            reportView        `json:"view"`
+	Coverage        reportCoverage    `json:"coverage"`
+	MetadataUnknown bool              `json:"metadata_unknown"`
 }
 
 func reportRequestID(raw string) bool {
@@ -455,6 +460,13 @@ func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection
 	return result
 }
 
+// Summarize exactly one completed observation window. Continuations may
+// capture a new roster, so they never inherit counts from a previous job.
+func (r diagnosticReport) canSummarizeEcho() bool {
+	return !r.Stale && !r.MetadataUnknown && (r.State == "completed" || r.State == "partial") &&
+		r.View.Retained > 0 && r.Coverage.Planned > 0 && r.Started.After(time.Unix(0, 0)) && !r.Finished.Before(r.Started)
+}
+
 func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 	jobID := ""
 	if !o.job.Stale && (o.job.State == "preparing" || o.job.State == "running") {
@@ -477,13 +489,17 @@ func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 	if len(o.job.Results) > ReportRetainedLimit || !ok || len(o.job.Results) != view.Retained || o.job.planned < 0 || o.job.planned > view.Retained {
 		return unknownDiagnostics(selection, o.job.Stale)
 	}
-	checked := 0
+	checked, replies := 0, 0
 	for _, r := range o.job.Results {
 		_, valid := reportIP(r.IP)
 		if valid != r.IPValid || (!valid && r.State != "invalid_target" && r.State != "unknown") || r.State != reportResultState(r.State) {
 			return unknownDiagnostics(selection, o.job.Stale)
 		}
-		if r.State == "reply" || r.State == "no_reply" {
+		switch r.State {
+		case "reply":
+			replies++
+			checked++
+		case "no_reply":
 			checked++
 		}
 	}
@@ -496,6 +512,9 @@ func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 		state = "partial"
 	}
 	result := diagnosticReport{PeerService: o.reportLocalService(), HasMore: state == "partial" && !o.job.Stale && o.job.nextAfter != "", JobID: jobID, Stale: o.job.Stale, State: state, Started: reportTime(o.job.Started), Finished: reportTime(o.job.Finished), Results: make([]ProbeResult, 0, view.Shown), View: view, Coverage: coverage}
+	if result.canSummarizeEcho() {
+		result.EchoCounts = &reportEchoCounts{Replies: replies, NoReply: checked - replies}
+	}
 	for i := view.Page * ReportPageSize; i < view.Page*ReportPageSize+view.Shown; i++ {
 		r := o.job.Results[i]
 		r.IP, r.IPValid = reportIP(r.IP)
@@ -610,12 +629,14 @@ func reportObjectKeys(path string, peer bool, seen map[string]bool) bool {
 			optional = []string{"tcp_path", "label_limit"}
 		} else {
 			required = []string{"has_more", "stale", "state", "started", "finished", "results", "view", "coverage", "metadata_unknown"}
-			optional = []string{"job_id", "peer_service"}
+			optional = []string{"job_id", "peer_service", "echo_counts"}
 		}
 	case "view":
 		required = []string{"start", "page", "page_size", "total", "retained", "shown", "omitted", "pages", "request"}
 	case "tcp_path":
 		required = []string{"state", "count", "proxy"}
+	case "echo_counts":
+		required = []string{"replies", "no_reply"}
 	case "coverage":
 		required = []string{"total", "planned", "checked", "unprobed", "omitted"}
 	case "peers[]":
@@ -695,9 +716,13 @@ func validDiagnosticReport(r diagnosticReport) bool {
 	if r.State == "completed" && (c.Total == 0 || c.Checked != c.Total || c.Planned != c.Total || c.Unprobed != 0 || c.Omitted != 0) {
 		return false
 	}
-	shownChecked := 0
+	shownChecked, shownReplies := 0, 0
 	for _, p := range r.Results {
-		if p.State == "reply" || p.State == "no_reply" {
+		switch p.State {
+		case "reply":
+			shownReplies++
+			shownChecked++
+		case "no_reply":
 			shownChecked++
 		}
 		if len(p.FQDN) > 96 || !utf8.ValidString(p.FQDN) || p.State != reportResultState(p.State) || p.RTTMillis < 0 || p.RTTMillis > 12000 {
@@ -707,6 +732,12 @@ func validDiagnosticReport(r diagnosticReport) bool {
 			return false
 		}
 		if !p.IPValid && p.State != "invalid_target" && p.State != "unknown" {
+			return false
+		}
+	}
+	if e := r.EchoCounts; e != nil {
+		if !r.canSummarizeEcho() || e.Replies < shownReplies || e.Replies > c.Checked ||
+			e.NoReply < shownChecked-shownReplies || e.NoReply != c.Checked-e.Replies {
 			return false
 		}
 	}

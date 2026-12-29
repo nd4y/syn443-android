@@ -1628,11 +1628,11 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(38, len(expected))
+        self.assertEqual(41, len(expected))
         self.assertTrue({'newNetworkReplacesOnlyRetiredPeerPage', 'newNetworkReplacesOnlyRetiredDiagnosticPage'}
                         <= required['io.syn443.android.NetBirdViewBridgeTest'])
-        self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 13, 'io.syn443.android.NetBirdPagingUiTest': 8,
+        self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 6,
+                          'io.syn443.android.NetBirdReportTest': 13, 'io.syn443.android.NetBirdPagingUiTest': 9,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 5}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

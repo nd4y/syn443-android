@@ -1130,6 +1130,8 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
+        "native/engine-netbird/report_echo_counts_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#recentEchoSummarySurvivesPagingAndExpiresWithoutANewRequest",
         "docs/implementation-status.md#browser-sign-in-and-network-recovery",
         "native/engine-netbird/local_peer_service.go",
         "native/engine-netbird/local_peer_service_test.go",

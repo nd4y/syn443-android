@@ -2834,6 +2834,8 @@ OVERLAY_REPORT_REQUIRED = {
         'cancelledPeerAndRouteStartsKeepTheirDebtAndLeaveRecoveryCapacity',
     },
     'io.syn443.android.NetBirdProbeEvidenceTest': {
+        'echoTotalsCoverAllRetainedPagesAndPartialTail',
+        'inconsistentEchoTotalsNeverReplaceVisibleEvidence',
         'visibleOutcomesDoNotExtrapolateBetweenPagesOrChunks',
         'malformedOrRetiredJobsNeverPublishCurrentReplyTotals',
         'finishTimeBelongsToTheJobAndRequiresOrderedPlausibleTimestamps',
@@ -2855,6 +2857,7 @@ OVERLAY_REPORT_REQUIRED = {
         'malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded',
     },
     'io.syn443.android.NetBirdPagingUiTest': {
+        'recentEchoSummarySurvivesPagingAndExpiresWithoutANewRequest',
         'peerServiceExpiresIndependentlyOfEchoAndRouteChecks',
         'multipleAssignedResourcesShowOnlyCurrentNumberedChecksWithoutCommands',
         'onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands',
@@ -2883,7 +2886,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 38 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 41 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)
