@@ -1148,6 +1148,95 @@ class LocalSubscriptionJournalTest {
             "expired", "expired", inherited = true)
     }
 
+    @Test fun dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings() {
+        val panel = twoSources(60, 1440)
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val hourly = panel.subscriptions[0]
+        val daily = panel.subscriptions[1]
+        val hour = 3_600_000L
+        val accepted = 1_800_000_000_123L
+        val until = accepted / 1000 + 172_800
+        val dispatched = accepted + hour
+        val due = dispatched + hour
+        val patches = mapOf(0 to mapOf(key to address()))
+
+        fun retained(plan: LocalRoutePlan, now: Long, pending: Long?) {
+            val row = journal().describe(plan, now / 1000).getJSONObject(0)
+            if (pending == null) assertFalse(row.has("unconfirmedAtMs"))
+            else assertEquals(pending, row.getLong("unconfirmedAtMs"))
+            assertEquals(accepted, row.getLong("updatedAt"))
+            assertEquals(until, row.getLong("effectiveUntilSeconds"))
+            assertEquals(plan.withAddresses(patches).digest, journal().project(plan, now / 1000).digest)
+        }
+
+        scheduledObservation(panel, accepted, accessReply("v1;quota=ok;expires=$until").withAge("0"))
+        assertFalse(journal().admit(panel, 0, dispatched - 1))
+        assertTrue(journal().admit(panel, 0, dispatched))
+        // Reopen after dispatch without a response. Even a clock rollback cannot make it a first read.
+        val reopened = checkNotNull(journal().poll(hourly, dispatched))
+        assertEquals(LocalSubscriptionTiming(0, 60, hour, false), reopened.timing)
+        assertEquals(until, reopened.previousSeconds)
+        val rolledBack = checkNotNull(journal().poll(hourly, dispatched - 1)).timing
+        assertFalse(rolledBack.firstAttempt)
+        assertTrue(rolledBack.delayMs >= hour)
+        assertFalse(journal().admit(panel, 0, dispatched - 1))
+        retained(panel, dispatched, dispatched)
+        retained(direct, dispatched, null)
+
+        val sibling = dispatched + 1
+        assertTrue(journal().admit(panel, 1, sibling))
+        assertTrue(checkNotNull(journal().poll(direct.subscriptions[0], sibling)).timing.firstAttempt)
+        assertTrue(journal().admit(direct, 0, sibling + 1))
+        retained(direct, sibling + 1, sibling + 1)
+        journal().record(direct, 0, "failed", sibling + 100)
+        retained(direct, sibling + 100, null)
+        // Finishing the other mode must not consume the interrupted panel read.
+        retained(panel, due - 1, dispatched)
+        assertEquals(1L, checkNotNull(journal().poll(hourly, due - 1)).timing.delayMs)
+        assertFalse(journal().admit(panel, 0, due - 1))
+        assertEquals(0L, checkNotNull(journal().poll(hourly, due)).timing.delayMs)
+        assertTrue(journal().admit(panel, 0, due))
+        retained(panel, due, due)
+        val completed = due + 250
+        journal().record(panel, 0, "failed", completed)
+        retained(panel, completed, null)
+        assertEquals(completed, journal().describe(panel, completed / 1000).getJSONObject(0).getLong("attemptedAtMs"))
+        assertEquals(250L, checkNotNull(journal().poll(hourly, due + hour)).timing.delayMs)
+        assertFalse(journal().admit(panel, 0, completed + hour - 1))
+
+        // Returning through the cache cannot restart the provider interval.
+        val nextDirect = completed + 500L
+        check(journal().admit(direct, 0, nextDirect))
+        journal().record(direct, 0, "failed", nextDirect)
+        journal().record(panel, 0, "failed", nextDirect + 1)
+        val waiting = journal().describe(direct, nextDirect / 1000).getJSONObject(0)
+        assertEquals(nextDirect + hour, waiting.getLong("directAllowedAtMs"))
+        assertFalse(waiting.has("attemptedAtMs"))
+        assertFalse(journal().admit(direct, 0, nextDirect + hour - 1))
+        assertEquals(1L, checkNotNull(journal().poll(direct.subscriptions[0], nextDirect + hour - 1)).timing.delayMs)
+        assertEquals(0L, checkNotNull(journal().poll(direct.subscriptions[0], nextDirect + hour)).timing.delayMs)
+
+        val last = nextDirect + 1 + hour
+        assertTrue(journal().admit(panel, 0, last))
+        val deniedAt = last + 500
+        val denial = LocalSubscriptionRefresh.observe(panel, hourly, Reply(410, emptyMap(), byteArrayOf()),
+            deniedAt, until, last)
+        assertEquals("denied", denial.result)
+        journal().save(panel, hourly, denial)
+        val rows = journal().describe(panel, deniedAt / 1000)
+        assertEquals("denied", rows.getJSONObject(0).getString("result"))
+        assertFalse(rows.getJSONObject(0).has("unconfirmedAtMs"))
+        assertEquals(sibling, rows.getJSONObject(1).getLong("unconfirmedAtMs"))
+        assertEquals(panel.digest, journal().project(panel, deniedAt / 1000).digest)
+        assertNull(journal().poll(hourly, deniedAt))
+        assertFalse(journal().admit(panel, 0, deniedAt + hour))
+        assertFalse(journal().admit(direct, 0, deniedAt + hour))
+        val dailyDue = sibling + 24 * hour
+        assertEquals(1L, checkNotNull(journal().poll(daily, dailyDue - 1)).timing.delayMs)
+        assertFalse(journal().admit(panel, 1, dailyDue - 1))
+        assertTrue(journal().admit(panel, 1, dailyDue))
+    }
+
     @Test fun independentPeriodsSurviveModeChangeAndColdStart() {
         val minute = 60_000L
         val start = 1_000L
@@ -1177,7 +1266,10 @@ class LocalSubscriptionJournalTest {
                 val dueAt = changeAt + row.delayMs
                 assertNull(store.due(source, dueAt - 1))
                 assertEquals(0L, store.due(source, dueAt))
-                assertTrue(journal().schedule(switched, start - 1L)[row.slot].firstAttempt)
+                val rewound = journal().schedule(switched, start - 1L)[row.slot]
+                assertFalse(rewound.firstAttempt)
+                assertEquals(row.minutes * minute, rewound.delayMs)
+                assertFalse(journal().admit(switched, row.slot, start - 1L))
             }
         }
     }

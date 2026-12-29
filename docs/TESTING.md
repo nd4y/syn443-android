@@ -666,6 +666,15 @@ count unchanged. A retired semantics node is never used to dispatch it.
 Instrumentation covers consent, direct and detoured rendering, fresh
 status and expiry on screen.
 
+Manual refresh shares the two download permits with the periodic workers.
+The schedule and datagram fixtures exercise the same-UID command before a
+deadline with VPN off and with a live selector. They reject a changed mode,
+document, generation, missing slot or terminal denial. They compare the
+sibling, attempt times, VPN addresses and schedule before and after the tap.
+The HTTPS fixture verifies the encrypted reservation at the first write.
+Reopening the journal without a completion must retain that interval.
+Compose checks the explicit action separately from a passive status read.
+
 The local refresh tests suspend an in-flight read, queue a duplicate and
 admit a sibling. They cover cancellation at both queues, two active reads
 at most, cross-slot collisions on an imported reader or provider, reversed

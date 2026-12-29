@@ -3237,6 +3237,7 @@ if mode == 'emulator':
             'preservesOrdinaryProfilesAndRedactsImportedAliases',
         },
         'LocalSubscriptionControlsTest': {
+            'manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan',
             'separatesLastAttemptFromSuccessAndShowsEffectiveLimits',
             'panelFreshnessMessagesDistinguishOlderAndUnverifiedCopies',
             'localRefreshButtonNamesTheStatusOnly',
@@ -3246,6 +3247,7 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings',
             'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
             'movedSourceCannotOverlapByReaderOrProviderDuringRetirement',
             'timingAndLimitEvidenceStaysWithTheCorrectSource',
@@ -3285,6 +3287,7 @@ if mode == 'emulator':
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
         'LocalSubscriptionWorkTest': {
+            'manualReadNeverQueuesBehindPeriodicWorkOrChangesAnotherSlot',
             'delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots',
             'passiveRecoverySkipsOnlyUncommittedProfilesAndNeverSkipsRetirement',
             'slotTagsAndMigrationContainOnlyOrdinals',

@@ -1566,14 +1566,17 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(37, len(methods))
+        self.assertEqual(38, len(methods))
+        self.assertIn('dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings', methods)
         workers = 'io.syn443.android.LocalSubscriptionWorkTest'
         work_methods = {name for classname, name in observed if classname == workers}
-        self.assertEqual(11, len(work_methods))
+        self.assertEqual(12, len(work_methods))
+        self.assertIn('manualReadNeverQueuesBehindPeriodicWorkOrChangesAnotherSlot', work_methods)
         self.assertIn('delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots', work_methods)
         controls = 'io.syn443.android.LocalSubscriptionControlsTest'
         ui_methods = {name for classname, name in observed if classname == controls}
-        self.assertEqual(7, len(ui_methods))
+        self.assertEqual(8, len(ui_methods))
+        self.assertIn('manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan', ui_methods)
         self.assertIn('separatesLastAttemptFromSuccessAndShowsEffectiveLimits', ui_methods)
         self.assertTrue({'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
                          'movedSourceCannotOverlapByReaderOrProviderDuringRetirement',

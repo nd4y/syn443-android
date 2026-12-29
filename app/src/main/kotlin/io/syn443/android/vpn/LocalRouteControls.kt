@@ -234,6 +234,8 @@ internal fun canRetryLocalRouteState(snapshot: JSONObject?, current: Boolean, de
 internal fun localSubscriptionRefreshPending(sources: JSONArray): Boolean =
     (0 until sources.length()).any { index ->
         val source = sources.optJSONObject(index) ?: return@any false
+        if (source.opt("result") == "denied") return@any false
+        if (source.opt("manualRefresh") == "running") return@any true
         when (source.optString("result", "waiting")) {
             "waiting" -> true
             "expired", "exhausted" -> source.opt("pendingRefresh") == true
@@ -268,12 +270,15 @@ internal fun LocalRouteControls(
             val reply = withContext(Dispatchers.IO) { resolver.localRoutes(uri, "state", null) }
             state = reply
             if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
-            if (!desiredOn && reply.opt("writable") == true) {
-                val sources = reply.optJSONArray("subscriptions") ?: break
-                if (!localSubscriptionRefreshPending(sources) || ++waitingChecks > 10) break
+            val sources = reply.optJSONArray("subscriptions")
+            val checking = sources != null && (0 until sources.length()).any {
+                sources.optJSONObject(it)?.opt("manualRefresh") == "running"
+            }
+            if (!desiredOn && reply.opt("writable") == true && !checking) {
+                if (sources == null || !localSubscriptionRefreshPending(sources) || ++waitingChecks > 10) break
             }
             // The native owner may appear after the first observation of a new VPN generation.
-            delay(if (reply.opt("active") == true) 10_000L else 3_000L)
+            delay(if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L)
         } while (true)
     }
     val snapshot = state
@@ -371,8 +376,19 @@ internal fun LocalRouteControls(
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->
+                    val live = current && desiredOn && engineActive && snapshot.opt("active") == true
+                    val request: ((Bundle) -> Unit)? =
+                        if (generation == null || (!writable && !live) || busy || transfer != null) null
+                        else { selection ->
+                            if (state === snapshot) runOnce {
+                                selection.putLong("generation", generation)
+                                val reply = withContext(Dispatchers.IO) { call("refresh-subscription", selection) }
+                                // Only the source card can report the outcome.
+                                completed(reply, "")
+                            }
+                        }
                     LocalSubscriptionControls(sources, digest, writable,
-                        showVpnAddresses = current && desiredOn && engineActive) { change ->
+                        showVpnAddresses = current && desiredOn && engineActive, request = request) { change ->
                         if (writable && state === snapshot) runOnce {
                             val reply = withContext(Dispatchers.IO) { call("subscription", change) }
                             if (reply.opt("error") == "subscription_revoked") {
@@ -769,7 +785,8 @@ private fun Instant.displaySubscriptionTime(zone: ZoneId): String? =
 
 @Composable
 internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean,
-                                      showVpnAddresses: Boolean, save: (Bundle) -> Unit) {
+                                      showVpnAddresses: Boolean, request: ((Bundle) -> Unit)? = null,
+                                      save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
     val zone = ZoneId.systemDefault()
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
@@ -887,6 +904,49 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                 }
                 if (!revoked && mode == "direct") Text("Чтобы прекратить прямые запросы, выберите «Через панель».",
                     Modifier.testTag("$tag-return"), style = MaterialTheme.typography.bodySmall)
+                if (!revoked) {
+                    val pending = subscriptionInstant(source.opt("unconfirmedAtMs"))
+                    val manual = source.opt("manualRefresh")
+                    val directAllowed = if (mode == "direct") subscriptionInstant(source.opt("directAllowedAtMs")) else null
+                    if (manual != "early") directAllowed?.plusMillis(59_999L)?.displaySubscriptionTime(zone)?.let { time ->
+                        Text("Следующий прямой запрос возможен с $time.",
+                            Modifier.testTag("$tag-direct-after"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (manual != "running") pending?.displaySubscriptionTime(zone)?.let { time ->
+                        Text("Для запроса от $time пока нет подтверждённого результата.",
+                            Modifier.testTag("$tag-unconfirmed"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    val feedback = when (manual) {
+                        "running" -> "Проверяем адреса…"
+                        "early" -> {
+                            val latest = listOfNotNull(attempted, pending).maxOrNull()
+                            val next = if (minutes in 60..10080) latest?.plusSeconds(minutes * 60L) else null
+                            val after = listOfNotNull(next, directAllowed).maxOrNull()?.plusMillis(999L)
+                                ?.atZone(zone)?.takeIf { it.year in 1..9999 }
+                                ?.format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss", Locale.ROOT))
+                            if (after == null) "Интервал обновления ещё не прошёл. Новый запрос не отправлен."
+                            else "Интервал обновления ещё не прошёл. Следующий запрос возможен с $after."
+                        }
+                        "deferred" -> "Не удалось начать обновление. Проверьте сеть и повторите позже."
+                        "failed" -> "Результат не подтверждён. Нажмите «Обновить статус»."
+                        "recorded" -> "Ручная проверка завершена."
+                        else -> null
+                    }
+                    if (feedback != null) Text(feedback, Modifier.testTag("$tag-refresh-status")
+                        .semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+                    if (request != null) {
+                        OutlinedButton(onClick = {
+                            if (manual != "running") request(Bundle().apply {
+                                putString("digest", digest)
+                                putInt("index", index)
+                                putString("mode", if (mode == "panel") "panel" else "direct")
+                            })
+                        }, enabled = manual != "running", shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-refresh")) {
+                            Text("Обновить адреса")
+                        }
+                    }
+                }
             }
         }
     }

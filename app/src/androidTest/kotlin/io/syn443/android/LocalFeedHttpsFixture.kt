@@ -80,7 +80,12 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                                 journal().record(plan, entry.index, update)
                             }, { error("early") }, { emptySet() }) { entry, previous, _ ->
                             try {
-                                exchange(http, entry, plan, port, pem, now, previous)
+                                exchange(http, entry, plan, port, pem, now, previous) {
+                                    check(journal().admit(plan, entry.index, now))
+                                    val row = journal().describe(plan, now / 1000).getJSONObject(entry.index)
+                                    check(row.getLong("unconfirmedAtMs") == now)
+                                    check(!journal().admit(plan, entry.index, now))
+                                }
                             } catch (failure: DeliveryException) {
                                 // refreshDue intentionally collapses network failures.
                                 // Preserve only its closed category for the test runner.
@@ -92,7 +97,7 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                         stage = "restore"
                         val snapshot = journal().describe(plan, now / 1000).getJSONObject(0)
                         check(snapshot.getString("result") == status)
-                        check(!snapshot.has("vpnAddresses"))
+                        check(!snapshot.has("vpnAddresses") && !snapshot.has("unconfirmedAtMs"))
                         val restored = journal().project(plan, now / 1000)
                         check(JSONObject(restored.raw).getJSONArray("outbounds").getJSONObject(2).getString("server") == host)
                         check(restored.raw == approved.toString())
@@ -144,7 +149,8 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
     }
 
     private fun exchange(http: BoundedHttp, source: LocalSubscription, plan: LocalRoutePlan,
-                         port: Int, pem: String, now: Long, previous: Long): LocalSubscriptionRefresh.Observation {
+                         port: Int, pem: String, now: Long, previous: Long,
+                         admit: () -> Unit): LocalSubscriptionRefresh.Observation {
         val path = URI(source.credential.url)
         val expected = if (source.isPanel) panel else upstream
         check(path.host == expected && path.port == -1)
@@ -164,7 +170,10 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
             val writes = java.util.concurrent.atomic.AtomicInteger()
             val response = SubscriptionDownload(http, maxBytes = LocalSubscriptionRefresh.maxBytes(source.isPanel))
                 .fetch(credential, route, scope, blocked, strictOrigin = true,
-                    onFirstWrite = { check(writes.incrementAndGet() == 1) })
+                    onFirstWrite = {
+                        check(writes.incrementAndGet() == 1)
+                        admit()
+                    })
             try {
                 check(writes.get() == 1)
                 physical.check()

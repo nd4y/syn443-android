@@ -80,12 +80,22 @@ internal object LocalSubscriptionRefresh {
     }
 
     /** WorkManager is allowed to deliver replacements concurrently while an old worker retires. */
-    suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? = gate.withSlot(slot) {
+    suspend fun run(context: Context, slot: Int, early: () -> Unit): Boolean? =
+        gate.withSlot(slot) { read(context, slot, null, early) }
+
+    suspend fun manual(context: Context, request: LocalManualRefresh.Request, early: () -> Unit): Boolean? =
+        gate.trySlot(request.slot) { read(context, request.slot, request, early) }
+
+    private suspend fun read(context: Context, slot: Int, reviewed: LocalManualRefresh.Request?,
+                             early: () -> Unit): Boolean? {
         val store = StateStore.get(context)
-        val target = store.subscriptionTarget(slot) ?: return@withSlot null
+        val target = store.subscriptionTarget(slot) ?: return if (reviewed == null) null else false
         try {
             val selected = target.plan.subscriptions[slot]
-            gate.withSource(selected) { refreshSelected(context, store, target, selected, early) }
+            if (reviewed != null && (!LifecycleAccess.unlocked(context) ||
+                !reviewed.matches(slot, selected.mode, target.generation,
+                    store.localRoutePlan(target.plan.raw).digest, target.plan.digest))) return false
+            return gate.withSource(selected) { refreshSelected(context, store, target, selected, early) }
         } finally {
             store.finishSubscription(target)
         }
@@ -118,9 +128,24 @@ internal object LocalSubscriptionRefresh {
                 val requestStartedAt = System.currentTimeMillis()
                 val scope = IdentityScope()
                 try {
-                    val response = runInterruptible(Dispatchers.IO) {
-                        SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
-                            .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = admit)
+                    val committing = AtomicBoolean(false)
+                    val response = try {
+                        runInterruptible(Dispatchers.IO) {
+                            SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
+                                .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = {
+                                    admit()
+                                    committing.set(true)
+                                    check(store.admitSubscription(target, source.index))
+                                    committing.set(false)
+                                })
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        // A refused or incomplete reservation did not send a
+                        // request. Never overwrite another writer's observation.
+                        if (committing.get()) throw RefreshDeferred()
+                        throw failure
                     }
                     try {
                         decoding.withLock {

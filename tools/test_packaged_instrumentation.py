@@ -957,6 +957,13 @@ class PackagedInstrumentationTest(unittest.TestCase):
         # First expand, collapse, reopen. Only one measurement is requested.
         toggle = 'onNodeWithTag("vpn-details").performScrollTo().performClick()'
         self.assertEqual(3, body.count(toggle))
+        self.assertIn('awaitHomeContents()', body.split(toggle)[0])
+        stable = source.split('private fun awaitHomeContents() {', 1)[1].split('    @Test', 1)[0]
+        for marker in ('home.hasWindowFocus()', 'hasTestTag("vpn-intent")', 'hasTestTag("auth-setup")',
+                       'hasTestTag("auth-start")', 'hasTestTag("auth-title")', 'StateDescription, "Свёрнуто"'):
+            self.assertIn(marker, stable)
+        for forbidden in ('performClick', 'performSemanticsAction', 'Thread.sleep', 'contentResolver'):
+            self.assertNotIn(forbidden, stable)
         opened = body.split(toggle)[1]
         trigger = 'onNodeWithTag("resource-refresh").performScrollTo().performClick()'
         self.assertIn(trigger, opened)
@@ -964,6 +971,9 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn('val heading = compose.onNodeWithTag("routes-title")', before_click)
         self.assertIn('compose.waitUntil(8_000) { heading.isDisplayed() }', before_click)
         self.assertIn('heading.assertIsDisplayed()', before_click)
+        self.assertIn('StateDescription, "Раскрыто"', before_click)
+        self.assertIn('onAllNodesWithTag("local-routes-receive").fetchSemanticsNodes().size == 1', before_click)
+        self.assertIn('onNodeWithTag("resource-refresh").performScrollTo().assertIsDisplayed()', before_click)
         self.assertIn('onNodeWithTag("resource-refresh").assertIsEnabled().assertHasClickAction()', before_click)
         self.assertIn('onNodeWithTag("resource-status").assertDoesNotExist()', body.split(toggle)[2])
         self.assertEqual(1, body.count('onNodeWithTag("resource-refresh").performScrollTo().performClick()'))

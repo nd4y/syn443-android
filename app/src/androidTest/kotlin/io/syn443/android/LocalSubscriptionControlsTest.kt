@@ -299,6 +299,95 @@ class LocalSubscriptionControlsTest {
         ui.runOnIdle { assertTrue(changes.isEmpty()) }
     }
 
+    @Test fun manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan() {
+        val requests = mutableListOf<Bundle>()
+        val request: (Bundle) -> Unit = { requests.add(it) }
+        val available = mutableStateOf(false)
+        val at = 1_800_000_000_000L
+        val time = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
+            .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))
+        fun node(index: Int, field: String) = ui.onNodeWithTag("local-subscription-$index-$field")
+        fun direct() = source(1, "direct", "ok", at).put("vpnAddresses", "current")
+        fun panel() = source(0, "panel", "failed", at)
+        fun assertRequest(position: Int, index: Int, mode: String) = ui.runOnIdle {
+            assertEquals(position + 1, requests.size)
+            val sent = requests[position]
+            assertEquals(setOf("digest", "index", "mode"), sent.keySet())
+            assertEquals(digest, sent.getString("digest"))
+            assertEquals(index, sent.getInt("index", -1))
+            assertEquals(mode, sent.getString("mode"))
+            assertTrue(changes.isEmpty())
+        }
+        // The direct source appears first, but the controller expects its original slot.
+        sources.value = JSONArray().put(direct()).put(panel())
+        writable.value = false
+        running.value = true
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    LocalSubscriptionControls(sources.value, digest, writable.value, running.value,
+                        request = if (available.value) request else null) { changes.add(it) }
+                }
+            }
+        }
+        for (index in 0..1) node(index, "refresh").assertDoesNotExist()
+        ui.runOnIdle { available.value = true }
+        node(1, "direct").assertIsSelected().assertIsNotEnabled()
+        node(0, "panel").assertIsSelected().assertIsNotEnabled()
+        node(1, "panel").assertIsNotEnabled()
+        node(0, "direct").assertIsNotEnabled()
+        node(1, "refresh").performScrollTo().assertIsDisplayed().assertTextEquals("Обновить адреса")
+            .assertIsEnabled().performClick()
+        assertRequest(0, 1, "direct")
+        assertFalse(localSubscriptionRefreshPending(sources.value))
+        ui.runOnIdle { sources.value = JSONArray().put(panel()).put(direct().put("manualRefresh", "running")) }
+        assertTrue(localSubscriptionRefreshPending(sources.value))
+        node(1, "refresh").performScrollTo().assertIsNotEnabled().performClick()
+        node(1, "direct").assertIsSelected().assertIsNotEnabled()
+        node(0, "result").assertTextEquals("Не удалось обновить подписку")
+        node(0, "refresh").performScrollTo().assertIsEnabled().performClick()
+        assertRequest(1, 0, "panel")
+
+        for ((state, hint) in listOf("deferred" to "позже", "early" to "интервал")) {
+            ui.runOnIdle {
+                sources.value = JSONArray().put(direct().put("manualRefresh", state))
+                    .put(source(0, "panel", "denied", at))
+            }
+            node(1, "refresh-status").performScrollTo().assertIsDisplayed()
+                .assertTextContains(hint, substring = true, ignoreCase = true)
+            node(1, "result").assertTextEquals("Подписка обновлена")
+            node(1, "time").assertTextEquals("Последнее обновление $time")
+            node(1, "vpn").assertTextEquals("Адреса совпадают с настройками работающего VPN.")
+            node(0, "refresh").assertDoesNotExist()
+            node(0, "refresh-status").assertDoesNotExist()
+        }
+        ui.runOnIdle {
+            sources.value = JSONArray().put(direct().put("directAllowedAtMs", at)
+                .put("unconfirmedAtMs", at - 3_600_000L))
+        }
+        node(1, "direct-after").performScrollTo().assertTextContains(time, substring = true)
+        node(1, "unconfirmed").performScrollTo().assertTextContains("нет подтверждённого результата", substring = true)
+        ui.runOnIdle {
+            writable.value = true
+            running.value = false
+            sources.value = JSONArray().put(source(1, "direct", "denied")).put(source(0, "invalid", "ok"))
+        }
+        node(1, "unconfirmed").assertDoesNotExist()
+        node(1, "direct-after").assertDoesNotExist()
+        for (index in 0..1) {
+            node(index, "refresh").assertDoesNotExist()
+            node(index, "refresh-status").assertDoesNotExist()
+        }
+        node(1, "panel").assertIsNotEnabled()
+        ui.runOnIdle { sources.value = JSONArray().put(panel()) }
+        node(0, "refresh").performScrollTo().assertIsEnabled().performClick()
+        node(0, "panel").assertIsSelected().assertIsEnabled()
+        assertRequest(2, 0, "panel")
+        ui.runOnIdle { available.value = false }
+        node(0, "refresh").assertDoesNotExist()
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
     @Test fun localRefreshButtonNamesTheStatusOnly() {
         ui.setContent {
             Syn443Theme {

@@ -126,6 +126,18 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                 item.put("attemptedAtMs", it)
             }
             if (blocked != "denied") {
+                // A panel response can replace the last observation without
+                // granting a second direct call to the upstream provider.
+                if (!sameMode && !s.isPanel) {
+                    val direct = row.optLong("directAttempt", 0L)
+                    val period = s.minutes * 60_000L
+                    if (direct in 1L..(253_402_300_799_999L - period) && (direct + period - 1L) / 1000L >= nowSeconds) {
+                        item.put("directAllowedAtMs", direct + period)
+                    }
+                }
+                row.optLong(s.dispatchKey, 0L).takeIf { it > 0L }?.let {
+                    item.put("unconfirmedAtMs", it)
+                }
                 row.optLong("until", 0L).takeIf { it > 0 }?.let {
                     item.put("effectiveUntilSeconds", it)
                 }
@@ -153,10 +165,34 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     // source's actual attempt, including failures, never on a sibling's wakeup.
     private fun JSONObject.timing(source: LocalSubscription, now: Long): LocalSubscriptionTiming? {
         if (optString("result") == "denied") return null
-        val last = optLong("attempt", 0)
-        val first = optString("mode") != source.mode || last <= 0L || last > now
-        val delay = if (first) 0L else (source.minutes * 60_000L - (now - last)).coerceAtLeast(0L)
+        val completed = if (optString("mode") == source.mode) optLong("attempt", 0L) else 0L
+        val direct = if (source.isPanel) 0L else optLong("directAttempt", 0L)
+        val last = maxOf(completed, optLong(source.dispatchKey, 0L), direct)
+        val first = last <= 0L
+        // Never grant another first attempt after a backward clock adjustment.
+        // Re-evaluate the clock after at most one source period.
+        val elapsed = if (now >= last) now - last else 0L
+        val delay = if (first) 0L else (source.minutes * 60_000L - elapsed).coerceAtLeast(0L)
         return LocalSubscriptionTiming(source.index, source.minutes.toLong(), delay, first)
+    }
+
+    private val LocalSubscription.dispatchKey get() = if (isPanel) "pendingPanel" else "pendingDirect"
+
+    // Called at the HTTP write boundary under StateStore, after TLS. A stopped
+    // process may never record a result. Keep the prior projection and limits,
+    // and account for that single attempt even if its mode changes and returns.
+    fun admit(plan: LocalRoutePlan, index: Int, now: Long): Boolean {
+        require(now > 0L)
+        val source = plan.subscriptions[index]
+        val state = observed(plan.subscriptions, now / 1000)
+        val row = state.entry(source)
+        if (row.timing(source, now)?.delayMs != 0L) return false
+        val clean = JSONObject()
+        for (s in plan.subscriptions) clean.put(s.id, if (s === source) row else state.entry(s))
+        row.put(source.dispatchKey, now)
+        write(clean)
+        // Do not dispatch on an unconfirmed AtomicFile replacement.
+        return read().entry(source).optLong(source.dispatchKey, 0L) == now
     }
 
     fun schedule(plan: LocalRoutePlan, now: Long): List<LocalSubscriptionTiming> {
@@ -295,6 +331,12 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         }
         val row = clean.entry(source)
         require(row.optString("result") != "denied")
+        // A reply belongs to exactly one mode. Keep a newer dispatch fence
+        // if the wall clock moved backwards while the request was in flight.
+        if (now >= row.optLong(source.dispatchKey, 0L)) row.remove(source.dispatchKey)
+        val priorDirect = if (row.optString("mode") == LocalSubscription.DIRECT) row.optLong("attempt", 0L) else 0L
+        val latestDirect = maxOf(priorDirect, row.optLong("directAttempt", 0L), if (source.isPanel) 0L else now)
+        if (latestDirect > 0L) row.put("directAttempt", latestDirect)
         val expiredThrough = row.optLong("expiredThrough", 0L)
         val previous = row.optLong("until", 0)
         val shortens = expiry > 0 && (previous == 0L || expiry < previous)

@@ -290,6 +290,13 @@ class StateStore private constructor(private val application: Application) {
         return localAddresses.poll(source, now)
     }
 
+    @Synchronized internal fun admitSubscription(target: LocalSubscriptionTarget, index: Int): Boolean {
+        if (target.request?.slot != index || !ownsSubscription(target)) return false
+        val stored = localMaterial() ?: return false
+        val plan = subscriptionReads.forRecord(target, index, checkpoint().generation, stored.document)
+        return localAddresses.admit(plan, index, System.currentTimeMillis())
+    }
+
     @Synchronized internal fun finishSubscription(target: LocalSubscriptionTarget) =
         subscriptionReads.finish(target)
 

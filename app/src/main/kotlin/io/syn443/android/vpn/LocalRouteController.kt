@@ -4,6 +4,9 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,6 +32,8 @@ internal class LocalRouteController(private val context: Context) {
     private var review: Preview? = null
     private val store = StateStore.get(context)
     private val policies = RuntimePolicies(context)
+    private val manual = LocalManualRefresh()
+    private val downloads = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Synchronized fun call(action: String?, extras: Bundle?): Bundle {
         val result = try {
@@ -57,6 +62,7 @@ internal class LocalRouteController(private val context: Context) {
             "preview" -> setOf("data")
             "install" -> setOf("data", "digest")
             "subscription" -> setOf("digest", "index", "mode")
+            "refresh-subscription" -> setOf("digest", "index", "mode", "generation")
             "home" -> setOf("digest", "mode")
             "select" -> setOf("digest", "index", "member")
             else -> throw Failure("unavailable")
@@ -73,6 +79,12 @@ internal class LocalRouteController(private val context: Context) {
         val previous = stored?.let { LocalRoutePlan.sha256(it) } ?: "none"
         val installedLocally = LocalRoutePlan.isLocal(stored)
         fun response(plan: LocalRoutePlan?, pending: Boolean = false): JSONObject {
+            // Read feedback before the journal. If the task finishes between
+            // snapshots, report running for one more tick, never a new receipt
+            // alongside an older result. Import previews never inherit feedback.
+            val requests = if (pending || plan == null) emptyMap() else plan.subscriptions.associate { source ->
+                source.index to manual.status(source.index, source.mode, generation, plan.digest, previous)
+            }
             val running = !pending && !writable && plan != null
             val readback = if (running) owner?.localRouteStatus(requireNotNull(plan)) else null
             val snapshot = if (running) readback?.groups ?: JSONArray() else null
@@ -89,8 +101,14 @@ internal class LocalRouteController(private val context: Context) {
             if (plan != null && !pending && plan.subscriptions.isNotEmpty()) {
                 // Stop can commit before the old engine has retired. Editing
                 // remains locked, but there is no longer an intended live VPN.
-                description.put("subscriptions", readback?.subscriptions
-                    ?: store.subscriptionStatus(plan, running && cp.desiredOn))
+                val sources = readback?.subscriptions ?: store.subscriptionStatus(plan, running && cp.desiredOn)
+                for (i in 0 until sources.length()) {
+                    val source = sources.getJSONObject(i)
+                    if (source.opt("result") != "denied") requests[source.getInt("index")]?.let {
+                        source.put("manualRefresh", it)
+                    }
+                }
+                description.put("subscriptions", sources)
                 LocalSubscriptionWork.completedEditPasses()?.let { description.put("scheduleEditsApplied", it) }
             }
             return description.put("available", true).put("ok", true)
@@ -106,6 +124,33 @@ internal class LocalRouteController(private val context: Context) {
             return response(null).put("installed", true).put("selectionUnavailable", true)
         }
         if (action == "state") return response(current)
+        if (action == "refresh-subscription") {
+            val args = requireNotNull(extras)
+            val index = args.getInt("index", -1)
+            val plan = current ?: throw Failure("stale")
+            val source = plan.subscriptions.getOrNull(index) ?: throw Failure("stale")
+            if (args.getLong("generation", -1L) != generation || args.getString("digest") != plan.digest ||
+                args.getString("mode") != source.mode) throw Failure("stale")
+            if (!writable && (!cp.desiredOn || owner == null)) throw Failure("busy")
+            store.serialized {
+                val target = store.subscriptionTarget() ?: throw Failure("stale")
+                if (target.generation != generation || target.plan.digest != previous) throw Failure("stale")
+                val selected = target.plan.subscriptions.getOrNull(index) ?: throw Failure("stale")
+                if (selected.id != source.id || selected.mode != source.mode) throw Failure("stale")
+                if (store.subscriptionPoll(target, selected, System.currentTimeMillis()) == null) {
+                    throw Failure("subscription_revoked")
+                }
+            }
+            // Revalidate eligibility after claiming the shared slot, before
+            // touching the network. A tap never restarts the running engine,
+            // cancels periodic work or changes the address source.
+            val request = LocalManualRefresh.Request(index, source.mode, generation, plan.digest, previous)
+            val app = context.applicationContext
+            if (!manual.start(downloads, request, retire = { LocalSubscriptionWork.schedule(app) }) { early ->
+                    LocalSubscriptionRefresh.manual(app, request, early)
+                }) throw Failure("busy")
+            return response(plan)
+        }
         if (!writable && (action != "select" || owner == null)) throw Failure("busy")
         val args = requireNotNull(extras)
         val accepted = review

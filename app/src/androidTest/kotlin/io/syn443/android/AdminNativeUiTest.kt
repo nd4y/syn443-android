@@ -413,6 +413,10 @@ class AdminNativeUiTest {
             node("apply").assertDoesNotExist()
             node("verify").assertIsEnabled()
             if (error == "REAUTHENTICATE") node("detail").assert(hasText("Keycloak", substring = true))
+            if (error == "ACCESS_DENIED") node("detail")
+                .assert(hasText("Проверьте доступ заново", substring = true))
+                .assert(hasText("истёк срок проверки", substring = true))
+                .assert(hasText("недостаточно прав", substring = true))
         }
         compose.runOnIdle {
             assertEquals(before + "block:$id", calls)

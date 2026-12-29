@@ -143,7 +143,7 @@ internal fun AdminBlockResult(notice: AdminBlockNotice, enabled: Boolean, verify
         val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(notice.recordedAtMs))
         "Сервер подтвердил отзыв $time. Сеансы устройства в SYN443 завершены."
     } else when (notice.error) {
-        "ACCESS_DENIED" -> "Недостаточно прав для блокировки устройства."
+        "ACCESS_DENIED" -> "Проверьте доступ заново. Возможно, истёк срок проверки или недостаточно прав."
         "CONFLICT" -> "Состояние устройства изменилось. Проверьте доступ заново."
         "REAUTHENTICATE" -> "Войдите в Keycloak ещё раз с дополнительным подтверждением. Затем проверьте доступ."
         "REVIEW_EXPIRED" -> "Срок проверки истёк. Проверьте доступ заново."

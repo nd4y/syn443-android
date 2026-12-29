@@ -50,6 +50,8 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 failure = "schedule_missing"
                 val ids = fixture.awaitRestored()
                 failure = "schedule_modes_failed"
+                earlyManual(committed, active = false)
+                check(fixture.awaitRestored() == ids)
                 val returned = switchSubscriptionModes(committed) {
                     check(fixture.awaitRestored() == ids)
                 }
@@ -266,6 +268,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             // Revalidate one source unchanged, rotate the other. The selector
             // was just changed, but the launch plan must remain the same.
             failure = "traffic_addresses_failed"
+            earlyManual(selected, active = true)
             check(!rotate(selected.digest)) // Live selector state is not the installed base.
             check(decisions(selected, starting = true) == before)
             check(rotate(plan.digest))
@@ -287,6 +290,56 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         "traffic_ok"
     } catch (_: Throwable) {
         failure
+    }
+
+    /** Real same-UID Binder calls without ever making an external request.
+     * Both synthetic sources have been read within their respective periods. */
+    private fun earlyManual(plan: LocalRoutePlan, active: Boolean) {
+        val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
+        check(status.getBoolean("ok"))
+        val generation = JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+        val baseline = call("state", Bundle())
+        val before = baseline.getJSONArray("subscriptions")
+        val slot = if (active) 1 else 0
+        fun request(index: Int = slot, epoch: Long = generation, mode: String = "panel",
+                    digest: String = plan.digest) = call("refresh-subscription", Bundle().apply {
+            putString("digest", digest)
+            putInt("index", index)
+            putString("mode", mode)
+            putLong("generation", epoch)
+        })
+        rejected(request(epoch = generation + 1), "stale")
+        rejected(request(mode = "direct"), "stale")
+        rejected(request(digest = "stale"), "stale")
+        rejected(request(index = before.length()), "stale")
+        if (!active) rejected(request(index = 2), "subscription_revoked")
+        var state = request()
+        val limit = SystemClock.elapsedRealtime() + 5_000L
+        while (true) {
+            check(state.opt("ok") == true && state.opt("active") == active && state.opt("digest") == plan.digest)
+            val rows = state.getJSONArray("subscriptions")
+            check(rows.length() == before.length())
+            var pending = false
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val old = before.getJSONObject(i)
+                for (field in listOf("result", "mode", "updatedAt", "attemptedAtMs", "vpnAddresses")) {
+                    check(old.opt(field) == row.opt(field))
+                }
+                check(!row.has("unconfirmedAtMs"))
+                if (i != slot) check(!row.has("manualRefresh"))
+                else when (row.opt("manualRefresh")) {
+                    "running" -> pending = true
+                    "early" -> Unit
+                    else -> error("manual refresh receipt")
+                }
+            }
+            if (!pending) break
+            check(SystemClock.elapsedRealtime() < limit)
+            SystemClock.sleep(50L)
+            state = call("state", Bundle())
+        }
+        check(state.opt("scheduleEditsApplied") == baseline.opt("scheduleEditsApplied"))
     }
 
     private fun seedAddress(plan: LocalRoutePlan, index: Int, value: Int, now: Long) {

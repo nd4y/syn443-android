@@ -24,6 +24,20 @@ internal class LocalSubscriptionGate {
         }
     }
 
+    /** A user tap never waits behind an automatic read. Claim the slot
+     * before capturing a StateStore request so a tap cannot replace its owner. */
+    suspend fun trySlot(slot: Int, block: suspend () -> Boolean?): Boolean? {
+        val lock = slots[slot]
+        if (!lock.tryLock()) return false
+        try {
+            if (!downloads.tryAcquire()) return false
+            try {
+                currentCoroutineContext().ensureActive()
+                return block()
+            } finally { downloads.release() }
+        } finally { lock.unlock() }
+    }
+
     /** An import may move the same source to another slot while the old
      * request is retiring. Never dispatch its replacement concurrently, even
      * when one path is direct and the other is via the panel. */

@@ -540,9 +540,16 @@
         "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
-        "docs/device-subscriptions.md"
+        "docs/device-subscriptions.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalManualRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalFeedHttpsFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt"
       ],
-      "implementationScope": "The device bounds conditional HTTPS retrieval, redirect credentials and the set of eligible destination addresses. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result.",
+      "implementationScope": "The device bounds conditional HTTPS retrieval, redirect credentials and the set of eligible destination addresses. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN.",
       "remainingScope": "Full source import, catalogue isolation, retrieval scheduling and parser limits belong to the control plane."
     },
     {
@@ -573,10 +580,14 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGate.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionReads.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalManualRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalFeedHttpsFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt"
       ],
       "remainingScope": "Provider-specific scheduling jitter, permitted webhooks, explicit manual provider refresh and full catalog scheduling remain open. Refreshing the status view only rereads the local journal.",
-      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result."
+      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN."
     },
     {
       "id": "SUB-11",
@@ -587,10 +598,19 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
-        "docs/device-subscriptions.md"
+        "docs/device-subscriptions.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalManualRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalFeedHttpsFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGate.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionReads.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt"
       ],
       "remainingScope": "Quantified provider allowance, separately identified local estimates, accounting for shared chains, freshness thresholds for cost-based selection and physical acceptance remain open.",
-      "implementationScope": "Local source cards display the most recent accepted update, a distinct attempt in the current mode, the effective deadline when representable and exhausted quota even alongside expiry. These statements use local journal evidence and do not infer a remaining balance."
+      "implementationScope": "Local source cards display the most recent accepted update, a distinct attempt in the current mode, the effective deadline when representable and exhausted quota even alongside expiry. These statements use local journal evidence and do not infer a remaining balance. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN."
     },
     {
       "id": "SUB-12",

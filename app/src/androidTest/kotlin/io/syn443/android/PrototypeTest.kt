@@ -24,15 +24,40 @@ import org.junit.Test
 class PrototypeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    private fun awaitHomeContents() {
+        // A cold activity shows the disclosure before either asynchronous
+        // reply. Both the account and VPN content can move its touch bounds.
+        val account = hasTestTag("auth-setup") or hasTestTag("auth-start") or hasTestTag("auth-title")
+        val vpn = hasTestTag("vpn-intent") and (hasText("VPN выключен") or hasText("VPN включён"))
+        val home = compose.activity
+        compose.waitUntil(8_000) {
+            compose.runOnIdle { home.hasWindowFocus() } &&
+                compose.onAllNodes(account).fetchSemanticsNodes().size == 1 &&
+                compose.onAllNodes(vpn).fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithTag("vpn-details").assertIsEnabled().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Свёрнуто"))
+    }
+
     @Test fun resourceSnapshotIsExplicitAndVisible() {
+        awaitHomeContents()
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("vpn-details")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
         val heading = compose.onNodeWithTag("routes-title")
         compose.waitUntil(8_000) { heading.isDisplayed() }
         heading.assertIsDisplayed()
+        // The local profile loads above the resource action. Wait for the
+        // actual picker or a current policy on an enrolled test installation.
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithTag("local-routes-receive").fetchSemanticsNodes().size == 1 ||
+                compose.onAllNodesWithTag("policy-status").fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("resource-sample").assertDoesNotExist()
         compose.onNodeWithTag("resource-refresh").assertIsEnabled().assertHasClickAction()
+        compose.onNodeWithTag("resource-refresh").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("resource-refresh").performScrollTo().performClick()
         try {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }
