@@ -165,6 +165,7 @@ internal object LocalSubscriptionRefresh {
         source: LocalSubscription, owns: () -> Boolean, poll: () -> LocalSubscriptionPoll?,
         record: (LocalSubscription, Observation) -> Unit, early: () -> Unit,
         blockedOrigins: () -> Set<String>,
+        failureTimeMs: () -> Long = System::currentTimeMillis,
         download: suspend (LocalSubscription, Long, Set<String>) -> Observation,
     ): Boolean? {
         val job = currentCoroutineContext()
@@ -186,7 +187,7 @@ internal object LocalSubscriptionRefresh {
             job.ensureActive()
             return false
         } catch (_: Exception) {
-            Observation("failed", System.currentTimeMillis())
+            Observation("failed", failureTimeMs())
         }
         job.ensureActive()
         if (!owns()) return false

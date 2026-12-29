@@ -713,10 +713,16 @@ expiry, blocked responses with inherited dates and a later explicit renewal.
 A mode switch must keep an existing restriction visible while the panel
 waits for the first new response. A revoked source cannot keep polling alive.
 The suite checks that ordinary observations leave the encrypted file intact.
+The transient failure test uses one clock for polling, reading and recording
+each failure. A cold read rejects both a backward time step and an attempt
+one millisecond before the deadline. The exact deadline permits a retry.
 
 The packaged view test uses the actual public Runtime constructor without
-starting it. Each emulator runs five bounded instrumentation phases on the
+starting it. Each emulator runs six bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
+A slow API 37 run reached the 25-minute limit with 1,159 of 1,179 ordinary
+cases completed. The 48 administration UI methods in ten classes now run
+in their own mandatory 6-minute phase immediately after the ordinary suite.
 All 24 chat storage methods run next with a 4-minute budget. They include
 real media encoding and an encrypted 25 MiB round trip. A slow ordinary
 suite on API 29 reached its deadline after 1,056 completions. Timing the
@@ -725,7 +731,7 @@ The 15 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case
-stops the run. Only the exact union of all five source inventories can
+stops the run. Only the exact union of all six source inventories can
 produce the final JUnit report. There is no retry of an interrupted phase.
 Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.

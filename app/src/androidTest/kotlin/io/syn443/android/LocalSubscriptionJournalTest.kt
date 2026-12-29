@@ -1842,7 +1842,11 @@ class LocalSubscriptionJournalTest {
             for (slot in base.subscriptions) {
                 val completed = LocalSubscriptionRefresh.refreshDue(slot, { true },
                     { store.poll(slot, at) },
-                    { source, update -> store.save(base, source, update) }, { error("due") }, { emptySet() }
+                    { source, update -> store.save(base, source, update) },
+                    { throw AssertionError("A full source interval has passed") }, { emptySet() },
+                    // Failed responses and transport errors must use the same
+                    // clock as both the poll and the next interval boundary.
+                    failureTimeMs = { at },
                 ) { source, previous, _ ->
                     attempts += source.index
                     val reply = if (source.index == 0) {
@@ -1855,8 +1859,14 @@ class LocalSubscriptionJournalTest {
             }
             assertEquals(listOf(0, 1), attempts)
             val items = store.describe(base)
+            val failedSource = base.subscriptions[0]
+            val nextDue = at + failedSource.minutes * 60_000L
             assertEquals("failed", items.getJSONObject(0).getString("result"))
+            assertEquals(at, items.getJSONObject(0).getLong("attemptedAtMs"))
             assertEquals(1_000L, items.getJSONObject(0).getLong("updatedAt"))
+            assertNull(journal().due(failedSource, at - 1))
+            assertNull(journal().due(failedSource, nextDue - 1))
+            assertEquals(0L, journal().due(failedSource, nextDue))
             assertEquals("ok", items.getJSONObject(1).getString("result"))
             val outputs = JSONObject(store.project(base).raw).getJSONArray("outbounds")
             for (i in 2..3) assertEquals(address(), outputs.getJSONObject(i).getString("server"))
