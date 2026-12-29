@@ -61,6 +61,14 @@ class PolicyUiEvidenceTest(unittest.TestCase):
         for raw in ('private-detail', 'private.owner.fixture', 'abc123', 'def456', 'fed123', '2468', '10034', 'com.android.systemui'):
             self.assertNotIn(raw, repr(value))
 
+    def assert_rejected_event(self, evidence, field, hint=None):
+        detail = evidence.copy()
+        self.assertEqual(detail.pop('eventField'), field)
+        if hint is not None:
+            self.assertEqual(detail.pop('focusHint'), hint)
+        self.assert_evidence(detail, 'events', 'malformed')
+        self.assertEqual(detail['counts'], dict.fromkeys(COUNTS) | {'focus_before': 1, 'focus_after': 1})
+
     def test_launch_status_is_bounded_classified_and_never_echoes_output(self):
         for raw, expected in (
             (b'Starting: Intent { private-detail }\nStatus: ok\nActivity: private.owner.fixture\n', 'ok'),
@@ -117,7 +125,6 @@ class PolicyUiEvidenceTest(unittest.TestCase):
         changed(1, base[1].replace(b'abc123', b'abc124'), 'focus', 'changed')
         changed(4, True, 'clock', 'malformed')
         changed(5, base[4] - 1, 'clock', 'malformed')
-        changed(2, b'private-detail am_anr: [malformed]\n', 'events', 'malformed')
         changed(2, b'', 'events', 'missing')
         changed(2, base[2].replace(b'1699999998.123', b'1699999800.123'), 'events', 'stale_or_future')
         changed(2, base[2].replace(b'1699999998.123', b'1700000003.000'), 'events', 'stale_or_future')
@@ -140,6 +147,36 @@ class PolicyUiEvidenceTest(unittest.TestCase):
                 self.assert_evidence(evidence, stage, reason)
                 self.assertEqual(ui.correlated_anr_owner(*values), UNKNOWN)
 
+        events = base[2]
+        evidence = {'previous': 'private-detail'}
+        for field, rejected in (
+            ('line', b'private-detail am_anr: [malformed]\n'),
+            ('arity', b'1699999998.123 660 700 I am_anr: [malformed]\n'),
+            ('user', events.replace(b'[0,', b'[-1,')),
+            ('user', events.replace(b'[0,', b'[10000,')),
+            ('pid', events.replace(b',2468,', b',private-detail,')),
+            ('pid', events.replace(b',2468,', b',0,')),
+            ('pid', events.replace(b',2468,', b',2147483648,')),
+            ('anr_process', events.replace(b',com.android.systemui,0,', b',private-detail,0,')),
+            ('anr_flags', events.replace(b',0,private-detail', b',-1,private-detail')),
+            ('start_uid', events.replace(b',10034,', b',-1,')),
+            ('start_process', events.replace(b',com.android.systemui,service', b',private-detail,service')),
+        ):
+            with self.subTest(field=field):
+                values = base.copy()
+                values[2] = rejected
+                self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+                self.assert_rejected_event(evidence, field, 'system_ui')
+                self.assertEqual(ui.correlated_anr_owner(*values), UNKNOWN)
+        # Reusing the collector must drop a prior hint for a lookalike or a changed focus.
+        values = observations(b'com.android.systemui:private')
+        values[2] = b'private-detail am_anr: [malformed]\n'
+        self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+        self.assert_rejected_event(evidence, 'line')
+        values[1] = base[1]
+        self.assertEqual(ui.correlated_anr_owner(*values, evidence=evidence), UNKNOWN)
+        self.assert_evidence(evidence, 'focus', 'changed')
+
     def test_transport_evidence_retains_constant_commands_and_existing_deadline(self):
         values = observations()
         replies = (b'ranchu\n', b'1700000000\n', values[0], values[2], values[3], values[1], b'1700000002\n')
@@ -156,6 +193,15 @@ class PolicyUiEvidenceTest(unittest.TestCase):
             tap.assert_not_called()
         self.assertEqual(calls, list(COMMANDS))
         self.assert_evidence(evidence, 'complete', 'known_owner', True)
+        # A malformed, unrelated start still rejects the entire observation.
+        calls.clear()
+        other = b'1699999899.000 660 700 I am_proc_start: [0,8765,-1,private.owner.fixture,service,synthetic]\n'
+        replies = (*replies[:3], replies[3] + other, *replies[4:])
+        with patch.object(ui, 'adb', side_effect=observe), patch.object(ui.time, 'monotonic', return_value=0), patch.object(ui, 'tap') as tap:
+            self.assertEqual(ui.anr_owner_diagnostic(evidence=evidence), UNKNOWN)
+            tap.assert_not_called()
+        self.assertEqual(calls, list(COMMANDS))
+        self.assert_rejected_event(evidence, 'start_uid', 'system_ui')
         for error, reason in (
             (subprocess.TimeoutExpired('private-detail', 2), 'timeout'),
             (subprocess.CalledProcessError(1, ['private-detail'], output=b'private-detail'), 'transport_error'),

@@ -29,7 +29,8 @@ class AccountNavigationTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized() {
-        fun snapshot(reason: String, authorized: Boolean) = JSONObject()
+        fun snapshot(reason: String, authorized: Boolean, panel: Boolean = false) = JSONObject()
+            .put("controlPanelAvailable", panel)
             .put("phase", "POLICY_CACHED").put("reason", reason).put("generation", 7)
             // A renewal is already in progress when the permit expires. The fixture
             // never starts a real foreground poll or touches the account provider.
@@ -41,7 +42,9 @@ class AccountNavigationTest {
         compose.setContent {
             Syn443Theme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    LoginControls(vpnStopped = false) { Bundle().apply { putString("json", account.get()) } }
+                    LoginControls(vpnStopped = false, navigation = { panel ->
+                        HomeNavigation(panel) { error("unrequested navigation") }
+                    }) { Bundle().apply { putString("json", account.get()) } }
                 }
             }
         }
@@ -57,6 +60,22 @@ class AccountNavigationTest {
             compose.onNodeWithTag("auth-reauth").assertDoesNotExist()
         }
         awaitPhase(verified)
+        val links = listOf("auth-admin-panel", "menu-admin-panel")
+        links.forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
+        // The separate signed service portal is not the personal discovery grant.
+        for (grant in listOf(true, false)) {
+            account.set(snapshot("", true, panel = grant))
+            compose.waitUntil(5_000) {
+                links.all { tag ->
+                    compose.onAllNodesWithTag(tag).fetchSemanticsNodes().size == if (grant) 1 else 0
+                }
+            }
+            if (grant) links.forEach {
+                compose.onNodeWithTag(it).performScrollTo().assertIsDisplayed().assertIsEnabled()
+                    .assertTextEquals("Администрирование")
+            }
+            compose.onNodeWithTag("auth-service-panel").assertDoesNotExist()
+        }
         for (reason in listOf("TRANSPORT", "UNAVAILABLE")) {
             account.set(snapshot(reason, true))
             awaitPhase(cached)
@@ -86,6 +105,8 @@ class AccountNavigationTest {
                             mounted++
                             onDispose { disposed++ }
                         }
+                    }, navigation = { panel ->
+                        HomeNavigation(panel) { error("unrequested navigation") }
                     }) {
                         Bundle().apply {
                             putString("json", JSONObject().put("phase", "SIGNED_OUT")
@@ -101,6 +122,7 @@ class AccountNavigationTest {
         }
         compose.onNodeWithTag("auth-start").assertIsNotEnabled()
         val panel = compose.onNodeWithTag("auth-service-panel").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("menu-admin-panel").assertDoesNotExist()
         val device = compose.onNodeWithTag("auth-start")
         assertTrue(panel.fetchSemanticsNode().boundsInWindow.top < device.fetchSemanticsNode().boundsInWindow.top)
         portal.set(false)
@@ -109,6 +131,7 @@ class AccountNavigationTest {
         }
         device.assertIsNotEnabled()
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
+        compose.onNodeWithTag("menu-admin-panel").assertDoesNotExist()
         for (granted in listOf(true, false, true, false)) {
             portal.set(granted)
             compose.waitUntil(10_000) {

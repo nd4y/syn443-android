@@ -1,5 +1,19 @@
 # Testing and release gates
 
+## Mobile administrative entry and card refresh
+
+The existing browser and inventory suites cover the home and menu actions
+together. They exercise a large-font layout, grant changes on one account,
+two taps in a single frame, rapid foreground changes and an intercepted
+Custom Tab intent. Card checks include a second page, a truncated prefix
+with 32 other matches, late owner change, a runtime denial and recovery
+from a short controller busy state. A device that leaves the issue filter
+keeps its updated row and loses the hidden card and its actions.
+
+When the emulator shows an error dialog, an unparseable event can identify
+only a bounded field category and a possible focus category. These diagnostics
+cannot establish ownership, permit a click or turn an error into a pass.
+
 ## Local route import in a fresh emulator install
 
 Each supported API runs two test-only driver calls after ordinary instrumentation.

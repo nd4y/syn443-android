@@ -61,6 +61,7 @@ private class AccountFrame(val status: JSONObject, val visit: Long)
 internal fun LoginControls(
     vpnStopped: Boolean,
     connection: @Composable () -> Unit = {},
+    navigation: @Composable (AdminPanelShortcut?) -> Unit = {},
     startLogin: (suspend (Long) -> Boolean)? = null,
     restartLogin: (suspend (Long,Long) -> Boolean)? = null,
     readAccount: suspend (ContentResolver) -> Bundle? = { resolver ->
@@ -259,6 +260,48 @@ internal fun LoginControls(
     // Keep this slot stable when the account changes, including while a VPN
     // consent request is in flight.
     connection()
+    val panelVisit = foregroundVisit
+    var nativeOpening by remember(generation, panelVisit) { mutableStateOf(false) }
+    val panelToolbar=MaterialTheme.colorScheme.surface.toArgb()
+    val panelNavigation=MaterialTheme.colorScheme.background.toArgb()
+    val provisioned = phase == "POLICY_CACHED" || phase == "REFRESHING"
+    val admin = rememberAdminPanelEntry(provisioned,
+        (provisioned || phase == "PROVISIONING") && status.optBoolean("controlPanelAvailable"),
+        status.optBoolean("busy", true) || !current || nativeOpening, generation, current,
+        requestPanel={captured->command("auth-admin-panel",captured.toString())?.let {
+            if(it.getBoolean("ok"))it.getString("url") else null
+        }},
+        openPanel={target->
+            check(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            AdminPanelBrowser.open(context,target,panelToolbar,panelNavigation)
+        },
+        onSeparateLogin=separate@{
+            // This signs into a separate account. It needs a current provisioned
+            // screen, but never a web discovery grant from the VPN account.
+            val live = published
+            if (nativeOpening || !panelForeground || generation < 0 ||
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                panelVisit != foregroundVisit || live.visit != panelVisit ||
+                live.status.optLong("generation", -1) != generation ||
+                live.status.optString("phase") !in setOf("POLICY_CACHED", "REFRESHING")) return@separate
+            nativeOpening = true
+            runCatching {
+                context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }.onFailure {
+                nativeOpening = false
+                message="Не удалось открыть администрирование."
+            }
+        }, onFailure = { message = "Не удалось открыть панель. Проверьте доступ и повторите попытку." },
+        visit = panelVisit,
+        liveVisit = {
+            val live = published
+            panelForeground && !nativeOpening && panelVisit == foregroundVisit && live.visit == panelVisit &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                live.status.optString("phase") in setOf("POLICY_CACHED", "REFRESHING", "PROVISIONING") &&
+                live.status.optLong("generation", -1) == generation && live.status.optBoolean("controlPanelAvailable") &&
+                !live.status.optBoolean("busy", true)
+        })
     AccountDetails(phase.isNotEmpty()) {
         val updateOffline = phase == "POLICY_CACHED" && cachedPermit &&
             (reason == "TRANSPORT" || reason == "UNAVAILABLE")
@@ -325,29 +368,7 @@ internal fun LoginControls(
         if(visible && statusVisit==foregroundVisit && launchGeneration==null) {
             AccountUnlinkStatus(phase,status.optString("unlinkResult"),status.optInt("cleanupPending")>0)
         }
-        val panelToolbar=MaterialTheme.colorScheme.surface.toArgb()
-        val panelNavigation=MaterialTheme.colorScheme.background.toArgb()
-        AdminPanelEntry(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
-            loginBusy || !current, generation, current,
-            requestPanel={captured->command("auth-admin-panel",captured.toString())?.let {
-                if(it.getBoolean("ok"))it.getString("url") else null
-            }},
-            openPanel={target->
-                check(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-                AdminPanelBrowser.open(context,target,panelToolbar,panelNavigation)
-            },
-            onSeparateLogin={
-                if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))runCatching {
-                    context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java))
-                }.onFailure {message="Не удалось открыть администрирование."}
-            }, onFailure = { message = "Не удалось открыть панель. Проверьте доступ и повторите попытку." },
-            visit = inventoryVisit,
-            liveVisit = {
-                val live = published
-                panelForeground && inventoryVisit == foregroundVisit && live.visit == inventoryVisit &&
-                    live.status.optLong("generation", -1) == generation && live.status.optBoolean("controlPanelAvailable") &&
-                    !live.status.optBoolean("busy")
-            })
+        admin.AccountLinks()
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
             Text(
@@ -370,6 +391,7 @@ internal fun LoginControls(
         }
         if(!signedOut && message.isNotEmpty())Text(message)
     }
+    navigation(admin.shortcut)
 }
 
 private fun phaseMessage(status: JSONObject, phase: String, cachedPermit: Boolean, updateOffline: Boolean): String =

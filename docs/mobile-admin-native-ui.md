@@ -18,6 +18,19 @@ bytes. Decoding, JSON parsing and chunking run on IO, never the main thread.
 Runtime labels describe the last report as recent/stale/missing. An activation
 receipt never becomes a claim that a device is connected now.
 
+Choose **Обновить карточку** to keep the current page, search and filter.
+The app clears both documents and any publication details before reading
+the selected ID again. It accepts only an exact match on the returned page,
+then requests configuration and runtime in sequence. Both must succeed under
+the same active account and foreground visit before editing is available.
+A brief wait for the local controller to become idle never repeats a network
+request. An incomplete prefix result cannot establish that access was revoked.
+
+If an updated device no longer matches the issue filter, the app closes its
+card, explains why and keeps the row for the unfiltered view. Choose
+**Обновить список** to return to the first page under the active prefix.
+These actions do not publish a policy.
+
 The selected configuration also offers an explicit
 [publication provenance read](mobile-publication-provenance.md). Its exact
 device/revision/hash reference and author/time are separate from issued and

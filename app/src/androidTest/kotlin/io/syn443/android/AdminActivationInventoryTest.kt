@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import io.syn443.android.admin.*
@@ -65,10 +66,24 @@ class AdminActivationInventoryTest {
     private class Inventory(val first:AdminDevicesPage,val second:AdminDevicesPage):AdminUiBridge {
         var session=8L
         val cursors=mutableListOf<String>()
+        val refreshed=mutableListOf<String>()
         val documents=mutableListOf<AdminReadAction>()
         override suspend fun status()=AdminUiStatus(session,AdminUiPhase.AUTHENTICATED)
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
-            check(generation==session && prefix.isEmpty())
+            check(generation==session)
+            if (prefix.isNotEmpty()) {
+                check(after.isEmpty() && prefix == "row-32")
+                refreshed += prefix
+                val outcome = when (refreshed.size) {
+                    1 -> AdminPolicyOutcome.DEGRADED
+                    2 -> AdminPolicyOutcome.ROLLED_BACK
+                    3 -> AdminPolicyOutcome.COMMITTED
+                    else -> error("unexpected_card_refresh")
+                }
+                val row = AdminDeviceRow(prefix, 4, 5, outcome.label, outcome,
+                    if (outcome == AdminPolicyOutcome.ROLLED_BACK) 2L else 4L, 1100L)
+                return AdminDevicesPage(listOf(row, row.copy(id = "row-32-neighbour")), "", 1200L)
+            }
             cursors+=after
             return when(after) {
                 ""->first
@@ -77,9 +92,10 @@ class AdminActivationInventoryTest {
             }
         }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
-            check(generation==session && target=="row-00")
+            val expected = if (cursors.last() == first.next) "row-32" else "row-00"
+            check(generation == session && target == expected)
             documents+=action
-            return AdminDocument(listOf("synthetic"),"synthetic")
+            return AdminDocument(listOf("synthetic"),action.name+"-"+refreshed.size)
         }
         override suspend fun login(generation:Long):Boolean=error("unexpected_login")
         override suspend fun logout(generation:Long):Boolean=error("unexpected_logout")
@@ -92,8 +108,8 @@ class AdminActivationInventoryTest {
         compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag(tag))
         return compose.onNodeWithTag(tag)
     }
-    private fun absentFromList(tag:String) {
-        val matcher=hasTestTag(tag)
+    private fun absentFromList(vararg tags: String) {
+        val matcher = tags.map { hasTestTag(it) }.reduce { left, right -> left or right }
         val error=assertThrows(AssertionError::class.java) {
             compose.onNodeWithTag("admin-content").performScrollToNode(matcher)
         }
@@ -132,6 +148,54 @@ class AdminActivationInventoryTest {
         compose.runOnIdle {
             assertEquals(listOf("","row-31","",""),bridge.cursors)
             assertEquals(listOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME),bridge.documents)
+        }
+
+        // A targeted read can return other prefix matches. It must not replace
+        // this page, reset the cursor or carry expanded contents into a new read.
+        reveal("admin-devices-next").performClick()
+        reveal("admin-device-row-32").performClick()
+        reveal("admin-config-toggle").performClick()
+        reveal("admin-config-chunk-0").assertIsDisplayed()
+        reveal("admin-runtime-toggle").performClick()
+        reveal("admin-runtime-chunk-0").assertIsDisplayed()
+        reveal("admin-card-refresh").assertTextEquals("Обновить карточку")
+            .performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+        reveal("admin-selected").assertTextEquals("Устройство: row-32")
+        reveal("admin-config-summary").assertTextEquals("CONFIGURATION-1")
+        reveal("admin-runtime-summary").assertTextEquals("RUNTIME-1")
+        absentFromList("admin-config-chunk-0")
+        absentFromList("admin-runtime-chunk-0")
+        absentFromList("admin-device-row-32-neighbour")
+        reveal("admin-device-row-32").assert(hasText("Политика применена с ограничениями"))
+        reveal(toggle).assertIsOff().performClick()
+        reveal("admin-card-refresh").performClick()
+        reveal("admin-selected").assertTextEquals("Устройство: row-32")
+        reveal("admin-runtime-summary").assertTextEquals("RUNTIME-2")
+        reveal(toggle).assertIsOn()
+        reveal("admin-device-row-32").assert(hasText("Выполнен откат политики")).assert(hasText("По отчёту активна политика 2"))
+        reveal("admin-devices-first").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf("", "row-31", "", "", "row-31"), bridge.cursors)
+            assertEquals(listOf("row-32", "row-32"), bridge.refreshed)
+            assertEquals(List(4) { listOf(AdminReadAction.CONFIGURATION, AdminReadAction.RUNTIME) }.flatten(), bridge.documents)
+        }
+
+        reveal("admin-card-refresh").performClick()
+        reveal("admin-card-filtered").assertTextContains("Снимите фильтр", substring = true)
+        reveal(toggle).assertIsOn()
+        reveal("admin-no-issues").assertIsDisplayed()
+        absentFromList("admin-selected", "admin-device-row-32", "admin-card-refresh", "admin-edit-configuration",
+            "admin-config-summary", "admin-runtime-summary", "admin-config-toggle", "admin-runtime-toggle",
+            "admin-publication-load", "admin-publication-facts")
+        reveal("admin-devices-first").assertIsEnabled()
+        reveal(toggle).performClick()
+        reveal(toggle).assertIsOff()
+        reveal("admin-device-row-32").assert(hasText("Политика применена")).assert(hasText("По отчёту активна политика 4"))
+        absentFromList("admin-card-filtered", "admin-selected", "admin-card-refresh", "admin-device-row-32-neighbour")
+        compose.runOnIdle {
+            assertEquals(listOf("", "row-31", "", "", "row-31"), bridge.cursors)
+            assertEquals(List(3) { "row-32" }, bridge.refreshed)
+            assertEquals(List(4) { listOf(AdminReadAction.CONFIGURATION, AdminReadAction.RUNTIME) }.flatten(), bridge.documents)
         }
     }
 }

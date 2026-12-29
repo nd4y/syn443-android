@@ -26,11 +26,15 @@ internal enum class AdminPolicyOutcome(val label:String) {
     ROLLED_BACK("Выполнен откат политики"),
 }
 internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val desiredRevision:Long,val report:String,
-    val currentOutcome:AdminPolicyOutcome?=null,val activePolicyRevision:Long?=null,val receivedAtMs:Long?=null) {
+    val currentOutcome:AdminPolicyOutcome?=null,val activePolicyRevision:Long?=null,val receivedAtMs:Long?=null,
+    val needsRefresh:Boolean=false) {
+    // Keep only the navigation anchor if the card is being rechecked or the read failed.
+    fun withoutReport() = AdminDeviceRow(id, 0, 0, "", needsRefresh = true)
     val hasPolicyIssue:Boolean get()=currentOutcome==AdminPolicyOutcome.DEGRADED || currentOutcome==AdminPolicyOutcome.ROLLED_BACK
     override fun toString()="AdminDeviceRow([redacted])"
 }
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
+    fun withRow(row: AdminDeviceRow) = copy(devices = devices.map { if (it.id == row.id) row else it })
     override fun toString()="AdminDevicesPage([redacted])"
 }
 internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null) {

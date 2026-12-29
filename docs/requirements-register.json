@@ -2664,10 +2664,12 @@
         "docs/mobile-admin-control-api.md",
         "docs/mobile-layered-editor-contract.md",
         "docs/mobile-admin-browser.md",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AccountNavigationTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ExpressiveNavigationTest.kt"
       ],
-      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent.",
-      "remainingScope": "Accepted native and physical login/capability visibility, full menu/user administration and live configured control-plane acceptance."
+      "implementationScope": "The account button and application menu share one foreground, generation-bound lookup for a current administrative discovery grant. The controller checks the active device and session before returning a Custom Tab target. The signed-out service portal and explicit native login remain separate.",
+      "remainingScope": "Verify role visibility with real browser and native sessions on a phone, including withdrawal during a live session. Complete the remaining native user administration workflows."
     },
     {
       "id": "MOB-02",
@@ -2682,10 +2684,12 @@
         "docs/mobile-admin-control-api.md",
         "docs/mobile-publication-provenance.md",
         "docs/mobile-layered-editor-contract.md",
-        "docs/native-layered-editor.md"
+        "docs/native-layered-editor.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminActivationInventoryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt"
       ],
-      "implementationScope": "v89 source-pending extends the assigned-device workflow with paged conflict/diff and explicit detail, bound choices and confirmed local-only rebase after fresh head, saved-draft CAS and actual encrypted-record checks. A cached read-only preview diff retains the original proposal/CAS/deadline. The new14 identity and21 Android outcomes raise required floors to200/398; no execution or live acceptance is claimed.",
-      "remainingScope": "Initial assignment, user search and complete policy/profile administration, rollback/diagnosis actions, physical mobile UX, native OIDC/MFA and live server authorization remain open. Unknown HTTP mutation outcomes retain pending ownership until exact reconciliation; unsupported workflows use the full web panel."
+      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding.",
+      "remainingScope": "Initial assignment, user search, full policy and profile administration, rollback and diagnosis actions and live mobile authorization checks remain open."
     },
     {
       "id": "MOB-03",
@@ -2746,10 +2750,12 @@
         "docs/mobile-admin-native-ui.md",
         "docs/mobile-admin-controller.md",
         "docs/mobile-admin-control-api.md",
-        "docs/mobile-layered-editor-contract.md"
+        "docs/mobile-layered-editor-contract.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminActivationInventoryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt"
       ],
-      "remainingScope": "Native literal-prefix search now binds every page to the signed administrative request. One-hand UX on the physical device, authenticated browser/Keycloak integration, initial assignment, changed-head rebase and complete quick-administration workflows remain required; source/presentation tests are not their acceptance.",
-      "implementationScope": "v88 source-pending coordinator and route tests cover explicit save/preview/publish, bounded review, encrypted restart recovery, unsaved-RAM removal and finite conflict/reauthentication presentation. All builds and executable suites remain GitHub Actions only."
+      "remainingScope": "Physical one-handed navigation, return from browser with an active draft and end-to-end quick assignment, diagnosis and rollback remain separate acceptance work.",
+      "implementationScope": "Native shortcuts are scoped to one foreground visit. Exact-device refresh preserves the page, clears stale documents and actions and closes a card that no longer matches the issue filter. The editor supports explicit save, review, publication and encrypted restart recovery."
     },
     {
       "id": "MOB-07",

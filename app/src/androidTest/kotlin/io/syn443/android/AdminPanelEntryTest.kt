@@ -10,12 +10,14 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.vpn.AdminPanelBrowser
-import io.syn443.android.vpn.AdminPanelEntry
+import io.syn443.android.vpn.rememberAdminPanelEntry
 import io.syn443.identity.Identity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -48,10 +50,12 @@ class AdminPanelEntryTest {
         val attempts=CopyOnWriteArrayList<Intent>();val context=browser(attempts)
         val lookups=AtomicInteger();val native=AtomicInteger();val failures=AtomicInteger()
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
-            AdminPanelEntry(true,true,false,7,true,
+            val admin=rememberAdminPanelEntry(true,true,false,7,true,
                 requestPanel={generation->assertEquals(7L,generation);lookups.incrementAndGet();target},
                 openPanel={AdminPanelBrowser.open(context,it,0xff20242a.toInt(),0xff101419.toInt())},
                 onSeparateLogin={native.incrementAndGet()},onFailure={failures.incrementAndGet()})
+            admin.AccountLinks()
+            HomeNavigation(admin.shortcut) { error("unexpected destination") }
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertIsDisplayed().performClick()
         compose.waitUntil(5000) {attempts.size==1}
@@ -63,6 +67,14 @@ class AdminPanelEntryTest {
         compose.onNodeWithTag("auth-additional-options").performClick()
         compose.onNodeWithTag("auth-separate-admin-login").performClick()
         compose.runOnIdle {assertEquals(1,native.get());assertEquals(1,lookups.get());assertEquals(1,attempts.size)}
+        compose.onNodeWithTag("menu-admin-panel").assertTextEquals("Администрирование").assertIsEnabled().performClick()
+        compose.waitUntil(5000) { attempts.size==2 }
+        compose.runOnIdle {
+            assertEquals(2,lookups.get());assertEquals(0,failures.get())
+            val menu=attempts.last()
+            assertEquals(intent.action,menu.action);assertEquals(intent.dataString,menu.dataString)
+            assertTrue(menu.hasExtra(CustomTabsIntent.EXTRA_SESSION));assertFalse(menu.hasExtra(Browser.EXTRA_HEADERS))
+        }
     }
 
     @Test fun ordinaryAccountAndLostGrantGenerationForegroundOrCompositionNeverLaunchLatePanel() {
@@ -72,20 +84,38 @@ class AdminPanelEntryTest {
         var reply=CompletableDeferred<String?>()
         val entered=AtomicInteger();val exited=AtomicInteger();val launched=AtomicInteger()
         val failures=AtomicInteger()
+        var lastMenu: (() -> Unit)? = null
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
             val displayedVisit=visit.value
-            if(mounted.value)AdminPanelEntry(true,granted.value,false,generation.value,foreground.value,
-                requestPanel={entered.incrementAndGet();try {reply.await()}finally {exited.incrementAndGet()}},
-                openPanel={launched.incrementAndGet()},onSeparateLogin={},onFailure={failures.incrementAndGet()},
-                visit=displayedVisit,liveVisit={liveVisit.get().toLong()==displayedVisit})
+            if(mounted.value) {
+                val admin=rememberAdminPanelEntry(true,granted.value,false,generation.value,foreground.value,
+                    requestPanel={entered.incrementAndGet();try {reply.await()}finally {exited.incrementAndGet()}},
+                    openPanel={launched.incrementAndGet()},onSeparateLogin={},onFailure={failures.incrementAndGet()},
+                    visit=displayedVisit,liveVisit={liveVisit.get().toLong()==displayedVisit})
+                SideEffect { lastMenu=admin.shortcut?.open }
+                admin.AccountLinks()
+                HomeNavigation(admin.shortcut) { error("unexpected destination") }
+            }
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
+        val menu=compose.onNodeWithTag("menu-admin-panel")
+        menu.assertDoesNotExist()
         compose.runOnIdle {assertEquals(0,entered.get())}
+        var stale: (() -> Unit)? = null
         val changes=listOf("grant","generation","foreground","composition","visit","beforeFrame")
         for((index,change) in changes.withIndex()) {
             compose.runOnIdle {reply=CompletableDeferred();granted.value=true;foreground.value=true;mounted.value=true}
-            compose.onNodeWithTag("auth-admin-panel").performClick()
+            menu.assertIsEnabled()
+            compose.runOnIdle {
+                stale?.invoke()
+                stale=checkNotNull(lastMenu)
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {assertEquals(index,entered.get())}
+            if (index%2==0) menu.performClick() else compose.onNodeWithTag("auth-admin-panel").performClick()
             compose.waitUntil(5000) {entered.get()==index+1}
+            menu.assertIsNotEnabled()
+            compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled()
             compose.runOnIdle {
                 when(change) {
                     "grant"->granted.value=false
@@ -108,6 +138,7 @@ class AdminPanelEntryTest {
                 Unit
             }
             compose.waitUntil(5000) {exited.get()==index+1}
+            if(change in setOf("grant","foreground","composition"))menu.assertDoesNotExist()
             compose.runOnIdle {reply.complete(target);assertEquals(0,launched.get())}
         }
         // A stale click cannot replay the request, even with no new frame yet.
@@ -130,9 +161,10 @@ class AdminPanelEntryTest {
         val calls=AtomicInteger();val failures=AtomicInteger();val native=AtomicInteger()
         val cleanupEntered=CompletableDeferred<Unit>();val releaseCleanup=CompletableDeferred<Unit>()
         val oldFinished=AtomicInteger()
+        var menuClick: (() -> Unit)? = null
         val attempts=CopyOnWriteArrayList<Intent>();val context=browser(attempts,missing=true)
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
-            AdminPanelEntry(true,true,busy.value,7,true,
+            val admin=rememberAdminPanelEntry(true,true,busy.value,7,true,
                 requestPanel={
                     val call=calls.incrementAndGet()
                     if(call==4)currentCoroutineContext()[Job]!!.invokeOnCompletion {oldFinished.incrementAndGet()}
@@ -145,12 +177,24 @@ class AdminPanelEntryTest {
                 },
                 openPanel={AdminPanelBrowser.open(context,it,0xff20242a.toInt(),0xff101419.toInt())},
                 onSeparateLogin={native.incrementAndGet()},onFailure={failures.incrementAndGet()})
+            SideEffect { menuClick=admin.shortcut?.open }
+            admin.AccountLinks()
+            HomeNavigation(admin.shortcut) { error("unexpected destination") }
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled()
+        val menu=compose.onNodeWithTag("menu-admin-panel")
+        menu.assertIsNotEnabled().performClick()
         compose.runOnIdle {assertEquals(0,calls.get());busy.value=false}
-        compose.onNodeWithTag("auth-admin-panel").performClick()
+        compose.onNodeWithTag("auth-admin-panel").assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick) { click ->
+                // Two entry points before a disabled frame is drawn.
+                val other = checkNotNull(menuClick)
+                click()
+                other()
+            }
         compose.waitUntil(5000) {calls.get()==1}
         compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled().performClick()
+        menu.assertIsNotEnabled().performClick()
         compose.runOnIdle {assertEquals(1,calls.get());reply.complete(null)}
         compose.waitUntil(5000) {failures.get()==1}
         compose.runOnIdle {assertEquals(0,attempts.size);reply=CompletableDeferred<String?>().also {it.complete(target)}}

@@ -5,11 +5,13 @@ in an AndroidX Custom Tab. The toolbar/navigation colors come from the app, the
 tab requests the dark scheme and visible title, and ordinary browser Back/Close
 returns to the app. AndroidX Browser is pinned to1.10.0.
 
-The home action `Администрирование` uses the ordinary device session's current
-server-proven discovery grant. A tap reads the existing same-UID navigation
+The home action `Администрирование` and the matching item in `Приложение`
+use the current device session's server-proven discovery grant. They share
+a single pending request. A second tap in the same frame has no extra effect. A tap reads the existing same-UID navigation
 endpoint off the main thread and directly opens that Custom Tab. Ordinary
-accounts without a grant have no home action. Collapsed account settings retain
-the separate native administrator sign-in; it no longer shares the home callback.
+accounts without a grant have neither shortcut. The service portal displayed
+before device login has its own signed profile and independent browser login.
+Collapsed account settings retain a separate native administrator sign-in.
 Neither action substitutes for the browser's own authorization.
 
 The home continuation belongs to the current resumed screen and login generation.
@@ -43,7 +45,7 @@ inspect intents and scoped discovery; they do not establish actual browser
 rendering, Keycloak authentication or a live administrative card. Those remain
 physical acceptance steps.
 
-The direct home entry adds three `AdminPanelEntryTest` Compose outcomes and
+The home and menu entries share three `AdminPanelEntryTest` Compose outcomes and
 `LoginControllerTest.expiredAdministrativeGrantCannotLaunchOfflineOrSurviveExplicitDenial`
 to that mandatory API29/35/37 inventory. They cover the actual button-to-Custom-Tab
 intent and separate native callback, absent/revoked/foreign/paused/disposed scope,

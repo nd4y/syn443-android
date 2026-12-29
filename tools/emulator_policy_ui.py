@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import time
 import xml.etree.ElementTree as ET
+from enum import Enum
 from run_vpn_process_faults import adb
 
 
@@ -168,6 +169,28 @@ _EVIDENCE_REASONS=frozenset(('not_observed','unavailable','oversized','malformed
 _EVIDENCE_COUNTS=('focus_before','focus_after','recent_anr','process_start','active_anr','matching_process')
 
 
+class _EventField(Enum):
+    LINE='line'
+    ARITY='arity'
+    USER='user'
+    PID='pid'
+    ANR_PROCESS='anr_process'
+    ANR_FLAGS='anr_flags'
+    START_UID='start_uid'
+    START_PROCESS='start_process'
+
+
+def _anr_category(name):
+    categories={
+        b'com.android.settings':'settings',b'com.android.systemui':'system_ui',
+        b'com.android.launcher3':'launcher',b'com.google.android.apps.nexuslauncher':'launcher',
+        b'com.android.permissioncontroller':'permission_controller',b'com.google.android.permissioncontroller':'permission_controller',
+        b'com.google.android.gms':'google_services',b'com.android.vending':'play_store',
+        b'io.syn443.android':'syn443_app',b'io.syn443.android:controller':'syn443_controller',b'io.syn443.android:engine':'syn443_engine',
+    }
+    return categories.get(name)
+
+
 def _owner_evidence(evidence,stage,reason,counts=None,correlated=False):
     """Owned, fixed diagnostic data only. Never navigation/recovery authority."""
     if type(evidence) is not dict:return
@@ -219,6 +242,15 @@ def correlated_anr_owner(before,after,events,processes,started,finished,*,eviden
     if focus is None or _anr_focus(after) is None:return stop('focus','malformed')
     if focus!=_anr_focus(after):return stop('focus','changed')
     if type(started) is not int or type(finished) is not int or not 0<=finished-started<=10:return stop('clock','malformed')
+    def malformed(field):
+        result=stop('events','malformed')
+        if type(evidence) is dict:
+            evidence['eventField']=field.value
+            # The two matching focus windows are a hint only. The rejected
+            # event may concern an unrelated process, so ownership is unknown.
+            hint=_anr_category(focus[2])
+            if hint is not None:evidence['focusHint']=hint
+        return result
     # Device wall time has second precision; allow its current second, not
     # another clock's time. A recent event must be at most two minutes old.
     oldest=(finished-120)*1_000_000;newest=(finished+1)*1_000_000
@@ -227,17 +259,22 @@ def correlated_anr_owner(before,after,events,processes,started,finished,*,eviden
         if len(line)>16_384:return stop('events','oversized')
         if not re.search(rb'\bam_(?:anr|proc_start)\s*:',line):continue
         match=re.fullmatch(rb'([0-9]{9,12})\.([0-9]{3,6})\s+[0-9]+\s+[0-9]+\s+I\s+(am_anr|am_proc_start)\s*:\s*\[([^\r\n]*)\]',line.strip())
-        if match is None:return stop('events','malformed')
+        if match is None:return malformed(_EventField.LINE)
         stamp=int(match[1])*1_000_000+int(match[2].ljust(6,b'0'))
         fields=match[4].split(b',',4)
-        if len(fields)!=5 or not all(re.fullmatch(rb'[0-9]{1,10}',field) for field in fields[:2]):return stop('events','malformed')
+        if len(fields)!=5:return malformed(_EventField.ARITY)
+        if not re.fullmatch(rb'[0-9]{1,10}',fields[0]):return malformed(_EventField.USER)
+        if not re.fullmatch(rb'[0-9]{1,10}',fields[1]):return malformed(_EventField.PID)
         user,pid=map(int,fields[:2])
-        if user>9999 or not 0<pid<=2_147_483_647:return stop('events','malformed')
+        if user>9999:return malformed(_EventField.USER)
+        if not 0<pid<=2_147_483_647:return malformed(_EventField.PID)
         if match[3]==b'am_anr':
-            if not re.fullmatch(rb'[A-Za-z0-9_.:]{1,160}',fields[2]) or not re.fullmatch(rb'[0-9]{1,10}',fields[3]):return stop('events','malformed')
+            if not re.fullmatch(rb'[A-Za-z0-9_.:]{1,160}',fields[2]):return malformed(_EventField.ANR_PROCESS)
+            if not re.fullmatch(rb'[0-9]{1,10}',fields[3]):return malformed(_EventField.ANR_FLAGS)
             parsed.append((stamp,'anr',user,pid,fields[2],None))
         else:
-            if not re.fullmatch(rb'[0-9]{1,10}',fields[2]) or not re.fullmatch(rb'[A-Za-z0-9_.:]{1,160}',fields[3]):return stop('events','malformed')
+            if not re.fullmatch(rb'[0-9]{1,10}',fields[2]):return malformed(_EventField.START_UID)
+            if not re.fullmatch(rb'[A-Za-z0-9_.:]{1,160}',fields[3]):return malformed(_EventField.START_PROCESS)
             uid=int(fields[2])
             if uid>2_147_483_647 or uid//100_000!=user:return stop('process_start','identity_mismatch')
             parsed.append((stamp,'start',user,pid,fields[3],uid))
@@ -275,14 +312,7 @@ def correlated_anr_owner(before,after,events,processes,started,finished,*,eviden
         if (user,pid,name,uid)==(event[2],event[3],event[4],source[5]):candidates.append(name)
     counts['matching_process']=min(2,len(candidates))
     if len(candidates)!=1:return stop('process','identity_mismatch' if len(candidates)==0 else 'ambiguous')
-    categories={
-        b'com.android.settings':'settings',b'com.android.systemui':'system_ui',
-        b'com.android.launcher3':'launcher',b'com.google.android.apps.nexuslauncher':'launcher',
-        b'com.android.permissioncontroller':'permission_controller',b'com.google.android.permissioncontroller':'permission_controller',
-        b'com.google.android.gms':'google_services',b'com.android.vending':'play_store',
-        b'io.syn443.android':'syn443_app',b'io.syn443.android:controller':'syn443_controller',b'io.syn443.android:engine':'syn443_engine',
-    }
-    category=categories.get(candidates[0])
+    category=_anr_category(candidates[0])
     if category is None:return stop('owner','unmapped_owner')
     _owner_evidence(evidence,'complete','known_owner',counts,True)
     return {'category':category,'correlated':True}
