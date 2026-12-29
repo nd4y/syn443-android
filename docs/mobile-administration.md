@@ -1,5 +1,10 @@
 # Administration entry
 
+The [native inventory](mobile-admin-native-ui.md) lets a signed-in operator
+find users by account ID, choose one account and search or page through
+its accessible devices. This needs a server with the user directory action.
+An older server can still open the existing device inventory.
+
 The [native editor](native-layered-editor.md) can publish a saved first
 configuration for one unassigned device after an explicit preview and
 confirmation. Creating the first draft requires the web panel. The shortcut

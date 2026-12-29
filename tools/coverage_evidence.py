@@ -7,7 +7,7 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'SupportArchiveSubmission', 'SupportArchiveReceipt', 'PendingArchiveBody',
     'ChatRefreshGate', 'Identity', 'Bootstrap', 'Pending', 'BoundedHttp', 'BoundedHttpKt', 'BoundedHttp.Scope',
     'AdminDiscovery', 'AdminDiscoveryGuard', 'AdminProtocol.Companion',
-    'AdminControl', 'AdminControl.Read', 'AdminActivation', 'AdminDeviceSummary', 'AdminDevicePage', 'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',
+    'AdminControl', 'AdminControl.Read', 'AdminActivation', 'AdminDeviceSummary', 'AdminDevicePage', 'AdminUserPage', 'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',
     'AdminServiceDiscovery', 'AdminServiceDiscovery.Companion', 'AdminServiceManifest',
     'AdminLayerControl', 'AdminLayerAction', 'AdminLayerEdit',
     'AdminLayerRequest', 'AdminLayerExpected', 'AdminLayerProposal', 'AdminLayerReply',

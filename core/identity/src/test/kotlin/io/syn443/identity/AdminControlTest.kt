@@ -80,6 +80,40 @@ class AdminControlTest {
             AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceRuntime(invalidId,session,IdentityScope())}
         }
         assertEquals(count,f.calls.size)
+
+        val owners=(0..32).map {"z_A-"+it.toString().padStart(2,'0')+"x".repeat(36)+"A"}
+        val cursor=owners[31]
+        val firstWire=" \n"+f.users(owners.take(32),cursor)+"\n"
+        f.handler={f.reply(firstWire)}
+        val users=f.client.listUsers("",session,IdentityScope(),"Z_a-")
+        assertEquals(firstWire,users.wireJson());assertEquals(f.oauth.wall,users.observedAtMs)
+        assertEquals(owners.take(32),users.owners);assertEquals(cursor,users.next)
+        assertThrows(UnsupportedOperationException::class.java){(users.owners as MutableList<*>).clear()}
+        assertEquals("AdminUserPage([redacted])",users.toString())
+        f.verify(f.calls.last(),session,prefix="Z_a-")
+        assertEquals("configuration.users.list",Identity.objectJSON(checkNotNull(f.calls.last().body).decodeToString()).getValue("action").jsonPrimitive.content)
+        f.handler={f.reply(f.users(owners.takeLast(1)))}
+        val last=f.client.listUsers(users.next,session,IdentityScope(),owners.last().uppercase())
+        assertEquals(owners.last(),last.owners.single());assertTrue(last.next.isEmpty())
+        f.verify(f.calls.last(),session,cursor,owners.last().uppercase())
+        f.handler={f.reply(f.users(emptyList()))}
+        assertTrue(f.client.listUsers("",session,IdentityScope()).owners.isEmpty())
+        f.verify(f.calls.last(),session)
+        val invalidDigest=cursor.dropLast(1)+"B"
+        val single=f.users(listOf(cursor))
+        val badPages=listOf(f.users(owners),f.users(owners.take(2).reversed()),f.users(listOf(cursor,cursor)),
+            f.users(listOf(cursor),cursor),f.users(owners.take(32),owners[30]),f.users(listOf(invalidDigest)),
+            f.users(listOf("short")),f.changed(single,mapOf("observedAtMs" to JsonPrimitive(1))),
+            f.changed(single,mapOf("total" to JsonPrimitive(1))),f.changed(single,mapOf("next" to JsonNull)),
+            single.replace("\"owner\":","\"device\":1,\"owner\":"),single.replace("\"owner\":","\"owner\":1,\"owner\":"),
+            f.page(),single.padEnd(4097))
+        for(wire in badPages) {
+            f.handler={f.reply(wire)}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listUsers("",session,IdentityScope())}
+        }
+        f.handler={f.reply(single)}
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listUsers(cursor,session,IdentityScope())}
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listUsers("",session,IdentityScope(),"zBa")}
     }
     @Test fun deviceSearchBindsLiteralPrefixAndCursorInTheSignedBodyAndRejectsForeignRows() {
         val f=AdminControlFixture()
@@ -96,6 +130,32 @@ class AdminControlTest {
             AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {f.client.listDevices("",session,IdentityScope(),it)}
         }
         assertEquals(before,f.calls.size)
+
+        val owner=Identity.hash("synthetic-filtered-owner".toByteArray())
+        val filtered=f.page(listOf("z_a-02"),expiry=JsonPrimitive(true),until=JsonPrimitive(f.oauth.wall+60_000))
+        f.handler={f.reply(filtered)}
+        val scoped=f.client.listDevices("z_a-01",session,IdentityScope(),prefix,includeReportExpiry=true,owner=owner)
+        assertEquals(filtered,scoped.wireJson());assertTrue(scoped.reportExpiry)
+        assertEquals("z_a-02",scoped.devices.single().device)
+        f.verify(f.calls.last(),session,"z_a-01",prefix,includeReportExpiry=true,owner=owner)
+        f.handler={f.reply(f.page(emptyList()))}
+        assertTrue(f.client.listDevices("",session,IdentityScope(),owner=owner).devices.isEmpty())
+        f.verify(f.calls.last(),session,owner=owner)
+        f.handler={f.reply(filtered.replace("\"device\":","\"owner\":\"$owner\",\"device\":"))}
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {
+            f.client.listDevices("",session,IdentityScope(),includeReportExpiry=true,owner=owner)
+        }
+        val sent=f.calls.size;val signed=f.signatures
+        for(invalid in listOf("short",owner+"=",owner.dropLast(1)+"B",owner.dropLast(1)+"/")) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listUsers(invalid,session,IdentityScope())}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listDevices("",session,IdentityScope(),owner=invalid)}
+        }
+        for(invalid in listOf("x".repeat(44),"ки","%","a/b")) {
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listUsers("",session,IdentityScope(),invalid)}
+        }
+        assertThrows(IllegalArgumentException::class.java){AdminControl.request(AdminControl.Read.USERS,"",includeReportExpiry=true)}
+        assertThrows(IllegalArgumentException::class.java){AdminControl.request(AdminControl.Read.USERS,"",owner=owner)}
+        assertEquals(sent,f.calls.size);assertEquals(signed,f.signatures)
     }
     @Test fun configurationPreservesTheEntireUtf8ReplyAndRejectsMismatchedOuterMetadata() {
         val f=AdminControlFixture();val session=f.login()
@@ -241,6 +301,7 @@ class AdminControlTest {
         val f=AdminControlFixture();val session=f.login();val signed=f.signatures
         val cancelled=IdentityScope().apply {cancel()}
         AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.listDevices("",session,cancelled)}
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.listUsers("",session,cancelled)}
         assertTrue(f.calls.isEmpty());assertEquals(signed,f.signatures);assertTrue(session.available())
         val late=IdentityScope();f.handler={f.reply(f.runtime()).also {late.cancel()}}
         AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.deviceRuntime(f.device,session,late)}
@@ -315,6 +376,19 @@ class AdminControlTest {
             AdminAuthFixture.failure(reason){f.client.listDevices("",session,IdentityScope(),includeReportExpiry=request)}
             assertEquals(before+1,f.calls.size)
         }
+        val selected=Identity.hash("synthetic-owner-for-compatibility".toByteArray())
+        for(response in listOf(f.reply(unsupported,400),f.reply(f.page()))) {
+            val before=f.calls.size
+            f.handler={response}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {
+                f.client.listDevices("synthetic-a",session,IdentityScope(),"Syn",includeReportExpiry=true,owner=selected)
+            }
+            f.verify(f.calls.drop(before).single(),session,"synthetic-a","Syn",includeReportExpiry=true,owner=selected)
+        }
+        val usersBefore=f.calls.size
+        f.handler={f.reply(unsupported,400)}
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.listUsers("",session,IdentityScope())}
+        f.verify(f.calls.drop(usersBefore).single(),session)
         noRepeat(f.reply(unsupported,400),request=false)
         noRepeat(f.reply(unsupported,400,mapOf("DPoP-Nonce" to listOf("synthetic-control-nonce"))))
         noRepeat(f.reply(unsupported,400,mapOf("content-type" to listOf("text/plain"))))
@@ -519,7 +593,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
             "code" to "synthetic-code","state" to pending.state,"iss" to oauth.metadata.issuer)),pending,7,issuer,IdentityScope())
     }
     fun claims(call:Call)=Identity.objectJSON(Policy.utf8(Policy.decode64(call.headers.getValue("DPoP").split('.')[1])))
-    fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false) {
+    fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false,owner:String="") {
         assertEquals("POST",call.method);assertEquals(oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("DPoP "+session.accessToken,call.headers["Authorization"])
         assertFalse(call.headers.keys.any {it.equals("origin",true)})
@@ -529,9 +603,10 @@ internal class AdminControlFixture(lifetime:Long=3600) {
         val action=envelope.getValue("action").jsonPrimitive.content
         val payload=envelope.getValue("payload").jsonObject
         val expected=buildJsonObject {
-            if(action=="configuration.devices.list") {
+            if(action=="configuration.devices.list" || action=="configuration.users.list") {
                 put("after",after)
                 if(prefix.isNotEmpty())put("prefix",prefix)
+                if(owner.isNotEmpty())put("owner",owner)
             } else put("id",device)
             if(includeReportExpiry)put("includeReportExpiry",true)
         }
@@ -557,6 +632,10 @@ internal class AdminControlFixture(lifetime:Long=3600) {
     fun activation()=buildJsonObject {
         put("state","reported");put("policyRevision",4);put("outcome","committed");put("activePolicyRevision",4);put("receivedAtMs",oauth.wall-500)
     }
+    fun users(owners:List<String>,next:String="")=Canonical.encode(buildJsonObject {
+        put("users",JsonArray(owners.map {owner->buildJsonObject {put("owner",owner)}}))
+        put("next",next);put("observedAtMs",oauth.wall)
+    })
     fun page(ids:List<String> = listOf(device),next:String="",report:JsonObject=activation(),
         expiry:JsonElement?=null,until:JsonElement?=null)=Canonical.encode(buildJsonObject {
         put("devices",JsonArray(ids.map {buildJsonObject {

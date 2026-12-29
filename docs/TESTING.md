@@ -2,6 +2,22 @@
 
 ## Mobile administrative entry and card refresh
 
+Two required AdminOperationRouteTest cases cover the user directory. They
+exercise explicit search, keyboard submission, a literal prefix, invalid and
+empty input, continuation across two pages, owner selection, device search,
+refresh and reset. The tests reject a changed account on a card, deny a
+scoped read, change the login generation and cancel an outstanding lookup
+at logout. Fake bridge calls are counted so an unintended global list read
+fails the test. The protocol and controller suites cover the request and
+reply bounds, the account digest and the absence of a broader retry.
+
+A separate prototype test verifies that the model actually starts, waits
+for a result and stops before it rejects the late result. This check covers
+a UI model only. The VPN lifecycle suite tests the service separately.
+Camera denial diagnostics retain only categories for window and layout
+changes and elapsed times. A final observation can never authorize a tap or
+substitute for the system permission decision.
+
 The existing browser and inventory suites cover the home and menu actions
 together. They exercise a large-font layout, grant changes on one account,
 two taps in a single frame, rapid foreground changes and an intercepted

@@ -2696,9 +2696,13 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerInitial.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorRouteTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorRouteTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminUserPicker.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminControl.kt"
       ],
-      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time. A signed-in operator can choose an existing first device draft on an unassigned card, inspect its read-only projection and confirm one recipient. Creating a first draft remains a web action.",
+      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time. A signed-in operator can choose an existing first device draft on an unassigned card, inspect its read-only projection and confirm one recipient. Creating a first draft remains a web action. The native inventory offers explicit account ID search, selection and owner-filtered device pages. It does not search by name or email.",
       "remainingScope": "Initial assignment, user search, full policy and profile administration, rollback and diagnosis actions and live mobile authorization checks remain open."
     },
     {
@@ -2770,10 +2774,14 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerInitial.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorRouteTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorRouteTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminUserPicker.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminControl.kt"
       ],
       "remainingScope": "Physical one-handed navigation, return from browser with an active draft and end-to-end quick assignment, diagnosis and rollback remain separate acceptance work.",
-      "implementationScope": "Native shortcuts are scoped to one foreground visit. Exact-device refresh preserves the page, clears stale documents and actions and closes a card that no longer matches the issue filter. The editor supports explicit save, review, publication and encrypted restart recovery. Expiring a selected issue closes the filtered card without discarding the active editor. Resume and late replies age both views without another request. First-assignment recovery retains the saved owner binding across process death. It blocks publication for changed copies and isolates unresolved actions from other cards."
+      "implementationScope": "Native shortcuts are scoped to one foreground visit. Exact-device refresh preserves the page, clears stale documents and actions and closes a card that no longer matches the issue filter. The editor supports explicit save, review, publication and encrypted restart recovery. Expiring a selected issue closes the filtered card without discarding the active editor. Resume and late replies age both views without another request. First-assignment recovery retains the saved owner binding across process death. It blocks publication for changed copies and isolates unresolved actions from other cards. User selection preserves account scope on each page and card, retires previous responses on logout and prevents fallback to a broader inventory read."
     },
     {
       "id": "MOB-07",

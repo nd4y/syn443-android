@@ -383,15 +383,27 @@ class CameraPermissionTest(unittest.TestCase):
         root = self.prompt()
         window = ('permission', (root[0].get('package'), 'grant', b'1'))
         taps = []
-        with patch.object(camera, 'tree', return_value=root) as tree, \
+        sampled = []
+
+        def observe(pressed, deadline):
+            sampled.append(self.now)
+            self.assertEqual(window[1], pressed[0])
+            self.assertEqual(45, deadline)
+            return 'same_ready'
+
+        with patch.object(camera, 'last_press_observation', side_effect=observe), \
+                patch.object(camera, 'tree', return_value=root) as tree, \
                 patch.object(camera, 'focused_window', return_value=window) as focus, \
                 patch.object(camera, 'display_size', return_value=(1080, 1920)) as sizes, \
                 patch.object(camera, 'installed_camera_state', return_value=(False, False)) as state, \
                 patch.object(camera, 'tap', side_effect=lambda _: taps.append(('tap', self.now))), \
                 patch.object(camera, 'short_press', side_effect=lambda _: taps.append(('press', self.now))):
-            with self.assertRaisesRegex(AssertionError, 'taps=3'):
+            with self.assertRaisesRegex(AssertionError, 'taps=3') as failure:
                 camera.deny_camera()
+            self.assertIn("changes=['first', 'same_ready', 'same_ready'], after_last=same_ready", str(failure.exception))
             self.assertEqual(['tap', 'press', 'tap'], [kind for kind, _ in taps])
+            self.assertEqual(1, len(sampled))
+            self.assertGreaterEqual(sampled[0] - taps[-1][1], 2)
             self.assertEqual((6, 6, 6), (sizes.call_count, tree.call_count, focus.call_count))
             times = [t for _, t in taps]
             self.assertTrue(all(2 <= later - earlier for earlier, later in zip(times, times[1:])))
@@ -406,6 +418,72 @@ class CameraPermissionTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     camera.deny_camera()
             self.assertFalse(taps)
+
+    def test_denial_changes_track_each_confirmed_press_without_window_or_layout_data(self):
+        root = self.prompt()
+        moved = self.prompt()
+        moved[1].set('bounds', '[11,120][81,160]')
+        package = root[0].get('package')
+        first = ('permission', (package, 'grant', b'abc123'))
+        second = ('permission', (package, 'grant', b'def456'))
+        with patch.object(camera, 'tree', side_effect=[root] * 4 + [moved] * 2), \
+                patch.object(camera, 'focused_window', side_effect=[first] * 2 + [second] * 4), \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
+                patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
+                patch.object(camera, 'tap') as tap, patch.object(camera, 'short_press') as press, \
+                patch.object(camera, 'last_press_observation', return_value='unavailable') as sample, \
+                self.assertRaisesRegex(AssertionError, 'taps=3') as failure:
+            camera.deny_camera()
+        self.assertEqual([root[1], moved[1]], [call.args[0] for call in tap.call_args_list])
+        press.assert_called_once_with(root[1])
+        sample.assert_called_once()
+        self.assertEqual(second[1], sample.call_args.args[0][0])
+        message = str(failure.exception)
+        self.assertIn("changes=['first', 'window_changed', 'layout_changed'], after_last=unavailable", message)
+        self.assertIn("dispatch_ms=[0, 0, 0]", message)
+        for private in (package, 'abc123', 'def456', moved[1].get('bounds'), root[0].get('text')):
+            self.assertNotIn(private, message)
+
+    def test_final_camera_snapshot_has_no_input_or_decision_authority_and_cleans_up(self):
+        root = self.prompt()
+        package = root[0].get('package')
+        window = package, 'grant', b'abc123'
+        pressed = window, camera.camera_layout(list(root), root[1], (100, 200))
+        self.assertEqual('no_budget', camera.last_press_observation(pressed, 17))
+        camera.adb.assert_not_called()
+        moved = self.prompt()
+        moved[2].set('bounds', '[11,70][81,110]')
+        unsafe = self.prompt()
+        unsafe.set('rotation', '1')
+        ready = ('permission', window)
+        xml = ET.tostring(root)
+        for data, focus, expected in (
+                (xml, ready, 'same_ready'),
+                (xml, ('permission', (package, 'grant', b'def456')), 'window_changed'),
+                (ET.tostring(moved), ready, 'layout_changed'),
+                (ET.tostring(unsafe), ready, 'unsafe_layout'),
+                (b'<hierarchy/>', ready, 'no_target'),
+                (xml, ('keyguard', None), 'wrong_window'),
+                (xml, ('unavailable', None), 'unavailable'),
+                (b'<private-window/>', ready, 'unavailable'),
+                (b'private-invalid-xml', ready, 'unavailable'),
+                (b'x' * 1_048_577, ready, 'unavailable'),
+                (subprocess.TimeoutExpired('private-error', 1), ready, 'unavailable')):
+            replies = [b'ranchu', b'Physical size: 100x200\n', b'', data, b'']
+            with self.subTest(expected=expected), patch.object(camera, 'adb', side_effect=replies) as adb, \
+                    patch.object(camera, 'focused_window', return_value=focus), \
+                    patch.object(camera, 'installed_camera_state') as state, patch('builtins.print') as report:
+                self.assertEqual(expected, camera.last_press_observation(pressed, 20))
+                state.assert_not_called()
+                report.assert_not_called()
+                calls = adb.call_args_list
+                path = calls[2].args[-1]
+                self.assertRegex(path, r'^/data/local/tmp/syn443-denial-[0-9a-f]{16}\.xml$')
+                self.assertEqual([('shell', 'getprop', 'ro.hardware'), ('shell', 'wm', 'size'),
+                                  ('shell', 'uiautomator', 'dump', path), ('shell', 'cat', path),
+                                  ('shell', 'rm', '-f', path)], [item.args for item in calls])
+                self.assertEqual([1, 3, 5, 1, 1], [item.kwargs['timeout'] for item in calls])
+        camera.tap.assert_not_called()
 
     def test_last_press_always_has_one_read_even_if_settling_crosses_input_deadline(self):
         root = self.prompt()

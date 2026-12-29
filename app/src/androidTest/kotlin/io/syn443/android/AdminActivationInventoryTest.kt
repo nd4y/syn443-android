@@ -51,6 +51,10 @@ class AdminActivationInventoryTest {
         wire.toString().toByteArray(), "", startedElapsedMs = 200, nowElapsedMs = now).devices.single()
     private fun cardAt(wire: JSONObject, now: Long = 2199) = AdminWire.document(
         wire.toString().toByteArray(), AdminReadAction.CONFIGURATION, id(0), startedElapsedMs = 200, nowElapsedMs = now)
+    private fun user(index:Int)="Z_a-"+index.toString().padStart(2,'0')+"x".repeat(36)+"A"
+    private fun users(owners:List<String>,next:String="")=JSONObject()
+        .put("users",JSONArray().apply { owners.forEach { put(JSONObject().put("owner",it)) } })
+        .put("next",next).put("observedAtMs",1_000)
 
     @Test fun currentReportsDistinguishDegradationAndRollbackFromHistoricalEvidence():Unit=runBlocking(Dispatchers.IO) {
         val rows=decode(listOf(
@@ -138,6 +142,24 @@ class AdminActivationInventoryTest {
         assertTrue(synthetic.hasPolicyIssue)
         val plain = AdminDocument(emptyList(), "synthetic")
         assertSame(plain, plain.expire(Long.MAX_VALUE))
+        val owners=List(32,::user)
+        val first=AdminWire.users(users(owners,owners.last()).toString().toByteArray(),"","z_A-")
+        assertEquals(owners,first.owners);assertEquals(owners.last(),first.next)
+        assertEquals(1_000L,first.observedAtMs)
+        assertEquals("AdminUsersPage([redacted])",first.toString())
+        val last=AdminWire.users(users(listOf(user(32))).toString().toByteArray(), first.next,user(32).uppercase())
+        assertEquals(listOf(user(32)),last.owners);assertEquals("",last.next)
+        assertTrue(AdminWire.users(users(emptyList()).toString().toByteArray(),user(32)).owners.isEmpty())
+        assertTrue(AdminWire.users(users(owners).toString().toByteArray(),"").next.isEmpty())
+        assertEquals("",plain.owner)
+        assertEquals("",document.owner)
+        val owned=cardAt(card(rollback).put("owner",first.owners.first()))
+        assertEquals(user(0),owned.owner);assertEquals(user(0),owned.expire(2200).owner)
+        assertFalse(owned.toString().contains(user(0)));assertFalse(owned.summary.contains(user(0)))
+        assertEquals("",cardAt(card(rollback).put("owner","synthetic-owner")).owner)
+        assertEquals("",cardAt(card(rollback).put("effective",JSONObject().put("owner",user(0)))).owner)
+        val scoped=AdminWire.page(pageWire.toString().toByteArray(),"","ROW-",200,2199,requireExpiry=true)
+        assertEquals(row,scoped.devices.single())
     }
 
     @Test fun malformedReceiptsCannotClaimSuccessfulActivation():Unit=runBlocking(Dispatchers.IO) {
@@ -185,6 +207,34 @@ class AdminActivationInventoryTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             AdminWire.document(timedCard().toString().toByteArray(), AdminReadAction.RUNTIME, id(0))
+        }
+        fun reject(page:JSONObject,after:String="",prefix:String="") {
+            assertThrows(IllegalArgumentException::class.java) {
+                AdminWire.users(page.toString().toByteArray(),after,prefix)
+            }
+        }
+        val first=user(0);val second=user(1)
+        fun one()=users(listOf(first))
+        reject(one(),after=first);reject(one(),after=second)
+        reject(one(),after="bad");reject(one(),prefix="Zxa-")
+        reject(one(),prefix="Z%");reject(one(),prefix="z".repeat(44))
+        reject(users(listOf(first,first)));reject(users(listOf(second,first)))
+        reject(users(List(33,::user)));reject(users(List(32,::user),first))
+        reject(users(listOf(first),first));reject(one().put("next",JSONObject.NULL))
+        reject(one().put("owner",first));reject(one().apply {remove("observedAtMs")})
+        reject(one().apply {getJSONArray("users").getJSONObject(0).put("device",id(0))})
+        for(invalid in listOf(0L,"1000",9_007_199_254_740_992L,JSONObject.NULL)) {
+            reject(one().put("observedAtMs",invalid))
+        }
+        for(invalid in listOf(1,JSONObject.NULL,"","A".repeat(42)+"B",first+"=",first.dropLast(1))) {
+            reject(one().apply {getJSONArray("users").getJSONObject(0).put("owner",invalid)})
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminWire.users(one().toString().padEnd(4097).toByteArray(),"")
+        }
+        assertThrows(IllegalArgumentException::class.java) {cardAt(timedCard().put("owner",1))}
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminWire.page(page(emptyList(),timed=false).toString().toByteArray(),"",requireExpiry=true)
         }
     }
 

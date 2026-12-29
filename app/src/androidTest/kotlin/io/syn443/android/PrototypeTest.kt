@@ -13,6 +13,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import org.junit.Assert.assertEquals
@@ -158,10 +159,37 @@ class PrototypeTest {
     }
 
     @Test fun explicitStopRejectsLateCompletion() {
-        compose.onNodeWithTag("developer-tools").performScrollTo().performClick()
-        compose.onNodeWithTag("start").performScrollTo().performClick()
-        compose.onNodeWithTag("stop").performScrollTo().performClick()
-        compose.onNodeWithTag("apply").performScrollTo().performClick()
+        // The account section above this toggle can move while Home loads.
+        // HomeDestinationRoundTripTest covers opening it by touch and returning.
+        val tools = compose.onNodeWithTag("developer-tools")
+        tools.performScrollTo()
+        tools.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        tools.performSemanticsAction(SemanticsActions.OnClick) { open -> assertTrue(open()) }
+        tools.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
+        compose.onNodeWithTag("prototype").assertTextContains("тестовые данные", substring = true)
+        compose.onNodeWithTag("state").assertTextEquals("Остановлено")
+        compose.onNodeWithTag("outcome").assertTextEquals("Проверка ещё не запускалась")
+
+        // These are the synthetic routing model's buttons, never the real VPN.
+        // A missing job also yields rejection, so prove the pending job existed.
+        val start = compose.onNodeWithTag("start")
+        start.performScrollTo()
+        start.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        start.performTouchInput { click() }
+        compose.onNodeWithTag("state").assertTextEquals("Модель запущена")
+        compose.onNodeWithTag("outcome").assertTextEquals("Результат ожидает применения")
+
+        val stop = compose.onNodeWithTag("stop")
+        stop.performScrollTo()
+        stop.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        stop.performTouchInput { click() }
+        compose.onNodeWithTag("state").assertTextEquals("Остановлено")
+        compose.onNodeWithTag("outcome").assertTextEquals("Остановлено пользователем")
+
+        val apply = compose.onNodeWithTag("apply")
+        apply.performScrollTo()
+        apply.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        apply.performTouchInput { click() }
         compose.onNodeWithTag("state").assertTextEquals("Остановлено")
         compose.onNodeWithTag("outcome").assertTextEquals("Устаревший результат отклонён")
     }

@@ -1,4 +1,4 @@
-# Separate native administrative read-only UI
+# Native administrative inventory
 
 This source slice adds a dark-by-default Material3 administrative screen,
 separate administrative browser/callback navigation and a same-UID controller
@@ -6,7 +6,25 @@ bridge. It requires the independently integrated manifest/controller/API gates.
 No live login, mobile client registration, MFA, server ACL, physical UI or
 configuration publication is established by preparing these files.
 
-Use the device ID field to search the entire inventory visible to the current administrator. Tap Find or use the keyboard search action. Prefixes are case-insensitive. Underscores and hyphens match literally. Each request returns up to 32 devices and the next page uses the same prefix. Typing makes no network request. Select All devices to clear the search. Leaving the foreground clears both the text and the result.
+## Find a user and their devices
+
+Open **Найти пользователя** and enter the start of an account ID or leave
+the field empty. Tap **Найти пользователей** or the keyboard search action.
+The service lists up to 32 accessible account IDs at a time. It does not
+supply real names or email addresses. Only accounts with an accessible,
+approved device appear. Opening the form or typing does not send a request.
+
+Select one returned ID. Each device page, search and refresh stays within
+the exact account. A card read checks the device again and compares the
+account in its configuration before reading the VPN report. No device
+shortcuts can take you outside this selection. **Все устройства пользователя**
+clears the device prefix. **Сбросить выбор пользователя** restores the full
+authorized inventory. An access denial clears the results. Signing out or
+leaving the foreground discards the selection and both search fields.
+
+## Find a device
+
+Use the device ID field to search the selected account or the entire inventory visible to the current administrator. Tap Find or use the keyboard search action. Prefixes are case-insensitive. Underscores and hyphens match literally. Each request returns up to 32 devices and the next page uses the same prefix. Typing makes no network request. Select All devices to clear the search. Leaving the foreground clears both the text and the result.
 
 The screen offers administrative login/logout, a 32-device authorized page with
 an explicit after cursor, device selection, sequential configuration/runtime

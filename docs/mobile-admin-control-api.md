@@ -1,16 +1,22 @@
 # Typed read-only native administrative API
 
-The [mobile administrator screen](mobile-admin-native-ui.md) uses three
-typed reads on `AdminProtocol`. They list devices, retrieve a configuration
-and read the last runtime report. Publishing and editing use separate calls.
+The [mobile administrator screen](mobile-admin-native-ui.md) uses typed
+reads on `AdminProtocol` for user and device lists, configuration and
+the last runtime report. Publishing and editing use separate calls.
 GitHub Actions covers the protocol with injected replies. Live Keycloak,
 permissions, gateway access and physical acceptance are tracked separately.
 
 Every call targets exactly the signed `AdminBootstrap.apiOrigin` plus
 `/v1/control/action`. There is no arbitrary public action/body/URL method,
 browser-origin fallback or device-token promotion. A version 1 request has
-a fresh 43-character request ID and one fixed action. The list takes `after`
+a fresh 43-character request ID and one fixed action. The two lists take `after`
 and an optional `prefix`. Configuration and runtime reads take an `id`.
+The user list action `configuration.users.list` accepts a literal prefix of
+up to 43 ASCII letters, digits, hyphens or underscores. Matches ignore case.
+An entire owner ID or continuation must be a canonical 43-character base64url
+account digest. Selecting one sends `owner` on every device list request.
+The private controller requires a distinct read kind for this selection and
+rejects the request if the owner field is missing.
 The mobile panel requests `includeReportExpiry=true` only for
 `configuration.devices.list` and `configuration.inventory.get`. Other callers
 keep the existing default. IDs follow the server's 1 to 64 character ASCII
@@ -32,6 +38,8 @@ it. This requires HTTP 400, an exact JSON error containing only
 `code=catalog_invalid` and no DPoP nonce challenge. Both reads share the same
 20-second budget, administrative session and cancellation scope. The second
 request has a new ID, a new proof and an independent dispatch check.
+There is no compatibility retry for a user list or an owner-filtered
+device list. Removing a filter would change the scope of the operator's read.
 This compatibility path never repeats an edit or publication.
 
 HTTPS Date is observed against the session and latest admitted clock floor.
@@ -41,8 +49,8 @@ reject an access token, including before a later request, but cannot extend its
 fixed access/session deadlines. These domain reads may create the server's
 normal scoped audit/replay records; they do not change configuration authority.
 
-Reply limits are32,768 bytes for pages,4096 for runtime and524,288 for a
-configuration. They are bounded before UTF-8 decoding. The existing strict
+Reply limits are 32,768 bytes for device pages, 4,096 for user pages
+and runtime, and 524,288 for a configuration. They are bounded before UTF-8 decoding. The existing strict
 Canonical parser's byte, depth24, object64 and array128 limits remain unchanged
 for pages, runtime, OAuth and signed documents. Configuration replies use an
 isolated strict reader with the same524,288-byte, depth24, Unicode and safe

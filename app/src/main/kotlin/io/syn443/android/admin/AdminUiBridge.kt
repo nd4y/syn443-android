@@ -49,8 +49,11 @@ internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:S
     fun withRow(row: AdminDeviceRow) = copy(devices = devices.map { if (it.id == row.id) row else it })
     override fun toString()="AdminDevicesPage([redacted])"
 }
+internal data class AdminUsersPage(val owners:List<String>,val next:String,val observedAtMs:Long) {
+    override fun toString()="AdminUsersPage([redacted])"
+}
 internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null,
-    val validUntilElapsedMs:Long?=null) {
+    val validUntilElapsedMs:Long?=null,val owner:String="") {
     fun expire(nowMs: Long): AdminDocument {
         val deadline = validUntilElapsedMs ?: return this
         if (nowMs in 0L until deadline) return this
@@ -64,7 +67,25 @@ internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:
     fun fresh(now:Long)=now>=0 && now<expiresAtElapsedMs
     override fun toString()="AdminBrowserLaunch([redacted])"
 }
-internal enum class AdminReadAction(val wire:String) { DEVICES("devices"), CONFIGURATION("configuration"), RUNTIME("runtime"), PUBLICATION("publication") }
+internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
+    DEVICES("devices",32_768), CONFIGURATION("configuration",AdminWire.MAX_BODY), RUNTIME("runtime",4096),
+    PUBLICATION("publication",1024), USERS("users",4096), OWNER_DEVICES("user-devices",32_768);
+
+    // A lost owner on the private IPC must never broaden a scoped read to the full device list.
+    fun accepts(target:String,prefix:String="",owner:String=""):Boolean {
+        if (target.length>64 || prefix.length>64 || owner.length>43) return false
+        if (this==OWNER_DEVICES) {
+            if (!editorDigest(owner)) return false
+        } else if (owner.isNotEmpty()) return false
+        return when(this) {
+            USERS -> (target.isEmpty() || editorDigest(target)) &&
+                (prefix.isEmpty() || prefix.length<=43 && AdminWire.id.matches(prefix))
+            DEVICES, OWNER_DEVICES -> (target.isEmpty() || AdminWire.id.matches(target)) &&
+                (prefix.isEmpty() || AdminWire.id.matches(prefix))
+            else -> prefix.isEmpty() && AdminWire.id.matches(target)
+        }
+    }
+}
 internal class AdminUiFailure(code:String):Exception("administrative_operation_failed") {
     val code=code.uppercase(Locale.ROOT)
 }
@@ -86,6 +107,9 @@ internal interface AdminUiBridge {
     suspend fun browser(generation:Long):AdminBrowserLaunch
     suspend fun callback(raw:String)
     suspend fun devices(generation:Long,after:String="",prefix:String=""):AdminDevicesPage
+    suspend fun users(generation:Long,after:String="",prefix:String=""):AdminUsersPage = throw AdminUiFailure("UNAVAILABLE")
+    suspend fun devicesForOwner(generation:Long,owner:String,after:String="",prefix:String=""):AdminDevicesPage =
+        throw AdminUiFailure("UNAVAILABLE")
     suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
@@ -165,14 +189,15 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         require(raw.length in 1..8192)
         rpc("admin-callback",raw)
     }
-    private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null):ByteArray {
-        require(generation>=0 && (target.isEmpty() && action==AdminReadAction.DEVICES || AdminWire.id.matches(target)))
+    private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null,
+        owner:String=""):ByteArray {
+        require(generation>=0 && action.accepts(target,prefix,owner))
         require(if(action==AdminReadAction.PUBLICATION)publication?.device==target else publication==null)
         val id=UUID.randomUUID().toString().replace("-","")
-        require(prefix.isEmpty() || action==AdminReadAction.DEVICES && AdminWire.id.matches(prefix))
         val extras=Bundle().apply {
             putLong("generation",generation);putString("action",action.wire);putString("target",target)
             if(prefix.isNotEmpty())putString("prefix",prefix)
+            if(action==AdminReadAction.OWNER_DEVICES)putString("owner",owner)
             publication?.let {putLong("publicationRevision",it.revision);putString("publicationHash",it.hash)}
         }
         val resultExtras=Bundle().apply {putLong("generation",generation)}
@@ -192,7 +217,7 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 when(meta.getValue("state").jsonPrimitive.content) {
                     "pending"->delay(1000)
                     "done"->return (reply.getByteArray("body")?:throw AdminUiFailure("INVALID_REPLY")).also {
-                        require(it.size in 1..(if(action==AdminReadAction.PUBLICATION)1024 else AdminWire.MAX_BODY))
+                        require(it.size in 1..action.maxBytes)
                     }
                     "failed"->throw AdminUiFailure(meta["reason"]?.jsonPrimitive?.content?:"UNAVAILABLE")
                     "gone"->{
@@ -211,6 +236,15 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val started = SystemClock.elapsedRealtime()
         val raw = read(generation, AdminReadAction.DEVICES, after, prefix)
         try { AdminWire.page(raw, after, prefix, started) } finally { raw.fill(0) }
+    }
+    override suspend fun users(generation:Long,after:String,prefix:String)=withContext(Dispatchers.IO) {
+        val raw=read(generation,AdminReadAction.USERS,after,prefix)
+        try { AdminWire.users(raw,after,prefix) } finally { raw.fill(0) }
+    }
+    override suspend fun devicesForOwner(generation:Long,owner:String,after:String,prefix:String)=withContext(Dispatchers.IO) {
+        val started=SystemClock.elapsedRealtime()
+        val raw=read(generation,AdminReadAction.OWNER_DEVICES,after,prefix,owner=owner)
+        try { AdminWire.page(raw,after,prefix,started,requireExpiry=true) } finally { raw.fill(0) }
     }
     override suspend fun document(generation:Long,action:AdminReadAction,target:String)=withContext(Dispatchers.IO) {
         require(action in setOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME))
@@ -410,11 +444,33 @@ internal object AdminWire {
         return AdminDeviceRow(device, issued, desired, label)
     }
 
+    fun users(raw:ByteArray,after:String,prefix:String=""):AdminUsersPage {
+        require(raw.size in 1..AdminReadAction.USERS.maxBytes && AdminReadAction.USERS.accepts(after,prefix))
+        val value=Canonical.parse(text(raw)).jsonObject
+        require(value.keys==setOf("users","next","observedAtMs"))
+        val observed=number(value.getValue("observedAtMs")).also { require(it>0) }
+        val rows=value.getValue("users").jsonArray
+        require(rows.size<=32)
+        var previous=after
+        val owners=rows.map { entry ->
+            val row=entry.jsonObject
+            require(row.keys==setOf("owner"))
+            val owner=row.getValue("owner").jsonPrimitive.let { require(it.isString);it.content }
+            require(editorDigest(owner) && owner>previous && owner.startsWith(prefix,ignoreCase=true))
+            previous=owner
+            owner
+        }
+        val next=value.getValue("next").jsonPrimitive.let { require(it.isString);it.content }
+        require(next.isEmpty() || owners.size==32 && next==owners.last())
+        return AdminUsersPage(java.util.Collections.unmodifiableList(owners),next,observed)
+    }
     fun page(raw:ByteArray,after:String,prefix:String="",startedElapsedMs:Long=SystemClock.elapsedRealtime(),
-        nowElapsedMs:Long?=null):AdminDevicesPage {
+        nowElapsedMs:Long?=null,requireExpiry:Boolean=false):AdminDevicesPage {
+        require(AdminReadAction.DEVICES.accepts(after,prefix))
         val value=Canonical.parse(text(raw)).jsonObject
         require(value.keys - "reportExpiry" == setOf("devices","next","observedAtMs"))
         val timed = "reportExpiry" in value
+        require(!requireExpiry || timed)
         if (timed) require(value.getValue("reportExpiry") == JsonPrimitive(true))
         val observed = number(value.getValue("observedAtMs"))
         require(observed > 0)
@@ -479,6 +535,13 @@ internal object AdminWire {
         val text=text(raw)
         val root=JSONObject(text)
         require(root.get("device") is String && root.getString("device")==target)
+        // The controller has already parsed the closed inventory schema, including the
+        // wide effective-field maps. Never infer an account from the list or a nested layer.
+        val owner=if(action==AdminReadAction.CONFIGURATION && root.has("owner")) {
+            val value=root.get("owner")
+            require(value is String && id.matches(value))
+            value.takeIf(::editorDigest).orEmpty()
+        } else ""
         require(action == AdminReadAction.CONFIGURATION || !root.has("reportTiming"))
         val receipt = if (action == AdminReadAction.CONFIGURATION) cardReceipt(root, target, startedElapsedMs) else null
         val runtime = if (action == AdminReadAction.RUNTIME) runtimeReceiptSummary(text, target, startedElapsedMs) else null
@@ -506,7 +569,7 @@ internal object AdminWire {
                 AdminPublicationRef(target,revision,root.getString("hash"))
             }
         } else null
-        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.second)
+        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.second,owner)
             .expire(readTime(startedElapsedMs, nowElapsedMs))
     }
 }

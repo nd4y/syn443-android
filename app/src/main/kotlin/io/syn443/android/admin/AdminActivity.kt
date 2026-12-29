@@ -58,7 +58,8 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val comparison:AdminComparisonModel?=null,val searchText:String="",val activePrefix:String="",
     val publication:AdminPublicationInfo?=null,val promotion:AdminPromotionView?=null,val promotionError:String="",
     val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false,
-    val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false) {
+    val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false,
+    val userFilter:AdminUserFilter=AdminUserFilter()) {
     override fun toString()="AdminUiModel([redacted])"
 }
 
@@ -85,7 +86,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={},
     val filterIssues:(Boolean)->Unit={},
     val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
-    val closeSelection:()->Unit={},val refreshCard:()->Unit={})
+    val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions())
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
@@ -139,6 +140,13 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 else if(model.status.phase==AdminUiPhase.INITIALIZING)
                     AdminUiModel(status=model.status.copy(phase=AdminUiPhase.UNAVAILABLE,busy=false),
                         working=true,message=adminErrorText(code))
+                else if (code == "ACCESS_DENIED" && (model.userFilter.owner.isNotEmpty() || model.userFilter.expanded))
+                    AdminUiModel(status = model.status, working = true, message = adminErrorText(code))
+                else if (model.editor == null && model.userFilter.owner.isNotEmpty())
+                    // The constrained read failed. Never replace it with a directory-wide read.
+                    AdminUiModel(status = model.status, working = true, message = adminErrorText(code),
+                        favorites = model.favorites, searchText = model.searchText, activePrefix = model.activePrefix,
+                        userFilter = AdminUserFilter(owner = model.userFilter.owner))
                 else model.copy(message=adminErrorText(code),editor=model.editor?.withFailure(code),comparison=model.comparison?.withFailure(code))
             }}
             finally {if(sequence==ticket){model=model.copy(working=false,editor=model.editor?.withBusy(false),comparison=model.comparison?.withBusy(false));operation=null}}
@@ -152,14 +160,24 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         else model.copy(status=next)
         return next
     }
+    suspend fun devicesFor(generation: Long, owner: String, after: String, prefix: String): AdminDevicesPage =
+        if (owner.isEmpty()) bridge.devices(generation, after, prefix)
+        else bridge.devicesForOwner(generation, owner, after, prefix)
+
     suspend fun loadPage(ticket:Long,generation:Long,after:String,prefix:String) {
-        model=model.copy(publication=null)
-        val page=bridge.devices(generation,after,prefix)
-        if(current(ticket,generation) && model.status.phase==AdminUiPhase.AUTHENTICATED)
+        val owner = model.userFilter.owner
+        model = if (owner.isEmpty()) model.copy(publication = null) else model.copy(
+            publication = null, page = null, selected = "", configuration = null, runtime = null,
+            showConfiguration = false, showRuntime = false, favoritesOpen = false,
+        )
+        val page = devicesFor(generation, owner, after, prefix)
+        if(current(ticket,generation) && model.status.phase==AdminUiPhase.AUTHENTICATED && owner==model.userFilter.owner)
             model=model.copy(page=page.expireReports(readClock()),after=after,activePrefix=prefix,selected="",configuration=null,runtime=null,
                 showConfiguration=false,showRuntime=false,publication=null)
     }
     suspend fun refresh(ticket:Long,load:Boolean=true) {
+        val originalScope = model.userFilter.owner
+        val originalGeneration = model.status.generation
         val started=SystemClock.elapsedRealtime()
         var next=status(ticket)
         while(next.busy || next.phase in setOf(AdminUiPhase.INITIALIZING,AdminUiPhase.STARTING)) {
@@ -167,6 +185,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             delay(1000)
             next=status(ticket)
         }
+        // A refresh of a filtered list can encounter a newly authenticated session.
+        // Leave that session empty until it explicitly opens its own inventory.
+        if (originalScope.isNotEmpty() &&
+            (next.generation != originalGeneration || originalScope != model.userFilter.owner)) return
         if(load && next.phase==AdminUiPhase.AUTHENTICATED)loadPage(ticket,next.generation,"",model.activePrefix)
     }
     DisposableEffect(lifecycle, bridge) {
@@ -330,17 +352,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     // A callback belongs to one displayed card, including a return to the same
     // ID. A second tap before recomposition must not enqueue another read.
     val selectedDevice = model.selected
+    val displayedFilter = model.userFilter
     val cardTicket = sequence
     val cardWasIdle = inventoryActionAllowed()
     fun cardActionAllowed(): Boolean {
         expireReceipts()
-        return cardWasIdle && cardTicket == sequence && inventoryActionAllowed() && selectedDevice == model.selected
+        return cardWasIdle && cardTicket == sequence && inventoryActionAllowed() && selectedDevice == model.selected &&
+            displayedFilter.owner == model.userFilter.owner
     }
 
     fun openCard(device: String, refreshRow: Boolean) {
         if (!cardActionAllowed() || !AdminWire.id.matches(device)) return
         val page = model.page ?: return
         val row = page.devices.singleOrNull { it.id == device } ?: return
+        val owner = displayedFilter.owner
         if (refreshRow && selectedDevice != device) return
         if (!refreshRow && model.issuesOnly && !row.hasPolicyIssue) return
         focusManager.clearFocus()
@@ -350,7 +375,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             model = model.copy(page = page.withRow(row.withoutReport()).expireReports(readClock()), selected = device,
                 configuration = null, runtime = null, showConfiguration = false, showRuntime = false, publication = null)
             fun ownsCard() = current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
-                model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == device
+                model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == device && model.userFilter.owner == owner
             suspend fun stillOwned(afterRead: Boolean = true): Boolean {
                 // readResult can publish a body just before finishWorker clears busy.
                 // Only poll local status after a finished read. Never retry the read.
@@ -364,9 +389,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 throw AdminUiFailure("BUSY")
             }
             try {
-                val verified = if (refreshRow || row.needsRefresh || selectedDevice == device) {
+                val verified = if (owner.isNotEmpty() || refreshRow || row.needsRefresh || selectedDevice == device) {
                     if (!stillOwned(afterRead = false)) return@execute
-                    val result = bridge.devices(favoriteOwner, after = "", prefix = device)
+                    val result = devicesFor(favoriteOwner, owner, after = "", prefix = device)
                     if (!stillOwned()) return@execute
                     // A case-insensitive prefix can include neighbours or even
                     // fill a whole page. Only the exact ID can update this row.
@@ -383,7 +408,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 // captured page. Re-age the full snapshot before publishing it.
                 if (filteredOut()) return@execute
                 val configuration = bridge.document(favoriteOwner, AdminReadAction.CONFIGURATION, device)
-                if (!stillOwned() || filteredOut()) return@execute
+                if (!stillOwned()) return@execute
+                if (owner.isNotEmpty() && configuration.owner != owner) throw AdminUiFailure("INVALID_REPLY")
+                if (filteredOut()) return@execute
                 val runtime = bridge.document(favoriteOwner, AdminReadAction.RUNTIME, device)
                 if (!stillOwned()) return@execute
                 model = model.copy(page = updatedPage, configuration = configuration, runtime = runtime)
@@ -396,6 +423,51 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     }
 
     val actions=AdminUiActions(
+        users = AdminUserActions(
+            expand = { expanded ->
+                if (cardActionAllowed() && displayedFilter === model.userFilter && expanded != displayedFilter.expanded) {
+                    focusManager.clearFocus()
+                    model = model.copy(userFilter = AdminUserFilter(expanded = expanded, owner = displayedFilter.owner),
+                        favoritesOpen = false, message = "")
+                }
+            },
+            input = { text ->
+                val live = model.userFilter
+                if (cardActionAllowed() && live.expanded && displayedFilter.expanded && text != live.input) {
+                    // Preserve one extra character so an overlong paste cannot query a truncated ID.
+                    model = model.copy(userFilter = live.copy(input = text.take(44), page = null, after = ""), message = "")
+                }
+            },
+            lookup = { after ->
+                if (cardActionAllowed() && displayedFilter === model.userFilter && displayedFilter.expanded &&
+                    (after.isEmpty() || after == displayedFilter.page?.next) &&
+                    AdminReadAction.USERS.accepts(after, displayedFilter.input)) {
+                    focusManager.clearFocus()
+                    val query = displayedFilter.copy(page = null, after = after)
+                    execute { ticket ->
+                        model = model.copy(userFilter = query, favoritesOpen = false)
+                        val users = bridge.users(favoriteOwner, after, query.input)
+                        if (current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
+                            model.status.phase == AdminUiPhase.AUTHENTICATED && model.userFilter == query) {
+                            model = model.copy(userFilter = query.copy(page = users))
+                        }
+                    }
+                }
+            },
+            select = { owner ->
+                val admitted = if (owner.isEmpty()) displayedFilter.owner.isNotEmpty()
+                    else displayedFilter.expanded && displayedFilter.page?.owners?.singleOrNull { it == owner } != null &&
+                        AdminReadAction.OWNER_DEVICES.accepts("", owner = owner)
+                if (admitted && cardActionAllowed() && displayedFilter === model.userFilter) {
+                    focusManager.clearFocus()
+                    execute { ticket ->
+                        model = AdminUiModel(status = model.status, working = true, favorites = model.favorites,
+                            userFilter = AdminUserFilter(owner = owner))
+                        loadPage(ticket, favoriteOwner, "", "")
+                    }
+                }
+            },
+        ),
         refreshCard = { openCard(selectedDevice, refreshRow = true) },
         closeSelection = {
             if (cardActionAllowed()) model = model.copy(
@@ -409,13 +481,13 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             }
         },
         expandFavorites = {
-            if (inventoryActionAllowed() && model.favorites.isNotEmpty()) {
+            if (cardActionAllowed() && model.userFilter.owner.isEmpty() && model.favorites.isNotEmpty()) {
                 focusManager.clearFocus()
                 model = model.copy(favoritesOpen = !model.favoritesOpen)
             }
         },
         openFavorite = { device ->
-            if (cardActionAllowed() && model.favoritesOpen && device in model.favorites) {
+            if (cardActionAllowed() && model.userFilter.owner.isEmpty() && model.favoritesOpen && device in model.favorites) {
                 focusManager.clearFocus()
                 execute { ticket -> loadFavorite(ticket, device) }
             }
@@ -435,25 +507,32 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             } else throw AdminUiFailure("REAUTHENTICATE")
         }},
         logout={val generation=model.status.generation;execute(cancelExisting=true) {ticket->
-            model=model.copy(publication=null)
+            model = AdminUiModel(status = model.status, working = true)
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
         }},
-        refresh={execute {refresh(it)}},
-        page={after->val generation=model.status.generation;val prefix=model.activePrefix
-            execute {ticket->loadPage(ticket,generation,after,prefix)}},
+        refresh = {
+            if (visible && favoriteVisit == foregroundSession && cardTicket == sequence &&
+                favoriteOwner == model.status.generation && model.editor == null) execute { refresh(it) }
+        },
+        page = { after ->
+            if (cardActionAllowed() && (after.isEmpty() || after == model.page?.next)) {
+                val prefix = model.activePrefix
+                execute { ticket -> loadPage(ticket, favoriteOwner, after, prefix) }
+            }
+        },
         filterIssues={enabled->
             expireReceipts()
-            if(!model.working && !model.status.busy && model.status.phase==AdminUiPhase.AUTHENTICATED) {
+            if (cardActionAllowed()) {
                 val selectedIssue=model.page?.devices?.any {it.id==model.selected && it.hasPolicyIssue}==true
                 model=if(enabled && model.selected.isNotEmpty() && !selectedIssue) model.copy(issuesOnly=true,selected="",configuration=null,runtime=null,
                     showConfiguration=false,showRuntime=false,publication=null)
                 else model.copy(issuesOnly=enabled, cardFilteredOut=false)
             }
         },
-        typePrefix={text->if(text.length<=64)model=model.copy(searchText=text)},
+        typePrefix={text->if(cardActionAllowed() && text.length<=64)model=model.copy(searchText=text)},
         search={prefix->
-            if(prefix.isEmpty() || AdminWire.id.matches(prefix)) {
+            if(cardActionAllowed() && (prefix.isEmpty() || (prefix == model.searchText && AdminWire.id.matches(prefix)))) {
                 focusManager.clearFocus()
                 val generation=model.status.generation
                 execute {ticket->
@@ -550,7 +629,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val inventory = rememberLazyListState()
     // A card opened from the bottom of a long page must immediately be visible.
     // Scrolling only on navigation keeps document expansion and polling in place.
-    LaunchedEffect(model.selected, model.after, model.activePrefix) {
+    LaunchedEffect(model.selected, model.after, model.activePrefix, model.userFilter.owner, model.userFilter.after) {
         inventory.scrollToItem(0)
     }
     BackHandler(enabled = selected) { if (!busy) actions.closeSelection() }
@@ -566,6 +645,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
         if (selected) item {
             Text("Устройство: "+model.selected,Modifier.testTag("admin-selected"),style=MaterialTheme.typography.titleMediumEmphasized)
+            if (model.userFilter.owner.isNotEmpty()) {
+                Text("Пользователь", style = MaterialTheme.typography.labelLarge)
+                Text(model.userFilter.owner, Modifier.fillMaxWidth().testTag("admin-user-card-owner"), fontFamily = FontFamily.Monospace)
+            }
         }
         item {Text(when(status.phase) {
             AdminUiPhase.INITIALIZING->"Проверка административной сессии"
@@ -648,7 +731,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 key(status.generation) { AdminAdvisoryReset(status.generation, advisory, enabled = !busy) }
             }
             item {HorizontalDivider();Text("Доступные устройства",Modifier.testTag("admin-devices-title"),style=MaterialTheme.typography.titleLarge)}
-            adminFavoriteShortcuts(model, actions)
+            adminUserPicker(model.userFilter, actions.users, busy)
+            if (model.userFilter.owner.isEmpty()) adminFavoriteShortcuts(model, actions)
             item {Text("Показаны последние полученные данные. Кнопка «Обновить список» вернёт к первой странице. Права проверяются сервером. Отчёт о применении политики не является проверкой соединения.")}
             item {
                 val invalid = model.searchText.isNotEmpty() && !AdminWire.id.matches(model.searchText)
@@ -664,13 +748,15 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                         modifier=Modifier.testTag("admin-search")) {Text("Найти")}
                     if(model.activePrefix.isNotEmpty() || model.searchText.isNotEmpty())
                         TextButton(shapes = ButtonDefaults.shapes(), onClick={actions.search("")},enabled=!busy,modifier=Modifier.testTag("admin-search-reset")) {
-                            Text("Все устройства")
+                            Text(if (model.userFilter.owner.isEmpty()) "Все устройства" else "Все устройства пользователя")
                         }
                 }
                 if(model.activePrefix.isNotEmpty())Text("Поиск по началу ID «${model.activePrefix}»")
             }
             if(model.page==null)item {Text("Список устройств ещё не загружен.",Modifier.testTag("admin-devices-unknown"))}
-            else if(model.page.devices.isEmpty())item {Text(if(model.activePrefix.isEmpty())"У вас нет доступных устройств." else "Совпадений среди доступных устройств нет.",Modifier.testTag("admin-devices-empty"))}
+            else if(model.page.devices.isEmpty())item {Text(if(model.activePrefix.isNotEmpty()) "Совпадений среди доступных устройств нет."
+                    else if(model.userFilter.owner.isNotEmpty()) "Нет доступных устройств у выбранного пользователя."
+                    else "У вас нет доступных устройств.",Modifier.testTag("admin-devices-empty"))}
             val rows=model.page?.devices.orEmpty()
             val issues=rows.filter {it.hasPolicyIssue}
             if(model.page!=null && (rows.isNotEmpty() || model.issuesOnly))item {

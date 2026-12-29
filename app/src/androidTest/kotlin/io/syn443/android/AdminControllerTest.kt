@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.Context
+import android.os.Bundle
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.vpn.*
@@ -382,7 +383,78 @@ class AdminControllerTest {
                 assertFalse(result.toString().contains(f.device))
             }
             assertEquals(3,f.controlCalls());assertEquals(1,f.tokenCalls())
+            val generation=f.gen()
+            val owner="Z_a-"+"x".repeat(38)+"A"
+            val cursor="Z_a-"+"a".repeat(38)+"A"
+            val prefix="z_A-"
+            fun usersInput()=Bundle().apply {
+                putLong("generation",generation);putString("action","users")
+                putString("target",cursor);putString("prefix",prefix)
+            }
+            fun devicesInput()=Bundle().apply {
+                putLong("generation",generation);putString("action","user-devices");putString("owner",owner)
+                putString("target","device-before");putString("prefix","SYNTHETIC-")
+            }
+            val nonCanonical="A".repeat(42)+"B"
+            for(input in listOf(
+                usersInput().apply { putLong("generation",generation+1) },
+                usersInput().apply { putInt("generation",generation.toInt()) },
+                usersInput().apply { putString("owner",owner) },
+                usersInput().apply { putString("target",nonCanonical) },
+                usersInput().apply { putString("prefix","") },
+                usersInput().apply { putString("prefix","a".repeat(44)) },
+                usersInput().apply { putString("prefix","%") },
+                usersInput().apply { putLong("publicationRevision",0) },
+                devicesInput().apply { remove("owner") },
+                devicesInput().apply { putString("owner","") },
+                devicesInput().apply { putString("owner",nonCanonical) },
+                devicesInput().apply { putBoolean("owner",true) },
+                devicesInput().apply { putString("action","devices") },
+                devicesInput().apply { putString("unexpected","") }
+            ))assertFalse(f.controller.startAdminRead(id(),input))
+            assertEquals(3,f.controlCalls())
+            val users="""{"users":[{"owner":"$owner"}],"next":"","observedAtMs":${f.wall}}"""
+            for(listingUsers in listOf(true,false)) {
+                val response=if(listingUsers)users else devices
+                f.onExchange={call->
+                    assertEquals(f.metadata.apiOrigin+"/v1/control/action",call.url)
+                    val request=Identity.objectJSON(checkNotNull(call.body).decodeToString())
+                    assertEquals(1,request.getValue("version").jsonPrimitive.int)
+                    assertEquals(if(listingUsers)"configuration.users.list" else "configuration.devices.list",
+                        request.getValue("action").jsonPrimitive.content)
+                    val expected=buildJsonObject {
+                        if(listingUsers) {
+                            put("after",cursor);put("prefix",prefix)
+                        } else {
+                            put("owner",owner);put("after","device-before");put("prefix","SYNTHETIC-")
+                            put("includeReportExpiry",true)
+                        }
+                    }
+                    assertEquals(expected,request.getValue("payload"))
+                    f.reply(response)
+                }
+                val op=id()
+                assertTrue(f.controller.startAdminRead(op,if(listingUsers)usersInput() else devicesInput()))
+                f.idle()
+                assertEquals("gone",f.controller.readResult(op,generation+1).state)
+                assertEquals("gone",f.controller.readResult(id(),generation).state)
+                val result=f.controller.readResult(op,generation)
+                assertEquals("done",result.state)
+                assertArrayEquals(response.toByteArray(),result.bodyBytes())
+                assertFalse(result.toString().contains(owner))
+                assertTrue(f.controller.readCancel(op,generation))
+                assertEquals("gone",f.controller.readResult(op,generation).state)
+            }
+            assertEquals(5,f.controlCalls());assertEquals(1,f.tokenCalls())
+            // This response could be accepted by the legacy unfiltered reader. A
+            // scoped operation must reject it without trying the unfiltered API.
+            f.onExchange={f.reply("""{"devices":[],"next":"","observedAtMs":${f.wall}}""")}
+            val scoped=id();assertTrue(f.controller.startAdminRead(scoped,devicesInput()));f.idle()
+            val failed=f.controller.readResult(scoped,generation)
+            assertEquals("failed",failed.state);assertTrue(failed.bodyBytes().isEmpty())
+            assertEquals(6,f.controlCalls());assertEquals(1,f.tokenCalls())
             val status=f.snapshot();assertEquals(setOf("generation","phase","busy","reason"),status.keys().asSequence().toSet())
+            assertFalse(status.toString().contains(owner))
             assertFalse(status.toString().contains(f.metadata.issuer));assertFalse(status.toString().contains(reserved.alias))
             f.assertVpnPreserved()
         }
@@ -449,6 +521,21 @@ class AdminControllerTest {
             val oversized=f.read("configuration");assertEquals("failed",oversized.state);assertTrue(oversized.bodyBytes().isEmpty())
             f.phase("AUTHENTICATED");assertEquals(owned,f.record());f.onExchange=null
             assertFalse(f.controller.readStart(id(),gen,"configuration","x".repeat(65)))
+            val userGate=f.gate()
+            val account=Identity.hash("synthetic inventory account".toByteArray())
+            f.onExchange={call->
+                if(call.url==f.metadata.apiOrigin+"/v1/control/action") {
+                    userGate.hold()
+                    f.reply("""{"users":[{"owner":"$account"}],"next":"","observedAtMs":${f.wall}}""")
+                } else f.normal(call)
+            }
+            val listing=id()
+            assertTrue(f.controller.readStart(listing,gen,"users",""));userGate.reached()
+            assertTrue(f.controller.readCancel(listing,gen))
+            assertFalse(f.controller.readStart(id(),gen,"user-devices","",userOwner=account))
+            userGate.release.countDown();f.phase("AUTHENTICATED")
+            assertEquals("gone",f.controller.readResult(listing,gen).state)
+            assertFalse(f.snapshot().toString().contains(account))
         }
     }
     @Test fun mailboxLeaseExpiryBeforeDispatchRejectsLateHttpWithoutLazyPollingOrReleasingBlockedOwner() {

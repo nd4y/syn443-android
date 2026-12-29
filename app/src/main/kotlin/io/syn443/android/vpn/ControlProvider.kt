@@ -14,6 +14,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Base64
 import androidx.core.os.BundleCompat
+import io.syn443.android.admin.AdminReadAction
 import io.syn443.android.chat.ChatIpc
 import io.syn443.android.chat.ChatLimits
 import io.syn443.recovery.Recovery
@@ -63,6 +64,33 @@ internal class NetBirdCommandOwner private constructor(val generation: Long, val
         return extras != null && extras.keySet() == setOf("generation", "networkEpoch") &&
             extras.getLong("generation", -1L) == generation && extras.getLong("networkEpoch", -1L) == epoch
     }
+}
+
+/** Decode the private, same-UID read before entering the controller's single-flight queue.
+ * A missing or ill-typed field must not silently turn a filtered request into discovery. */
+@Suppress("DEPRECATION")
+internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
+    val generation=input.get("generation") as? Long ?: return false
+    val kind=input.get("action") as? String ?: return false
+    val target=input.get("target") as? String ?: return false
+    val action=AdminReadAction.entries.singleOrNull { it.wire==kind } ?: return false
+    val fields=mutableSetOf("generation","action","target")
+    val prefix=if(input.containsKey("prefix")) {
+        fields+="prefix"
+        (input.get("prefix") as? String)?.takeIf { it.isNotEmpty() } ?: return false
+    } else ""
+    val owner=if(action==AdminReadAction.OWNER_DEVICES) {
+        fields+="owner"
+        input.get("owner") as? String ?: return false
+    } else ""
+    var revision=0L
+    var hash=""
+    if(action==AdminReadAction.PUBLICATION) {
+        fields+=setOf("publicationRevision","publicationHash")
+        revision=input.get("publicationRevision") as? Long ?: return false
+        hash=input.get("publicationHash") as? String ?: return false
+    }
+    return generation>=0 && input.keySet()==fields && readStart(id,generation,kind,target,prefix,revision,hash,owner)
 }
 
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
@@ -456,19 +484,16 @@ class ControlProvider : ContentProvider() {
                 "admin-read-start", "admin-read-result", "admin-read-cancel" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
-                    val input=requireNotNull(extras);val generation=input.getLong("generation",-1).also {require(it>=0)}
+                    val input=requireNotNull(extras)
+                    if(method!="admin-read-start")require(input.keySet()==setOf("generation"))
                     val admin=AdminController.get(context)
                     return Bundle().apply {
                         putBoolean("ok",true)
                         when(method) {
-                            "admin-read-start" -> putBoolean("admitted",admin.readStart(id,generation,
-                                requireNotNull(input.getString("action")),requireNotNull(input.getString("target")),
-                                if(input.containsKey("prefix"))requireNotNull(input.getString("prefix")) else "",
-                                if(input.containsKey("publicationRevision"))requireNotNull(input.get("publicationRevision") as? Long) else 0L,
-                                if(input.containsKey("publicationHash"))requireNotNull(input.getString("publicationHash")) else ""))
-                            "admin-read-cancel" -> putBoolean("admitted",admin.readCancel(id,generation))
+                            "admin-read-start" -> putBoolean("admitted",admin.startAdminRead(id,input))
+                            "admin-read-cancel" -> putBoolean("admitted",admin.readCancel(id,input.getLong("generation",-1).also {require(it>=0)}))
                             else -> {
-                                val result=admin.readResult(id,generation)
+                                val result=admin.readResult(id,input.getLong("generation",-1).also {require(it>=0)})
                                 putString("json",org.json.JSONObject().put("state",result.state).put("reason",result.reason).toString())
                                 if(result.state=="done")putByteArray("body",result.bodyBytes())
                             }

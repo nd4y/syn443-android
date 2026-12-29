@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
+import io.syn443.android.admin.AdminReadAction
 import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.identity.*
 import org.json.JSONArray
@@ -40,7 +41,6 @@ internal class AdminController private constructor(private val context:Applicati
                 TestDependencies(encryptionAlias,source,exchange,boot,elapsed,refreshDiscovery,editorStore))
         }
         private val operationID=Regex("[a-f0-9]{32}")
-        private val targetID=Regex("[A-Za-z0-9_-]{1,64}")
         private val digest=Regex("[A-Za-z0-9_-]{43}")
     }
     private enum class Phase { INITIALIZING, SIGNED_OUT, STARTING, BROWSER, AUTHENTICATED, REAUTHENTICATE, UNAVAILABLE }
@@ -509,11 +509,11 @@ internal class AdminController private constructor(private val context:Applicati
         closeSession(retired.first);retired.second?.cancel()
         return if(schedule)enqueue {} else true
     }
-    fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String="",publicationRevision:Long=0,publicationHash:String=""):Boolean {
-        if(!operationID.matches(id) || target.length>64 || kind !in setOf("devices","configuration","runtime","publication") ||
-            !(targetID.matches(target) || kind=="devices" && target.isEmpty()) ||
-            prefix.isNotEmpty() && (kind!="devices" || !targetID.matches(prefix)))return false
-        if(kind=="publication") {
+    fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String="",publicationRevision:Long=0,
+        publicationHash:String="",userOwner:String=""):Boolean {
+        val action=AdminReadAction.entries.singleOrNull { it.wire==kind } ?: return false
+        if(!operationID.matches(id) || !action.accepts(target,prefix,userOwner))return false
+        if(action==AdminReadAction.PUBLICATION) {
             if(publicationRevision !in 1..9_007_199_254_740_991L || !publicationHash.matches(Regex("[0-9a-f]{64}")))return false
         } else if(publicationRevision!=0L || publicationHash.isNotEmpty())return false
         val selected=synchronized(commands) {
@@ -540,10 +540,13 @@ internal class AdminController private constructor(private val context:Applicati
                         throw error
                     }
                 }
-                val body=when(kind) {
-                    "devices"->owned.protocol.listDevices(target,session,scope,prefix,includeReportExpiry=true).wireJson()
-                    "configuration"->owned.protocol.deviceConfiguration(target,session,scope,includeReportExpiry=true).wireJson()
-                    "publication"->{
+                val body=when(action) {
+                    AdminReadAction.DEVICES->owned.protocol.listDevices(target,session,scope,prefix,includeReportExpiry=true).wireJson()
+                    AdminReadAction.USERS->owned.protocol.listUsers(target,session,scope,prefix).wireJson()
+                    AdminReadAction.OWNER_DEVICES->owned.protocol.listDevices(target,session,scope,prefix,
+                        includeReportExpiry=true,owner=userOwner).wireJson()
+                    AdminReadAction.CONFIGURATION->owned.protocol.deviceConfiguration(target,session,scope,includeReportExpiry=true).wireJson()
+                    AdminReadAction.PUBLICATION->{
                         val request=AdminLayerControl.publication(target,publicationRevision,publicationHash,Identity.random())
                         val view=owned.protocol.layerAction(request,session,scope) as? AdminLayerInventory
                             ?:throw AdminException(AdminFailure.INVALID_REPLY)
@@ -551,10 +554,10 @@ internal class AdminController private constructor(private val context:Applicati
                         JSONObject().put("device",view.device).put("revision",view.revision).put("hash",view.hash)
                             .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
                     }
-                    else->owned.protocol.deviceRuntime(target,session,scope).wireJson()
+                    AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope).wireJson()
                 }.toByteArray(Charsets.UTF_8)
                 try {
-                    require(body.size<=if(kind=="publication")1024 else 524_288);context(admitted,owned.deviceBinding,owned.discoveryBinding)
+                    require(body.size in 1..action.maxBytes);context(admitted,owned.deviceBinding,owned.discoveryBinding)
                     synchronized(commands) {
                         val ticket=mailbox
                         val ended=elapsed()

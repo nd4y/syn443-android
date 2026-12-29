@@ -232,7 +232,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         }
     }
     private fun <T> controlRead(read:AdminControl.Read,target:String,current:AdminSession,scope:IdentityScope,prefix:String="",
-        includeReportExpiry:Boolean=false,parse:(JsonObject,TimeWindow,String,Boolean)->T):T=checked {
+        includeReportExpiry:Boolean=false,owner:String="",parse:(JsonObject,TimeWindow,String,Boolean)->T):T=checked {
         controlAccess(current)
         val guard=checkNotNull(admission)
         val prior=guard.priorTime()
@@ -244,7 +244,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             if(!current.available() || now>=current.accessUntilElapsedMs)throw AdminException(AdminFailure.REAUTHENTICATE)
         }
         fun send(timed:Boolean):Reply {
-            val body=AdminControl.request(read,target,prefix,timed)
+            val body=AdminControl.request(read,target,prefix,timed,owner)
             val proof=scope.request {
                 controlAccess(current)
                 checkBudget()
@@ -265,7 +265,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         // An older schema can reject the optional field after consuming the proof.
         // Never reuse its body, request ID, proof or clock as authority for the second read.
         val first=send(includeReportExpiry)
-        val legacy=includeReportExpiry && first.status==400 && first.headers.keys.none {it.equals("dpop-nonce",true)} &&
+        val legacy=owner.isEmpty() && includeReportExpiry && first.status==400 && first.headers.keys.none {it.equals("dpop-nonce",true)} &&
             catalogCode(first)=="catalog_invalid"
         val reply=if(legacy)send(false) else first
         if(reply.status!=200)throw AdminException(when(reply.status) {
@@ -287,10 +287,17 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         controlAccess(current,accepted,admit=false)
         result
     }
+    fun listUsers(after:String,session:AdminSession,scope:IdentityScope,prefix:String=""):AdminUserPage =
+        controlRead(AdminControl.Read.USERS,after,session,scope,prefix) {document,time,wire,_->
+            AdminControl.users(document,after,time,wire,prefix)
+        }
     fun listDevices(after:String,session:AdminSession,scope:IdentityScope,prefix:String="",
-        includeReportExpiry:Boolean=false):AdminDevicePage =
-        controlRead(AdminControl.Read.DEVICES,after,session,scope,prefix,includeReportExpiry) {document,time,wire,timed->
-            AdminControl.devices(document,after,time,wire,prefix,timed)
+        includeReportExpiry:Boolean=false,owner:String=""):AdminDevicePage =
+        controlRead(AdminControl.Read.DEVICES,after,session,scope,prefix,includeReportExpiry,owner) {document,time,wire,timed->
+            AdminControl.devices(document,after,time,wire,prefix,timed).also {
+                // Owner selection requires a server that already supports report expiry.
+                if(owner.isNotEmpty() && includeReportExpiry)require(it.reportExpiry)
+            }
         }
     fun deviceConfiguration(id:String,session:AdminSession,scope:IdentityScope,
         includeReportExpiry:Boolean=false):AdminDeviceConfiguration =

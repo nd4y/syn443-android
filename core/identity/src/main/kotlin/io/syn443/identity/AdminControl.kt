@@ -14,6 +14,11 @@ class AdminDeviceSummary internal constructor(val device:String,val policyRevisi
     val report:AdminActivation,val reportValidUntilMs:Long?) {
     override fun toString()="AdminDeviceSummary([redacted])"
 }
+class AdminUserPage internal constructor(owners:List<String>,val next:String,val observedAtMs:Long,private val wire:String) {
+    val owners:List<String> = Collections.unmodifiableList(ArrayList(owners))
+    fun wireJson()=wire
+    override fun toString()="AdminUserPage([redacted])"
+}
 class AdminDevicePage internal constructor(devices:List<AdminDeviceSummary>,val next:String,val observedAtMs:Long,
     private val wire:String,val reportExpiry:Boolean) {
     val devices:List<AdminDeviceSummary> = Collections.unmodifiableList(ArrayList(devices))
@@ -45,17 +50,24 @@ internal object AdminControl {
     enum class Read(val action:String,val maxReply:Int) {
         DEVICES("configuration.devices.list",32_768),
         CONFIGURATION("configuration.inventory.get",524_288),
-        RUNTIME("configuration.runtime.get",4096)
+        RUNTIME("configuration.runtime.get",4096),
+        USERS("configuration.users.list",4096)
     }
     fun id(raw:String)=raw.matches(Regex("[A-Za-z0-9_-]{1,64}"))
-    fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false):ByteArray {
+    fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false,owner:String=""):ByteArray {
         require(!includeReportExpiry || read==Read.DEVICES || read==Read.CONFIGURATION)
-        require(id(target) || read==Read.DEVICES && target.isEmpty())
-        require(prefix.isEmpty() || read==Read.DEVICES && id(prefix))
+        require(owner.isEmpty() || read==Read.DEVICES && AdminIdentity.digest(owner))
+        val page=read==Read.DEVICES || read==Read.USERS
+        if(read==Read.USERS) {
+            require(target.isEmpty() || AdminIdentity.digest(target))
+            require(prefix.length<=43)
+        } else require(id(target) || read==Read.DEVICES && target.isEmpty())
+        require(prefix.isEmpty() || page && id(prefix))
         return Canonical.encode(buildJsonObject {
             put("version",1);put("requestId",Identity.random());put("action",read.action)
             put("payload",buildJsonObject {
-                put(if(read==Read.DEVICES)"after" else "id",target)
+                put(if(page)"after" else "id",target)
+                if(owner.isNotEmpty())put("owner",owner)
                 if(prefix.isNotEmpty())put("prefix",prefix)
                 if(includeReportExpiry)put("includeReportExpiry",true)
             })
@@ -91,6 +103,23 @@ internal object AdminControl {
             }
         }
         return AdminActivation(state,policy,outcome,active,received)
+    }
+    fun users(value:JsonObject,after:String,time:TimeWindow,wire:String,prefix:String=""):AdminUserPage {
+        shape(value,setOf("users","next","observedAtMs"))
+        val observed=value.number("observedAtMs",1);observation(observed,time)
+        val rows=value.getValue("users").jsonArray;require(rows.size<=32)
+        var previous=after
+        val owners=rows.map {
+            val row=it.jsonObject
+            shape(row,setOf("owner"))
+            val owner=row.getValue("owner").text()
+            require(AdminIdentity.digest(owner) && owner>previous && owner.startsWith(prefix,ignoreCase=true))
+            previous=owner
+            owner
+        }
+        val next=value.getValue("next").text()
+        require(next.isEmpty() || owners.size==32 && next==owners.last())
+        return AdminUserPage(owners,next,observed,wire)
     }
     fun devices(value:JsonObject,after:String,time:TimeWindow,wire:String,prefix:String="",
         includeReportExpiry:Boolean=false):AdminDevicePage {

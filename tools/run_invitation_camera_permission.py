@@ -236,6 +236,67 @@ def short_press(target):
     adb('shell', 'input', 'touchscreen', 'swipe', x, y, x, y, '100', timeout=3)
 
 
+def denial_observation(root, nodes, size):
+    target = camera_deny_target(nodes)
+    layout = camera_layout(nodes, target, size) if target is not None else None
+    focus, window = focused_window()
+    if target is None:
+        return None, None, 'no_target', focus
+    if layout is None or root.get('rotation', '0') != '0':
+        return None, None, 'unsafe_layout', focus
+    if focus != 'permission' or window is None or window[0] != target.get('package'):
+        return None, None, 'wrong_window', focus
+    return target, (window, layout), 'ready', focus
+
+
+def denial_change(previous, current):
+    if previous is None:
+        return 'first'
+    if previous[0] != current[0]:
+        return 'window_changed'
+    if previous[1] != current[1]:
+        return 'layout_changed'
+    return 'same_ready'
+
+
+def last_press_observation(pressed, deadline):
+    """One read-only sample, never a new input target or a permission receipt."""
+    # The ordinary tree() retries for up to 25 s. Reserve time instead for one
+    # fresh dump, cleanup, the two focus reads and another permission poll.
+    if deadline - time.monotonic() < 18:
+        return 'no_budget'
+    try:
+        if adb('shell', 'getprop', 'ro.hardware', timeout=1).strip() not in (b'ranchu', b'goldfish'):
+            return 'unavailable'
+        try:
+            size = display_size()
+        except AssertionError:
+            return 'unavailable'
+        if deadline - time.monotonic() < 14:
+            return 'no_budget'
+        path = '/data/local/tmp/syn443-denial-' + secrets.token_hex(8) + '.xml'
+        try:
+            adb('shell', 'uiautomator', 'dump', path, timeout=5)
+            raw = adb('shell', 'cat', path, timeout=1)
+        finally:
+            adb('shell', 'rm', '-f', path, timeout=1)
+        if len(raw) > 1_048_576:
+            return 'unavailable'
+        root = ET.fromstring(raw)
+        if root.tag != 'hierarchy':
+            return 'unavailable'
+        if deadline - time.monotonic() < 7:
+            return 'no_budget'
+        _, current, category, focus = denial_observation(root, list(root.iter('node')), size)
+        if focus == 'unavailable':
+            return 'unavailable'
+        if current is None:
+            return category
+        return denial_change(pressed, current)
+    except (OSError, subprocess.SubprocessError, ET.ParseError, ValueError, LookupError):
+        return 'unavailable'
+
+
 def deny_camera():
     started = time.monotonic()
     deadline = started + 45
@@ -243,6 +304,10 @@ def deny_camera():
     attempts = 0
     last_tap = -2.0
     press_ms = []
+    dispatch_ms = []
+    pressed = None
+    changes = []
+    after_last = None
     checks_after_tap = 0
     observed = set()
     # The deadline closes the input window. A final press still needs one
@@ -261,26 +326,19 @@ def deny_camera():
             break
         # A delayed PackageManager decision must win over a retry. Never
         # retain a snapshot from the quiet period as the basis for a press.
-        if attempts >= 3 or time.monotonic() - last_tap < 2:
+        if time.monotonic() - last_tap < 2:
+            time.sleep(.3)
+            continue
+        if attempts >= 3:
+            if after_last is None:
+                after_last = last_press_observation(pressed, deadline)
             time.sleep(.3)
             continue
         size = display_size()
         root = tree()
         nodes = list(root.iter('node'))
         fail_on_error_dialog(nodes, 'deny permission')
-        target = camera_deny_target(nodes)
-        layout = camera_layout(nodes, target, size) if target is not None else None
-        focus, window = focused_window()
-        observation = None
-        category = 'no_target'
-        if target is not None:
-            if layout is None or root.get('rotation', '0') != '0':
-                category = 'unsafe_layout'
-            elif focus != 'permission' or window[0] != target.get('package'):
-                category = 'wrong_window'
-            else:
-                category = 'ready'
-                observation = window, layout
+        target, observation, category, focus = denial_observation(root, nodes, size)
         observed.add((visible_owner(nodes), category, focus))
         now = time.monotonic()
         if now >= deadline:
@@ -293,6 +351,9 @@ def deny_camera():
             attempts += 1
             press_ms.append(int((now - started) * 1000))
             last_tap = time.monotonic()
+            dispatch_ms.append(int((last_tap - now) * 1000))
+            changes.append(denial_change(pressed, observation))
+            pressed = observation
             checks_after_tap = 0
             stable = None
         else:
@@ -300,7 +361,8 @@ def deny_camera():
         time.sleep(.3)
     raise AssertionError(
         f'Camera denial was not acknowledged; taps={attempts}, press_ms={press_ms}, '
-        f'pm_reads_after_last_tap={checks_after_tap}, observations={sorted(observed)[:8]}'
+        f'pm_reads_after_last_tap={checks_after_tap}, observations={sorted(observed)[:8]}, '
+        f'dispatch_ms={dispatch_ms}, changes={changes}, after_last={after_last or "not_sampled"}'
     )
 
 
