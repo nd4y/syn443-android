@@ -49,6 +49,7 @@ class AdminOperationRouteTest {
         @Volatile var favoritePage: (suspend () -> AdminDevicesPage)? = null
         @Volatile var rootPage: AdminDevicesPage? = null
         @Volatile var cardDocument: AdminDocument? = null
+        @Volatile var runtimeDocument: AdminDocument? = null
         @Volatile var beforeRuntime: (suspend () -> Unit)? = null
         @Volatile var deny: AdminReadAction? = null
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
@@ -70,6 +71,7 @@ class AdminOperationRouteTest {
             if (action == AdminReadAction.RUNTIME) beforeRuntime?.invoke()
             if (action == deny) throw AdminUiFailure("ACCESS_DENIED")
             if (action == AdminReadAction.CONFIGURATION) cardDocument?.let { return it }
+            if (action == AdminReadAction.RUNTIME) runtimeDocument?.let { return it }
             return AdminDocument(listOf("synthetic ${action.name}"),"Последний отчёт; текущее соединение неизвестно")
         }
         override suspend fun editor(generation:Long,command:Command):AdminEditorModel=withContext(Dispatchers.Default) {
@@ -160,6 +162,7 @@ class AdminOperationRouteTest {
     private fun Bridge.showAgingPage(clock: AtomicLong) {
         rootPage = agingPage()
         cardDocument = AdminDocument(listOf("verbatim"), "Отчёт по политике 4.", validUntilElapsedMs = 2_000L)
+        runtimeDocument = AdminDocument(listOf("runtime"), "Данные о VPN.", validUntilElapsedMs = 2_500L)
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) { AdminRoute(this@showAgingPage, elapsedMs = clock::get) }
         }
@@ -188,9 +191,15 @@ class AdminOperationRouteTest {
         clickInventory("admin-config-toggle")
         waitEnabled(container, "admin-config-chunk-0")
         compose.onNodeWithTag("admin-config-chunk-0").assertTextEquals("verbatim")
-        // No taps, navigation, or lifecycle events cause the next two expirations.
+        waitEnabled(container, "admin-runtime-summary")
+        compose.onNodeWithTag("admin-runtime-summary").assertTextEquals("Данные о VPN.")
+        // Each deadline triggers without tapping refresh or leaving the screen.
+        compose.runOnIdle { clock.set(2_500L) }
+        compose.mainClock.advanceTimeBy(600L)
+        waitEnabled(container, "admin-runtime-summary")
+        compose.onNodeWithTag("admin-runtime-summary").assertTextContains("Архивный отчёт", substring = true)
         compose.runOnIdle { clock.set(3_000L) }
-        compose.mainClock.advanceTimeBy(1_100L)
+        compose.mainClock.advanceTimeBy(600L)
         waitEnabled(container, "admin-card-filtered")
         assertCardDataRetired()
         waitEnabled(container, "admin-device-synthetic-second")
@@ -214,14 +223,21 @@ class AdminOperationRouteTest {
         val bridge = Bridge()
         val snapshot = AdminUiModel(page = bridge.agingPage(), selected = bridge.device, issuesOnly = true,
             configuration = AdminDocument(listOf("verbatim"), "report", validUntilElapsedMs = 2_000L),
+            runtime = AdminDocument(listOf("runtime"), "service", validUntilElapsedMs = 2_500L),
             editor = bridge.prepared(), favorites = listOf(bridge.device), after = "prior", activePrefix = "s")
         assertEquals(2_000L, snapshot.nextReportDeadline())
         assertSame(snapshot, snapshot.expireReports(1_999L))
         val aged = snapshot.expireReports(2_000L)
         assertSame(snapshot.page, aged.page)
-        assertEquals(3_000L, aged.nextReportDeadline())
-        assertSame(aged, aged.expireReports(2_999L))
-        val closed = aged.expireReports(3_000L)
+        assertEquals(2_500L, aged.nextReportDeadline())
+        assertSame(snapshot.runtime, aged.runtime)
+        assertSame(aged, aged.expireReports(2_499L))
+        val archived = aged.expireReports(2_500L)
+        assertEquals(3_000L, archived.nextReportDeadline())
+        assertSame(archived, archived.expireReports(2_999L))
+        assertSame(snapshot.runtime?.chunks, archived.runtime?.chunks)
+        val closed = archived.expireReports(3_000L)
+        assertNull(closed.runtime)
         assertEquals("", closed.selected)
         assertTrue(closed.cardFilteredOut)
         assertSame(snapshot.editor, closed.editor)

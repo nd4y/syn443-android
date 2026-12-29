@@ -17,7 +17,10 @@ read beyond both deadlines. A late reply cannot restore an expired issue,
 and expiring a row preserves independent editor state. The API and bridge
 suites cover malformed timing, zero after rollback, a concurrent report
 newer than the list observation, legacy snapshots and the single optional
-field compatibility request. Physical mobile acceptance is tracked separately.
+field compatibility request. Another required case verifies the sample and
+receipt clocks of a runtime report, all seven VPN phases, an absent policy,
+strict field types, the size limit and expiration during a read. Physical
+mobile acceptance is tracked separately.
 
 When the emulator shows an error dialog, an unparseable event can identify
 only a bounded field category and a possible focus category. These diagnostics

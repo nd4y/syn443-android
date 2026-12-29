@@ -88,7 +88,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         val next = model.expireReports(readClock())
         if (next !== model) model = next
     }
-    // One foreground alarm for at most 32 rows and the selected document.
+    // One foreground alarm for at most 32 rows and both selected documents.
     // Re-arm at resume because Android delay and elapsedRealtime count sleep differently.
     val deadline = model.nextReportDeadline()
     LaunchedEffect(visible, foregroundSession, resumedVisit, deadline) {

@@ -8,7 +8,7 @@ internal fun AdminDevicesPage.expireReports(nowMs: Long): AdminDevicesPage {
 }
 
 internal fun AdminUiModel.nextReportDeadline(): Long? {
-    var next = configuration?.validUntilElapsedMs
+    var next = listOfNotNull(configuration?.validUntilElapsedMs, runtime?.validUntilElapsedMs).minOrNull()
     for (row in page?.devices.orEmpty()) {
         val deadline = row.validUntilElapsedMs ?: continue
         if (next == null || deadline < next) next = deadline
@@ -19,12 +19,13 @@ internal fun AdminUiModel.nextReportDeadline(): Long? {
 internal fun AdminUiModel.expireReports(nowMs: Long): AdminUiModel {
     val refreshed = page?.expireReports(nowMs)
     val document = configuration?.expire(nowMs)
-    if (page === refreshed && configuration === document) return this
+    val service = runtime?.expire(nowMs)
+    if (page === refreshed && configuration === document && runtime === service) return this
     if (issuesOnly && selected.isNotEmpty() &&
         page?.devices?.any { it.id == selected && it.hasPolicyIssue } == true &&
         refreshed?.devices?.none { it.id == selected && it.hasPolicyIssue } == true) {
         return copy(page = refreshed, selected = "", configuration = null, runtime = null,
             showConfiguration = false, showRuntime = false, publication = null, cardFilteredOut = true)
     }
-    return copy(page = refreshed, configuration = document)
+    return copy(page = refreshed, configuration = document, runtime = service)
 }

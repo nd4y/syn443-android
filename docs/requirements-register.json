@@ -2689,9 +2689,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminReportExpiry.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminUiBridge.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminRuntimeReceipt.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt"
       ],
-      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues.",
+      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time.",
       "remainingScope": "Initial assignment, user search, full policy and profile administration, rollback and diagnosis actions and live mobile authorization checks remain open."
     },
     {

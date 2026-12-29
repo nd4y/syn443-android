@@ -114,6 +114,62 @@ class AdminNativeUiTest {
         assertThrows(Exception::class.java) {AdminWire.document(byteArrayOf(0xc3.toByte(),0x28),AdminReadAction.RUNTIME,"device-a")}
         assertThrows(IllegalArgumentException::class.java) {AdminWire.document("{\"device\":\"foreign\"}".toByteArray(),AdminReadAction.CONFIGURATION,"device-a")}
     }
+    @Test fun runtimeEvidenceDatesBothClocksAndExpiresWithoutClaimingLiveConnectivity(): Unit = runBlocking(Dispatchers.IO) {
+        fun sample() = JSONObject().put("version", 1).put("sequence", 37).put("build", 74)
+            .put("phase", "online").put("policyRevision", 23).put("engineKnown", true).put("engineActive", true)
+            .put("network", "wifi").put("sampledAtMs", 98_000).put("receivedAtMs", 100_000)
+        fun response(report: JSONObject? = sample(), state: String = "recent", observed: Long = 101_000L) =
+            JSONObject().put("device", "device-a").put("observedAtMs", observed).put("state", state)
+                .apply { if (report != null) put("report", report) }.toString()
+        fun read(wire: String, now: Long = 4_000L) = AdminWire.document(wire.toByteArray(),
+            AdminReadAction.RUNTIME, "device-a", startedElapsedMs = 4_000L, nowElapsedMs = now)
+        val raw = response()
+        val document = read(raw)
+        assertEquals(181_000L, document.validUntilElapsedMs)
+        val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM)
+        val measured = date.format(java.util.Date(98_000L))
+        val received = date.format(java.util.Date(100_000L))
+        assertTrue(document.summary.contains("Замер $measured. Получен $received."))
+        assertTrue(document.summary.contains("Сборка 74 · политика 23"))
+        assertTrue(document.summary.contains("На момент замера VPN - подключён. Движок - активен. Сеть - Wi-Fi."))
+        assertTrue(document.summary.contains("Текущее соединение не проверялось."))
+        assertFalse(document.summary.contains("device-a"))
+        assertEquals(raw, document.chunks.joinToString(""))
+        assertSame(document, document.expire(180_999L))
+        val archived = read(raw, now = 181_000L)
+        assertEquals(archived, document.expire(181_000L))
+        assertTrue(archived.summary.startsWith("Архивный отчёт."))
+        assertTrue(archived.summary.contains(document.summary))
+        assertNull(archived.validUntilElapsedMs)
+        assertEquals(raw, archived.chunks.joinToString(""))
+        val stale = read(response(state = "stale", observed = 278_000L))
+        assertTrue(stale.summary.startsWith("Архивный отчёт."))
+        assertNull(stale.validUntilElapsedMs)
+        val none = read(response(null, "none"))
+        assertTrue(none.summary.contains("Отчёт устройства отсутствует."))
+        assertNull(none.validUntilElapsedMs)
+        val ahead = read(response(sample().put("sampledAtMs", 100_001)))
+        assertEquals(183_000L, ahead.validUntilElapsedMs)
+        for ((phase, title) in mapOf("off" to "выключен", "starting" to "запускается",
+            "recovering" to "восстанавливается", "no_network" to "нет сети", "blocked" to "заблокирован",
+            "unknown" to "неизвестно")) {
+            val report = sample().put("phase", phase).put("policyRevision", 0).put("engineActive", false)
+                .put("engineKnown", phase == "off").put("network", "cellular")
+            val text = read(response(report)).summary
+            assertTrue(text.contains("VPN - $title."))
+            assertTrue(text.contains("Сеть - мобильная."))
+            assertTrue(text.contains("версия политики не указана"))
+        }
+        for (invalid in listOf(response(state = "none"), response(null), response(state = "stale"),
+            response(observed = 278_000L), response(observed = 99_999L),
+            response(sample().put("engineKnown", "true")), response(sample().put("engineActive", false)),
+            response(sample().put("network", "other")), response(sample().put("build", "74")),
+            response(sample().put("sampledAtMs", 130_001)), response(sample().put("extra", "text")),
+            raw.replace("device-a", "device-b"), raw.padEnd(4_097), raw.dropLast(1) + ",\"state\":\"recent\"}")) {
+            assertTrue(runCatching { read(invalid) }.isFailure)
+        }
+    }
+
     @Test fun devicePageDecoderKeepsThirtyTwoRowBoundOrderingAndCursor():Unit=runBlocking(Dispatchers.IO) {
         fun page(count:Int,next:String):ByteArray {
             val rows=JSONArray()

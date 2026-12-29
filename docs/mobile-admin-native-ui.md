@@ -15,8 +15,12 @@ the UI does not accumulate an unbounded inventory. Configuration is read-only
 literal text, collapsed initially, then lazily rendered in chunks of at most2048
 UTF-16 units without splitting surrogate pairs. UTF-8 bodies are capped at524288
 bytes. Decoding, JSON parsing and chunking run on IO, never the main thread.
-Runtime labels describe the last report as recent/stale/missing. An activation
-receipt never becomes a claim that a device is connected now.
+The VPN summary shows when the phone took its last sample and when the
+server received it. It reports the Android build, policy, VPN phase, engine
+state and network at sample time. The earlier of the two timestamps starts a
+three-minute window. Expired samples carry an archive label. No sample means
+that the connection state is unknown. A policy receipt and a runtime sample
+are independent observations.
 
 The issues filter counts only reported rollbacks or restrictions that the
 server can date and bound. A legacy response without timing and a receipt
@@ -27,7 +31,7 @@ time of the report.
 
 The app subtracts the entire read time, starting before Binder, from the
 server interval. It uses elapsed time on the phone and schedules one alarm
-for the earliest deadline among the page and the card. It checks again on
+for the earliest deadline among the page, policy details and VPN report. It checks again on
 resume, before handling a card action and when a suspended read completes.
 This requires no background polling. An expired issue leaves the filtered
 list and its card closes. Search, page position, favorites and an independent

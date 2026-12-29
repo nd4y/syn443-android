@@ -470,11 +470,13 @@ internal object AdminWire {
     fun document(raw:ByteArray,action:AdminReadAction,target:String,startedElapsedMs:Long=SystemClock.elapsedRealtime(),
         nowElapsedMs:Long?=null):AdminDocument {
         require(action in setOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME) && id.matches(target))
+        if (action == AdminReadAction.RUNTIME) require(raw.size in 1..4096)
         val text=text(raw)
         val root=JSONObject(text)
         require(root.get("device") is String && root.getString("device")==target)
         require(action == AdminReadAction.CONFIGURATION || !root.has("reportTiming"))
         val receipt = if (action == AdminReadAction.CONFIGURATION) cardReceipt(root, target, startedElapsedMs) else null
+        val runtime = if (action == AdminReadAction.RUNTIME) runtimeReceiptSummary(text, target, startedElapsedMs) else null
         val summary=if(action==AdminReadAction.CONFIGURATION) {
             val detail = when {
                 receipt == null -> "Статус применения неизвестен."
@@ -483,11 +485,7 @@ internal object AdminWire {
                     receipt.report + ". " + policyAtReport(requireNotNull(receipt.activePolicyRevision))
             }
             "Конфигурация сервера. $detail Применение политики не подтверждает текущее соединение."
-        } else when(root.optString("state")) {
-            "recent"->"Последний отчёт устройства: недавний. Текущее соединение не проверялось."
-            "stale"->"Последний отчёт устройства устарел. Текущее состояние неизвестно."
-            else->"Отчёт устройства отсутствует. Текущее состояние неизвестно."
-        }
+        } else requireNotNull(runtime).first
         val chunks=ArrayList<String>();var at=0
         while(at<text.length) {
             var end=minOf(at+2048,text.length)
@@ -503,7 +501,7 @@ internal object AdminWire {
                 AdminPublicationRef(target,revision,root.getString("hash"))
             }
         } else null
-        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs)
+        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.second)
             .expire(readTime(startedElapsedMs, nowElapsedMs))
     }
 }
