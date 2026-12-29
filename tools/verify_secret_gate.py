@@ -50,15 +50,22 @@ with tempfile.TemporaryDirectory() as directory:
     (work / 'unreviewed.json').write_text(json.dumps({'enrollment-openapi.json': enrollment_digest}, indent=2))
     scan(1)
     (work / 'unreviewed.json').unlink()
-    control_digest = json.loads((root / 'contracts/lock.json').read_text())['files']['control-openapi.json']
-    target.write_text(json.dumps({'control-openapi.json': control_digest}, indent=2))
-    scan(0)
-    target.write_text(json.dumps({'control-openapi.json': ('0' if control_digest[0] != '0' else '1') + control_digest[1:]}, indent=2))
-    scan(1)
-    target.unlink()
-    (work / 'unreviewed.json').write_text(json.dumps({'control-openapi.json': control_digest}, indent=2))
-    scan(1)
-    (work / 'unreviewed.json').unlink()
+    # The full history includes the reviewed contracts on other branches.
+    # Require the same exact-field and path regression probes before and after adoption.
+    reviewed_controls = {
+        "996406cf487465f9245ef7d218f807403633c8522131afe5822482273ede5d56",
+        "51fc672a492c428e5c1af996a92f9a3ddcc8af8611cd08362623117d32181fcd",
+    }
+    reviewed_controls.add(json.loads((root / 'contracts/lock.json').read_text())['files']['control-openapi.json'])
+    for control_digest in sorted(reviewed_controls):
+        target.write_text(json.dumps({'control-openapi.json': control_digest}, indent=2))
+        scan(0)
+        target.write_text(json.dumps({'control-openapi.json': ('0' if control_digest[0] != '0' else '1') + control_digest[1:]}, indent=2))
+        scan(1)
+        target.unlink()
+        (work / 'unreviewed.json').write_text(json.dumps({'control-openapi.json': control_digest}, indent=2))
+        scan(1)
+        (work / 'unreviewed.json').unlink()
     chat_digest = json.loads((root / 'contracts/lock.json').read_text())['files']['chat-openapi.json']
     target.write_text(json.dumps({'chat-openapi.json': chat_digest}, indent=2))
     scan(0)
