@@ -66,6 +66,16 @@ a scoped account, confirmation on the receiving phone, an independent
 status check, and inspection of the system clipboard preview. Never
 withdraw a real registration to test invitation withdrawal.
 
+## Native administration over HTTPS
+
+The JVM and APK job requires the Android protocol to complete a disposable
+Keycloak login and refresh. The focused Native administrator HTTPS workflow
+also runs on test/native-admin-* branches when the protocol or fixture
+changes. It can be started manually for a selected revision. It uses no
+deployment secrets or release signing and uploads no artifacts. Both paths
+run tools/run_admin_keycloak.py on a hosted Linux runner. See
+[the protocol checks](mobile-admin-bootstrap.md#https-login-conformance-in-actions).
+
 ## Separate sign-in on a phone with a local VPN
 
 Thirteen mandatory emulator cases cover the signed service selection, read-only
