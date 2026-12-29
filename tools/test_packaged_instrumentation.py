@@ -968,6 +968,29 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn('awaitHomeContents()', second.split('heading.assertDoesNotExist()', 1)[0])
         self.assertEqual(1, second.count('heading.assertDoesNotExist()'))
 
+    def test_exit_history_waits_for_reveal_and_profile_before_one_physical_request(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt').read_text(encoding='utf-8')
+        opening = source.split('private fun openDiagnostics() {', 1)[1].split('    @Test', 1)[0]
+        before, opened = opening.split('toggle.performScrollTo().assertIsDisplayed().performClick()')
+        for marker in ('home.hasWindowFocus()', 'hasTestTag("auth-setup")', 'hasTestTag("vpn-intent")',
+                       'StateDescription, "Свёрнуто"'):
+            self.assertIn(marker, before)
+        for marker in ('StateDescription, "Раскрыто"', 'heading.isDisplayed()', 'heading.assertIsDisplayed()',
+                       'onAllNodesWithTag("local-routes-receive")', 'onAllNodesWithTag("policy-status")'):
+            self.assertIn(marker, opened)
+        self.assertNotIn('performScrollTo', opened)
+        body = source.split('fun engineExitHistoryHasVisibleOnDemandControls() {', 1)[1].split('    @Test', 1)[0]
+        start, result = body.split('refresh.performScrollTo().performClick()')
+        self.assertIn('openDiagnostics()', start)
+        self.assertIn('onNodeWithTag("exit-status").assertDoesNotExist()', start)
+        self.assertIn('assertIsDisplayed().assertIsEnabled().assertHasClickAction()', start)
+        self.assertIn('compose.waitUntil(10_000) { compose.onAllNodesWithTag("exit-status")', result)
+        self.assertIn('Эта версия Android не предоставляет историю завершений', result)
+        self.assertEqual(1, body.count('performClick()'))
+        for bypass in ('performSemanticsAction', 'Thread.sleep', 'contentResolver', 'repeat('):
+            self.assertNotIn(bypass, opening + body)
+
     def test_resource_fixture_keeps_one_request_and_ten_second_assertion_before_failure_only_observation(self):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')

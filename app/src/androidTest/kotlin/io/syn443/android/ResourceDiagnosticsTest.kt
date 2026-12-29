@@ -6,16 +6,42 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsProperties
 
 /** Safe on a configured physical phone: no imports, Connect, Stop or fault injection. */
 class ResourceDiagnosticsTest {
     @get:org.junit.Rule val compose = androidx.compose.ui.test.junit4.createAndroidComposeRule<MainActivity>()
+
+    private fun openDiagnostics() {
+        // Both replies can move the disclosure on a cold launch. Wait for the
+        // real controls and the automatic reveal before scrolling to a target.
+        val home = compose.activity
+        val account = hasTestTag("auth-setup") or hasTestTag("auth-start") or hasTestTag("auth-title")
+        val vpn = hasTestTag("vpn-intent") and (hasText("VPN выключен") or hasText("VPN включён"))
+        compose.waitUntil(8_000) {
+            compose.runOnIdle { home.hasWindowFocus() } &&
+                compose.onAllNodes(account).fetchSemanticsNodes().size == 1 &&
+                compose.onAllNodes(vpn).fetchSemanticsNodes().size == 1
+        }
+        val toggle = compose.onNodeWithTag("vpn-details")
+        toggle.assertIsEnabled().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Свёрнуто"))
+        toggle.performScrollTo().assertIsDisplayed().performClick()
+        toggle.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
+        val heading = compose.onNodeWithTag("routes-title")
+        compose.waitUntil(8_000) { heading.isDisplayed() }
+        heading.assertIsDisplayed()
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithTag("local-routes-receive").fetchSemanticsNodes().size == 1 ||
+                compose.onAllNodesWithTag("policy-status").fetchSemanticsNodes().size == 1
+        }
+    }
+
     @Test fun routesAndSystemPolicyHaveVisibleControlsWithoutChangingIntent() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val uri="content://io.syn443.control".toUri()
         val before=JSONObject(checkNotNull(context.contentResolver.call(uri,"status",null,null)?.getString("json")))
-        compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
-        compose.onNodeWithTag("routes-title").performScrollTo().assertIsDisplayed()
+        openDiagnostics()
         compose.onNodeWithTag("routes-check").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("os-vpn-policy").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("vpn-system-settings").performScrollTo().assertIsDisplayed()
@@ -26,8 +52,11 @@ class ResourceDiagnosticsTest {
         else {assertTrue(after.isNull("alwaysOn"));assertTrue(after.isNull("lockdown"))}
     }
     @Test fun engineExitHistoryHasVisibleOnDemandControls() {
-        compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
-        compose.onNodeWithTag("exit-refresh").performScrollTo().performClick()
+        openDiagnostics()
+        compose.onNodeWithTag("exit-status").assertDoesNotExist()
+        val refresh = compose.onNodeWithTag("exit-refresh")
+        refresh.performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        refresh.performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("exit-status").fetchSemanticsNodes().isNotEmpty() }
         val result = compose.onNodeWithTag("exit-status").performScrollTo().assertIsDisplayed()
         if (android.os.Build.VERSION.SDK_INT < 30) {
