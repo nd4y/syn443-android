@@ -188,6 +188,49 @@ class AdminProtocolTest {
             assertTrue(f.pending.consumed.get());assertEquals(3,f.calls.size)
         }
     }
+    @Test fun mobileConfirmationAcceptsOnlyAnExactDpopTypeAndBoundKeyAcrossRotation() {
+        val f = AdminAuthFixture()
+        val issuer = f.client.discover(IdentityScope())
+        val typed = mapOf("cnf" to buildJsonObject {
+            put("jkt", f.client.thumbprint)
+            put("kc-jkt-type", "DPoP")
+        })
+        f.handler = { f.tokens(accessChanges = typed, idChanges = typed) }
+        val first = f.login(issuer)
+        val next = f.client.refresh(first, issuer, IdentityScope())
+        assertEquals(first.subject, next.subject)
+        assertEquals(f.client.thumbprint, next.keyThumbprint)
+        assertNotEquals(first.accessToken, next.accessToken)
+
+        val invalid = listOf<(String) -> JsonObject>(
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", "dpop") } },
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", "DPoP ") } },
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", "ABCA") } },
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", JsonNull) } },
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", JsonArray(listOf(JsonPrimitive("DPoP")))) } },
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", true) } },
+            { key -> buildJsonObject { put("jkt", key); put("KC-JKT-TYPE", "DPoP") } },
+            { key -> buildJsonObject { put("jkt", key); put("x5t#S256", key) } },
+            { key -> buildJsonObject { put("jkt", key); put("kc-jkt-type", "DPoP"); put("extra", false) } },
+            { key -> buildJsonObject { put("JKT", key); put("kc-jkt-type", "DPoP") } },
+            { _ -> buildJsonObject { put("jkt", Identity.random()); put("kc-jkt-type", "DPoP") } },
+            { _ -> buildJsonObject { put("kc-jkt-type", "DPoP") } }
+        )
+        for (transform in invalid) for (id in listOf(false, true)) {
+            val bad = AdminAuthFixture()
+            val state = bad.client.discover(IdentityScope())
+            val changes = mapOf("cnf" to transform(bad.client.thumbprint))
+            bad.handler = { bad.tokens(accessChanges = if (id) emptyMap() else changes,
+                idChanges = if (id) changes else emptyMap()) }
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { bad.login(state) }
+            assertTrue(bad.pending.consumed.get())
+            assertEquals(3, bad.calls.size)
+        }
+        f.handler = { f.tokens(accessChanges = mapOf("cnf" to invalid.first()(f.client.thumbprint))) }
+        AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE) { f.client.refresh(next, issuer, IdentityScope()) }
+        assertFalse(next.available())
+    }
+
     @Test fun tokenReplyTypesBoundsDuplicateJsonSignatureAndExpiryConsistencyAreRequired() {
         val transforms=listOf<(JsonObject)->JsonObject>(
             {JsonObject(it+mapOf("token_type" to JsonPrimitive("Bearer")))},

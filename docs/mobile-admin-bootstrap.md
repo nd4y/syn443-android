@@ -80,6 +80,14 @@ container uses the digest pinned by the control plane. The fixture creates a
 fresh realm with a password and OTP flow, an explicit control audience, the
 mobile redirect, PKCE S256, DPoP and the mobile authentication context.
 
+The sign-in path uses a loopback HTTPS gateway. It adds a standard Date
+when the upstream omits it, as a web gateway would. The client still
+requires a trustworthy HTTPS clock. Both TLS hops validate the fixture CA
+and the host. A Keycloak confirmation may contain just the bound key
+thumbprint or additionally the exact Keycloak marker `kc-jkt-type` with
+value `DPoP`. Other markers, mixed bindings, extra keys and mismatched
+thumbprints fail at both code exchange and refresh.
+
 The test first verifies that normal platform trust rejects the test issuer.
 Only the dedicated test transports trust the ephemeral CA. They retain
 hostname verification. The production Android protocol then uses a signed

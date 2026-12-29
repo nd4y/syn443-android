@@ -6,6 +6,7 @@ import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.security.KeyPair
@@ -27,8 +28,31 @@ object AdminKeycloakFixture {
     private const val BOOT = 1
     private const val GENERATION = 1L
     private enum class Stage {
-        INPUT, CERTIFICATE, NEGATIVE_TLS, DESCRIPTOR, DISCOVERY, AUTHORIZATION, BROWSER,
-        EXCHANGE, ASSURANCE, REFRESH, ROTATION, RETIREMENT
+        INPUT, CERTIFICATE, NEGATIVE_TLS, DESCRIPTOR, DISCOVERY, AUTHORIZATION, BROWSER, EXCHANGE,
+        ASSURANCE, REFRESH, ROTATION, RETIREMENT,
+        DISCOVERY_HTTP, DISCOVERY_TYPE, DISCOVERY_JSON, DISCOVERY_NO_DATE, DISCOVERY_DATE,
+        DISCOVERY_CLOCK, DISCOVERY_WIDTH, DISCOVERY_ISSUER, DISCOVERY_AUTH, DISCOVERY_TOKEN,
+        DISCOVERY_JWKS, DISCOVERY_RS256, DISCOVERY_ES256, DISCOVERY_S256, JWKS_HTTP, JWKS_TYPE,
+        JWKS_JSON, JWKS_NO_DATE, JWKS_DATE, JWKS_CLOCK, JWKS_KEYS, EXCHANGE_HTTP, EXCHANGE_TYPE,
+        EXCHANGE_JSON, EXCHANGE_NO_DATE, EXCHANGE_DATE, EXCHANGE_CLOCK, EXCHANGE_CHALLENGE,
+        EXCHANGE_NONCE, EXCHANGE_PAIR, EXCHANGE_TTL, EXCHANGE_ACCESS, EXCHANGE_ID, EXCHANGE_CNF,
+        EXCHANGE_SCOPE, EXCHANGE_AUTH_TIME, EXCHANGE_HASH, EXCHANGE_EXPIRY, REFRESH_HTTP, REFRESH_TYPE,
+        REFRESH_JSON, REFRESH_NO_DATE, REFRESH_DATE, REFRESH_CLOCK, REFRESH_CHALLENGE, REFRESH_NONCE,
+        REFRESH_PAIR, REFRESH_TTL, REFRESH_ACCESS, REFRESH_ID, REFRESH_CNF, REFRESH_SCOPE,
+        REFRESH_AUTH_TIME, REFRESH_HASH, REFRESH_EXPIRY
+    }
+
+    private enum class Endpoint(
+        val http: Stage, val type: Stage, val json: Stage, val missingDate: Stage, val date: Stage, val clock: Stage
+    ) {
+        DISCOVERY(Stage.DISCOVERY_HTTP, Stage.DISCOVERY_TYPE, Stage.DISCOVERY_JSON,
+            Stage.DISCOVERY_NO_DATE, Stage.DISCOVERY_DATE, Stage.DISCOVERY_CLOCK),
+        JWKS(Stage.JWKS_HTTP, Stage.JWKS_TYPE, Stage.JWKS_JSON,
+            Stage.JWKS_NO_DATE, Stage.JWKS_DATE, Stage.JWKS_CLOCK),
+        EXCHANGE(Stage.EXCHANGE_HTTP, Stage.EXCHANGE_TYPE, Stage.EXCHANGE_JSON,
+            Stage.EXCHANGE_NO_DATE, Stage.EXCHANGE_DATE, Stage.EXCHANGE_CLOCK),
+        REFRESH(Stage.REFRESH_HTTP, Stage.REFRESH_TYPE, Stage.REFRESH_JSON,
+            Stage.REFRESH_NO_DATE, Stage.REFRESH_DATE, Stage.REFRESH_CLOCK)
     }
 
     private var stage = Stage.INPUT
@@ -116,6 +140,133 @@ object AdminKeycloakFixture {
         return { BootstrapTrust.adminDiscovery(manifest, anchor, floor, expected, System.currentTimeMillis() / 1000) }
     }
 
+    // These checks only localize a failure. Never replace a reply or bypass the actual protocol,
+    // even if an observation differs at a clock boundary. Keep only the fixed stage, not the body.
+    private class Trace(val identity: AdminIdentity, val thumbprint: String) {
+        var clock: TrustedTime? = null
+        lateinit var issuer: AdminIssuerState
+        lateinit var nonce: String
+        var previous: AdminSession? = null
+        var challenged = false
+    }
+
+    private fun Trace.inspect(endpoint: Endpoint, reply: Reply, started: Long, ended: Long, resume: Stage) {
+        val refresh = endpoint == Endpoint.REFRESH
+        val token = refresh || endpoint == Endpoint.EXCHANGE
+        try {
+            stage = endpoint.http
+            val challenge = token && !challenged && reply.status in setOf(400, 401)
+            check(reply.status == 200 || challenge)
+            stage = endpoint.type
+            check(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
+            stage = endpoint.json
+            check(reply.body.size in 1..65_536)
+            val text = Policy.utf8(reply.body)
+            val data = try {
+                Identity.objectJSON(text)
+            } catch (failure: Exception) {
+                // A count from the rejected discovery document can only select a narrower label.
+                // Neither this count nor any alternatively parsed data is accepted by the client.
+                if (endpoint == Endpoint.DISCOVERY &&
+                    runCatching { Canonical.json.parseToJsonElement(text).jsonObject.size > 64 }.getOrDefault(false)) {
+                    stage = Stage.DISCOVERY_WIDTH
+                }
+                throw failure
+            }
+            when (endpoint) {
+                Endpoint.DISCOVERY -> checkDiscovery(data, identity.metadata.issuer)
+                Endpoint.JWKS -> {
+                    stage = Stage.JWKS_KEYS
+                    Identity.rsaKeys(text)
+                }
+                Endpoint.EXCHANGE, Endpoint.REFRESH -> if (challenge) {
+                    stage = if (refresh) Stage.REFRESH_CHALLENGE else Stage.EXCHANGE_CHALLENGE
+                    check(data["error"]?.text() == "use_dpop_nonce")
+                    stage = if (refresh) Stage.REFRESH_NONCE else Stage.EXCHANGE_NONCE
+                    val value = checkNotNull(reply.single("dpop-nonce"))
+                    check(value.length in 1..256 && value.all { it.code in 33..126 })
+                    challenged = true
+                }
+            }
+            stage = if ("date" in reply.headers) endpoint.date else endpoint.missingDate
+            val date = checkNotNull(reply.single("date"))
+            TrustedTime.observe(date, BOOT, started, ended)
+            stage = endpoint.clock
+            val observed = TrustedTime.observe(date, BOOT, started, ended, clock)
+            clock = observed
+            if (token && !challenge) checkToken(data, observed, refresh)
+            stage = resume
+        } catch (_: Exception) {
+            // Preserve the probe stage for the caller's own AdminFailure. Never expose an exception.
+        }
+    }
+
+    private fun checkDiscovery(data: JsonObject, issuer: String) {
+        val oidc = issuer + "/protocol/openid-connect"
+        stage = Stage.DISCOVERY_ISSUER
+        check(data.getValue("issuer").text() == issuer)
+        stage = Stage.DISCOVERY_AUTH
+        check(data.getValue("authorization_endpoint").text() == "$oidc/auth")
+        stage = Stage.DISCOVERY_TOKEN
+        check(data.getValue("token_endpoint").text() == "$oidc/token")
+        stage = Stage.DISCOVERY_JWKS
+        check(data.getValue("jwks_uri").text() == "$oidc/certs")
+        fun supports(marker: Stage, name: String, expected: String) {
+            stage = marker
+            val values = data.getValue(name).jsonArray.map { it.text() }
+            check(values.size in 1..32 && values.distinct().size == values.size && expected in values)
+        }
+        supports(Stage.DISCOVERY_RS256, "id_token_signing_alg_values_supported", "RS256")
+        supports(Stage.DISCOVERY_ES256, "dpop_signing_alg_values_supported", "ES256")
+        supports(Stage.DISCOVERY_S256, "code_challenge_methods_supported", "S256")
+    }
+
+    private fun Trace.checkToken(data: JsonObject, observed: TrustedTime, refresh: Boolean) {
+        val prior = previous
+        stage = if (refresh) Stage.REFRESH_PAIR else Stage.EXCHANGE_PAIR
+        check(data.getValue("token_type").text() == "DPoP")
+        val access = data.getValue("access_token").text()
+        val rotating = data.getValue("refresh_token").text()
+        check(access.length in 24..16_384 && rotating.length in 24..16_384 && access != rotating &&
+            access.all { it.code in 33..126 } && rotating.all { it.code in 33..126 })
+        check(Identity.form(linkedMapOf("grant_type" to "refresh_token", "client_id" to AdminBootstrap.CLIENT_ID,
+            "refresh_token" to rotating)).toByteArray().size <= 8192)
+        check(prior == null || access != prior.accessToken && rotating != prior.refreshToken)
+        stage = if (refresh) Stage.REFRESH_TTL else Stage.EXCHANGE_TTL
+        val expires = data.getValue("expires_in").integer()
+        check(expires in 1..600 && data.getValue("refresh_expires_in").integer() in 1..86_400)
+        stage = if (refresh) Stage.REFRESH_ID else Stage.EXCHANGE_ID
+        val id = data["id_token"]?.text()
+        val principal = try {
+            identity.tokens(id, access, issuer.keys, thumbprint, nonce,
+                observed.window(BOOT, observed.elapsedMs), !refresh, prior?.subject)
+        } catch (failure: Exception) {
+            // Only literal tags from the local AdminIdentity.tokens call sites are permitted.
+            // If symbols are absent or move, retain the generic verification category.
+            val line = failure.stackTrace.firstOrNull {
+                it.className == "io.syn443.identity.AdminIdentity" && it.methodName == "tokens"
+            }?.lineNumber ?: -1
+            stage = when (line) {
+                82, 83, 104 -> if (refresh) Stage.REFRESH_CNF else Stage.EXCHANGE_CNF
+                84, 85 -> if (refresh) Stage.REFRESH_SCOPE else Stage.EXCHANGE_SCOPE
+                in 88..92 -> if (refresh) Stage.REFRESH_ID else Stage.EXCHANGE_ID
+                in 94..98 -> if (refresh) Stage.REFRESH_AUTH_TIME else Stage.EXCHANGE_AUTH_TIME
+                in 100..103 -> if (refresh) Stage.REFRESH_HASH else Stage.EXCHANGE_HASH
+                else -> if (refresh) Stage.REFRESH_ACCESS else Stage.EXCHANGE_ACCESS
+            }
+            throw failure
+        }
+        stage = if (refresh) Stage.REFRESH_EXPIRY else Stage.EXCHANGE_EXPIRY
+        val expiry = Math.multiplyExact(principal.accessExpiresSeconds, 1000L)
+        check(expiry >= Math.addExact(observed.lowerMs, (expires - 1) * 1000L) &&
+            expiry <= Math.addExact(observed.upperMs, (expires + 1) * 1000L))
+        stage = if (refresh) Stage.REFRESH_SCOPE else Stage.EXCHANGE_SCOPE
+        data["scope"]?.let {
+            val claims = Identity.objectJSON(Policy.utf8(Policy.decode64(access.split('.')[1])))
+            check(AdminIdentity.scope(it.text()) == AdminIdentity.scope(claims.getValue("scope").text()))
+        }
+    }
+
     private fun exercise(input: Input, http: BoundedHttp) {
         stage = Stage.CERTIFICATE
         val factory = trust(input.caDer)
@@ -136,22 +287,37 @@ object AdminKeycloakFixture {
         val start = System.nanoTime()
         fun elapsed() = (System.nanoTime() - start) / 1_000_000L
         var calls = 0
+        val source = signedService(input.issuer)
+        val trace = Trace(checkNotNull(source()).identity(), thumbprint)
         val transport = IdentityExchange { method, url, headers, body, scope, limit ->
             calls++
             require(limit == 65_536 && headers.keys.none { it.equals("Authorization", ignoreCase = true) })
-            when (url) {
-                discovery, "$oidc/certs" -> require(method == "GET" && body == null && "DPoP" !in headers)
-                "$oidc/token" -> require(method == "POST" && body != null && !headers["DPoP"].isNullOrEmpty())
+            val endpoint = when (url) {
+                discovery -> Endpoint.DISCOVERY
+                "$oidc/certs" -> Endpoint.JWKS
+                "$oidc/token" -> if (trace.previous == null) Endpoint.EXCHANGE else Endpoint.REFRESH
                 else -> error("unexpected endpoint")
             }
-            http.exchange(method, url, headers, body, scope, maxBody = limit, factory = factory)
+            when (endpoint) {
+                Endpoint.DISCOVERY, Endpoint.JWKS -> require(method == "GET" && body == null && "DPoP" !in headers)
+                Endpoint.EXCHANGE, Endpoint.REFRESH -> require(method == "POST" && body != null && !headers["DPoP"].isNullOrEmpty())
+            }
+            val resume = stage
+            stage = endpoint.http
+            val started = elapsed()
+            val reply = http.exchange(method, url, headers, body, scope, maxBody = limit, factory = factory)
+            trace.inspect(endpoint, reply, started, elapsed(), resume)
+            reply
         }
-        val client = AdminProtocol.fromDiscovery(signedService(input.issuer), key, transport, { BOOT }, ::elapsed)
+        val client = AdminProtocol.fromDiscovery(source, key, transport, { BOOT }, ::elapsed)
         stage = Stage.DISCOVERY
         val issuer = client.discover(IdentityScope())
         check(calls == 2 && issuer.keys.isNotEmpty() && issuer.keyThumbprint == thumbprint)
         stage = Stage.AUTHORIZATION
         val pending = client.newPending(GENERATION)
+        trace.issuer = issuer
+        trace.clock = issuer.time
+        trace.nonce = pending.nonce
         val authorization = client.authorization(pending, GENERATION)
         check(authorization.startsWith("$oidc/auth?"))
         stage = Stage.BROWSER
@@ -163,6 +329,9 @@ object AdminKeycloakFixture {
         stage = Stage.ASSURANCE
         val authenticatedAt = checkNotNull(checkAccess(first, issuer, input, thumbprint, elapsed()))
         stage = Stage.REFRESH
+        trace.previous = first
+        trace.clock = first.time
+        trace.challenged = false
         val beforeRefresh = calls
         val next = client.refresh(first, issuer, IdentityScope())
         stage = Stage.ROTATION
@@ -203,7 +372,9 @@ object AdminKeycloakFixture {
         val audience = claims.getValue("aud")
         val audiences = if (audience is JsonArray) audience.map { it.text() } else listOf(audience.text())
         check(AdminBootstrap.AUDIENCE in audiences && audiences.none { it == "syn443-api" || it == "syn443-android" })
-        check(claims.getValue("cnf").jsonObject.getValue("jkt").text() == thumbprint)
+        val confirmation = claims.getValue("cnf").jsonObject
+        check(confirmation.keys == setOf("jkt", "kc-jkt-type"))
+        check(confirmation.getValue("jkt").text() == thumbprint && confirmation.getValue("kc-jkt-type").text() == "DPoP")
         val scopes = AdminIdentity.scope(claims.getValue("scope").text())
         check(scopes.containsAll(setOf("openid", "syn443.control")) && "offline_access" !in scopes)
         val authenticated = claims["auth_time"]?.integer()
