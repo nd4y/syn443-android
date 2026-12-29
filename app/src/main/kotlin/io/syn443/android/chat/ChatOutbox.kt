@@ -315,7 +315,7 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
             // Reserve the foreign key inside this transaction. No metadata is visible
             // until the encrypted body and all its chunks can be committed together.
             execSQL("INSERT INTO files(id,generation,size,body) VALUES(?,?,?,zeroblob(0))",
-                arrayOf(id, generation, size))
+                arrayOf<Any>(id, generation, size))
             file.inputStream().use { source ->
                 val input = DataInputStream(source)
                 var remaining = size
