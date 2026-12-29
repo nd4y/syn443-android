@@ -92,6 +92,13 @@ class AdminPublicationDeltaTest {
         assertEquals("/settings", row.path)
         assertEquals("restriction", row.kind)
         assertEquals("restriction", AdminPublicationDelta.compare(history(2), history(1, fixtureLayers(permissions = parent))).rows.single().kind)
+        val choices = """[{"path":"/settings/c","mode":"choice","choices":[30,60]}]"""
+        val plain = fixtureLayers("""{"c":30}""", choices)
+        val fractional = fixtureLayers("""{"c":30}""", choices.replace("60]", "60.0]"))
+        val choiceDelta = AdminPublicationDelta.compare(history(2, fractional), history(1, plain))
+        assertEquals(1, choiceDelta.total)
+        assertEquals("/settings/c", choiceDelta.rows.single().path)
+        assertEquals("restriction", decode(choiceDelta.wireJson()).rows.single().kind)
     }
 
     @Test fun rejectsStaleOrUnlinkedHistoryAndFalseProjections() {

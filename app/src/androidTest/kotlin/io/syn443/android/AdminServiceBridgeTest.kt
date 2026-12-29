@@ -21,6 +21,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.admin.AdminActivity
 import io.syn443.android.admin.AdminUiFailure
+import io.syn443.android.admin.AdminUiPhase
+import io.syn443.android.admin.AdminUiStatus
 import io.syn443.android.admin.ResolverAdminUiBridge
 import io.syn443.android.vpn.AdminServiceEntry
 import kotlinx.coroutines.runBlocking

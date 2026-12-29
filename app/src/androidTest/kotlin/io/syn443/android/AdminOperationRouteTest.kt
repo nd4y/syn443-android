@@ -1429,25 +1429,47 @@ class AdminOperationRouteTest {
     }
 
     @Test fun retiredServiceRequiresAnExplicitReturnInsteadOfRetryingLogin() {
-        val bridge = Bridge()
-        compose.setContent { MaterialTheme { AdminRoute(bridge) } }
-        clickInventory("admin-device-" + bridge.device)
-        waitEnabled("admin-content", "admin-edit-configuration")
-        val previous = bridge.reads.toList()
-        bridge.readStatus = { throw AdminUiFailure("SERVICE_CHANGED") }
-        clickInventory("admin-refresh")
-        waitNode("admin-reason")
-        compose.onNodeWithTag("admin-status").assertTextEquals("Выбор сервиса устарел")
-        compose.onNodeWithTag("admin-reason").assertTextEquals(adminErrorText("SERVICE_CHANGED"))
-        compose.onNodeWithTag("admin-back").assertIsEnabled()
-        for (tag in listOf("admin-selected", "admin-card-refresh", "admin-refresh", "admin-login",
-            "admin-logout", "admin-browser", "admin-full-web", "admin-invitations", "admin-edit-configuration"))
-            compose.onNodeWithTag(tag).assertDoesNotExist()
-        assertEquals(previous + "status", bridge.reads.toList())
-        assertEquals(0, bridge.logins.get())
-        assertEquals(0, bridge.logouts.get())
-        assertEquals(0, bridge.webCalls.get())
-        assertTrue(bridge.commands.isEmpty())
+        val current = mutableStateOf(Bridge())
+        compose.setContent {
+            val bridge = current.value
+            key(bridge) { MaterialTheme { AdminRoute(bridge) } }
+        }
+        // Lose the selection on refresh, before a protected read, or during
+        // recovery after a failed read. None may fall back to another service.
+        for (stage in listOf("refresh", "before", "after")) {
+            val bridge = if (stage == "refresh") current.value else Bridge().also { next ->
+                compose.runOnIdle { current.value = next }
+                compose.waitForIdle()
+            }
+            clickInventory("admin-device-" + bridge.device)
+            waitEnabled("admin-content", "admin-edit-configuration")
+            val previous = bridge.reads.toList()
+            val expected = previous + if (stage == "after") listOf("status", "status") else listOf("status")
+            if (stage == "after") {
+                bridge.readAccess = {
+                    bridge.readStatus = { throw AdminUiFailure("SERVICE_CHANGED") }
+                    throw AdminUiFailure("TRANSPORT")
+                }
+            } else {
+                bridge.readStatus = { throw AdminUiFailure("SERVICE_CHANGED") }
+            }
+            clickInventory(if (stage == "refresh") "admin-refresh" else "admin-card-access")
+            waitNode("admin-reason")
+            val attempted = if (stage == "after") listOf(bridge.device) else emptyList()
+            assertEquals(attempted, bridge.accessReads.toList())
+            assertTrue(bridge.dispatched.isEmpty())
+            compose.onNodeWithTag("admin-status").assertTextEquals("Выбор сервиса устарел")
+            compose.onNodeWithTag("admin-reason").assertTextEquals(adminErrorText("SERVICE_CHANGED"))
+            compose.onNodeWithTag("admin-back").assertIsEnabled()
+            for (tag in listOf("admin-selected", "admin-card-refresh", "admin-refresh", "admin-login",
+                "admin-logout", "admin-browser", "admin-full-web", "admin-invitations", "admin-edit-configuration"))
+                compose.onNodeWithTag(tag).assertDoesNotExist()
+            assertEquals(expected, bridge.reads.toList())
+            assertEquals(0, bridge.logins.get())
+            assertEquals(0, bridge.logouts.get())
+            assertEquals(0, bridge.webCalls.get())
+            assertTrue(bridge.commands.isEmpty())
+        }
     }
 
     @Test fun browserResumeWithoutStopRefreshesOnlyPendingLogin() {

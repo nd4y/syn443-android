@@ -34,6 +34,7 @@ MODULE_ROOTS = frozenset({
     'TestManagedStopDuringSuccessfulStartKeepsKeylessRecovery',
     'TestReportViewRequiresConfirmedVLESSSelection',
     'TestProxyPathsGroupDial',
+    'TestProxyPathsLocalSelectionAfterFailedDial',
     'TestProxyPathsUnknown',
     'TestProxyPathsLifecycle',
     'TestProxyPathsConcurrentReset',

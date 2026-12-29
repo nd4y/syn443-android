@@ -1,4 +1,6 @@
-package catalog
+// An external test avoids catalog -> invitation -> enrollment -> catalog.
+// The production contracts package supplies the same closed action schema.
+package catalog_test
 
 import (
 	"bytes"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nd4y/syn443-control-plane/contracts"
 	"github.com/nd4y/syn443-control-plane/internal/bootstrap"
 	"github.com/nd4y/syn443-control-plane/internal/identity"
 	"github.com/nd4y/syn443-control-plane/internal/invitation"
@@ -103,7 +106,11 @@ func TestMobileInvitationInterop(t *testing.T) {
 			}
 		})
 	case "validate":
-		schema, err := loadControlSchema()
+		compiler, err := contracts.NewControlCompiler()
+		if err != nil {
+			t.Fatal("control compiler")
+		}
+		schema, err := compiler.Compile(contracts.ControlSchemaURL + "#/components/schemas/Action")
 		if err != nil {
 			t.Fatal("control schema")
 		}

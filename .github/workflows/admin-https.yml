@@ -1,13 +1,15 @@
 name: Native administrator HTTPS
 on:
   push:
-    branches: ['test/native-admin-*']
+    branches: ['test/native-admin-*', 'test/mesh-route-*']
     paths:
       - '.github/workflows/admin-https.yml'
       - 'core/identity/**'
       - 'core/policy/**'
       - 'tools/*admin_keycloak*.py'
-      - 'tools/fixtures/mobile_admin_api_test.go.txt'
+      - 'tools/fixtures/mobile_*_test.go.txt'
+      - 'tools/prepare-operation-wire-conformance.sh'
+      - 'tools/*revocation_interop.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,12 +44,13 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - run: |
-          ./gradlew :core:identity:test --console=plain \
-            --tests io.syn443.identity.AdminProtocolTest \
-            --tests io.syn443.identity.AdminHandoffTest \
-            --tests io.syn443.identity.AdminControlTest \
-            --tests 'io.syn443.identity.AdminPublication*Test'
+      - run: python3 -m unittest discover -s tools -p 'test_revocation_interop.py' -v
+      - name: Verify the full mobile wire exchange and identity coverage
+        run: |
+          bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:identity:check \
+            :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest \
+            :core:policy:localTrialInteropTest --console=plain
+          python3 tools/check_test_evidence.py identity
       - name: Check out the tested Control Plane for the isolated mobile API
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

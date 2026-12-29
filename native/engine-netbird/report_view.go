@@ -396,12 +396,22 @@ func (graph *reportProxyGraph) selectedTCPLabel(tag string, limit reportLabelLim
 			}
 			selected = group.Now()
 		case "urltest":
-			// URLTest.Now() can fall back to UDP when TCP has no winner.
-			group, ok := node.(interface{ NowTCP() string })
-			if !ok {
-				return ""
+			// A failed local dial can retire the published member between
+			// scans. Match LocalGroups, including an empty TCP selection.
+			// Managed reports and readiness keep their published TCP path.
+			if limit == localLabelLimit {
+				group, ok := node.(interface{ PassiveSelection() (string, string) })
+				if !ok {
+					return ""
+				}
+				selected, _ = group.PassiveSelection()
+			} else {
+				group, ok := node.(interface{ NowTCP() string })
+				if !ok {
+					return ""
+				}
+				selected = group.NowTCP()
 			}
-			selected = group.NowTCP()
 		default:
 			return ""
 		}

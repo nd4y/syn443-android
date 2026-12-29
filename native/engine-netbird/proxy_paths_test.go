@@ -111,6 +111,94 @@ func TestProxyPathsGroupDial(t *testing.T) {
 	checkProxyPaths(t, u, "idle", 0, "")
 }
 
+func TestProxyPathsLocalSelectionAfterFailedDial(t *testing.T) {
+	// No PostStart or PreserveEstablishedTCP. A local URLTest can change
+	// the next dial before its published winner changes at the next scan.
+	history := urltest.NewHistoryStorage()
+	ctx := service.ContextWithPtr(service.ContextWithDefaultRegistry(t.Context()), history)
+	nodes := make(map[string]adapter.Outbound)
+	manager := graphManager{nodes: nodes}
+	service.MustRegister[adapter.OutboundManager](ctx, manager)
+	var calls []string
+	failed := make(map[string]bool)
+	for _, tag := range []string{"a", "b"} {
+		nodes[tag] = proxyLeaf(tag, func(_ context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
+			calls = append(calls, tag)
+			if network != "tcp" || dst.String() != "relay.invalid:443" {
+				return nil, errors.New("unexpected synthetic destination")
+			}
+			if failed[tag] {
+				return nil, net.ErrClosed
+			}
+			left, right := net.Pipe()
+			t.Cleanup(func() { _ = right.Close() })
+			return left, nil
+		})
+	}
+	pool, err := group.NewURLTest(ctx, nil, logger.NOP(), "pool", option.URLTestOutboundOptions{
+		Outbounds: []string{"a", "b"}, URL: "https://probe.invalid/",
+	})
+	if err != nil {
+		t.Fatal("cannot create local URLTest")
+	}
+	test := pool.(*group.URLTest)
+	if test.Start() != nil {
+		t.Fatal("cannot start local URLTest")
+	}
+	defer test.Close()
+	nodes["pool"] = pool
+	history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
+	history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
+	u := newUnderlay(ctx, vlessGroupDialer{manager: manager, tag: "pool"})
+	defer u.Close()
+	local := &Outbound{manager: manager, underlay: u}
+	local.options.ConnectionMode, local.options.Detour = "vless", "pool"
+	local.options.LocalNamespace = "netbird/" + strings.Repeat("a", 64)
+	managed := &Outbound{manager: manager}
+	managed.options.ConnectionMode, managed.options.Detour, managed.options.ManagedNamespace = "vless", "pool", "synthetic"
+	snapshot := reportRoster(1)
+	check := func(next string, open reportTCPPath, attempts string) {
+		t.Helper()
+		r := projectConnection(local, snapshot, reportSelection{})
+		if !r.validFor(local) || r.MetadataUnknown || r.SelectedProxy != next || r.TCPPath == nil || *r.TCPPath != open {
+			t.Fatal("local report confused the next verified exit with open connections")
+		}
+		published := projectConnection(managed, snapshot, reportSelection{})
+		tag, leaf := managementLeaf(manager, "pool")
+		if published.SelectedProxy != "a" || tag != "a" || leaf != nodes["a"] || test.NowTCP() != "a" {
+			t.Fatal("local status changed the published or management path")
+		}
+		if strings.Join(calls, "") != attempts {
+			t.Fatal("report initiated a dial or a connection used the wrong member")
+		}
+	}
+	dial := func(wantError bool) {
+		t.Helper()
+		call, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		c, err := u.DialContext(call, "tcp", "relay.invalid:443")
+		if wantError {
+			if !errors.Is(err, net.ErrClosed) || c != nil || call.Err() != nil {
+				t.Fatal("expected a member failure with a live caller")
+			}
+		} else if err != nil || c == nil {
+			t.Fatal("expected a tracked relay connection")
+		}
+	}
+	first := reportTCPPath{State: "single", Count: 1, Proxy: "a"}
+	both := reportTCPPath{State: "multiple", Count: 2}
+	dial(false)
+	check("a", first, "a")
+	failed["a"] = true
+	dial(true)
+	check("b", first, "aa")
+	dial(false)
+	check("b", both, "aab")
+	failed["b"] = true
+	dial(true)
+	check("", both, "aabb")
+}
+
 func TestProxyPathsUnknown(t *testing.T) {
 	for _, invalid := range [][][2]string{
 		nil,

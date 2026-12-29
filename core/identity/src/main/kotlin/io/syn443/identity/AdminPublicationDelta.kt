@@ -118,8 +118,10 @@ class AdminPublicationDelta internal constructor(
                     if (total < LIMIT) rows.add(Row(path, kind))
                     total++
                 }
+                // Choice permissions accept exact JSON numbers. Sharing a mathematical
+                // value does not make two different permitted literals interchangeable.
                 if ((path in left || path in right) &&
-                    !v.same(JsonArray(left[path].orEmpty()), JsonArray(right[path].orEmpty()))) {
+                    !v.lexicalSame(JsonArray(left[path].orEmpty()), JsonArray(right[path].orEmpty()))) {
                     if (total < LIMIT) rows.add(Row(path, "restriction"))
                     total++
                 }

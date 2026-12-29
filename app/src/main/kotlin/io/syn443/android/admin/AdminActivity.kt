@@ -142,6 +142,13 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val blockAccess:(String)->Unit={}, val verifyBlock:()->Unit={}, val clearBlock:()->Unit={},
     val invitations:()->Unit={}, val comparePublications:()->Unit={})
 
+// Partial read and promotion errors may keep their screen open. A different
+// service or session ends the whole visit and is handled by execute.
+private fun endsAdminVisit(code: String): Boolean = when (code) {
+    "REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED", "SERVICE_CHANGED" -> true
+    else -> false
+}
+
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
     val context=LocalContext.current
@@ -388,7 +395,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 throw error
             } catch (error: Exception) {
                 val code = (error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
-                if (code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+                if (endsAdminVisit(code)) throw error
                 if (samePromotionSource(ticket, generation, source))
                     model = model.copy(promotionError = adminEditorErrorText(code))
             }
@@ -416,7 +423,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 throw error
             } catch(error:Exception) {
                 val code=(error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
-                if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"))throw error
+                if (endsAdminVisit(code)) throw error
                 if(samePromotionSource(ticket,generation,source))model=model.copy(promotionError=adminEditorErrorText(code),promotionSealBinding="",
                     promotionDraftStatus=if(save)AdminPromotionDraftStatus.UNKNOWN else model.promotionDraftStatus)
             }
@@ -514,14 +521,14 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         if (cause is CancellationException) throw cause
         if (!current(ticket, favoriteOwner) || favoriteVisit != foregroundSession) return null
         val error = cause as? AdminUiFailure ?: AdminUiFailure("UNAVAILABLE")
-        if (error.code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+        if (endsAdminVisit(error.code)) throw error
         return try {
             if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner, blockSent = blockSent)) error else null
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (statusFailure: Exception) {
             val code = (statusFailure as? AdminUiFailure)?.code ?: "UNAVAILABLE"
-            if (code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw statusFailure
+            if (endsAdminVisit(code)) throw statusFailure
             if (current(ticket, favoriteOwner)) {
                 model = AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE),
                     working = true, message = adminErrorText(code))

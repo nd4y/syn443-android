@@ -36,6 +36,37 @@ def specimen(path, limit):
     return raw
 
 
+def fixture_failure(result, name, phase):
+    # Go diagnostics can contain the entire request, link or signed descriptor.
+    # Return only a known operation, stage, class and a bounded source location.
+    if name not in PACKAGES or phase not in ("generate", "validate"):
+        return "go_failed"
+    folder = PACKAGES[name][0]
+    source = "mobile_" + name + "_interop_test.go"
+    where = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(source) + r":([1-9][0-9]{0,2}):")
+    location = None
+    kind = "test"
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("Action") == "build-fail":
+            kind = "build"
+        if (event.get("Package") != "github.com/nd4y/syn443-control-plane/internal/" + folder and
+                event.get("Action") != "build-output"):
+            continue
+        output = event.get("Output")
+        if isinstance(output, str) and location is None:
+            location = where.search(output)
+    if location is None:
+        location = where.search(result.stderr[:8192].decode("utf-8", errors="replace"))
+    suffix = "_line_" + location[1] if location else ""
+    return name + "_" + phase + "_" + kind + "_failed" + suffix
+
+
 def run_fixture(source, phase, name):
     folder, test, _, _, generate, validate = PACKAGES[name]
     package = "github.com/nd4y/syn443-control-plane/internal/" + folder
@@ -47,7 +78,8 @@ def run_fixture(source, phase, name):
         ["go", "test", "-mod=readonly", "-count=1", "-json", "-run", "^" + test + "$",
          "./internal/" + folder],
         cwd=source, env=env, capture_output=True, timeout=180, check=False)
-    require(result.returncode == 0, "go_failed")
+    if result.returncode != 0:
+        require(False, fixture_failure(result, name, phase))
     # Successful go test exit alone also allows an absent or skipped case.
     cases = {}
     for line in result.stdout.splitlines():
