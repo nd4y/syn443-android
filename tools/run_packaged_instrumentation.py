@@ -122,8 +122,13 @@ _FAILURE_HEADS = {
     'java.lang.IllegalArgumentException': 'unknown',
     'java.lang.RuntimeException': 'unknown',
 }
-_FAILURE_CODES = frozenset(_FAILURE_HEADS.values()) | {'slot_table', 'compose_change', 'compose_assertion', 'lifecycle'}
-_COMPOSE_FAILURES = frozenset(('slot_table', 'compose_change'))
+_COMPOSE_FAILURES = frozenset(('slot_table', 'compose_change', 'compose_measure'))
+_FAILURE_CODES = frozenset(_FAILURE_HEADS.values()) | _COMPOSE_FAILURES | {'compose_assertion', 'lifecycle'}
+_MEASURE_THROW = 'androidx.compose.ui.internal.InlineClassHelperKt.throwIllegalArgumentException'
+_MEASURE_FRAMES = {
+    'androidx.compose.ui.node.MeasureAndLayoutDelegate.measureAndLayout': 'measure_delegate',
+    'androidx.compose.ui.platform.AndroidComposeView.measureAndLayout': 'measure_view',
+}
 _FRAME_LIMIT = 8
 _FRAME_LABELS = {
     'androidx.compose.runtime.' + package + method: label
@@ -142,6 +147,8 @@ _FRAME_LABELS = {
     }.items()
 }
 _FRAME_LABELS.update({
+    **_MEASURE_FRAMES,
+    'androidx.compose.ui.platform.AndroidComposeView.dispatchDraw': 'dispatch_draw',
     'androidx.compose.runtime.ComposerKt.removeCurrentGroup': 'remove_current_group',
     'androidx.compose.runtime.changelist.Operation$RemoveCurrentGroup.execute': 'change_remove',
     'androidx.compose.runtime.changelist.ChangeList.executeAndFlushAllPendingChanges': 'flush_changes',
@@ -160,6 +167,8 @@ class _InterruptedStack:
     def __init__(self):
         self.category = None
         self.await_frame = False
+        self.measure_candidate = False
+        self.inline_layout = False
         self.depth = 0
         self.frames = []
 
@@ -171,12 +180,14 @@ class _InterruptedStack:
             return
         self.category = _FAILURE_HEADS.get(exception, 'unknown')
         self.await_frame = exception in _FAILURE_HEADS and self.category != 'compose_timeout'
+        self.measure_candidate = exception == 'java.lang.IllegalArgumentException'
 
     def frame(self, line):
         if not self.await_frame:
             return
-        # Assertions often contain multiple lines. Only the first direct frame may
-        # refine the category, never a later wrapper, suppressed error or nested cause.
+        # Use the first direct frame. The pinned Compose UI can put its fixed
+        # argument helper immediately before measureAndLayout. Accept only that
+        # adjacent pair, never a later wrapper, suppressed error or nested cause.
         text = line.lstrip()
         if not text.startswith('at '):
             if self.depth or text.startswith(('Caused by:', 'Suppressed:')):
@@ -190,6 +201,16 @@ class _InterruptedStack:
             return
         target = match[1]
         if not self.depth:
+            if self.measure_candidate and target == _MEASURE_THROW:
+                self.inline_layout = True
+                self.depth = 1
+                self.await_frame = True
+                return
+            self._classify(target)
+        elif self.inline_layout:
+            self.inline_layout = False
+            if target not in _MEASURE_FRAMES:
+                return
             self._classify(target)
         if self.category in _COMPOSE_FAILURES:
             # Unknown frames consume a position too. Never search deeper or emit
@@ -200,7 +221,9 @@ class _InterruptedStack:
                 self.frames.append(_FRAME_LABELS[target])
 
     def _classify(self, target):
-        if re.match(r'androidx\.compose\.runtime\.(?:composer\.gapbuffer\.)?Slot(?:Table|Writer|Reader)[.$]', target):
+        if self.measure_candidate and target in _MEASURE_FRAMES:
+            self.category = 'compose_measure'
+        elif re.match(r'androidx\.compose\.runtime\.(?:composer\.gapbuffer\.)?Slot(?:Table|Writer|Reader)[.$]', target):
             self.category = 'slot_table'
         elif target.startswith(('androidx.compose.runtime.changelist.', 'androidx.compose.runtime.CompositionImpl.applyChanges',
                                 'androidx.compose.runtime.CompositionImpl.applyLateChanges')):
@@ -212,7 +235,8 @@ class _InterruptedStack:
             self.category = 'lifecycle'
 
 
-def interruption(reporter_line, cases, total, active, expected=None, timing=None, previous_failure=None, previous_frames=()):
+def interruption(reporter_line, cases, total, active, expected=None, timing=None, previous_failure=None,
+                 previous_frames=(), owner_checkpoints=None):
     """Keep the checked-in active name and report a paired outcome only for a known phase."""
     reason = {
         None: 'deadline',
@@ -246,6 +270,11 @@ def interruption(reporter_line, cases, total, active, expected=None, timing=None
                 if (previous_failure in _COMPOSE_FAILURES and 0 < len(previous_frames) <= _FRAME_LIMIT
                         and all(label in _FRAME_CODES for label in previous_frames)):
                     summary += '; previous_frames=' + ','.join(previous_frames)
+                # Never borrow a checkpoint from a partly reported active case
+                # or scan back to an earlier failure that had more information.
+                checkpoint = owner_checkpoints.get(previous) if owner_checkpoints else None
+                if valid_owner_checkpoint(previous, checkpoint):
+                    summary += '; previous_owner=' + ','.join(checkpoint)
     return InstrumentationInterrupted(summary)
 
 
@@ -528,16 +557,27 @@ def _report_vpn_snapshot(snapshot):
         print(f'VPN fixture Wi-Fi: {fixture}')
 
 
+_ACCOUNT_OWNER = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
 _OWNER_STAGES = {
-    ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives'):
-        {'START', 'FIRST_GRANT', 'REVOKED', 'HELD_READ', 'RECREATE', 'REPLACEMENT', 'LATE_READ', 'NEW_GRANT', 'DISPOSE'},
+    _ACCOUNT_OWNER: {'START', 'FIRST_GRANT', 'REVOKED', 'HELD_READ', 'RECREATE', 'REPLACEMENT', 'LATE_READ',
+                     'NEW_GRANT', 'DISPOSE'},
     ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner'):
         {'START', 'FIRST_RECIPIENT', 'FIRST_PICK', 'PICK_CANCELLED', 'REPLACE_RECIPIENT',
          'SECOND_PICK', 'LATE_PICK', 'CURRENT_PICK', 'CLOSE_RECIPIENT', 'DISPOSE'},
 }
 _OWNER_KINDS = frozenset(('compose_timeout', 'compose_busy', 'app_busy', 'coroutine_busy', 'read_timeout',
                           'missing', 'argument', 'state', 'index', 'multiple', 'assertion', 'other'))
-_OWNER_SITES = frozenset(('slots', 'runtime', 'semantics', 'espresso', 'lifecycle', 'coroutine', 'app', 'other'))
+_OWNER_SITES = frozenset(('slots', 'runtime', 'measure', 'semantics', 'espresso', 'lifecycle', 'coroutine', 'app', 'other'))
+
+
+def valid_owner_checkpoint(identity, checkpoint):
+    if not isinstance(checkpoint, tuple) or len(checkpoint) != 3:
+        return False
+    stage, kind, site = checkpoint
+    if kind == 'layout_thread':
+        # Only the two explicit LayoutWitness.verify() calls in this owner.
+        return identity == _ACCOUNT_OWNER and stage in ('RECREATE', 'NEW_GRANT') and site == 'app'
+    return stage in _OWNER_STAGES.get(identity, ()) and kind in _OWNER_KINDS and site in _OWNER_SITES
 
 
 def owner_checkpoint(identity, stack):
@@ -546,9 +586,9 @@ def owner_checkpoint(identity, stack):
     match = re.fullmatch(r'java[.]lang[.]AssertionError: SYN443_OWNER_STAGE ([A-Z_]{1,24}) ([a-z_]{1,24}) ([a-z_]{1,24})', stack)
     if match is None:
         return None
-    stage, kind, site = match.groups()
-    if stage in _OWNER_STAGES.get(identity, ()) and kind in _OWNER_KINDS and site in _OWNER_SITES:
-        return stage, kind, site
+    checkpoint = match.groups()
+    if valid_owner_checkpoint(identity, checkpoint):
+        return checkpoint
     return None
 
 
@@ -576,7 +616,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
-            raise interruption(line, cases, total, active, expected, timing, previous_failure, previous_frames)
+            raise interruption(line, cases, total, active, expected, timing, previous_failure, previous_frames,
+                               owner_checkpoints)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
                 raise ValueError('Instrumentation terminated abnormally or with missing outcomes')
@@ -679,7 +720,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     print(f'Completed VPN deadline before phase timeout: case={position}')
                     _report_vpn_snapshot(vpn_snapshots[identity])
                     break
-        raise interruption(None, cases, total, active, expected, timing, previous_failure, previous_frames)
+        raise interruption(None, cases, total, active, expected, timing, previous_failure, previous_frames,
+                           owner_checkpoints)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
     if any(cases.values()):

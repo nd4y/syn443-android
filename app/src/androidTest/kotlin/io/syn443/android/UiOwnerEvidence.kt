@@ -8,6 +8,8 @@ import org.junit.runners.model.Statement
 /** The outer rule includes activity setup and disposal. Only these fixed labels
  * may cross the host report boundary. Keep the original error as the cause. */
 internal class UiOwnerEvidence(private val method: String) : TestRule {
+    class LayoutOutsideMainLooper : AssertionError("Account layout outside the main looper")
+
     enum class Stage {
         START, FIRST_GRANT, REVOKED, HELD_READ, RECREATE, REPLACEMENT, LATE_READ, NEW_GRANT,
         FIRST_RECIPIENT, FIRST_PICK, PICK_CANCELLED, REPLACE_RECIPIENT, SECOND_PICK,
@@ -26,6 +28,7 @@ internal class UiOwnerEvidence(private val method: String) : TestRule {
                     if (error is AssumptionViolatedException || error is VirtualMachineError ||
                         error is ThreadDeath || error is LinkageError) throw error
                     val kind = when (error.javaClass.name) {
+                        LayoutOutsideMainLooper::class.java.name -> "layout_thread"
                         "androidx.compose.ui.test.ComposeTimeoutException" -> "compose_timeout"
                         "androidx.compose.ui.test.junit4.android.ComposeNotIdleException",
                         "androidx.compose.ui.test.ComposeNotIdleException" -> "compose_busy"
@@ -41,8 +44,20 @@ internal class UiOwnerEvidence(private val method: String) : TestRule {
                         "org.junit.internal.runners.model.MultipleFailureException" -> "multiple"
                         else -> if (error is AssertionError) "assertion" else "other"
                     }
-                    val frame = error.stackTrace.firstOrNull()?.className.orEmpty()
+                    val frames = error.stackTrace
+                    val first = frames.firstOrNull()
+                    // Accept the pinned UI argument helper only directly above
+                    // a known measure call. Never walk into a nested failure.
+                    val next = frames.getOrNull(1)
+                    val top = if (error is IllegalArgumentException &&
+                        first?.className == "androidx.compose.ui.internal.InlineClassHelperKt" &&
+                        first.methodName == "throwIllegalArgumentException" &&
+                        next?.methodName == "measureAndLayout" && (next.className == "androidx.compose.ui.node.MeasureAndLayoutDelegate" ||
+                            next.className == "androidx.compose.ui.platform.AndroidComposeView")) next else first
+                    val frame = top?.className.orEmpty()
                     val site = when {
+                        top?.methodName == "measureAndLayout" && (frame == "androidx.compose.ui.node.MeasureAndLayoutDelegate" ||
+                            frame == "androidx.compose.ui.platform.AndroidComposeView") -> "measure"
                         frame.startsWith("androidx.compose.runtime.composer.gapbuffer.Slot") ||
                             frame.startsWith("androidx.compose.runtime.Slot") -> "slots"
                         frame.startsWith("androidx.compose.runtime.") -> "runtime"

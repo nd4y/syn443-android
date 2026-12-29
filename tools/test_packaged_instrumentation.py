@@ -357,6 +357,87 @@ class InterruptedPhaseTest(unittest.TestCase):
                                      + '.'.join(self.phase[1]) + '; previous_result=failed; previous_failure=' + category
                                      + ('; previous_frames=' + trace if trace else ''))
 
+    def test_compose_measure_requires_a_direct_known_layout_frame(self):
+        prefix = self.status(0, 1)
+        stop = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
+        header = 'INSTRUMENTATION_STATUS: stack=java.lang.IllegalArgumentException: private\n'
+        helper = '\tat androidx.compose.ui.internal.InlineClassHelperKt.throwIllegalArgumentException(Private.kt:36)\n'
+        delegate = '\tat androidx.compose.ui.node.MeasureAndLayoutDelegate.measureAndLayout(Private.kt:923)\n'
+        view = '\tat androidx.compose.ui.platform.AndroidComposeView.measureAndLayout(Private.kt:999)\n'
+        draw = '\tat androidx.compose.ui.platform.AndroidComposeView.dispatchDraw(Private.kt:345)\n'
+        self.enterContext(mock.patch('run_packaged_instrumentation.source_inventory', return_value=set(self.phase)))
+        for stack, expected in (
+                (header + delegate + view + draw, 'compose_measure; previous_frames=measure_delegate,measure_view,dispatch_draw'),
+                (header + helper + delegate + view + draw, 'compose_measure; previous_frames=measure_delegate,measure_view,dispatch_draw'),
+                (header + helper + helper + delegate, 'unknown'),
+                (header + helper + draw + delegate, 'unknown'),
+                (header + helper.replace('Kt.', 'KtExtra.') + delegate, 'unknown'),
+                (header + helper + 'Caused by: private failure\n' + delegate, 'unknown'),
+                (header.replace('IllegalArgumentException', 'RuntimeException') + helper + delegate, 'unknown'),
+                (header + view + 'Caused by: private failure\n' + delegate, 'compose_measure; previous_frames=measure_view'),
+                (header + delegate.replace('LayoutDelegate.', 'LayoutDelegateOther.'), 'unknown'),
+                (header + view.replace('measureAndLayout', 'measureAndLayoutExtra'), 'unknown'),
+                (header + draw + delegate, 'unknown'),
+                (header + 'Caused by: private failure\n' + delegate, 'unknown'),
+                (header + '\tSuppressed: private failure\n' + view, 'unknown'),
+                (header + delegate + header + delegate, 'unknown'),
+                (header.replace('IllegalArgumentException', 'RuntimeException') + delegate, 'unknown')):
+            with self.subTest(expected=expected), redirect_stdout(io.StringIO()) as log:
+                raw = prefix + stack + self.status(0, -2)
+                with self.assertRaises(InstrumentationInterrupted) as crash:
+                    parse_run(raw + stop, expected=set(self.phase))
+                deadline = deadline_failure(raw.encode(), expected=set(self.phase))
+                for reason, error in (('process_crashed', crash.exception), ('deadline', deadline)):
+                    self.assertEqual(str(error), f'Android instrumentation {reason}; completed=1/3; previous='
+                                     + '.'.join(self.phase[0]) + '; previous_result=failed; previous_failure=' + expected)
+                self.assertEqual(log.getvalue(), '')
+
+    def test_interruption_reports_only_verified_last_owner_checkpoint(self):
+        account = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
+        picker = ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner')
+        expected = {account, picker}
+        inventory = self.enterContext(mock.patch('run_packaged_instrumentation.source_inventory', return_value=expected))
+        stop = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
+        tag = 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: SYN443_OWNER_STAGE '
+        first = tag + 'REPLACEMENT argument measure\n'
+        second = tag + 'CURRENT_PICK assertion app\n'
+
+        def status(identity, code):
+            return event(identity[1], 1 if identity == account else 2, code).replace('io.syn443.android.ExampleTest', identity[0])
+
+        start = status(account, 1)
+        failed = start + first + 'Caused by: private details\n' + status(account, -2)
+        active = failed + status(picker, 1)
+        for raw, owner in (
+                (failed, 'REPLACEMENT,argument,measure'),
+                (start + tag + 'RECREATE layout_thread app\n' + status(account, -2), 'RECREATE,layout_thread,app'),
+                (start + tag + 'NEW_GRANT layout_thread app\n' + status(account, -2), 'NEW_GRANT,layout_thread,app'),
+                (start + tag + 'NEW_GRANT layout_thread measure\n' + status(account, -2), None),
+                (start + tag + 'START layout_thread app\n' + status(account, -2), None),
+                (active + tag + 'CURRENT_PICK layout_thread app\n' + status(picker, -2), None),
+                (active + second, 'REPLACEMENT,argument,measure'),
+                (active + second + status(picker, -2), 'CURRENT_PICK,assertion,app'),
+                (active + status(picker, -2), None),
+                (active + first + status(picker, -2), None),
+                (start + first + first + status(account, -2), None),
+                (start + first.replace('measure', 'private') + status(account, -2), None),
+                (start + first.replace('stack=', 'stream=') + status(account, -2), None),
+                (start + first, None),
+                *((active + second + status(picker, code), None) for code in (0, -1, -3, -4))):
+            with self.subTest(owner=owner), redirect_stdout(io.StringIO()) as log:
+                with self.assertRaises(InstrumentationInterrupted) as crash:
+                    parse_run(raw + stop, expected=expected)
+                deadline = deadline_failure(raw.encode(), expected=expected)
+                for error in (crash.exception, deadline):
+                    self.assertNotIn('private', str(error))
+                    self.assertEqual(str(error).split('; previous_owner=')[1:], [owner] if owner else [])
+                self.assertEqual(log.getvalue(), '')
+        inventory.return_value = {picker}
+        for scope in (None, expected):
+            with self.assertRaises(InstrumentationInterrupted) as crash:
+                parse_run(failed + stop, expected=scope)
+            self.assertNotIn('previous_owner=', str(crash.exception))
+
     def test_interruption_limits_compose_labels_to_the_first_eight_direct_frames(self):
         prefix = self.status(0, 1) + 'INSTRUMENTATION_STATUS: stack=java.lang.ArrayIndexOutOfBoundsException: private\n'
         stop = self.status(0, -2) + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
@@ -920,6 +1001,10 @@ class PackagedInstrumentationTest(unittest.TestCase):
         cancelled = 'CURRENT_PICK compose_timeout semantics'
         for identity, caption, status, inventory, accepted in (
             (account, held, -2, True, True), (picker, cancelled, -2, True, True),
+            (account, 'RECREATE layout_thread app', -2, True, True),
+            (account, 'RECREATE layout_thread app', 0, True, False),
+            (account, 'RECREATE layout_thread private', -2, True, False),
+            (account, 'FIRST_GRANT layout_thread app', -2, True, False),
             (picker, 'DISPOSE index slots', -2, True, True),
             (picker, held, -2, True, False), (account, cancelled, -2, True, False),
             (('io.syn443.android.ExampleTest', picker[1]), cancelled, -2, True, False),

@@ -423,10 +423,19 @@ Activity recreation during an unfinished read and a fresh grant from the
 replacement Activity. Unchanged replies avoid replacing the status object.
 Missing or unreadable replies remove the old grant. A foreground visit also
 bounds inventory confirmations, including a pause and resume in one frame.
-Interrupted instrumentation reports only method names from the checked
-source inventory and phase, with the last completed outcome if available.
-A previous pass identifies the boundary, not the cause of the interruption.
-No interrupted suite is accepted as passing.
+The recreation case runs three complete cycles. Each must observe placement
+on the Android main looper for both activities and wait for the cancelled IO
+job to finish. Both buttons are read from one semantics snapshot before the
+individual assertions. The account lifecycle, local route receiver and mobile
+destination suites use the [Compose v2 rule](https://developer.android.com/reference/kotlin/androidx/compose/ui/test/junit4/v2/package-summary)
+to queue test composition work while keeping real IO and Android lifecycle events.
+No production dispatcher or timeout changes.
+
+On interruption the host reports only known test identities, phase and bounded
+failure categories. It may attach a validated checkpoint from the last failed
+case, never from an unfinished case. Layout failures and off-main placement
+use distinct fixed labels. A previous outcome identifies a test boundary.
+It does not establish a root cause. Crashes, timeouts and skips fail the suite.
 
 The [signed cellular grant](cellular-detection.md) requires exact parser,
 identity and Android runtime outcomes. Hosted tests cover signed capability
