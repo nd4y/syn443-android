@@ -30,7 +30,8 @@ _TOKEN = b"challenge nonce pair ttl access id cnf scope auth_time hash expiry".s
 STAGES = frozenset(
     b"input certificate negative_tls descriptor discovery authorization browser "
     b"exchange assurance refresh rotation retirement control_tls control_list control_card control_refreshed control_revoked "
-    b"control_card_denied control_scope_denied".split()
+    b"control_card_denied control_scope_denied policy policy_inventory policy_protocol policy_save "
+    b"policy_drafts policy_draft policy_preview policy_poll policy_publish policy_history".split()
     + [prefix + b"_" + label for prefix, extra in (
         (b"discovery", b"width issuer auth token jwks rs256 es256 s256".split()),
         (b"jwks", [b"keys"]), (b"exchange", _TOKEN), (b"refresh", _TOKEN),
@@ -230,6 +231,7 @@ def main():
                     verify(port, context, der, password, gateway, binary, database_env)
     print(OK.decode("ascii"))
     print(control.PROOF.decode("ascii"))
+    print(control.PUBLICATION_PROOF.decode("ascii"))
 
 
 if __name__ == "__main__":

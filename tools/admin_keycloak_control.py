@@ -1,4 +1,4 @@
-"""Read the actual control API in the isolated mobile OIDC workflow."""
+"""Exercise the actual control API and signer in the isolated mobile OIDC workflow."""
 import base64
 import contextlib
 import json
@@ -16,10 +16,22 @@ CONTROL_SOURCE = "7c0ce36655977c777f10adb224659c813b37a69c"
 POSTGRES = "postgres@sha256:afc7e2d441324c0388fa80c3d24f733b4194a4eb7f47dd8ee2b08eb1a24a647c"
 BINARY = "syn443-admin-control.test"
 PROOF = b"Android verified one of two devices, token rotation, empty inventory, denied card and final grant withdrawal"
+PUBLICATION_PROOF = b"Android and signer verified 52 scoped TLS requests, 3 policy publications and restored settings"
+FIXTURE_CODES = frozenset("""
+    control_request control_operation control_sequence control_envelope control_request_id
+    control_scheme control_principal control_mfa control_proof control_refresh control_handler
+    control_publication_http control_denied control_http control_response control_consumption
+    control_protocol control_draft control_draft_list control_inventory control_assignment
+    control_history control_queue control_poll control_preview control_recipient control_publish
+    control_head control_plan control_unfinished control_signer_setup control_signer_acl
+    control_signer_order control_signer_worker control_signer_preview control_signer_plan
+    control_signer_head control_signer_records control_signer_devices control_incomplete
+    control_write control_revoke control_list_audit control_final_scope
+""".split())
 CONTROL_FAILURES = frozenset({
     "control_build", "control_source", "control_database", "control_cleanup",
     "control_start", "control_ready", "control_exit", "control_result",
-})
+}) | FIXTURE_CODES | {f"{code}_step_{i}" for code in FIXTURE_CODES for i in range(53)}
 
 
 def require(condition, stage):
@@ -45,10 +57,13 @@ def compile_control(root, temp, command, env):
             "control_source")
     binary = temp / BINARY
     require(not binary.exists() and not binary.is_symlink(), "control_build")
-    fixture = root / "tools/fixtures/mobile_admin_api_test.go.txt"
-    test = location / "android_inventory_test.go"
-    with test.open("xb") as stream:
-        stream.write(fixture.read_bytes())
+    for kind in ("api", "signer", "path"):
+        fixture = root / "tools" / "fixtures" / f"mobile_admin_{kind}_test.go.txt"
+        target = location / ("android_inventory_test.go" if kind == "api" else f"android_{kind}_test.go")
+        require(not fixture.is_symlink() and fixture.is_file() and not target.is_symlink()
+                and 0 < fixture.stat().st_size <= 32768, "control_source")
+        with target.open("xb") as stream:
+            stream.write(fixture.read_bytes())
     # No disposable credentials exist yet. Preserve ordinary compiler diagnostics.
     result = subprocess.run(["go", "test", "-c", "-mod=readonly", "-tags=keycloak,nativepublication",
                              "-o", str(binary), "./integration/keycloak"], cwd=source, timeout=260,
@@ -133,9 +148,27 @@ def parse_start(line, issuer, backend, ca):
     return origin(port), der
 
 
+def failure_marker(raw):
+    # A Go error can contain real tokens from the ephemeral realm. Never echo a
+    # diagnostic. Only a fixed failure in an installed test file can reach CI.
+    match = re.findall(rb"(?m)^[ \t]+android_(?:inventory|signer|path)_test\.go:[1-9][0-9]{0,3}: "
+                       rb"(?:step ([0-9]{1,2}) )?(control_[a-z_]{1,40})$", raw)
+    if len(match) == 1:
+        step, label = match[0]
+        code = label.decode("ascii")
+        if code in FIXTURE_CODES:
+            if not step:
+                return code
+            if int(step) <= 52 and str(int(step)).encode() == step:
+                return f"{code}_step_{int(step)}"
+    return None
+
+
 def checked_completion(code, stdout, stderr):
-    require(code == 0 and not stderr, "control_exit")
-    require(stdout == b"CONTROL_OK\nPASS\n", "control_result")
+    if code != 0:
+        raise RuntimeError(failure_marker(stdout) or "control_exit")
+    require(not stderr, "control_exit")
+    require(stdout == b"CONTROL_OK 52 3\nPASS\n", "control_result")
 
 
 @contextlib.contextmanager
@@ -148,7 +181,19 @@ def serve(binary, env, issuer, backend, subject, der):
             proc.stdin.write(raw)
             proc.stdin.flush()
             address = parse_start(read_start(proc.stdout), issuer, backend, der)
-            yield address
+            try:
+                yield address
+            except RuntimeError:
+                # The isolated server exits on its first failed assertion.
+                # Preserve the Kotlin failure if it exited first or no single
+                # safe server marker can be attributed.
+                try:
+                    code = proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    code = None
+                if code and (stage := failure_marker(proc.stdout.read(8192))):
+                    raise RuntimeError(stage) from None
+                raise
             stdout, stderr = proc.communicate(input=b"FINISH\n", timeout=25)
             checked_completion(proc.returncode, stdout, stderr)
         finally:

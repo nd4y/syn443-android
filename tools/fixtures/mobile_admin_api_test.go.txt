@@ -162,7 +162,8 @@ type mobileControlTrace struct {
 	origin, actor, owner string
 	step                 int
 	key, tokenHash       string
-	requests, proofs     [6]string
+	requests, proofs     [6 + publicationCalls]string
+	publication          mobilePublicationTrace
 	failure              string
 	failed               chan struct{}
 }
@@ -179,11 +180,15 @@ func (s *mobileControlTrace) validBody(step int, body []byte) bool {
 	if json.Unmarshal(body, &page) != nil || !page.ReportExpiry || page.Next != "" || page.ObservedAtMs <= 0 || page.Devices == nil {
 		return false
 	}
-	if step == 3 {
+	if step == refreshStep+1 {
 		return len(page.Devices) == 0
 	}
+	var desired int64
+	if step == refreshStep {
+		desired = 3
+	}
 	return len(page.Devices) == 1 && page.Devices[0].Device == mobileVisible &&
-		page.Devices[0].PolicyRevision == 0 && page.Devices[0].DesiredRevision == 0 &&
+		page.Devices[0].PolicyRevision == 0 && page.Devices[0].DesiredRevision == desired &&
 		page.Devices[0].Report.State == "not_issued"
 }
 
@@ -221,9 +226,9 @@ func (s *mobileControlTrace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if s.failure == "" && (s.step == 3 || s.step == 5) {
+	if s.failure == "" && (s.step == refreshStep+1 || s.step == refreshStep+3) {
 		action, kind, target := "configuration.drafts.read", "device", mobileVisible
-		if s.step == 5 {
+		if s.step == refreshStep+3 {
 			action, kind, target = "configuration.layers.read", "template", "fixture-template"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -247,25 +252,35 @@ func (s *mobileControlTrace) exchange(rec *httptest.ResponseRecorder, r *http.Re
 		len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("DPoP")) != 1 {
 		return "control_request"
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 8193))
+	publication := step >= 2 && step < refreshStep
+	limit := 8192
+	if publication && s.publication.calls[step-2].name != mobileProtocol {
+		limit = 262144
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	var action catalog.Action
-	if err != nil || len(raw) > 8192 || identity.Decode(raw, &action, true) != nil || action.Version != 1 {
+	if err != nil || len(raw) > limit || identity.DecodeConfiguration(raw, &action) != nil {
 		return "control_envelope"
 	}
 	id, err := base64.RawURLEncoding.Strict().DecodeString(action.RequestID)
 	if err != nil || len(id) != 32 || len(action.RequestID) != 43 || slices.Contains(s.requests[:step], action.RequestID) {
 		return "control_request_id"
 	}
-	name, field, target := mobileList, "after", ""
-	if step == 1 || step == 4 {
-		name, field, target = mobileInventory, "id", mobileVisible
+	if publication {
+		if !s.publication.request(step-2, action, r.Header) {
+			return "control_operation"
+		}
+	} else {
+		name, field, target := mobileList, "after", ""
+		if step == 1 || step == refreshStep+2 {
+			name, field, target = mobileInventory, "id", mobileVisible
+		}
+		var payload map[string]any
+		if action.Version != 1 || action.Action != name || json.Unmarshal(action.Payload, &payload) != nil || len(payload) != 2 ||
+			payload[field] != target || payload["includeReportExpiry"] != true || len(r.Header.Values("X-SYN443-Configuration-Review")) != 0 {
+			return "control_sequence"
+		}
 	}
-	var payload map[string]any
-	if action.Action != name || json.Unmarshal(action.Payload, &payload) != nil || len(payload) != 2 ||
-		payload[field] != target || payload["includeReportExpiry"] != true {
-		return "control_sequence"
-	}
-
 	now := time.Now()
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
 	if !ok {
@@ -277,7 +292,7 @@ func (s *mobileControlTrace) exchange(rec *httptest.ResponseRecorder, r *http.Re
 	}
 	// Reads do not require a new MFA event. Attest the real password+OTP
 	// session before refresh, which may omit the original auth_time.
-	if step < 2 && (!slices.Contains(principal.Methods, "otp") || principal.ControlMFAUntil("2", now) <= now.Unix()) {
+	if step < refreshStep && (!slices.Contains(principal.Methods, "otp") || principal.ControlMFAUntil("2", now) <= now.Unix()) {
 		return "control_mfa"
 	}
 	proof, err := identity.VerifyProof(r.Header.Get("DPoP"), identity.ProofContext{
@@ -289,14 +304,21 @@ func (s *mobileControlTrace) exchange(rec *httptest.ResponseRecorder, r *http.Re
 	hash := identity.Hash([]byte(token))
 	if step == 0 {
 		s.key = proof.Thumbprint
-	} else if s.key != proof.Thumbprint || (hash != s.tokenHash) != (step == 2) {
+	} else if s.key != proof.Thumbprint || (hash != s.tokenHash) != (step == refreshStep) {
 		return "control_refresh"
 	}
 
 	// Pass the original bytes and headers to the actual catalog handler.
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	s.api.ServeHTTP(rec, r)
-	if step >= 4 {
+	if publication {
+		if rec.Code != http.StatusOK {
+			return "control_publication_http"
+		}
+		if failure := s.publication.response(r.Context(), step-2, action, s.actor, s.owner, rec.Body.Bytes()); failure != "" {
+			return failure
+		}
+	} else if step >= refreshStep+2 {
 		if rec.Code != http.StatusForbidden || !bytes.Equal(rec.Body.Bytes(), []byte("{\"code\":\"catalog_denied\"}\n")) {
 			return "control_denied"
 		}
@@ -315,7 +337,7 @@ func (s *mobileControlTrace) exchange(rec *httptest.ResponseRecorder, r *http.Re
 	defer cancel()
 	var consumed bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_proofs WHERE actor=$1 AND jkt=$2 AND jti=$3)`,
-		s.actor, s.key, proof.Claims.Jti).Scan(&consumed); err != nil || consumed != (step < 5) {
+		s.actor, s.key, proof.Claims.Jti).Scan(&consumed); err != nil || consumed != (step < refreshStep+3) {
 		return "control_consumption"
 	}
 	s.tokenHash = hash
@@ -328,16 +350,16 @@ func (s *mobileControlTrace) verify(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failure != "" {
-		t.Fatal(s.failure)
+		t.Fatalf("step %d %s", s.step, s.failure)
 	}
-	if s.step != len(s.requests) {
+	if s.step != len(s.requests) || !s.publication.published {
 		t.Fatal("control_incomplete")
 	}
 	var total, matched int
 	if err := s.db.QueryRowContext(t.Context(), `SELECT count(*), count(DISTINCT request_id) FILTER (
 		WHERE outcome='read' AND target='devices' AND request_id IN ($2,$3,$4))
 		FROM catalog_audit WHERE actor=$1 AND action='configuration.devices.list'`,
-		s.actor, s.requests[0], s.requests[2], s.requests[3]).Scan(&total, &matched); err != nil || total != 3 || matched != 3 {
+		s.actor, s.requests[0], s.requests[refreshStep], s.requests[refreshStep+1]).Scan(&total, &matched); err != nil || total != 3 || matched != 3 {
 		t.Fatal("control_list_audit")
 	}
 	var active, grants int
@@ -360,7 +382,7 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 		t.Fatal("control_input")
 	}
 	provider := mobileControlProvider(t, input)
-	ownerDB, _, _, controlDB := nativePublicationDatabases(t)
+	ownerDB, _, signerDB, controlDB := nativePublicationDatabases(t)
 	actor := enrollment.Owner(input.Issuer, input.Subject)
 	owner := mobileControlSeed(t, ownerDB, input.Issuer, actor)
 	var keys [64]byte
@@ -372,7 +394,6 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 		t.Fatal("control_catalog")
 	}
 	layers, err := enrollment.NewStore(controlDB, keys[32:])
-	clear(keys[:])
 	if err != nil {
 		t.Fatal("control_layers")
 	}
@@ -390,7 +411,14 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 	}
 	control := &deviceprovisioning.ConfigurationControl{Store: layers, Verifier: provider, Origin: origin, AssuranceACR: "2", ConfigurationRequestVersion: 2}
 	api.Configurations = control.ControlAction
-	trace := &mobileControlTrace{db: ownerDB, provider: provider, api: api, origin: origin, actor: actor, owner: owner, failed: make(chan struct{})}
+	journey := mobilePublicationTrace{
+		calls: mobileOperations(), signer: makeMobileSigner(t, ownerDB, signerDB, provider, origin, actor, owner, keys[:32], keys[32:]),
+	}
+	clear(keys[:])
+	if len(journey.calls) != publicationCalls {
+		t.Fatal("control_plan")
+	}
+	trace := &mobileControlTrace{publication: journey, db: ownerDB, provider: provider, api: api, origin: origin, actor: actor, owner: owner, failed: make(chan struct{})}
 	server := &http.Server{Handler: trace, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 25 * time.Second,
 		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 32768, ErrorLog: log.New(io.Discard, "", 0)}
 	defer server.Close()
@@ -421,7 +449,7 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 		t.Fatal("control_shutdown")
 	}
 	trace.verify(t)
-	if _, err := fmt.Println("CONTROL_OK"); err != nil {
+	if _, err := fmt.Println("CONTROL_OK 52 3"); err != nil {
 		t.Fatal("control_output")
 	}
 }

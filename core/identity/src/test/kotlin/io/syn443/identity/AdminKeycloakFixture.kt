@@ -27,11 +27,14 @@ import kotlin.system.exitProcess
 object AdminKeycloakFixture {
     private const val BOOT = 1
     private const val GENERATION = 1L
+    private const val PUBLICATION_CALLS = 46
     private enum class Stage {
         INPUT, CERTIFICATE, NEGATIVE_TLS, DESCRIPTOR, DISCOVERY, AUTHORIZATION, BROWSER, EXCHANGE,
         ASSURANCE, REFRESH, ROTATION, RETIREMENT,
         CONTROL_TLS, CONTROL_LIST, CONTROL_CARD, CONTROL_REFRESHED, CONTROL_REVOKED,
-        CONTROL_CARD_DENIED, CONTROL_SCOPE_DENIED,
+        CONTROL_CARD_DENIED, CONTROL_SCOPE_DENIED, POLICY,
+        POLICY_INVENTORY, POLICY_PROTOCOL, POLICY_SAVE, POLICY_DRAFTS, POLICY_DRAFT,
+        POLICY_PREVIEW, POLICY_POLL, POLICY_PUBLISH, POLICY_HISTORY,
         DISCOVERY_HTTP, DISCOVERY_TYPE, DISCOVERY_JSON, DISCOVERY_NO_DATE, DISCOVERY_DATE,
         DISCOVERY_CLOCK, DISCOVERY_WIDTH, DISCOVERY_ISSUER, DISCOVERY_AUTH, DISCOVERY_TOKEN,
         DISCOVERY_JWKS, DISCOVERY_RS256, DISCOVERY_ES256, DISCOVERY_S256, JWKS_HTTP, JWKS_TYPE,
@@ -306,19 +309,38 @@ object AdminKeycloakFixture {
         val source = signedService(input.issuer, input.controlOrigin)
         val trace = Trace(checkNotNull(source()).identity(), thumbprint)
         var controlCalls = 0
+        var policyCalls = 0
+        var expectedAction: String? = null
         val transport = IdentityExchange { method, url, headers, body, scope, limit ->
             calls++
             if (url == endpointUrl) {
                 val expectedStages = listOf(Stage.CONTROL_LIST, Stage.CONTROL_CARD, Stage.CONTROL_REFRESHED,
                     Stage.CONTROL_REVOKED, Stage.CONTROL_CARD_DENIED, Stage.CONTROL_SCOPE_DENIED)
-                check(controlCalls < expectedStages.size && expectedStages[controlCalls] == stage)
-                check(method == "POST" && body != null && body.size in 1..8192)
-                val cardRead = stage == Stage.CONTROL_CARD || stage == Stage.CONTROL_CARD_DENIED
-                check(limit == if (cardRead) 524_288 else 32_768)
-                check(headers.keys == setOf("Content-Type", "Cache-Control", "Authorization", "DPoP"))
+                val action = expectedAction
+                val requestLimit = if (action == null || stage == Stage.POLICY_PROTOCOL) 8192 else 262_144
+                check(method == "POST" && body != null && body.size in 1..requestLimit)
+                val common = setOf("Content-Type", "Cache-Control", "Authorization", "DPoP")
+                if (action == null) {
+                    check(controlCalls < expectedStages.size && expectedStages[controlCalls] == stage)
+                    val cardRead = stage == Stage.CONTROL_CARD || stage == Stage.CONTROL_CARD_DENIED
+                    check(limit == if (cardRead) 524_288 else 32_768)
+                    check(headers.keys == common)
+                    controlCalls++
+                } else {
+                    check(controlCalls == 2 && policyCalls < PUBLICATION_CALLS)
+                    val envelope = AdminLayerJson.document(Policy.utf8(body)).root.jsonObject
+                    check(envelope.getValue("action").text() == action)
+                    check(limit == if (stage == Stage.POLICY_PROTOCOL) 4096 else 524_288)
+                    if (stage == Stage.POLICY_POLL) {
+                        val review = "X-SYN443-Configuration-Review"
+                        check(headers.keys == common + review && headers[review] == "reasons")
+                    } else check(headers.keys == common)
+                    policyCalls++
+                    expectedAction = null
+                }
                 check(headers["Authorization"]?.startsWith("DPoP ") == true && !headers["DPoP"].isNullOrEmpty())
-                controlCalls++
-                return@IdentityExchange http.exchange(method, url, headers, body, scope, maxBody = limit, factory = controlFactory)
+                return@IdentityExchange http.exchange(method, url, headers, body, scope, maxBody = limit,
+                    factory = controlFactory, maxRequestBody = requestLimit)
             }
             require(limit == 65_536 && headers.keys.none { it.equals("Authorization", ignoreCase = true) })
             val endpoint = when (url) {
@@ -365,6 +387,24 @@ object AdminKeycloakFixture {
         check(card.policyRevision == 0L && card.activation?.state == "not_issued")
         check(controlCalls == 2)
 
+        stage = Stage.POLICY
+        AdminKeycloakPublication.exercise(client, first, input.controlOrigin, ::elapsed) { action ->
+            check(expectedAction == null)
+            stage = when (action) {
+                "configuration.inventory.get" -> Stage.POLICY_INVENTORY
+                "configuration.protocol.get" -> Stage.POLICY_PROTOCOL
+                "configuration.layers.draft.put" -> Stage.POLICY_SAVE
+                "configuration.layers.drafts.list" -> Stage.POLICY_DRAFTS
+                "configuration.layers.draft.get" -> Stage.POLICY_DRAFT
+                "configuration.preview.request" -> Stage.POLICY_PREVIEW
+                "configuration.request.get" -> Stage.POLICY_POLL
+                "configuration.publish" -> Stage.POLICY_PUBLISH
+                "configuration.history.get" -> Stage.POLICY_HISTORY
+                else -> error("unexpected control action")
+            }
+            expectedAction = action
+        }
+        check(policyCalls == PUBLICATION_CALLS && expectedAction == null && controlCalls == 2)
         stage = Stage.REFRESH
         trace.previous = first
         trace.clock = first.time
@@ -378,7 +418,7 @@ object AdminKeycloakFixture {
         check(next.sessionUntilElapsedMs <= first.sessionUntilElapsedMs && next.accessUntilElapsedMs > elapsed())
         checkAccess(next, issuer, input, thumbprint, elapsed(), authenticatedAt)
         stage = Stage.CONTROL_REFRESHED
-        checkInventory(client, next, available = true)
+        checkInventory(client, next, available = true, desiredRevision = 3)
         stage = Stage.CONTROL_REVOKED
         checkInventory(client, next, available = false)
         check(controlCalls == 4)
@@ -409,7 +449,8 @@ object AdminKeycloakFixture {
         check(calls == afterRefresh && !next.available())
     }
 
-    private fun checkInventory(client: AdminProtocol, session: AdminSession, available: Boolean) {
+    private fun checkInventory(client: AdminProtocol, session: AdminSession, available: Boolean,
+                               desiredRevision: Long = 0L) {
         val page = client.listDevices("", session, IdentityScope(), includeReportExpiry = true)
         check(page.reportExpiry && page.observedAtMs > 0L && page.next.isEmpty())
         if (!available) {
@@ -417,7 +458,7 @@ object AdminKeycloakFixture {
             return
         }
         val only = page.devices.single()
-        check(only.device == "fixture-visible" && only.policyRevision == 0L && only.desiredRevision == 0L)
+        check(only.device == "fixture-visible" && only.policyRevision == 0L && only.desiredRevision == desiredRevision)
         check(only.report.state == "not_issued" && only.reportValidUntilMs == null)
     }
 

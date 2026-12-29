@@ -69,7 +69,7 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
         body = fixture.read_bytes().split(b"private enum class Stage {", 1)[1].split(b"}", 1)[0]
         stages = [word.strip().lower() for word in body.split(b",") if word.strip()]
         self.assertEqual(len(stages), len(set(stages)))
-        self.assertEqual(74, len(stages))
+        self.assertEqual(84, len(stages))
         self.assertEqual(runner.STAGES, set(stages))
         for marker in (b"discovery_rs256", b"discovery_width", b"jwks_keys", b"refresh_cnf"):
             with self.assertRaises(RuntimeError) as failure:
@@ -169,13 +169,29 @@ class AdminControlFixtureTest(unittest.TestCase):
 
     def test_no_missing_or_duplicate_results_or_unredacted_child_errors(self):
         check = runner.control.checked_completion
-        good = b"CONTROL_OK\nPASS\n"
+        good = b"CONTROL_OK 52 3\nPASS\n"
         check(0, good, b"")
         for code, out, err in [(0, b"PASS\n", b""), (0, good * 2, b""), (0, b"CONTROL_OK\n", b""),
+                               (0, b"CONTROL_OK\nPASS\n", b""), (0, b"CONTROL_OK 52 2\nPASS\n", b""),
+                               (0, b"CONTROL_OK 51 3\nPASS\n", b""),
                                (0, good, b"private detail"), (1, good, b""), (0, b"private" + good, b"")]:
             with self.assertRaises(RuntimeError) as failure:
                 check(code, out, err)
             self.assertIn(str(failure.exception), runner.control.CONTROL_FAILURES)
+
+    def test_only_bounded_publication_categories_and_offsets_can_be_reported(self):
+        ctrl = runner.control
+        good = b"    android_inventory_test.go:93: step 44 control_signer_preview\n"
+        self.assertEqual("control_signer_preview_step_44", ctrl.failure_marker(good))
+        self.assertIn(ctrl.failure_marker(good), runner.ADMITTED)
+        first = b"    android_signer_test.go:83: control_signer_setup\n"
+        self.assertEqual("control_signer_setup", ctrl.failure_marker(first))
+        for bad in (good * 2, good + first, good.replace(b"44", b"53"), good.replace(b"44", b"00"),
+                    good.replace(b"preview", b"secret"), good.replace(b"preview", b"preview detail"),
+                    good.replace(b"android_inventory", b"other"), b"control_signer_preview\n"):
+            self.assertIsNone(ctrl.failure_marker(bad))
+            with self.assertRaisesRegex(RuntimeError, "^control_exit$"):
+                ctrl.checked_completion(1, bad, b"private details")
 
     def test_postgres_is_loopback_only_and_cleaned_up_on_failure(self):
         control = runner.control
