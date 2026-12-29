@@ -1566,8 +1566,11 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(31, len(methods))
+        self.assertEqual(34, len(methods))
         self.assertTrue({'activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers',
+                         'siblingAndLegacyAttemptsRetireOnlyElapsedCopies',
+                         'changedModeFollowsRenewalWithoutClearingActiveRestrictions',
+                         'observedExpirySurvivesRollbackAndColdStartForEveryReadPath',
                          'panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts',
                          'stalePanelSuccessCannotClearNewerSpentQuota',
                          'repeatedExplicitDeadlineRejectsOlderRenewals'} <= methods)

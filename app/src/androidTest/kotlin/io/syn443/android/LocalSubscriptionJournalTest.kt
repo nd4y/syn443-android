@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.localSubscriptionRefreshPending
 import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionJournal
 import io.syn443.android.vpn.LocalSubscriptionReads
@@ -17,6 +18,7 @@ import java.net.InetAddress
 import java.net.Socket
 import java.util.Base64
 import java.util.UUID
+import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -56,6 +58,15 @@ class LocalSubscriptionJournalTest {
     }
     private fun plan() = LocalRoutePlan.parse(document().toString())
     private fun journal() = LocalSubscriptionJournal(folder.root) { secret }
+
+    // Inspect an independent future branch without moving the test's actual
+    // clock past expiry and then asking it to keep the now-retired addresses.
+    private fun futureJournal(): LocalSubscriptionJournal {
+        val copy = folder.newFolder()
+        val name = "vpn-local-addresses.enc"
+        File(folder.root, name).copyTo(File(copy, name))
+        return LocalSubscriptionJournal(copy) { secret }
+    }
     private fun address() = listOf(1, 1, 1, 1).joinToString(".")
 
     private fun twoSources(firstMinutes: Int = 720, secondMinutes: Int = 120): LocalRoutePlan {
@@ -493,8 +504,10 @@ class LocalSubscriptionJournalTest {
             assertNotEquals("exhausted", row.optString("result"))
             assertEquals(1_100_000L, row.getLong("updatedAt"))
             assertEquals(confirmed, reopened.project(panel, 1399).digest)
-            assertEquals(panel.digest, reopened.project(panel, 1400).digest)
-            assertEquals("expired", reopened.describe(panel, 1400).getJSONObject(0).getString("result"))
+            val future = futureJournal()
+            assertEquals(panel.digest, future.project(panel, 1400).digest)
+            assertEquals("expired", future.describe(panel, 1400).getJSONObject(0).getString("result"))
+            assertEquals(panel.digest, future.project(panel, 1399).digest)
         }
     }
 
@@ -640,8 +653,11 @@ class LocalSubscriptionJournalTest {
             assertEquals(saved, reopened.project(panel, at / 1000).digest)
             assertNull(reopened.due(feed, at + period - 1))
             assertEquals(9000L, reopened.due(feed, at + period))
-            assertEquals("expired", reopened.describe(panel, 9000).getJSONObject(0).getString("result"))
-            assertEquals(panel.digest, reopened.project(panel, 9000).digest)
+            val future = futureJournal()
+            assertEquals("expired", future.describe(panel, 9000).getJSONObject(0).getString("result"))
+            assertEquals(panel.digest, future.project(panel, 9000).digest)
+            assertEquals(panel.digest, future.project(panel, 8999).digest)
+            assertEquals("expired", future.describe(panel, 8999).getJSONObject(0).getString("result"))
         }
         val first = 11_000L
         attempt(first, reply.withAge("1001"))
@@ -1392,6 +1408,135 @@ class LocalSubscriptionJournalTest {
         assertEquals(0L, store.due(base.subscription(0, "direct").subscriptions.first(), 1_001L))
     }
 
+    @Test fun observedExpirySurvivesRollbackAndColdStartForEveryReadPath() {
+        val file = File(folder.root, "vpn-local-addresses.enc")
+        for (observedBy in listOf("launch", "status", "poll", "response", "schedule")) {
+            val base = LocalRoutePlan.parse(document {
+                it.getJSONObject("direct").put("url", "$path/$observedBy")
+            }.toString())
+            val feed = base.subscriptions.single()
+            val direct = base.subscription(0, LocalSubscription.DIRECT)
+            fun accept(at: Long, expiry: Long, previous: Long, server: String = address()) {
+                val reply = accessReply("v1;quota=ok;expires=$expiry").withAge("0").withPanelServer(server)
+                val update = LocalSubscriptionRefresh.observe(base, feed, reply, at * 1000, previous)
+                // Parsing the response alone cannot know about the observed clock rollback.
+                assertEquals("ok", update.result)
+                journal().save(base, feed, update)
+            }
+            accept(10, 100, 0)
+            val before = file.readBytes()
+            val launched = journal().project(base, 99)
+            assertNotEquals(base.digest, launched.digest)
+            assertEquals("ok", journal().describe(base, 99).getJSONObject(0).getString("result"))
+            assertEquals(100L, journal().due(feed, Long.MAX_VALUE))
+            assertTrue(before.contentEquals(file.readBytes()))
+            when (observedBy) {
+                "launch" -> assertEquals(base.digest, journal().project(base, 100).digest)
+                "status" -> {
+                    val row = journal().describe(base, 100, running = true, activePlan = launched).getJSONObject(0)
+                    assertEquals("expired", row.getString("result"))
+                    assertEquals("pending", row.getString("vpnAddresses"))
+                }
+                "poll" -> assertEquals(100L, checkNotNull(journal().poll(feed, 100_000)).previousSeconds)
+                "response" -> journal().record(base, 0, "failed", 100_000)
+                "schedule" -> assertEquals(1, journal().schedule(base, 100_000).size)
+            }
+            val retired = file.readBytes()
+            assertFalse(before.contentEquals(retired))
+            for (plan in listOf(base, direct)) {
+                assertEquals(plan.digest, journal().project(plan, 99).digest)
+                val row = journal().describe(plan, 99, running = true, activePlan = launched).getJSONObject(0)
+                assertEquals("expired", row.getString("result"))
+                assertEquals(10_000L, row.getLong("updatedAt"))
+                assertEquals("pending", row.getString("vpnAddresses"))
+                assertFalse(row.has("expiredThrough"))
+            }
+            assertTrue(retired.contentEquals(file.readBytes()))
+            // An undated body, a repeated term and a merely inherited ceiling
+            // cannot renew the source after the clock moves backwards.
+            for (expiry in listOf(0L, 100L)) {
+                accept(91 + expiry / 100, expiry, 100)
+                assertEquals(base.digest, journal().project(base, 99).digest)
+            }
+            val ceiling = accessReply("v1;quota=ok;expires=0;ceiling=150").withAge("0")
+            journal().save(base, feed, LocalSubscriptionRefresh.observe(base, feed, ceiling, 93_000, 100))
+            assertEquals(base.digest, journal().project(base, 99).digest)
+            val server = listOf(8, 8, 8, 8).joinToString(".")
+            accept(101, 200, 100, server)
+            assertEquals(base.withAddresses(mapOf(0 to mapOf(key to server))).digest, journal().project(base, 101).digest)
+            assertEquals("ok", journal().describe(base, 101).getJSONObject(0).getString("result"))
+        }
+    }
+
+    @Test fun siblingAndLegacyAttemptsRetireOnlyElapsedCopies() {
+        val base = twoSources(60, 1440)
+        val first = base.subscriptions.first()
+        val second = base.subscriptions.last()
+        val a = mapOf(first.expected.single() to address())
+        val b = mapOf(second.expected.single() to listOf(9, 9, 9, 9).joinToString("."))
+        val onlyFirst = base.withAddresses(mapOf(0 to a)).digest
+        val both = base.withAddresses(mapOf(0 to a, 1 to b)).digest
+        journal().record(base, 0, "ok", 10_000, 200, a)
+        journal().record(base, 1, "ok", 10_000, 100, b)
+        val before = journal().schedule(base, 99_000).last()
+        assertEquals(both, journal().project(base, 99).digest)
+        journal().record(base, 0, "failed", 100_000)
+        assertEquals(onlyFirst, journal().project(base, 99).digest)
+        assertEquals(before, journal().schedule(base, 99_000).last())
+        val status = journal().describe(base, 99)
+        assertEquals("failed", status.getJSONObject(0).getString("result"))
+        assertEquals("expired", status.getJSONObject(1).getString("result"))
+
+        // Legacy encrypted rows can still hold an address after a failed poll
+        // at the deadline. The latest stored attempt is an observed instant.
+        fun legacy(at: Long): LocalSubscriptionJournal {
+            val directory = folder.newFolder()
+            val row = JSONObject().put("mode", first.mode).put("result", "failed").put("until", 100L)
+                .put("attempt", at).put("addresses", JSONObject(a)).put("updatedAt", 10_000L)
+            val payload = JSONObject().put(first.id, row).toString().toByteArray()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, secret)
+                updateAAD("syn443/approved-addresses/v1".toByteArray())
+            }
+            File(directory, "vpn-local-addresses.enc").writeBytes(cipher.iv + cipher.doFinal(payload))
+            return LocalSubscriptionJournal(directory) { secret }
+        }
+        assertEquals(onlyFirst, legacy(99_999).project(base, 99).digest)
+        val elapsed = legacy(100_000)
+        assertEquals(base.digest, elapsed.project(base, 99).digest)
+        assertEquals("expired", elapsed.describe(base, 99).getJSONObject(0).getString("result"))
+    }
+
+    @Test fun changedModeFollowsRenewalWithoutClearingActiveRestrictions() {
+        for (result in listOf("expired", "exhausted", "denied")) {
+            val base = LocalRoutePlan.parse(document {
+                it.getJSONObject("direct").put("url", "$path/$result")
+            }.toString())
+            val direct = base.subscription(0, LocalSubscription.DIRECT)
+            val source = base.subscriptions.single()
+            journal().record(direct, 0, result, 10_000, if (result == "expired") 10 else 0)
+            assertFalse(localSubscriptionRefreshPending(journal().describe(direct, 11)))
+            val pending = journal().describe(base, 11)
+            val row = pending.getJSONObject(0)
+            assertEquals(result, row.getString("result"))
+            assertEquals(result != "denied", row.has("pendingRefresh"))
+            assertEquals(result != "denied", localSubscriptionRefreshPending(pending))
+            if (result == "denied") {
+                assertNull(journal().poll(source, 11_000))
+                continue
+            }
+            val poll = checkNotNull(journal().poll(source, 11_000))
+            assertTrue(poll.timing.firstAttempt)
+            val reply = accessReply("v1;quota=ok;expires=200").withAge("0")
+            journal().save(base, source, LocalSubscriptionRefresh.observe(base, source, reply, 12_000, poll.previousSeconds))
+            val current = journal().describe(base, 12)
+            assertEquals("ok", current.getJSONObject(0).getString("result"))
+            assertFalse(current.getJSONObject(0).has("pendingRefresh"))
+            assertFalse(localSubscriptionRefreshPending(current))
+            assertNotEquals(base.digest, journal().project(base, 12).digest)
+        }
+    }
+
     @Test fun expiredAndExhaustedSourcesRequireConfirmedRenewal() {
         val base = plan()
         val feed = base.subscriptions.single()
@@ -1410,6 +1555,8 @@ class LocalSubscriptionJournalTest {
         assertEquals("expired", status(100))
         assertEquals("expired", status(100, direct))
         assertEquals(base.digest, store.project(base, 100).digest)
+        assertEquals("expired", status(99))
+        assertEquals(base.digest, journal().project(base, 99).digest)
         assertEquals(100L, store.due(feed, 3_610_000L))
         report(101, 100, null)
         assertEquals("expired", status(101))

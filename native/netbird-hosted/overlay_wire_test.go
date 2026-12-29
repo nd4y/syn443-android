@@ -518,13 +518,21 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 }
 
 func hostedPeerAssignment(address netip.Addr, mode, proxy string, relayed bool, name string) bool {
+	return hostedPeerOnPath(address, mode, proxy, relayed, name, "", time.Time{})
+}
+
+func hostedPeerOnPath(address netip.Addr, mode, proxy string, relayed bool, name, group string, after time.Time) bool {
 	var status struct {
 		Phase     string `json:"phase"`
 		PeerState struct {
-			Mode          string `json:"mode"`
-			Management    bool   `json:"management_connected"`
-			Signal        bool   `json:"signal_connected"`
-			SelectedProxy string `json:"selected_proxy"`
+			Mode          string    `json:"mode"`
+			Management    bool      `json:"management_connected"`
+			Signal        bool      `json:"signal_connected"`
+			SelectedProxy string    `json:"selected_proxy"`
+			ProxyGroup    string    `json:"proxy_group"`
+			Sampled       time.Time `json:"sampled_at"`
+			Active        bool      `json:"active"`
+			Tag           string    `json:"tag"`
 			TCPPath       *struct {
 				State string `json:"state"`
 				Count int    `json:"count"`
@@ -547,13 +555,16 @@ func hostedPeerAssignment(address netip.Addr, mode, proxy string, relayed bool, 
 	if status.Phase != "Started" || peerState.Mode != mode || peerState.SelectedProxy != proxy || !peerState.Management || !peerState.Signal {
 		return false
 	}
+	if group != "" && (!peerState.Active || peerState.Tag != "mesh" || peerState.ProxyGroup != group || !peerState.Sampled.After(after)) {
+		return false
+	}
 	// A group selection alone cannot certify an open TCP underlay.
 	if mode == "vless" {
 		path := peerState.TCPPath
 		if path == nil || path.State != "single" || path.Count < 1 || path.Proxy != proxy {
 			return false
 		}
-	} else if peerState.TCPPath != nil {
+	} else if peerState.TCPPath != nil || peerState.ProxyGroup != "" {
 		return false
 	}
 	for _, peer := range peerState.Peers {
@@ -569,6 +580,7 @@ func hostedPeerAssignment(address netip.Addr, mode, proxy string, relayed bool, 
 type hostedIngress struct {
 	listener  net.Listener
 	forwarded atomic.Int64
+	nextProbe *atomic.Int64 // protected by mu, consumed by a single loopback URLTest dial
 	mu        sync.Mutex
 	closed    bool
 	active    map[net.Conn]struct{}
@@ -599,12 +611,16 @@ func (i *hostedIngress) serve(target string) {
 			return
 		}
 		i.active[client] = struct{}{}
+		counter := &i.forwarded
+		if i.nextProbe != nil {
+			counter, i.nextProbe = i.nextProbe, nil
+		}
 		i.mu.Unlock()
-		go i.forward(client, target)
+		go i.forward(client, target, counter)
 	}
 }
 
-func (i *hostedIngress) forward(client net.Conn, target string) {
+func (i *hostedIngress) forward(client net.Conn, target string, counter *atomic.Int64) {
 	defer func() {
 		_ = client.Close()
 		i.mu.Lock()
@@ -622,7 +638,7 @@ func (i *hostedIngress) forward(client net.Conn, target string) {
 		_ = client.Close()
 		close(done)
 	}()
-	_, _ = io.Copy(hostedCountWriter{backend, &i.forwarded}, client)
+	_, _ = io.Copy(hostedCountWriter{backend, counter}, client)
 	_ = backend.Close()
 	<-done
 }

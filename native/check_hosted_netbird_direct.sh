@@ -58,7 +58,7 @@ emit_direct_diagnostics() {
     done
     markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready" "a.returned" "b.returned"
         "b.diag-proof-relay-identity-unchanged" "b.diag-proof-returned-identity-unchanged")
-    markers+=(b.cycle-vless-ready a.cycle-vless b.cycle-vless a.cycle-blocked b.cycle-blocked
+    markers+=(b.cycle-vless-ready a.cycle-urltest a.cycle-vless b.cycle-vless a.cycle-blocked b.cycle-blocked
         b.cycle-direct-ready a.cycle-direct b.cycle-direct b.diag-proof-cycle-direct-shared-bridge-endpoints
         b.diag-proof-cycle-vless-identity-unchanged b.diag-proof-cycle-direct-identity-unchanged)
     # A marker records a category seen at least once, not the current state.
@@ -299,6 +299,10 @@ wait_direct_proof returned 60
 # bridge and process identities through the VLESS outage and return to Direct.
 release_phase cycle.start
 wait_direct_proof cycle-vless
+# Only A has the mobile URLTest group. Require its post-delivery SDK
+# observation in addition to the receiver's independent nonce proof.
+proof="$scratch/exchange/a.cycle-urltest"
+[[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
 # Both nodes must have already recorded this proof before cycle-vless.
 wait_direct_proof cycle-diagnostics 2
 wait_direct_proof cycle-blocked
@@ -317,3 +321,4 @@ printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PAS
 printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallback PASS\n'
 printf 'TestHostedNetBirdDirectBridge/local_registration_persists_without_setup PASS\n'
 printf 'TestHostedNetBirdDirectBridge/all_assigned_peers_and_service_over_vless PASS\n'
+printf 'TestHostedNetBirdDirectBridge/active_urltest_member_after_relay_delivery PASS\n'

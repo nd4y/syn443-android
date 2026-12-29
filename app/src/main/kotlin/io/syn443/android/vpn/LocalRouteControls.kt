@@ -228,6 +228,18 @@ internal fun canRetryLocalRouteState(snapshot: JSONObject?, current: Boolean, de
             else -> false
         }
 
+// A mode change can leave a restriction visible until the new source response arrives.
+// Only poll the local snapshot. A revoked source never requests another read.
+internal fun localSubscriptionRefreshPending(sources: JSONArray): Boolean =
+    (0 until sources.length()).any { index ->
+        val source = sources.optJSONObject(index) ?: return@any false
+        when (source.optString("result", "waiting")) {
+            "waiting" -> true
+            "expired", "exhausted" -> source.opt("pendingRefresh") == true
+            else -> false
+        }
+    }
+
 @Composable
 internal fun LocalRouteControls(
     uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
@@ -257,11 +269,7 @@ internal fun LocalRouteControls(
             if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
             if (!desiredOn && reply.opt("writable") == true) {
                 val sources = reply.optJSONArray("subscriptions") ?: break
-                val pending = (0 until sources.length()).any {
-                    sources.optJSONObject(it)?.optString("result", "waiting") == "waiting"
-                }
-                // Follow the initial scheduled download only while this panel is visible.
-                if (!pending || ++waitingChecks > 10) break
+                if (!localSubscriptionRefreshPending(sources) || ++waitingChecks > 10) break
             }
             // The native owner may appear after the first observation of a new VPN generation.
             delay(if (reply.opt("active") == true) 10_000L else 3_000L)

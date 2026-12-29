@@ -569,7 +569,17 @@ The direct bridge runs one manual diagnostic while its local sender uses
 VLESS. Its only assigned peer must answer ICMP and independently accept
 exactly one empty TCP connection on a dedicated SDK listener. The original
 five application transfers and direct recovery still have to complete.
-The emergency SDK fixture also delivers payloads through two real listeners.
+In the local-identity cycle a two-member URLTest group selects the VLESS
+entrance. The first member accepts the start of a connection but refuses
+the handshake. The second reaches an HTTP 204 target resolvable through
+the fixture VLESS server. A separate counter for the entire URLTest
+connection keeps even delayed probe traffic out of the SDK byte count.
+The runner requires an observed group, its TCP winner, the open TCP
+path and relay delivery, then a later SDK sample on the same path.
+Both peers must still attest delivery. Stopping the entrance must prevent
+the next delivery while control and the physical bridge remain available.
+The separate managed emergency fixture uses one VLESS exit and also
+delivers payloads through two real listeners.
 Both Android page sections must be able to request fresh views concurrently.
 The test delays one receipt past the UI wait, changes the request and owner,
 and independently rejects expired native callbacks. Each section must
@@ -593,6 +603,15 @@ panel and a direct provider can reconfirm the deadline. The direct cases
 include an empty response, an HTML page and an incompatible set of exits.
 An omitted or zero expiry inherited by a new response cannot establish
 that evidence, including when the client has already removed expired data.
+
+Expiry checks include a cold reopen after moving the simulated clock back.
+The tests cross the deadline on launch, display, schedule recovery, polling
+and response recording. They also cover an older encrypted journal with a
+failed attempt at the deadline, a sibling write, the last millisecond before
+expiry, blocked responses with inherited dates and a later explicit renewal.
+A mode switch must keep an existing restriction visible while the panel
+waits for the first new response. A revoked source cannot keep polling alive.
+The suite checks that ordinary observations leave the encrypted file intact.
 
 The packaged view test uses the actual public Runtime constructor without
 starting it. Each emulator runs four bounded instrumentation phases on the

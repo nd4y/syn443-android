@@ -23,6 +23,7 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/client/iface"
 	combined "github.com/netbirdio/netbird/combined/cmd"
+	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	netbird "io.syn443/engine-netbird"
 )
@@ -263,8 +264,9 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	}
 	stage("hosts-ready")
 	var answers atomic.Uint32
+	var mobile cycleURLTest
 	entry, server := vlessWireWithResolver(t, dnsProtector{exchange: func(raw []byte) ([]byte, error) {
-		response, err := directFixtureDNS(raw)
+		response, err := mobile.serverDNS(raw)
 		var message mdns.Msg
 		if err == nil && message.Unpack(response) == nil && message.Response && message.Rcode == mdns.RcodeSuccess &&
 			len(message.Question) == 1 && message.Question[0].Name == mdns.Fqdn(directControlHost) &&
@@ -283,15 +285,21 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
 	stage("ingress-ready")
 	baseline := verifyCycleControl(t, ctx, ca, entry, ingress, &answers, stage)
+	unavailable, poolNode := mobile.nodes(t, entry, ingress, baseline)
 	// A's existing SDK profile is the only available credential in either
 	// replacement. Do not recreate the profile or supply another setup key.
 	discoveries := owner.discovery.Load()
-	emergency := wireBox(t, entry, map[string]any{
-		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
+	emergency := wireBox(t, entry, unavailable, poolNode, map[string]any{
+		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": cycleURLGroup,
 		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": owner.directory,
 		"local_namespace": owner.namespace, "local_identity_evidence": owner.evidence,
 		"local_peer_service": netip.AddrPortFrom(endpoint.Addr(), cycleServicePort).String(),
 	})
+	candidate, exists := emergency.Outbound().Outbound(cycleURLGroup)
+	pool, isURLTest := candidate.(*group.URLTest)
+	if !exists || !isURLTest || pool == nil {
+		t.Fatal("mobile URLTest group is missing")
+	}
 	mesh, ok := emergency.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("VLESS-backed NetBird outbound is missing")
@@ -302,19 +310,26 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 			stage("sdk-ingress")
 		}
 		observeCycleSender(stage, endpoint.Addr(), "vless", "exit")
-		ready := hostedRelayPeer(endpoint.Addr())
+		ready := mobile.ready(pool, endpoint.Addr(), time.Time{})
 		if ready {
 			stage("sender-ready")
 		}
 		return hasDirectMarker("b.cycle-vless-ready") && ready
 	})
 	before := ingress.forwarded.Load()
-	if before <= baseline || !hostedProbe(ctx, mesh, endpoint, 1) || ingress.forwarded.Load() <= before || !hostedRelayPeer(endpoint.Addr()) {
+	if before <= baseline || !hostedProbe(ctx, mesh, endpoint, 1) || ingress.forwarded.Load() <= before || !mobile.ready(pool, endpoint.Addr(), time.Time{}) {
 		t.Fatal("fourth delivery lacks a fresh nonce, VLESS ingress or relay evidence")
 	}
+	delivered := time.Now()
 	owner.confirm(t, ctx, true)
 	writeDirectMarker(t, "a.diag-local-vless")
 	requireCycleDiagnostics(t, ctx, endpoint.Addr(), ingress)
+	// DeferredStatus caches SDK reports. Require a later observation on this
+	// same owner without retrying the nonce or the diagnostic job.
+	waitDirect(t, ctx, "no fresh mobile URLTest path after delivery", func() bool {
+		return mobile.ready(pool, endpoint.Addr(), delivered)
+	})
+	writeDirectMarker(t, "a.cycle-urltest")
 	writeDirectMarker(t, "a.cycle-vless")
 	waitDirect(t, ctx, "receiver did not confirm the fourth delivery", func() bool { return hasDirectMarker("b.cycle-vless") })
 
@@ -336,6 +351,9 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	writeDirectMarker(t, "a.cycle-blocked")
 	waitDirect(t, ctx, "receiver did not confirm VLESS isolation", func() bool { return hasDirectMarker("b.cycle-blocked") })
 	requireStoppedOverlay(t, emergency.Close)
+	if !mobile.observed() {
+		t.Fatal("unexpected mobile probe traffic during the VLESS cycle")
+	}
 	owner.retired(t)
 	requireUnusedCycleDiagnostics(t, "")
 	if owner.discovery.Load() != discoveries {

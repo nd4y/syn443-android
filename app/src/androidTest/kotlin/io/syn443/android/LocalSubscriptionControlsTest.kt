@@ -15,6 +15,7 @@ import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalSubscriptionControls
 import io.syn443.android.vpn.localRouteError
+import io.syn443.android.vpn.localSubscriptionRefreshPending
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -217,6 +218,7 @@ class LocalSubscriptionControlsTest {
 
     @Test fun rendersSafeResultsAndRefreshesFromState() {
         render(JSONArray().put(source(0)))
+        assertTrue(localSubscriptionRefreshPending(sources.value))
         ui.onNodeWithTag("local-subscription-0-summary").assertTextEquals("Выходов - 3 · Период - 60 мин")
         ui.onNodeWithTag("local-subscription-0-time").assertTextEquals("Обновлений ещё не было")
         ui.onNodeWithTag("local-subscription-0-result").assertTextEquals("Ожидает обновления")
@@ -236,7 +238,28 @@ class LocalSubscriptionControlsTest {
             ui.onNodeWithTag("local-subscription-0-result").assertTextEquals(label)
             ui.onNodeWithTag("local-subscription-0-time").assertTextEquals("Последнее обновление $time")
             ui.onNodeWithTag("local-subscription-0-direct").assertIsSelected()
+            assertFalse(localSubscriptionRefreshPending(sources.value))
+            val flagged = source(0, "panel", result, at).put("pendingRefresh", true)
+            if (result != "expired" && result != "exhausted") {
+                assertFalse(localSubscriptionRefreshPending(JSONArray().put(flagged)))
+                continue
+            }
+            for (bad in listOf(false, "true", 1, JSONObject.NULL)) {
+                val malformed = source(0, "panel", result, at).put("pendingRefresh", bad)
+                assertFalse(localSubscriptionRefreshPending(JSONArray().put(malformed)))
+            }
+            // Switching back to panel cannot clear a restriction before the next reply.
+            val revoked = source(1, result = "denied").put("pendingRefresh", true)
+            ui.runOnIdle { sources.value = JSONArray().put(revoked).put(flagged) }
+            assertTrue(localSubscriptionRefreshPending(sources.value))
+            ui.onNodeWithTag("local-subscription-0-panel").assertIsSelected()
+            ui.onNodeWithTag("local-subscription-0-result").assertTextEquals(label)
+            ui.onNodeWithTag("local-subscription-1-result").assertTextEquals("Доступ к подписке запрещён")
+            ui.runOnIdle { sources.value = JSONArray().put(revoked).put(source(0, "panel", "ok", at + 60_000L)) }
+            assertFalse(localSubscriptionRefreshPending(sources.value))
+            ui.onNodeWithTag("local-subscription-0-result").assertTextEquals("Подписка обновлена")
         }
+        assertFalse(localSubscriptionRefreshPending(JSONArray()))
         ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
         ui.runOnIdle { sources.value = JSONArray() }
         ui.onNodeWithText("Подписки").assertDoesNotExist()
