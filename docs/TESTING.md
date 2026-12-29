@@ -666,6 +666,11 @@ count unchanged. A retired semantics node is never used to dispatch it.
 Instrumentation covers consent, direct and detoured rendering, fresh
 status and expiry on screen.
 
+Local source cards distinguish the last successful address update from a
+later attempt. The journal and narrow Compose tests require separate expiry
+and quota evidence for each source. Only an attempt in the displayed
+mode is shown. The effective deadline still applies across modes. The UI
+skips invalid dates and suppresses superseded limits after withdrawal.
 The local subscription tests reopen the encrypted journal across a direct
 read and scheduled panel reads. On independent hourly and daily schedules
 they check rollback of addresses, expiry and quota restrictions. An equal

@@ -3237,6 +3237,7 @@ if mode == 'emulator':
             'preservesOrdinaryProfilesAndRedactsImportedAliases',
         },
         'LocalSubscriptionControlsTest': {
+            'separatesLastAttemptFromSuccessAndShowsEffectiveLimits',
             'panelFreshnessMessagesDistinguishOlderAndUnverifiedCopies',
             'localRefreshButtonNamesTheStatusOnly',
             'disablesModeChangesWhileVpnIsActive',
@@ -3245,6 +3246,7 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'timingAndLimitEvidenceStaysWithTheCorrectSource',
             'siblingModeSwitchPreservesCompletedAddressAndRevocation',
             'activeReadRejectsOwnModeRoundTripAndReplacedOwner',
             'independentPeriodsSurviveModeChangeAndColdStart',

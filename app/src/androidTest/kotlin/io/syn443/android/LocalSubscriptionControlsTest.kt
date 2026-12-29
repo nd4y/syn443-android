@@ -220,6 +220,85 @@ class LocalSubscriptionControlsTest {
         ui.runOnIdle { assertTrue(changes.isEmpty()) }
     }
 
+    @Test fun separatesLastAttemptFromSuccessAndShowsEffectiveLimits() {
+        val success = 1_800_000_000_000L
+        val attempt = success + 180_000L
+        val expiry = 1_800_000_120
+        val formatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT).withZone(ZoneId.systemDefault())
+        fun date(ms: Long) = formatter.format(Instant.ofEpochMilli(ms))
+        fun limit(seconds: Long) = "Дата окончания - " + formatter.format(Instant.ofEpochSecond(seconds))
+        fun node(index: Int, field: String) = ui.onNodeWithTag("local-subscription-$index-$field")
+        fun noDetails(index: Int) {
+            for (field in listOf("attempt", "expiry", "quota")) node(index, field).assertDoesNotExist()
+        }
+        fun restricted(index: Int, result: String) = source(index, result = result, at = success)
+            .put("attemptedAtMs", attempt).put("effectiveUntilSeconds", expiry).put("quotaBlocked", true)
+        val current = source(1, result = "ok", at = success).put("attemptedAtMs", success)
+        render(JSONArray().put(source(0, "direct", "failed", success).put("attemptedAtMs", attempt))
+            .put(current))
+        node(0, "result").assertTextEquals("Не удалось обновить подписку")
+        node(0, "time").assertTextEquals("Последнее обновление " + date(success))
+        node(0, "attempt").performScrollTo().assertIsDisplayed().assertTextEquals("Последняя попытка " + date(attempt))
+        node(0, "expiry").assertDoesNotExist()
+        node(0, "quota").assertDoesNotExist()
+        noDetails(1)
+
+        // A new snapshot reverses row order and moves all optional fields to the other source.
+        ui.runOnIdle {
+            sources.value = JSONArray().put(restricted(1, "expired")).put(source(0, "direct", "ok", attempt))
+        }
+        noDetails(0)
+        node(0, "time").assertTextEquals("Последнее обновление " + date(attempt))
+        node(1, "result").assertTextEquals("Срок подписки истёк")
+        node(1, "attempt").assertTextEquals("Последняя попытка " + date(attempt))
+        node(1, "expiry").performScrollTo().assertIsDisplayed().assertTextEquals(limit(expiry.toLong()))
+        node(1, "quota").performScrollTo().assertIsDisplayed().assertTextEquals("Лимит трафика исчерпан")
+        ui.runOnIdle {
+            sources.value = JSONArray().put(restricted(0, "exhausted")).put(restricted(1, "denied"))
+        }
+        node(1, "result").assertTextEquals("Доступ к подписке запрещён")
+        node(1, "expiry").assertDoesNotExist()
+        node(1, "quota").assertDoesNotExist()
+        node(0, "expiry").assertTextEquals(limit(expiry.toLong()))
+        node(0, "result").assertTextEquals("Лимит трафика исчерпан")
+        node(0, "quota").assertDoesNotExist()
+        ui.onAllNodesWithText("Лимит трафика исчерпан").assertCountEquals(1)
+
+        // Leave a margin from New Year so the boundary is independent of the emulator's zone.
+        val lastYear = 253_402_041_600L
+        val beyond = 253_402_473_600L
+        ui.runOnIdle {
+            sources.value = JSONArray().put(source(0, result = "failed")
+                .put("attemptedAtMs", lastYear * 1000L).put("effectiveUntilSeconds", lastYear))
+                .put(source(1, result = "failed").put("attemptedAtMs", beyond * 1000L)
+                    .put("effectiveUntilSeconds", beyond).put("quotaBlocked", false))
+        }
+        node(0, "time").assertTextEquals("Обновлений ещё не было")
+        node(0, "attempt").assertTextEquals("Последняя попытка " + date(lastYear * 1000L))
+        node(0, "expiry").assertTextEquals(limit(lastYear))
+        node(0, "quota").assertDoesNotExist()
+        noDetails(1)
+        for ((badAttempt, badExpiry, badQuota) in listOf(
+            Triple(attempt.toString(), expiry.toString(), "true"),
+            Triple(attempt.toDouble(), expiry.toDouble(), 1),
+            Triple(0, -1L, false),
+            Triple(-1L, 0, JSONObject.NULL),
+            Triple(Long.MAX_VALUE, Long.MAX_VALUE, "private-error"),
+        )) {
+            ui.runOnIdle {
+                sources.value = JSONArray().put(source(0, result = "failed", at = success)
+                    .put("attemptedAtMs", badAttempt).put("effectiveUntilSeconds", badExpiry)
+                    .put("quotaBlocked", badQuota)).put(current)
+            }
+            noDetails(0)
+            noDetails(1)
+            node(0, "time").assertTextEquals("Последнее обновление " + date(success))
+            node(0, "result").assertTextEquals("Не удалось обновить подписку")
+        }
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
     @Test fun localRefreshButtonNamesTheStatusOnly() {
         ui.setContent {
             Syn443Theme {

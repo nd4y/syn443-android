@@ -819,6 +819,69 @@ class LocalSubscriptionJournalTest {
         journal().save(plan, feed, update)
     }
 
+    @Test fun timingAndLimitEvidenceStaysWithTheCorrectSource() {
+        val panel = twoSources(60, 1440)
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val hour = 3_600_000L
+        val accepted = 1_800_000_000_123L
+        val dailyAt = accepted + 375
+        val original = accepted / 1000 + 86_400
+        val shorter = original - 43_200
+        val extended = original + 86_400
+
+        fun evidence(row: JSONObject, result: String, updated: Long, attempt: Long?,
+                     until: Long? = null, blocked: Boolean = false) {
+            assertEquals(result, row.getString("result"))
+            assertEquals(updated, row.getLong("updatedAt"))
+            if (attempt == null) assertFalse(row.has("attemptedAtMs"))
+            else assertEquals(attempt, row.get("attemptedAtMs"))
+            if (until == null) assertFalse(row.has("effectiveUntilSeconds"))
+            else assertEquals(until, row.getLong("effectiveUntilSeconds"))
+            if (blocked) assertEquals(true, row.get("quotaBlocked"))
+            else assertFalse(row.has("quotaBlocked"))
+        }
+        fun hourly(plan: LocalRoutePlan, at: Long): JSONObject {
+            val rows = journal().describe(plan, at / 1000)
+            evidence(rows.getJSONObject(1), "ok", dailyAt, dailyAt)
+            return rows.getJSONObject(0)
+        }
+
+        scheduledObservation(panel, accepted, accessReply("v1;quota=ok;expires=$original").withAge("17"))
+        evidence(journal().describe(panel, accepted / 1000).getJSONObject(1), "waiting", 0L, null)
+        scheduledObservation(panel, dailyAt, panelReply(panel.subscriptions[1].expected.single()), index = 1)
+        evidence(hourly(panel, dailyAt), "ok", accepted, accepted, original)
+
+        val failed = accepted + hour
+        scheduledObservation(panel, failed, accessReply("v1;quota=unknown;expires=$shorter", 503).withAge("29"),
+            expected = "failed")
+        evidence(hourly(panel, failed), "failed", accepted, failed, shorter)
+        evidence(hourly(direct, failed), "waiting", accepted, null, shorter)
+
+        val spent = failed + 500
+        val limits = mapOf("subscription-userinfo" to listOf("upload=1;download=9;total=10;expire=$shorter"))
+        scheduledObservation(direct, spent, Reply(204, limits, byteArrayOf()), expected = "exhausted")
+        evidence(hourly(direct, spent), "exhausted", accepted, spent, shorter, blocked = true)
+        evidence(hourly(panel, spent), "exhausted", accepted, null, shorter, blocked = true)
+
+        // Replacing a source at the same position must not transfer its history.
+        val changed = JSONObject(panel.raw)
+        changed.getJSONObject("local_routes").getJSONArray("subscriptions").getJSONObject(0)
+            .getJSONObject("direct").put("url", "$path/replacement")
+        evidence(hourly(LocalRoutePlan.parse(changed.toString()), spent), "waiting", 0L, null)
+
+        val renewed = spent + 1_000
+        scheduledObservation(panel, renewed, accessReply("v1;quota=ok;expires=$extended").withAge("15"))
+        evidence(hourly(panel, renewed), "ok", renewed, renewed, extended)
+        val exhausted = renewed + hour
+        scheduledObservation(panel, exhausted, accessReply("v1;quota=spent;expires=0", 204).withAge("0"),
+            expected = "exhausted")
+        evidence(hourly(panel, exhausted), "exhausted", renewed, exhausted, extended, blocked = true)
+        val denied = exhausted + hour
+        scheduledObservation(panel, denied, Reply(410, emptyMap(), byteArrayOf()), expected = "denied")
+        evidence(hourly(panel, denied), "denied", renewed, denied)
+        evidence(hourly(direct, denied), "denied", renewed, null)
+    }
+
     @Test fun panelRenewalRejectsRollbackAcrossScheduledReadsAndRestarts() {
         val hour = 3_600_000L
         val start = 900_000L

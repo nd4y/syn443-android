@@ -119,6 +119,18 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             val sameMode = row.optString("mode") == s.mode
             val last = row.optString("result", "waiting").takeIf { sameMode }
             val blocked = row.blocked(nowSeconds)
+            // One source may have a newer failed read than its accepted address
+            // set. The attempt belongs to a mode. Quota and time limits also
+            // apply after switching modes and must never look like a renewal.
+            if (sameMode) row.optLong("attempt", 0L).takeIf { it > 0 }?.let {
+                item.put("attemptedAtMs", it)
+            }
+            if (blocked != "denied") {
+                row.optLong("until", 0L).takeIf { it > 0 }?.let {
+                    item.put("effectiveUntilSeconds", it)
+                }
+                if (row.optBoolean("quotaBlocked")) item.put("quotaBlocked", true)
+            }
             // Preserve a more precise refusal after a clock rollback. It
             // cannot carry a confirmed copy or release the expired projection.
             val status = if (blocked == "expired" && row.optLong("until") > nowSeconds &&

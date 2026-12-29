@@ -752,10 +752,26 @@ internal fun LocalNetworkPermissionPrompt(
 
 private val subscriptionTime = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
 
+private fun subscriptionInstant(value: Any?, seconds: Boolean = false): Instant? {
+    val n = when (value) {
+        is Long -> value
+        is Int -> value.toLong()
+        else -> return null
+    }
+    // A provider can legitimately specify a numeric bound too large to
+    // represent as a calendar date. Keep the enforcement value intact.
+    if (seconds) return n.takeIf { it in 1L..253_402_300_799L }?.let { Instant.ofEpochSecond(it) }
+    return n.takeIf { it in 1L..253_402_300_799_999L }?.let { Instant.ofEpochMilli(it) }
+}
+
+private fun Instant.displaySubscriptionTime(zone: ZoneId): String? =
+    atZone(zone).takeIf { it.year in 1..9999 }?.format(subscriptionTime)
+
 @Composable
 internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean,
                                       showVpnAddresses: Boolean, save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
+    val zone = ZoneId.systemDefault()
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
     val revokedCount = (0 until sources.length()).count { sources.optJSONObject(it)?.opt("result") == "denied" }
     if (revokedCount < sources.length()) {
@@ -777,7 +793,10 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
         }
         val size = source.optInt("size", -1)
         val minutes = source.optInt("minutes", -1)
-        val updated = source.optLong("updatedAt", -1L)
+        val stamp = source.opt("updatedAt")
+        val updated = subscriptionInstant(stamp)
+        val successLabel = updated?.displaySubscriptionTime(zone)
+        val attempted = subscriptionInstant(source.opt("attemptedAtMs"))
         val result = source.opt("result")
         val revoked = result == "denied"
         val editable = writable && !revoked
@@ -815,12 +834,26 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                     Modifier.testTag("$tag-revoked").semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodyMedium)
                 Text(when {
-                    updated == 0L -> "Обновлений ещё не было"
-                    updated > 0L -> "Последнее обновление " +
-                        subscriptionTime.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(updated))
+                    stamp == 0L || stamp == 0 -> "Обновлений ещё не было"
+                    successLabel != null -> "Последнее обновление $successLabel"
                     else -> "Время обновления неизвестно"
                 }, Modifier.testTag("$tag-time"), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (attempted != updated) attempted?.displaySubscriptionTime(zone)?.let { time ->
+                    Text("Последняя попытка $time", Modifier.testTag("$tag-attempt"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!revoked) {
+                    subscriptionInstant(source.opt("effectiveUntilSeconds"), seconds = true)
+                        ?.displaySubscriptionTime(zone)?.let { time ->
+                            Text("Дата окончания - $time", Modifier.testTag("$tag-expiry"),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    if (result != "exhausted" && source.opt("quotaBlocked") == true) {
+                        Text("Лимит трафика исчерпан", Modifier.testTag("$tag-quota"),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 if (!writable && showVpnAddresses && source.has("vpnAddresses")) {
                     Text(when (source.opt("vpnAddresses")) {
                         "current" -> "Адреса совпадают с настройками работающего VPN."

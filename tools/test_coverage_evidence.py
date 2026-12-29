@@ -1566,8 +1566,13 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(34, len(methods))
-        self.assertTrue({'activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers',
+        self.assertEqual(35, len(methods))
+        controls = 'io.syn443.android.LocalSubscriptionControlsTest'
+        ui_methods = {name for classname, name in observed if classname == controls}
+        self.assertEqual(7, len(ui_methods))
+        self.assertIn('separatesLastAttemptFromSuccessAndShowsEffectiveLimits', ui_methods)
+        self.assertTrue({'timingAndLimitEvidenceStaysWithTheCorrectSource',
+                         'activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers',
                          'siblingAndLegacyAttemptsRetireOnlyElapsedCopies',
                          'changedModeFollowsRenewalWithoutClearingActiveRestrictions',
                          'observedExpirySurvivesRollbackAndColdStartForEveryReadPath',
@@ -1580,12 +1585,12 @@ class CoverageEvidenceTest(unittest.TestCase):
                 exec(gate, {'mode': 'emulator', 'root': root, 'identities': outcomes, 'print': lambda *_: None})
 
         verify(observed, observed)
-        for method in methods:
-            missing = observed - {(owner, method)}
+        for target, method in sorted({(owner, m) for m in methods} | {(controls, m) for m in ui_methods}):
+            missing = observed - {(target, method)}
             with self.assertRaises(AssertionError):
                 verify(observed, missing)
             with self.assertRaises(AssertionError):
-                verify(observed, missing | {('foreign.' + owner, method)})
+                verify(observed, missing | {('foreign.' + target, method)})
             with self.assertRaises(AssertionError):
                 verify(missing, observed)
 

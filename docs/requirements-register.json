@@ -505,7 +505,7 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt"
       ],
-      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit."
+      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit. Current-mode attempts and the last accepted update are separate on the device. Changing modes retains independently applicable limits."
     },
     {
       "id": "SUB-05",
@@ -554,14 +554,32 @@
     {
       "id": "SUB-10",
       "text": "Обновление запускается по политике источника, по допустимому webhook и вручную. Типовое значение - раз в час с jitter, с учётом ограничений провайдера. Отказ одного источника не блокирует остальные.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
+        "docs/device-subscriptions.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionWork.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt"
+      ],
+      "remainingScope": "Provider-specific scheduling jitter, permitted webhooks, explicit manual provider refresh and full catalog scheduling remain open. Refreshing the status view only rereads the local journal.",
+      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings."
     },
     {
       "id": "SUB-11",
       "text": "Лимиты и сроки источника показываются с временем обновления. Клиентский расход является оценкой и не заменяет учёт провайдера. Трафик транзитных цепочек не суммируется повторно как пользовательский расход. Стоимость и остаток квоты могут участвовать в выборе выхода, но только при известных и достаточно свежих данных.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt",
+        "docs/device-subscriptions.md"
+      ],
+      "remainingScope": "Quantified provider allowance, separately identified local estimates, accounting for shared chains, freshness thresholds for cost-based selection and physical acceptance remain open.",
+      "implementationScope": "Local source cards display the most recent accepted update, a distinct attempt in the current mode, the effective deadline when representable and exhausted quota even alongside expiry. These statements use local journal evidence and do not infer a remaining balance."
     },
     {
       "id": "SUB-12",
