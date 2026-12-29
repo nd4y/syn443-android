@@ -31,6 +31,7 @@ object AdminKeycloakFixture {
         INPUT, CERTIFICATE, NEGATIVE_TLS, DESCRIPTOR, DISCOVERY, AUTHORIZATION, BROWSER, EXCHANGE,
         ASSURANCE, REFRESH, ROTATION, RETIREMENT,
         CONTROL_TLS, CONTROL_LIST, CONTROL_CARD, CONTROL_REFRESHED, CONTROL_REVOKED,
+        CONTROL_CARD_DENIED, CONTROL_SCOPE_DENIED,
         DISCOVERY_HTTP, DISCOVERY_TYPE, DISCOVERY_JSON, DISCOVERY_NO_DATE, DISCOVERY_DATE,
         DISCOVERY_CLOCK, DISCOVERY_WIDTH, DISCOVERY_ISSUER, DISCOVERY_AUTH, DISCOVERY_TOKEN,
         DISCOVERY_JWKS, DISCOVERY_RS256, DISCOVERY_ES256, DISCOVERY_S256, JWKS_HTTP, JWKS_TYPE,
@@ -308,10 +309,12 @@ object AdminKeycloakFixture {
         val transport = IdentityExchange { method, url, headers, body, scope, limit ->
             calls++
             if (url == endpointUrl) {
-                val expectedStages = listOf(Stage.CONTROL_LIST, Stage.CONTROL_CARD, Stage.CONTROL_REFRESHED, Stage.CONTROL_REVOKED)
+                val expectedStages = listOf(Stage.CONTROL_LIST, Stage.CONTROL_CARD, Stage.CONTROL_REFRESHED,
+                    Stage.CONTROL_REVOKED, Stage.CONTROL_CARD_DENIED, Stage.CONTROL_SCOPE_DENIED)
                 check(controlCalls < expectedStages.size && expectedStages[controlCalls] == stage)
                 check(method == "POST" && body != null && body.size in 1..8192)
-                check(limit == if (stage == Stage.CONTROL_CARD) 524_288 else 32_768)
+                val cardRead = stage == Stage.CONTROL_CARD || stage == Stage.CONTROL_CARD_DENIED
+                check(limit == if (cardRead) 524_288 else 32_768)
                 check(headers.keys == setOf("Content-Type", "Cache-Control", "Authorization", "DPoP"))
                 check(headers["Authorization"]?.startsWith("DPoP ") == true && !headers["DPoP"].isNullOrEmpty())
                 controlCalls++
@@ -379,6 +382,22 @@ object AdminKeycloakFixture {
         stage = Stage.CONTROL_REVOKED
         checkInventory(client, next, available = false)
         check(controlCalls == 4)
+        // The operator retains an unrelated template scope. The previous card
+        // must immediately disappear, including when requested by its exact ID.
+        stage = Stage.CONTROL_CARD_DENIED
+        val deniedCard = runCatching {
+            client.deviceConfiguration("fixture-visible", next, IdentityScope(), includeReportExpiry = true)
+        }.exceptionOrNull()
+        check(deniedCard is AdminException && deniedCard.reason == AdminFailure.ACCESS_DENIED)
+        check(controlCalls == 5 && next.available())
+        // With the final, unrelated grant withdrawn the inventory itself is
+        // forbidden even though the same OIDC session is still valid.
+        stage = Stage.CONTROL_SCOPE_DENIED
+        val deniedList = runCatching {
+            client.listDevices("", next, IdentityScope(), includeReportExpiry = true)
+        }.exceptionOrNull()
+        check(deniedList is AdminException && deniedList.reason == AdminFailure.ACCESS_DENIED)
+        check(controlCalls == 6)
 
         stage = Stage.RETIREMENT
         check(!first.available() && next.available())
