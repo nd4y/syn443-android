@@ -24,8 +24,16 @@ IMAGE = ("quay.io/keycloak/keycloak:26.8.2@sha256:"
 LOOPBACK = "127.0.0.1"
 OK = b"Native administrator HTTPS discovery, OTP, DPoP exchange and refresh passed"
 FAIL = b"Native administrator HTTPS failed at "
-STAGES = frozenset(b"input certificate negative_tls descriptor discovery authorization browser "
-                   b"exchange assurance refresh rotation retirement".split())
+_COMMON = b"http type json no_date date clock".split()
+_TOKEN = b"challenge nonce pair ttl access id cnf scope auth_time hash expiry".split()
+STAGES = frozenset(
+    b"input certificate negative_tls descriptor discovery authorization browser "
+    b"exchange assurance refresh rotation retirement".split()
+    + [prefix + b"_" + label for prefix, extra in (
+        (b"discovery", b"width issuer auth token jwks rs256 es256 s256".split()),
+        (b"jwks", [b"keys"]), (b"exchange", _TOKEN), (b"refresh", _TOKEN),
+    ) for label in _COMMON + extra]
+)
 ROOT = Path(__file__).resolve().parents[1]
 
 

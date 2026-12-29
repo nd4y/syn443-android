@@ -57,6 +57,19 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
                 configure(valid, object(), "x" * 40)
             attempted.assert_not_called()
 
+    def test_stage_inventory_matches_only_the_closed_jvm_enum(self):
+        fixture = runner.ROOT / "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt"
+        body = fixture.read_bytes().split(b"private enum class Stage {", 1)[1].split(b"}", 1)[0]
+        stages = [word.strip().lower() for word in body.split(b",") if word.strip()]
+        self.assertEqual(len(stages), len(set(stages)))
+        self.assertEqual(runner.STAGES, set(stages))
+        for marker in (b"discovery_rs256", b"discovery_width", b"jwks_keys", b"refresh_cnf"):
+            with self.assertRaises(RuntimeError) as failure:
+                runner.verify_result(1, runner.FAIL + marker + b"_INVALID_REPLY")
+            self.assertEqual(str(failure.exception), "native_" + marker.decode("ascii") + "_INVALID_REPLY")
+        with self.assertRaisesRegex(RuntimeError, "^native_gradle$"):
+            runner.verify_result(1, runner.FAIL + b"discovery_width_INVALID_REPLY private test detail")
+
     def test_only_a_single_observed_success_and_closed_failure_labels(self):
         good = runner.OK + b"\n"
         runner.verify_result(0, good)
