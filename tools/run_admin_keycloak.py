@@ -29,7 +29,8 @@ _COMMON = b"http type json no_date date clock".split()
 _TOKEN = b"challenge nonce pair ttl access id cnf scope auth_time hash expiry".split()
 STAGES = frozenset(
     b"input certificate negative_tls descriptor discovery authorization browser "
-    b"exchange assurance refresh rotation retirement control_tls control_list control_card control_refreshed control_revoked".split()
+    b"exchange assurance refresh rotation retirement control_tls control_list control_card control_refreshed control_revoked "
+    b"control_card_denied control_scope_denied".split()
     + [prefix + b"_" + label for prefix, extra in (
         (b"discovery", b"width issuer auth token jwks rs256 es256 s256".split()),
         (b"jwks", [b"keys"]), (b"exchange", _TOKEN), (b"refresh", _TOKEN),

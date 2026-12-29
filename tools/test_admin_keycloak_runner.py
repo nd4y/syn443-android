@@ -69,7 +69,7 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
         body = fixture.read_bytes().split(b"private enum class Stage {", 1)[1].split(b"}", 1)[0]
         stages = [word.strip().lower() for word in body.split(b",") if word.strip()]
         self.assertEqual(len(stages), len(set(stages)))
-        self.assertEqual(72, len(stages))
+        self.assertEqual(74, len(stages))
         self.assertEqual(runner.STAGES, set(stages))
         for marker in (b"discovery_rs256", b"discovery_width", b"jwks_keys", b"refresh_cnf"):
             with self.assertRaises(RuntimeError) as failure:

@@ -15,7 +15,7 @@ from admin_keycloak_gateway import LOOPBACK, REALM, origin
 CONTROL_SOURCE = "7c0ce36655977c777f10adb224659c813b37a69c"
 POSTGRES = "postgres@sha256:afc7e2d441324c0388fa80c3d24f733b4194a4eb7f47dd8ee2b08eb1a24a647c"
 BINARY = "syn443-admin-control.test"
-PROOF = b"Android read the live test inventory and card, rotated the token and observed scoped revocation"
+PROOF = b"Android verified one of two devices, token rotation, empty inventory, denied card and final grant withdrawal"
 CONTROL_FAILURES = frozenset({
     "control_build", "control_source", "control_database", "control_cleanup",
     "control_start", "control_ready", "control_exit", "control_result",
