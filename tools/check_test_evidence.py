@@ -1871,6 +1871,7 @@ NATIVE_HANDOVER_REQUIRED = {
         ("io.syn443.android.NetworkApplyBarrierTest", "capabilityChangeKeepsOneResetAndTheOriginalDeadline"),
         ("io.syn443.android.VpnLifecycleTest", "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"),
         ("io.syn443.android.VpnLifecycleTest", "secondUidAccountsConcurrentTcpUdpAcrossBothSwitches"),
+        ("io.syn443.android.VpnLifecycleTest", "packagedXhttpCarriesSecondUidIpv6ThroughTun"),
         ("io.syn443.android.VpnLifecycleTest", "runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback"),
         ("io.syn443.android.VpnLifecycleTest", "stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner"),
         ("io.syn443.android.TechnicalTelemetryDiskTest", "requiredProbeMeasurementStaysOnItsCommittedTransition"),

@@ -35,7 +35,16 @@ class AdminDeviceConfiguration internal constructor(val device:String,val state:
     fun wireJson()=completeDocument
     override fun toString()="AdminDeviceConfiguration([redacted])"
 }
-class AdminRuntimeReport internal constructor(val sample:RuntimeObservation.Report,val receivedAtMs:Long) {
+/** Indices into the issued outbounds for this sample's policy revision. */
+class AdminSelectedRoute internal constructor(val selectorIndex:Int,val memberIndex:Int,
+    val observedAtMs:Long,val validUntilMs:Long) {
+    override fun toString()="AdminSelectedRoute([redacted])"
+}
+// The shared v1 client sample carries the common facts. The administrative
+// wire version also accounts for the separately expiring selector observation.
+class AdminRuntimeReport internal constructor(val sample:RuntimeObservation.Report,val receivedAtMs:Long,
+    val selectedRoute:AdminSelectedRoute?=null) {
+    val version:Int get()=if(selectedRoute==null) 1 else 2
     override fun toString()="AdminRuntimeReport([redacted])"
 }
 /** A historical client observation, not proof that a VPN is currently connected. */
@@ -54,8 +63,10 @@ internal object AdminControl {
         USERS("configuration.users.list",4096)
     }
     fun id(raw:String)=raw.matches(Regex("[A-Za-z0-9_-]{1,64}"))
-    fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false,owner:String=""):ByteArray {
+    fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
+        includeSelectedRoute:Boolean=false):ByteArray {
         require(!includeReportExpiry || read==Read.DEVICES || read==Read.CONFIGURATION)
+        require(!includeSelectedRoute || read==Read.RUNTIME)
         require(owner.isEmpty() || read==Read.DEVICES && AdminIdentity.digest(owner))
         val page=read==Read.DEVICES || read==Read.USERS
         if(read==Read.USERS) {
@@ -70,6 +81,7 @@ internal object AdminControl {
                 if(owner.isNotEmpty())put("owner",owner)
                 if(prefix.isNotEmpty())put("prefix",prefix)
                 if(includeReportExpiry)put("includeReportExpiry",true)
+                if(includeSelectedRoute)put("includeSelectedRoute",true)
             })
         }).toByteArray(Charsets.UTF_8).also {require(it.size<=8192)}
     }
@@ -175,23 +187,41 @@ internal object AdminControl {
         // All nested layer/effective/issued fields survive privately; this is not their compiler/schema validator.
         return AdminDeviceConfiguration(device,state,revision,policy,mode,publication,activation,wire,timing)
     }
-    fun runtime(value:JsonObject,target:String,time:TimeWindow,wire:String):AdminDeviceRuntime {
-        shape(value,setOf("device","observedAtMs","state"),setOf("report"))
+    private fun selectedRoute(route:JsonObject,sample:RuntimeObservation.Report,received:Long,
+        observed:Long,until:Long):AdminSelectedRoute {
+        shape(route,setOf("selectorIndex","memberIndex","observedAtMs"))
+        val selector=route.number("selectorIndex")
+        val member=route.number("memberIndex")
+        val at=route.number("observedAtMs",1)
+        require(selector<=255 && member<=255 && selector!=member)
+        require(sample.phase=="online" && sample.sampledAtMs-at in 0L..60_000L)
+        // The device clock may lead the server. Neither that skew nor a
+        // shortened publication/account lease may extend the selector TTL.
+        require(until>observed && until<=Math.addExact(minOf(at,received),60_000L))
+        return AdminSelectedRoute(selector.toInt(),member.toInt(),at,until)
+    }
+    fun runtime(value:JsonObject,target:String,time:TimeWindow,wire:String,includeSelectedRoute:Boolean=false):AdminDeviceRuntime {
+        shape(value,setOf("device","observedAtMs","state"),setOf("report","selectedRouteValidUntilMs"))
         val device=value.getValue("device").text();require(device==target)
         val observed=value.number("observedAtMs",1);observation(observed,time)
         val state=value.getValue("state").text();require(state in setOf("none","recent","stale"))
+        val withRoute="selectedRouteValidUntilMs" in value
+        require(!withRoute || includeSelectedRoute && state=="recent")
         val report=value["report"]?.let {
             val row=it.jsonObject
-            shape(row,setOf("version","sequence","build","phase","policyRevision","engineKnown","engineActive","network","sampledAtMs","receivedAtMs"))
+            val fields=setOf("version","sequence","build","phase","policyRevision","engineKnown","engineActive","network","sampledAtMs","receivedAtMs")
+            shape(row,if(withRoute)fields+"selectedRoute" else fields)
             val version=row.number("version",1);val build=row.number("build",1)
-            require(version==1L && build<=2_100_000_000)
+            require(version==(if(withRoute)2L else 1L) && build<=2_100_000_000)
             val sample=RuntimeObservation.Report(1,row.number("sequence",1),build.toInt(),row.getValue("phase").text(),
                 row.number("policyRevision"),row.getValue("engineKnown").boolean(),row.getValue("engineActive").boolean(),
                 row.getValue("network").text(),row.number("sampledAtMs",1)).also {it.validate()}
             val received=row.number("receivedAtMs",1)
             require(received<=observed && sample.sampledAtMs>=received-120_000 && sample.sampledAtMs<=Math.addExact(received,30_000))
             require((state=="recent")== (observed<Math.addExact(minOf(received,sample.sampledAtMs),180_000)))
-            AdminRuntimeReport(sample,received)
+            val route=if(withRoute)selectedRoute(row.getValue("selectedRoute").jsonObject,sample,received,
+                observed,value.number("selectedRouteValidUntilMs",1)) else null
+            AdminRuntimeReport(sample,received,route)
         }
         require((state=="none")== (report==null))
         return AdminDeviceRuntime(device,observed,state,report,wire)

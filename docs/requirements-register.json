@@ -803,9 +803,12 @@
         "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
         "tools/run_packaged_ssh.py",
         "tools/test_run_packaged_ssh.py",
-        "tools/packaged_ssh_fixture/main.go"
+        "tools/packaged_ssh_fixture/main.go",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedProxyChainTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "tools/run_packaged_instrumentation.py"
       ],
-      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination."
+      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy."
     },
     {
       "id": "PROTO-02",
@@ -881,10 +884,12 @@
         "tools/run_enrolled_vpn.py",
         "tools/run_route_lifecycle.py",
         "tools/test_enrolled_driver.py",
-        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go"
+        "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedProxyChainTest.kt",
+        "tools/run_packaged_instrumentation.py"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
-      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery."
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy."
     },
     {
       "id": "PROTO-04",
@@ -2704,7 +2709,7 @@
         "app/src/main/kotlin/io/syn443/android/admin/AdminRestoreControl.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerRestore.kt"
       ],
-      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time. A signed-in operator can choose an existing first device draft on an unassigned card, inspect its read-only projection and confirm one recipient. Creating a first draft remains a web action. The native inventory offers explicit account ID search, selection and owner-filtered device pages. It does not search by name or email. The device card can prepare a local rollback of individual overrides from the exact predecessor. It requires separate save, preview and publication. Restoration of arbitrary template and program changes is not included.",
+      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time. A signed-in operator can choose an existing first device draft on an unassigned card, inspect its read-only projection and confirm one recipient. Creating a first draft remains a web action. The native inventory offers explicit account ID search, selection and owner-filtered device pages. It does not search by name or email. The device card can prepare a local rollback of individual overrides from the exact predecessor. It requires separate save, preview and publication. Restoration of arbitrary template and program changes is not included. The native card reads a time-limited, server-confirmed selection for the matching issued policy. It shows positions and observation time and removes the selection independently when its short lifetime ends.",
       "remainingScope": "Initial assignment, user search, full policy and profile administration, rollback and diagnosis actions and live mobile authorization checks remain open."
     },
     {

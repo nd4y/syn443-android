@@ -554,7 +554,7 @@ internal class AdminController private constructor(private val context:Applicati
                         JSONObject().put("device",view.device).put("revision",view.revision).put("hash",view.hash)
                             .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
                     }
-                    AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope).wireJson()
+                    AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope,includeSelectedRoute=true).wireJson()
                 }.toByteArray(Charsets.UTF_8)
                 try {
                     require(body.size in 1..action.maxBytes);context(admitted,owned.deviceBinding,owned.discoveryBinding)

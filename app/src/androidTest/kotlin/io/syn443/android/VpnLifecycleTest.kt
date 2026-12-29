@@ -1611,6 +1611,50 @@ class VpnLifecycleTest {
         return checkNotNull(confirmed)
     }
 
+    @Test fun packagedXhttpCarriesSecondUidIpv6ThroughTun() {
+        @Suppress("DEPRECATION")
+        val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
+        assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != AndroidProcess.myUid())
+        assertEquals(context.applicationInfo.uid, AndroidProcess.myUid())
+        PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce ->
+            call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
+            connect()
+            awaitOwnedDefaultRoutes()
+            val owner = checkNotNull(pid())
+            val generation = status().getLong("generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val tunnel = checkNotNull(connectivity.activeNetwork)
+            val ready = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+            val epoch = awaitHandoverBaseline(owner, generation, ready)
+            fun sameSession() {
+                val current = status()
+                assertEquals(owner, pid())
+                assertEquals(generation, current.getLong("generation"))
+                assertEquals(epoch, current.getLong("networkEpoch"))
+                assertEquals(tunnel, connectivity.activeNetwork)
+                assertTrue(ownsDefaultRoutes())
+            }
+            // Bracket the single probe with the same destination and port from
+            // our own UID. Only these controls may hit the HTTP CONNECT proxy.
+            fun control(expected: Int) {
+                assertEquals("HTTP/1.1 204 No Content", requestFixture("2001:db8::443"))
+                assertEquals(expected, ipv6ApplicationRequests.get())
+                sameSession()
+            }
+            assertEquals(0, ipv6ApplicationRequests.get())
+            control(1)
+            val result = shell("content call --uri content://io.syn443.android.test.traffic " +
+                "--method signed-probe-v6 --arg $nonce").toString(Charsets.UTF_8).trimEnd('\r', '\n')
+            // The provider requires a VPN IPv6 source, exact response and EOF.
+            // Neither its shell output nor its challenge belongs in a failure.
+            assertTrue("Second UID did not confirm the XHTTP IPv6 response",
+                result == "Result: Bundle[{result=${nonce}_v6_ok}]")
+            assertEquals(1, ipv6ApplicationRequests.get())
+            sameSession()
+            control(2)
+        }
+    }
+
     @Test fun secondUidAccountsConcurrentTcpUdpAcrossBothSwitches() {
         @Suppress("DEPRECATION")
         val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid

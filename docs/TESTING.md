@@ -1310,6 +1310,19 @@ provider credentials, VPN permission, configuration import or enrollment change.
 The fixture covers the packaged dialer and diagnostics, without opening a TUN
 or qualifying an external provider or XHTTP/TLS deployment.
 
+### Packaged XHTTP over a real VPN interface
+
+The lifecycle phase now requires 29 cases. In
+`packagedXhttpCarriesSecondUidIpv6ThroughTun` an app with its own UID
+sends a single IPv6 request through Android's VPN. The rule matches only
+that UID and destination. A loopback TLS listener terminates the HTTP/2
+stream and verifies the VLESS TCP request, IPv6 address, port and unique
+challenge. It returns an exact HTTP 204 and EOF. The test requires one
+XHTTP POST. Two requests from the VPN app itself reach the ordinary
+control proxy before and after the second UID probe. The client checks
+the VPN network, engine process, generation and network epoch throughout.
+No external address hosts the destination.
+
 ### Packaged VLESS and SSH
 
 On API 35 the Actions runner prepares a separate loopback SSH peer using

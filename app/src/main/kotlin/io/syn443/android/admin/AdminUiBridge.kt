@@ -53,12 +53,16 @@ internal data class AdminUsersPage(val owners:List<String>,val next:String,val o
     override fun toString()="AdminUsersPage([redacted])"
 }
 internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null,
-    val validUntilElapsedMs:Long?=null,val owner:String="") {
+    val validUntilElapsedMs:Long?=null,val owner:String="",val issuedRevision:Long?=null,
+    val route:AdminRouteObservation?=null) {
     fun expire(nowMs: Long): AdminDocument {
-        val deadline = validUntilElapsedMs ?: return this
-        if (nowMs in 0L until deadline) return this
-        return copy(summary = "Архивный отчёт. Срок подтверждения истёк. $summary Текущее состояние неизвестно.",
-            validUntilElapsedMs = null)
+        val deadline = validUntilElapsedMs
+        if (deadline != null && nowMs !in 0L until deadline)
+            return copy(summary = "Архивный отчёт. Срок подтверждения истёк. $summary Текущее состояние неизвестно.",
+                validUntilElapsedMs = null, route = null)
+        if (route != null && (deadline == null || nowMs !in 0L until route.validUntilElapsedMs))
+            return copy(route = null)
+        return this
     }
     override fun toString()="AdminDocument([redacted])"
 }
@@ -553,7 +557,7 @@ internal object AdminWire {
                     receipt.report + ". " + policyAtReport(requireNotNull(receipt.activePolicyRevision))
             }
             "Конфигурация сервера. $detail Применение политики не подтверждает текущее соединение."
-        } else requireNotNull(runtime).first
+        } else requireNotNull(runtime).summary
         val chunks=ArrayList<String>();var at=0
         while(at<text.length) {
             var end=minOf(at+2048,text.length)
@@ -569,7 +573,8 @@ internal object AdminWire {
                 AdminPublicationRef(target,revision,root.getString("hash"))
             }
         } else null
-        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.second,owner)
+        return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.validUntilElapsedMs,
+            owner, issuedRevision = receipt?.policyRevision, route = runtime?.route)
             .expire(readTime(startedElapsedMs, nowElapsedMs))
     }
 }

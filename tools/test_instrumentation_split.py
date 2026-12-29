@@ -31,7 +31,7 @@ def registered_local_routes():
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(28)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(29)}
 LOCAL_REGISTRY = registered_local_routes()
 LOCAL_CLASSES = tuple(LOCAL_REGISTRY)
 LOCAL_ROUTES = {(owner, method) for owner in LOCAL_CLASSES for method in ('firstCase', 'secondCase')}
@@ -83,8 +83,9 @@ def all_sources(root, missing=None):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(28, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(29, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
         self.assertIn((LIFECYCLE_CLASS, "secondUidAccountsConcurrentTcpUdpAcrossBothSwitches"), observed)
+        self.assertIn((LIFECYCLE_CLASS, "packagedXhttpCarriesSecondUidIpv6ThroughTun"), observed)
         self.assertIn((LIFECYCLE_CLASS, "repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)

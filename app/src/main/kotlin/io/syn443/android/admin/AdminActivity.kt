@@ -744,6 +744,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 }
                 else {
                     item {Text(model.runtime.summary,Modifier.testTag("admin-runtime-summary"))}
+                    model.selectedRouteText()?.let { selection ->
+                        item { Text(selection, Modifier.testTag("admin-runtime-selection"),
+                            style = MaterialTheme.typography.bodyMedium) }
+                    }
                     item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.toggleRuntime,modifier=Modifier.testTag("admin-runtime-toggle")) {Text(if(model.showRuntime)"Скрыть отчёт" else "Показать последний отчёт")}}
                     if(model.showRuntime)itemsIndexed(model.runtime.chunks) {index,chunk->
                         SelectionContainer {Text(chunk,Modifier.testTag("admin-runtime-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}

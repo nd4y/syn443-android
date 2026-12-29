@@ -210,8 +210,10 @@ class AdminOperationRouteTest {
     private fun Bridge.showAgingPage(clock: AtomicLong) {
         rootPage = agingPage()
         cardDocument = AdminDocument(listOf("verbatim"), "Отчёт по политике 4.",
-            AdminPublicationRef(device, 5L, "a".repeat(64)), validUntilElapsedMs = 2_000L, owner = owners.first())
-        runtimeDocument = AdminDocument(listOf("runtime"), "Данные о VPN.", validUntilElapsedMs = 2_500L)
+            AdminPublicationRef(device, 5L, "a".repeat(64)), validUntilElapsedMs = 2_000L, owner = owners.first(),
+            issuedRevision = 4L)
+        runtimeDocument = AdminDocument(listOf("runtime"), "Данные о VPN.", validUntilElapsedMs = 2_500L,
+            route = AdminRouteObservation(device, 4L, 1, 6, 95_000L, 1_800L))
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) { AdminRoute(this@showAgingPage, elapsedMs = clock::get) }
         }
@@ -231,6 +233,9 @@ class AdminOperationRouteTest {
         val before = bridge.reads.toList()
         assertEquals(1, before.count { it == "CONFIGURATION" })
         assertEquals(1, before.count { it == "RUNTIME" })
+        waitEnabled(container, "admin-runtime-selection")
+        compose.onNodeWithTag("admin-runtime-selection")
+            .assertTextContains("группа №2 выбрала выход №7 по политике 4.", substring = true)
         // The device slept during a pause, without leaving the visible session.
         compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
         clock.set(2_000L)
@@ -242,6 +247,7 @@ class AdminOperationRouteTest {
         compose.onNodeWithTag("admin-config-chunk-0").assertTextEquals("verbatim")
         waitEnabled(container, "admin-runtime-summary")
         compose.onNodeWithTag("admin-runtime-summary").assertTextEquals("Данные о VPN.")
+        compose.onNodeWithTag("admin-runtime-selection").assertDoesNotExist()
         // Each deadline triggers without tapping refresh or leaving the screen.
         compose.runOnIdle { clock.set(2_500L) }
         compose.mainClock.advanceTimeBy(600L)

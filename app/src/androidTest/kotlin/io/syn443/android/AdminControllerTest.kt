@@ -370,7 +370,7 @@ class AdminControllerTest {
                     val request=Identity.objectJSON(checkNotNull(call.body).decodeToString())
                     val payload=buildJsonObject {
                         if(kind=="devices")put("after","") else put("id",f.device)
-                        if(kind!="runtime")put("includeReportExpiry",true)
+                        if(kind!="runtime")put("includeReportExpiry",true) else put("includeSelectedRoute",true)
                     }
                     assertEquals(payload,request.getValue("payload"))
                     if(expected==null)original else f.reply(expected)

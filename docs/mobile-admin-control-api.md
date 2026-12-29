@@ -6,6 +6,19 @@ the last runtime report. Publishing and editing use separate calls.
 GitHub Actions covers the protocol with injected replies. Live Keycloak,
 permissions, gateway access and physical acceptance are tracked separately.
 
+The device card opts into selected route evidence with
+`configuration.runtime.get` and `includeSelectedRoute: true`. The client
+accepts the original report when the server omits this optional detail.
+The same narrowly scoped compatibility retry as the activation report
+is possible only on the documented unknown-request response.
+
+A version 2 report must describe an online sample and include a selector
+and a distinct member, both zero-based indices from 0 to 255. The observed
+route cannot be newer than the sample or more than one minute older.
+The server validity deadline cannot exceed one minute from the earlier
+of observation and receipt. The client deducts elapsed request time from
+the remaining lifetime. It rejects unexpected fields and partial evidence.
+
 The separate layered editor requests the selected immutable head through
 `configuration.history.get` with `includePrevious: true` only when preparing
 a device restore. It requires the exact preceding revision and hash, then

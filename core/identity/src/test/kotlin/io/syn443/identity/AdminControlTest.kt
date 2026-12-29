@@ -56,6 +56,11 @@ class AdminControlTest {
         assertThrows(IllegalArgumentException::class.java) {
             AdminControl.request(AdminControl.Read.RUNTIME,f.device,includeReportExpiry=true)
         }
+        for(read in listOf(AdminControl.Read.DEVICES,AdminControl.Read.CONFIGURATION,AdminControl.Read.USERS)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                AdminControl.request(read,if(read==AdminControl.Read.USERS)"" else f.device,includeSelectedRoute=true)
+            }
+        }
         assertThrows(UnsupportedOperationException::class.java){(page.devices as MutableList<*>).clear()}
         for(view in listOf(page,page.devices.single(),report,config,runtime,checkNotNull(runtime.report))) {
             assertFalse(view.toString().contains(f.device));assertTrue(view.toString().contains("[redacted]"))
@@ -254,6 +259,85 @@ class AdminControlTest {
             f.handler={f.reply(wire)}
             AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceRuntime(f.device,session,IdentityScope())}
         }
+
+        val now=f.oauth.wall
+        val expiry="selectedRouteValidUntilMs"
+        fun read(wire:String):AdminDeviceRuntime {
+            val before=f.calls.size
+            f.handler={f.reply(wire)}
+            val result=f.client.deviceRuntime(f.device,session,IdentityScope(),includeSelectedRoute=true)
+            f.verify(f.calls.drop(before).single(),session,includeSelectedRoute=true)
+            assertEquals(wire,result.wireJson())
+            return result
+        }
+        // Opting in is not a request for a mandatory observation. A missing
+        // or expired selector still yields the ordinary v1 report or none.
+        assertNull(read(f.runtime("none")).report)
+        for(state in listOf("recent","stale")) {
+            val plain=checkNotNull(read(f.runtime(state)).report)
+            assertEquals(1,plain.version);assertNull(plain.selectedRoute)
+        }
+        val wire=f.routedRuntime()
+        val routed=checkNotNull(read(" \n"+wire+"\n").report)
+        assertEquals(2,routed.version);assertEquals(4L,routed.sample.policyRevision)
+        val route=checkNotNull(routed.selectedRoute)
+        assertEquals(0,route.selectorIndex);assertEquals(255,route.memberIndex)
+        assertEquals(now-2_000,route.observedAtMs);assertEquals(now+58_000,route.validUntilMs)
+        assertEquals("AdminSelectedRoute([redacted])",route.toString())
+        assertEquals("AdminRuntimeReport([redacted])",routed.toString())
+        val cutShort=f.routedRuntime(until=JsonPrimitive(now+1))
+        assertEquals(now+1,checkNotNull(read(cutShort).report?.selectedRoute).validUntilMs)
+        // The upper bound uses the earlier of receipt and observation.
+        // The device sample may lead receipt by exactly 30 seconds.
+        val ahead=f.selection(now+29_500)
+        val skew=mapOf("sampledAtMs" to JsonPrimitive(now+29_500))
+        val lead=f.routedRuntime(ahead,JsonPrimitive(now+59_500),skew)
+        assertEquals(now+29_500,checkNotNull(read(lead).report?.selectedRoute).observedAtMs)
+        val oldest=f.selection(now-59_999)
+        val lastMs=f.routedRuntime(oldest,JsonPrimitive(now+1),mapOf("sampledAtMs" to JsonPrimitive(now+1)))
+        assertEquals(now-59_999,checkNotNull(read(lastMs).report?.selectedRoute).observedAtMs)
+
+        fun reject(raw:String,requested:Boolean=true) {
+            val before=f.calls.size
+            f.handler={f.reply(raw)}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {
+                f.client.deviceRuntime(f.device,session,IdentityScope(),includeSelectedRoute=requested)
+            }
+            assertEquals(before+1,f.calls.size)
+        }
+        reject(wire,requested=false)
+        for(bad in listOf(
+            f.changed(wire,mapOf("device" to JsonPrimitive("another-device"))),
+            f.changed(wire,mapOf("state" to JsonPrimitive("stale"))),
+            f.changed(wire,mapOf("unexpected" to JsonPrimitive(true))),
+            f.changed(f.runtime("none"),mapOf(expiry to JsonPrimitive(now+1))),
+            f.changed(f.runtime(),mapOf(expiry to JsonPrimitive(now+1))),
+            f.runtime(reportChanges=mapOf("version" to JsonPrimitive(2),"selectedRoute" to f.selection())),
+            f.changed(f.runtime(reportChanges=mapOf("version" to JsonPrimitive(2))),mapOf(expiry to JsonPrimitive(now+1))),
+            f.routedRuntime(JsonNull),f.routedRuntime(JsonArray(emptyList())),
+            f.routedRuntime(JsonObject(f.selection()-"selectorIndex")),
+            f.routedRuntime(until=JsonNull),f.routedRuntime(until=JsonPrimitive((now+58_000).toString())),
+            f.routedRuntime(until=JsonPrimitive(now)),f.routedRuntime(until=JsonPrimitive(now+58_001)),
+            f.routedRuntime(ahead,JsonPrimitive(now+59_501),skew),
+            f.routedRuntime(oldest,JsonPrimitive(now+1),mapOf("sampledAtMs" to JsonPrimitive(now+2))),
+            f.routedRuntime(f.selection(now-999)),f.routedRuntime(f.selection(0)),
+            wire.replace("\"memberIndex\":255","\"memberIndex\":255.0"),
+            wire.replace("\"memberIndex\":255","\"memberIndex\":255,\"memberIndex\":255")
+        ))reject(bad)
+        for((field,value) in listOf(
+            "version" to JsonPrimitive(1), "version" to JsonPrimitive(3), "version" to JsonPrimitive("2"),
+            "phase" to JsonPrimitive("recovering"),"engineActive" to JsonPrimitive(false),
+            "engineKnown" to JsonPrimitive(false),"policyRevision" to JsonPrimitive(0),
+            "sampledAtMs" to JsonPrimitive(now+29_501),"receivedAtMs" to JsonPrimitive(now+1),
+            "extra" to JsonPrimitive(false)
+        ))reject(f.routedRuntime(reportChanges=mapOf(field to value)))
+        for((field,value) in listOf(
+            "selectorIndex" to JsonPrimitive(-1),"selectorIndex" to JsonPrimitive(256),
+            "memberIndex" to JsonPrimitive(-1),"memberIndex" to JsonPrimitive(256),
+            "memberIndex" to JsonPrimitive(0),"memberIndex" to JsonPrimitive("1"),
+            "selectorIndex" to JsonPrimitive(false),"observedAtMs" to JsonPrimitive((now-2_000).toString()),
+            "tag" to JsonPrimitive("synthetic")
+        ))reject(f.routedRuntime(JsonObject(f.selection()+(field to value))))
     }
     @Test fun expiredAccessCannotUseAnOtherwiseLiveRefreshFamilyOrStartAHiddenRefresh() {
         val f=AdminControlFixture(lifetime=2_000_000);val session=f.login();val oauth=f.oauth.calls.size
@@ -310,7 +394,7 @@ class AdminControlTest {
         AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE){f.client.deviceRuntime(f.device,session,IdentityScope())}
         assertFalse(session.available())
 
-        for(mode in listOf("cancel","retired","expired","sign","write","logoutAtWrite","response")) {
+        for(route in listOf(false,true))for(mode in listOf("cancel","retired","expired","sign","write","logoutAtWrite","response")) {
             val owner=AdminControlFixture();val access=owner.login();val scope=IdentityScope()
             owner.beforeWrite={child->
                 if(mode=="write" && owner.calls.size==1)owner.oauth.elapsed+=20_000
@@ -329,7 +413,7 @@ class AdminControlTest {
                     owner.reply("""{"code":"catalog_invalid"}""",400)
                 } else {
                     owner.oauth.elapsed+=10_001
-                    owner.reply(owner.page())
+                    owner.reply(if(route)owner.runtime() else owner.page())
                 }
             }
             val reason=when(mode) {
@@ -337,7 +421,10 @@ class AdminControlTest {
                 "retired","logoutAtWrite"->AdminFailure.REAUTHENTICATE
                 else->AdminFailure.INVALID_REPLY
             }
-            AdminAuthFixture.failure(reason){owner.client.listDevices("",access,scope,includeReportExpiry=true)}
+            AdminAuthFixture.failure(reason) {
+                if(route)owner.client.deviceRuntime(owner.device,access,scope,includeSelectedRoute=true)
+                else owner.client.listDevices("",access,scope,includeReportExpiry=true)
+            }
             assertEquals(if(mode=="response")2 else 1,owner.calls.size)
         }
     }
@@ -352,6 +439,11 @@ class AdminControlTest {
         }
         f.handler={throw DeliveryException(DeliveryFailure.TRANSPORT)}
         AdminAuthFixture.failure(AdminFailure.TRANSPORT){f.client.listDevices("",session,IdentityScope())}
+        val failedRead=f.calls.size
+        AdminAuthFixture.failure(AdminFailure.TRANSPORT) {
+            f.client.deviceRuntime(f.device,session,IdentityScope(),includeSelectedRoute=true)
+        }
+        assertEquals(failedRead+1,f.calls.size)
         assertTrue(session.available())
 
         val unsupported="""{"code":"catalog_invalid"}"""
@@ -370,11 +462,35 @@ class AdminControlTest {
             assertNotEquals(requests.first().getValue("requestId"),requests.last().getValue("requestId"))
             assertNotEquals(f.claims(pair.first()).getValue("jti"),f.claims(pair.last()).getValue("jti"))
         }
+        val runtimeStart=f.calls.size
+        val plain=f.runtime()
+        f.handler={if(f.calls.size==runtimeStart+1)f.reply(unsupported,400,at=f.oauth.wall+60_000) else f.reply(plain)}
+        val fallback=f.client.deviceRuntime(f.device,session,IdentityScope(),includeSelectedRoute=true)
+        assertEquals(plain,fallback.wireJson());assertNull(checkNotNull(fallback.report).selectedRoute)
+        val reads=f.calls.drop(runtimeStart)
+        assertEquals(2,reads.size)
+        reads.forEachIndexed { index,call->f.verify(call,session,includeSelectedRoute=index==0) }
+        val payloads=reads.map {Identity.objectJSON(checkNotNull(it.body).decodeToString())}
+        assertTrue(payloads.all {it.getValue("action")==JsonPrimitive("configuration.runtime.get")})
+        assertNotEquals(payloads.first().getValue("requestId"),payloads.last().getValue("requestId"))
+        assertNotEquals(f.claims(reads.first()).getValue("jti"),f.claims(reads.last()).getValue("jti"))
+        // No third call, and a compatibility read must not accept a v2
+        // selector that was never requested in that signed body.
+        for(second in listOf(f.reply(unsupported,400),f.reply(f.routedRuntime()))) {
+            val before=f.calls.size
+            f.handler={if(f.calls.size==before+1)f.reply(unsupported,400) else second}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {
+                f.client.deviceRuntime(f.device,session,IdentityScope(),includeSelectedRoute=true)
+            }
+            assertEquals(before+2,f.calls.size)
+        }
         fun noRepeat(reply:Reply,reason:AdminFailure=AdminFailure.INVALID_REPLY,request:Boolean=true) {
             val before=f.calls.size
             f.handler={reply}
             AdminAuthFixture.failure(reason){f.client.listDevices("",session,IdentityScope(),includeReportExpiry=request)}
             assertEquals(before+1,f.calls.size)
+            AdminAuthFixture.failure(reason){f.client.deviceRuntime(f.device,session,IdentityScope(),includeSelectedRoute=request)}
+            assertEquals(before+2,f.calls.size)
         }
         val selected=Identity.hash("synthetic-owner-for-compatibility".toByteArray())
         for(response in listOf(f.reply(unsupported,400),f.reply(f.page()))) {
@@ -397,6 +513,7 @@ class AdminControlTest {
         noRepeat(f.reply("""{"code":"catalog_denied"}""",400))
         noRepeat(f.reply(unsupported,401),AdminFailure.REAUTHENTICATE)
         noRepeat(f.reply(unsupported,403),AdminFailure.ACCESS_DENIED)
+        noRepeat(f.reply("""{"code":"catalog_reauthentication_required"}""",403),AdminFailure.REAUTHENTICATE)
         noRepeat(f.reply(unsupported,429))
         noRepeat(f.reply(unsupported,503),AdminFailure.TRANSPORT)
         noRepeat(f.reply(unsupported))
@@ -593,7 +710,8 @@ internal class AdminControlFixture(lifetime:Long=3600) {
             "code" to "synthetic-code","state" to pending.state,"iss" to oauth.metadata.issuer)),pending,7,issuer,IdentityScope())
     }
     fun claims(call:Call)=Identity.objectJSON(Policy.utf8(Policy.decode64(call.headers.getValue("DPoP").split('.')[1])))
-    fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false,owner:String="") {
+    fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
+        includeSelectedRoute:Boolean=false) {
         assertEquals("POST",call.method);assertEquals(oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("DPoP "+session.accessToken,call.headers["Authorization"])
         assertFalse(call.headers.keys.any {it.equals("origin",true)})
@@ -609,6 +727,10 @@ internal class AdminControlFixture(lifetime:Long=3600) {
                 if(owner.isNotEmpty())put("owner",owner)
             } else put("id",device)
             if(includeReportExpiry)put("includeReportExpiry",true)
+            if(includeSelectedRoute) {
+                assertEquals("configuration.runtime.get",action)
+                put("includeSelectedRoute",true)
+            }
         }
         assertEquals(expected,payload)
         assertEquals(if(action=="configuration.devices.list")32_768 else if(action=="configuration.inventory.get")524_288 else 4096,call.max)
@@ -676,6 +798,14 @@ internal class AdminControlFixture(lifetime:Long=3600) {
             put("engineKnown",true);put("engineActive",true);put("network","wifi");put("sampledAtMs",oauth.wall-age);put("receivedAtMs",oauth.wall-age+500)
         }+reportChanges))
     })
+    fun selection(at:Long=oauth.wall-2_000)=buildJsonObject {
+        put("selectorIndex",0);put("memberIndex",255);put("observedAtMs",at)
+    }
+    fun routedRuntime(route:JsonElement=selection(),until:JsonElement=JsonPrimitive(oauth.wall+58_000),
+        reportChanges:Map<String,JsonElement> = emptyMap()):String {
+        val fields=mapOf("version" to JsonPrimitive(2),"selectedRoute" to route)+reportChanges
+        return changed(runtime(reportChanges=fields),mapOf("selectedRouteValidUntilMs" to until))
+    }
     fun reply(wire:String,status:Int=200,headers:Map<String,List<String>> = emptyMap(),at:Long=oauth.wall)=
         Reply(status,mapOf("content-type" to listOf("application/json"),"date" to listOf(AdminAuthFixture.date(at)))+headers,wire.toByteArray(Charsets.UTF_8))
     companion object {

@@ -142,6 +142,56 @@ class AdminNativeUiTest {
         assertTrue(archived.summary.contains(document.summary))
         assertNull(archived.validUntilElapsedMs)
         assertEquals(raw, archived.chunks.joinToString(""))
+        fun observed(selector: Any = 1, member: Any = 6, at: Long = 95_000L) = JSONObject()
+            .put("selectorIndex", selector).put("memberIndex", member).put("observedAtMs", at)
+        fun routed(choice: JSONObject = observed(), until: Any = 153_000L, report: JSONObject = sample()) =
+            JSONObject(response(report.put("version", 2).put("selectedRoute", choice)))
+                .put("selectedRouteValidUntilMs", until).toString()
+        val via = read(routed())
+        val route = checkNotNull(via.route)
+        assertEquals(56_000L, route.validUntilElapsedMs)
+        assertEquals(181_000L, via.validUntilElapsedMs)
+        assertEquals("device-a", route.device)
+        assertEquals(23L, route.policy)
+        assertEquals(1, route.selectorIndex)
+        assertEquals(6, route.memberIndex)
+        assertEquals(95_000L, route.observedAtMs)
+        assertFalse(via.toString().contains("device-a"))
+        assertFalse(route.toString().contains("device-a"))
+        assertSame(via, via.expire(55_999L))
+        val aged = via.expire(56_000L)
+        assertNull(aged.route)
+        assertEquals(aged, read(routed(), now = 56_000L))
+        assertEquals(via.summary, aged.summary)
+        assertEquals(181_000L, aged.validUntilElapsedMs)
+        assertSame(aged, aged.expire(31_000L))
+        assertNull(via.expire(-1L).route)
+        assertNull(via.expire(181_000L).route)
+        val aheadChoice = read(routed(observed(0, 255, 115_000L), 160_000L,
+            sample().put("sampledAtMs", 115_000L)))
+        assertEquals(63_000L, checkNotNull(aheadChoice.route).validUntilElapsedMs)
+        val view = AdminUiModel(selected = "device-a", configuration = AdminDocument(emptyList(),
+            "policy", issuedRevision = 23L), runtime = via)
+        assertEquals(56_000L, view.nextReportDeadline())
+        assertTrue(checkNotNull(view.selectedRouteText()).contains("группа №2 выбрала выход №7 по политике 23."))
+        assertNull(view.copy(selected = "device-b").selectedRouteText())
+        assertNull(view.copy(configuration = view.configuration?.copy(issuedRevision = 22L)).selectedRouteText())
+        assertNull(view.copy(configuration = null).selectedRouteText())
+        assertNull(view.expireReports(56_000L).selectedRouteText())
+        assertEquals(181_000L, view.expireReports(56_000L).nextReportDeadline())
+        assertNull(view.expireReports(181_000L).nextReportDeadline())
+        for (invalid in listOf(
+            response(sample().put("version", 2)), response(sample().put("selectedRoute", observed())),
+            response(sample().put("version", 2).put("selectedRoute", observed())),
+            JSONObject(response()).put("selectedRouteValidUntilMs", 160_000L).toString(),
+            routed().replace("\"version\":2", "\"version\":3"),
+            routed(observed(6, 6)), routed(observed(-1, 0)), routed(observed(0, 256)),
+            routed(observed("1", 6)), routed(observed(0, true)), routed(observed().put("tag", "never-shown")),
+            routed(observed(at = 98_001L)), routed(observed(at = 37_999L)), routed(until = 155_001L),
+            routed(until = 101_000L), routed(until = "152000"),
+            routed(observed(at = 115_000L), 160_001L, sample().put("sampledAtMs", 115_000L)),
+            routed(report = sample().put("phase", "recovering")), routed(report = sample().put("policyRevision", 0)),
+        )) assertTrue(runCatching { read(invalid) }.isFailure)
         val stale = read(response(state = "stale", observed = 278_000L))
         assertTrue(stale.summary.startsWith("Архивный отчёт."))
         assertNull(stale.validUntilElapsedMs)

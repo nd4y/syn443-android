@@ -232,7 +232,8 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         }
     }
     private fun <T> controlRead(read:AdminControl.Read,target:String,current:AdminSession,scope:IdentityScope,prefix:String="",
-        includeReportExpiry:Boolean=false,owner:String="",parse:(JsonObject,TimeWindow,String,Boolean)->T):T=checked {
+        includeReportExpiry:Boolean=false,owner:String="",includeSelectedRoute:Boolean=false,
+        parse:(JsonObject,TimeWindow,String,Boolean)->T):T=checked {
         controlAccess(current)
         val guard=checkNotNull(admission)
         val prior=guard.priorTime()
@@ -243,8 +244,10 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             require(boot()==started.boot && now>=started.elapsed && now-started.elapsed<20_000)
             if(!current.available() || now>=current.accessUntilElapsedMs)throw AdminException(AdminFailure.REAUTHENTICATE)
         }
-        fun send(timed:Boolean):Reply {
-            val body=AdminControl.request(read,target,prefix,timed,owner)
+        val extended=includeReportExpiry || includeSelectedRoute
+        fun send(legacy:Boolean):Reply {
+            val body=AdminControl.request(read,target,prefix,includeReportExpiry && !legacy,owner,
+                includeSelectedRoute && !legacy)
             val proof=scope.request {
                 controlAccess(current)
                 checkBudget()
@@ -252,7 +255,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                     token=current.accessToken,body=body)
             }
             // DNS and TLS on a compatibility read must not renew the original dispatch budget.
-            val beforeWrite:(()->Unit)?=if(includeReportExpiry && !timed) ::checkBudget else null
+            val beforeWrite:(()->Unit)?=if(legacy) ::checkBudget else null
             return scope.request(checkDispatch=beforeWrite) {
                 controlAccess(current)
                 checkBudget()
@@ -264,10 +267,10 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         }
         // An older schema can reject the optional field after consuming the proof.
         // Never reuse its body, request ID, proof or clock as authority for the second read.
-        val first=send(includeReportExpiry)
-        val legacy=owner.isEmpty() && includeReportExpiry && first.status==400 && first.headers.keys.none {it.equals("dpop-nonce",true)} &&
+        val first=send(legacy=false)
+        val legacy=owner.isEmpty() && extended && first.status==400 && first.headers.keys.none {it.equals("dpop-nonce",true)} &&
             catalogCode(first)=="catalog_invalid"
-        val reply=if(legacy)send(false) else first
+        val reply=if(legacy)send(legacy=true) else first
         if(reply.status!=200)throw AdminException(when(reply.status) {
             401->AdminFailure.REAUTHENTICATE
             403->forbidden(reply)
@@ -281,7 +284,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             val wire=Policy.utf8(reply.body)
             val document=AdminControl.objectReply(wire,read)
             controlAccess(current,time)
-            parse(document,time.window(boot(),elapsed()),wire,includeReportExpiry && !legacy).also {controlAccess(current,time)}
+            parse(document,time.window(boot(),elapsed()),wire,extended && !legacy).also {controlAccess(current,time)}
         }
         val accepted=guard.record(time)
         controlAccess(current,accepted,admit=false)
@@ -304,8 +307,11 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         controlRead(AdminControl.Read.CONFIGURATION,id,session,scope,includeReportExpiry=includeReportExpiry) {document,time,wire,timed->
             AdminControl.configuration(document,id,time,wire,timed)
         }
-    fun deviceRuntime(id:String,session:AdminSession,scope:IdentityScope):AdminDeviceRuntime =
-        controlRead(AdminControl.Read.RUNTIME,id,session,scope) {document,time,wire,_->AdminControl.runtime(document,id,time,wire)}
+    fun deviceRuntime(id:String,session:AdminSession,scope:IdentityScope,
+        includeSelectedRoute:Boolean=false):AdminDeviceRuntime =
+        controlRead(AdminControl.Read.RUNTIME,id,session,scope,includeSelectedRoute=includeSelectedRoute) {document,time,wire,requested->
+            AdminControl.runtime(document,id,time,wire,requested)
+        }
     /** Stable actor binding for private drafts. This value is not a role or MFA grant. */
     fun layerActor(current:AdminSession):String=checked {
         controlAccess(current)

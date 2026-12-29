@@ -56,6 +56,14 @@ three-minute window. Expired samples carry an archive label. No sample means
 that the connection state is unknown. A policy receipt and a runtime sample
 are independent observations.
 
+When the server supplies a recently checked selection for the same issued
+policy, the card also shows the time, group and selected outbound as
+one-based positions in the issued settings. The Android screen hides this
+summary independently of the longer VPN report. It never uses the desired
+configuration to infer which route was active. A route observation is
+optional. Opening the card neither starts a remote check nor changes
+the reporting choices on the other phone.
+
 The issues filter counts only reported rollbacks or restrictions that the
 server can date and bound. A legacy response without timing and a receipt
 newer than its list observation appear as dated snapshots. When the receipt
