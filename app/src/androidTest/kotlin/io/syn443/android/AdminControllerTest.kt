@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Bundle
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
+import io.syn443.android.admin.AdminAccessView
+import io.syn443.android.admin.AdminRevocationIpc
 import io.syn443.android.admin.AdminInitialDraft
 import io.syn443.android.admin.AdminPublicationRef
 import io.syn443.android.admin.AdminRestoreBinding
@@ -595,6 +597,15 @@ class AdminControllerTest {
             f.login();f.elapsed=275_000;assertEquals("done",f.read().state)
             assertEquals(1,f.refreshCalls());assertEquals(1,f.controlCalls());assertEquals("done",f.read().state)
             assertEquals(1,f.refreshCalls());f.phase("AUTHENTICATED")
+            f.elapsed = 500_000
+            val review = reviewedRegistration(f).first
+            f.elapsed = 550_000
+            assertTrue(f.elapsed < review.reviewUntilElapsedMs)
+            assertEquals("done", f.read().state)
+            assertEquals(2, f.refreshCalls())
+            val before = f.callCount()
+            assertFalse(f.controller.revocationIpc("admin-revocation-apply", id(), blockInput(f, review)))
+            assertEquals(before, f.callCount())
         }
         Fixture().use {f ->
             f.login();val owned=f.record();f.elapsed=275_000
@@ -604,6 +615,173 @@ class AdminControllerTest {
             f.signedOutKeyAbsent(owned.alias)
         }
     }
+    private fun reviewedRegistration(f: Fixture, active: Boolean = true, cancel: Boolean = false):
+        Pair<AdminAccessView, String> {
+        val generation = f.gen()
+        val operation = id()
+        val before = f.controlCalls()
+        var requestId = ""
+        val registration = if (active) "active" else "revoked"
+        f.onExchange = { call ->
+            val request = Identity.objectJSON(checkNotNull(call.body).decodeToString())
+            assertEquals(JsonPrimitive("configuration.revocation.get"), request["action"])
+            assertEquals(buildJsonObject { put("id", f.device) }, request["payload"])
+            requestId = request.getValue("requestId").jsonPrimitive.content
+            f.reply("""{"device":"${f.device}","controlAccess":"$registration","netbirdPeer":"pending","proxyRevocation":"unsupported","observedAtMs":${f.wall}}""".padEnd(1024))
+        }
+        val input = Bundle().apply { putLong("generation", generation); putString("device", f.device) }
+        val controller = f.controller
+        assertFalse(controller.revocationIpc("admin-revocation-review", operation, Bundle(input).apply {
+            putString("confirmDevice", f.device)
+        }))
+        assertTrue(controller.revocationIpc("admin-revocation-review", operation, input))
+        f.phase("AUTHENTICATED")
+        f.onExchange = null
+        assertEquals(before + 1, f.controlCalls())
+        val result = controller.readResult(operation, generation)
+        assertEquals("done", result.state)
+        val raw = result.bodyBytes()
+        assertTrue(requestId.isNotEmpty())
+        assertFalse(Policy.utf8(raw).contains(requestId))
+        val view = AdminRevocationIpc.view(raw, f.device, f.elapsed)
+        assertEquals(registration, view.controlAccess)
+        assertEquals(f.wall, view.observedAtMs)
+        assertTrue(runCatching { AdminRevocationIpc.view(raw, "different", f.elapsed) }.isFailure)
+        assertTrue(runCatching { AdminRevocationIpc.view(raw.copyOf(AdminRevocationIpc.REVIEW_BYTES + 1), f.device, f.elapsed) }.isFailure)
+        val claim = Bundle().apply { putLong("generation", generation); putString("reviewHandle", view.reviewHandle) }
+        if (active) {
+            assertEquals(43, view.reviewHandle.length)
+            assertNotEquals(requestId, view.reviewHandle)
+            assertFalse(view.toString().contains(view.reviewHandle))
+            assertTrue(view.reviewUntilElapsedMs - f.elapsed in 1L..179_000L)
+            assertEquals(view.readOnly(), AdminRevocationIpc.view(raw, f.device, view.reviewUntilElapsedMs))
+            assertFalse(controller.revocationIpc("admin-revocation-receive", id(), claim))
+            if (cancel) assertTrue(controller.readCancel(operation, generation))
+            assertEquals(!cancel, controller.revocationIpc("admin-revocation-receive", operation, claim))
+        } else {
+            assertEquals("", view.reviewHandle)
+            assertEquals(0L, view.reviewUntilElapsedMs)
+            assertTrue(controller.readCancel(operation, generation))
+        }
+        assertFalse(controller.revocationIpc("admin-revocation-receive", operation, claim))
+        assertEquals("gone", controller.readResult(operation, generation).state)
+        raw.fill(0)
+        return view to requestId
+    }
+
+    private fun blockInput(f: Fixture, review: AdminAccessView) = Bundle().apply {
+        putLong("generation", f.gen())
+        putString("device", f.device)
+        putString("confirmDevice", f.device)
+        putString("reviewHandle", review.reviewHandle)
+    }
+
+    private fun revocationApplyChecks(f: Fixture) {
+        val generation = f.gen()
+        val controller = f.controller
+        val apply = "admin-revocation-apply"
+        val inactive = reviewedRegistration(f, active = false).first
+        assertFalse(controller.revocationIpc(apply, id(), blockInput(f, inactive)))
+        val canceled = reviewedRegistration(f, cancel = true).first
+        assertFalse(controller.revocationIpc(apply, id(), blockInput(f, canceled)))
+        val old = reviewedRegistration(f).first
+        val latest = reviewedRegistration(f).first
+        assertNotEquals(old.reviewHandle, latest.reviewHandle)
+        val before = f.callCount()
+        val valid = blockInput(f, latest)
+        for (invalid in listOf(
+            blockInput(f, old),
+            Bundle(valid).apply { putLong("generation", generation + 1) },
+            Bundle(valid).apply { putInt("generation", generation.toInt()) },
+            Bundle(valid).apply { remove("confirmDevice") },
+            Bundle(valid).apply { putString("confirmDevice", f.device + " ") },
+            Bundle(valid).apply { putString("device", "other"); putString("confirmDevice", "other") },
+            Bundle(valid).apply { putString("reviewHandle", "A".repeat(42) + "B") },
+            Bundle(valid).apply { putString("reviewRequestId", Identity.random()) },
+        )) assertFalse(controller.revocationIpc(apply, id(), invalid))
+        val discard = Bundle().apply { putLong("generation", generation); putString("reviewHandle", old.reviewHandle) }
+        assertFalse(controller.revocationIpc("admin-revocation-discard", null, discard))
+        discard.putString("reviewHandle", latest.reviewHandle)
+        assertTrue(controller.revocationIpc("admin-revocation-discard", null, discard))
+        assertFalse(controller.revocationIpc(apply, id(), valid))
+        assertEquals(before, f.callCount())
+
+        // An inventory check between reading and confirming must keep this review.
+        for (expected in listOf("done", "ACCESS_DENIED", "TRANSPORT", "UNAVAILABLE", "INVALID_REPLY", "cancel")) {
+            val (view, reviewId) = reviewedRegistration(f)
+            if (expected == "done") assertEquals("done", f.read().state)
+            val gate = if (expected == "cancel") f.gate() else null
+            val calls = f.controlCalls()
+            val command = blockInput(f, view)
+            val operation = id()
+            f.onExchange = { call ->
+                val request = Identity.objectJSON(checkNotNull(call.body).decodeToString())
+                assertEquals(setOf("action", "requestId", "payload", "version"), request.keys)
+                assertEquals(JsonPrimitive(1), request["version"])
+                assertEquals(JsonPrimitive("configuration.revocation.apply"), request["action"])
+                assertEquals(buildJsonObject {
+                    put("id", f.device); put("confirmDevice", f.device); put("reviewRequestId", reviewId)
+                }, request["payload"])
+                val requestId = request.getValue("requestId").jsonPrimitive.content
+                assertNotEquals(requestId, reviewId)
+                assertNotEquals(requestId, view.reviewHandle)
+                gate?.hold()
+                when (expected) {
+                    "ACCESS_DENIED" -> f.reply("""{"code":"catalog_denied"}""", 403)
+                    "TRANSPORT" -> throw DeliveryException(DeliveryFailure.TRANSPORT)
+                    "UNAVAILABLE" -> throw DeliveryException(DeliveryFailure.CANCELLED)
+                    else -> {
+                        val target = if (expected == "INVALID_REPLY") "other" else f.device
+                        f.reply("""{"device":"$target","requestId":"$requestId","controlAccess":"revoked","recordedAtMs":${f.wall},"proxyRevocation":"unsupported"}""")
+                    }
+                }
+            }
+            assertTrue(controller.revocationIpc(apply, operation, command))
+            if (gate != null) {
+                gate.reached()
+                assertTrue(controller.readCancel(operation, generation))
+                assertFalse(controller.revocationIpc(apply, id(), command))
+                gate.release.countDown()
+            }
+            f.phase("AUTHENTICATED")
+            f.onExchange = null
+            val reply = controller.readResult(operation, generation)
+            val raw = reply.bodyBytes()
+            when (expected) {
+                "done" -> {
+                    assertEquals("done", reply.state)
+                    assertEquals(f.wall, AdminRevocationIpc.recorded(raw, f.device))
+                    assertTrue(runCatching { AdminRevocationIpc.recorded(raw, "other") }.isFailure)
+                    assertTrue(runCatching { AdminRevocationIpc.recorded(
+                        """{"device":"${f.device}","recordedAtMs":0}""".toByteArray(), f.device) }.isFailure)
+                    assertEquals(setOf("device", "recordedAtMs"), Identity.objectJSON(Policy.utf8(raw)).keys)
+                    raw.fill(0)
+                }
+                "cancel" -> assertEquals("gone", reply.state)
+                else -> {
+                    assertEquals("failed", reply.state)
+                    assertEquals(expected, reply.reason)
+                    assertTrue(raw.isEmpty())
+                }
+            }
+            assertFalse(controller.revocationIpc(apply, id(), command))
+            assertEquals(calls + 1, f.controlCalls())
+            assertEquals(0, f.refreshCalls())
+        }
+        // A failed new status read invalidates the previously displayed review too.
+        val superseded = reviewedRegistration(f).first
+        f.onExchange = { f.reply("""{"code":"catalog_denied"}""", 403) }
+        assertEquals("failed", f.read("revocation").state)
+        f.onExchange = null
+        assertFalse(controller.revocationIpc(apply, id(), blockInput(f, superseded)))
+        val expired = reviewedRegistration(f).first
+        f.elapsed = expired.reviewUntilElapsedMs
+        val count = f.callCount()
+        assertFalse(controller.revocationIpc(apply, id(), blockInput(f, expired)))
+        assertEquals(count, f.callCount())
+        f.assertVpnPreserved()
+    }
+
     private fun revocationReadChecks(f: Fixture) {
         val generation = f.gen()
         val before = f.controlCalls()
@@ -692,6 +870,7 @@ class AdminControllerTest {
         Fixture().use {f ->
             f.login();val owned=f.record()
             revocationReadChecks(f)
+            revocationApplyChecks(f)
             assertEquals(owned, f.record())
             for(code in listOf(403,503,-1)) {
                 f.onExchange={call ->if(call.url==f.metadata.apiOrigin+"/v1/control/action") {
@@ -718,6 +897,18 @@ class AdminControllerTest {
             f.onExchange=null;f.login()
             assertNotEquals(owned.alias,f.record().alias);assertEquals(2,f.tokenCalls());assertEquals(1,f.controlCalls())
             assertEquals(trust,f.trustFingerprint());f.assertVpnPreserved()
+            val registration = reviewedRegistration(f).first
+            val pending = blockInput(f, registration)
+            val operation = id()
+            val generation = f.gen()
+            f.onExchange = { f.reply("""{"code":"catalog_reauthentication_required"}""", 403) }
+            assertTrue(f.controller.revocationIpc("admin-revocation-apply", operation, pending))
+            f.phase("REAUTHENTICATE")
+            assertEquals("gone", f.controller.readResult(operation, generation).state)
+            assertFalse(f.controller.revocationIpc("admin-revocation-apply", id(), pending))
+            assertEquals(3, f.controlCalls())
+            assertEquals(0, f.refreshCalls())
+            f.assertVpnPreserved()
         }
     }
     @Test fun browserHandoffsExpireConsumeOnceAndCancelOnlyTheirBlockedFreshAuthorization() {

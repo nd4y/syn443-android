@@ -233,7 +233,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
     }
     private fun <T> controlRead(read:AdminControl.Read,target:String,current:AdminSession,scope:IdentityScope,prefix:String="",
         includeReportExpiry:Boolean=false,owner:String="",includeSelectedRoute:Boolean=false,
-        window:AdminDiagnosticWindow?=null,unavailable:(()->T)?=null,
+        window:AdminDiagnosticWindow?=null,unavailable:(()->T)?=null,reviewRequestId:String?=null,
         parse:(JsonObject,TimeWindow,String,Boolean)->T):T=checked {
         controlAccess(current)
         val guard=checkNotNull(admission)
@@ -248,7 +248,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         val extended=includeReportExpiry || includeSelectedRoute
         fun send(legacy:Boolean):Reply {
             val body=AdminControl.request(read,target,prefix,includeReportExpiry && !legacy,owner,
-                includeSelectedRoute && !legacy,window)
+                includeSelectedRoute && !legacy,window,reviewRequestId)
             val proof=scope.request {
                 controlAccess(current)
                 checkBudget()
@@ -321,10 +321,94 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         controlRead(AdminControl.Read.RUNTIME,id,session,scope,includeSelectedRoute=includeSelectedRoute) {document,time,wire,requested->
             AdminControl.runtime(document,id,time,wire,requested)
         }
-    fun revocationStatus(id:String,session:AdminSession,scope:IdentityScope):AdminRevocationStatus =
-        controlRead(AdminControl.Read.REVOCATION,id,session,scope) {document,time,wire,_->
-            AdminControl.revocationStatus(document,id,time,wire)
+    fun revocationStatus(id:String,session:AdminSession,scope:IdentityScope):AdminRevocationStatus = checked {
+        val lookup=start()
+        val requestId=Identity.random()
+        controlRead(AdminControl.Read.REVOCATION,id,session,scope,reviewRequestId=requestId) {document,time,wire,_->
+            AdminControl.revocationStatus(document,id,time,wire) { observed ->
+                // The server audits whole seconds before reading the peer status.
+                // Neither a slow lookup nor the subsecond of its reply extends the review.
+                val received=elapsed()
+                val serverUntil=observed/1000*1000+180_000
+                val until=minOf(Math.addExact(lookup.elapsed,179_000L),session.accessUntilElapsedMs,
+                    session.sessionUntilElapsedMs,Math.addExact(received,serverUntil-time.upperMs))
+                if(boot()!=lookup.boot || received<lookup.elapsed || received>=until)null
+                else AdminRevocationReview(this,session,requestId,received,until,serverUntil)
+            }
         }
+    }
+
+    /** Consume one explicit review before signing. An uncertain result requires a new status read. */
+    fun applyRevocation(review:AdminRevocationStatus,confirmDevice:String,session:AdminSession,
+                        scope:IdentityScope):AdminRevocationReceipt = checked {
+        val ticket=review.consume(this,session)
+        val guard=checkNotNull(admission)
+        val started=start()
+        val requestId=Identity.random()
+        val body=AdminControl.revocationBody(review.device,confirmDevice,ticket.requestId,requestId)
+        try {
+            // The final write check also runs on the HTTP worker after DNS and TLS.
+            // Use only local clocks and ownership there, never a new discovery lookup.
+            fun checkWindow(time:TrustedTime?=null) {
+                val now=elapsed()
+                val currentBoot=boot()
+                if(currentBoot!=session.bootCount || started.boot!=currentBoot || !session.available() ||
+                    started.elapsed<ticket.receivedElapsedMs || now<started.elapsed ||
+                    now-started.elapsed>=20_000 || now>=ticket.untilElapsedMs)
+                    throw DeliveryException(DeliveryFailure.CANCELLED)
+                val latest=checkNotNull(guard.priorTime()).window(currentBoot,now).upperMs
+                val upper=maxOf(latest,time?.window(currentBoot,now)?.upperMs?:0L)
+                if(upper>=ticket.untilServerMs ||
+                    upper>=Math.addExact(session.time.upperMs,session.accessUntilElapsedMs-session.time.elapsedMs))
+                    throw DeliveryException(DeliveryFailure.CANCELLED)
+            }
+            checkWindow()
+            controlAccess(session)
+            val trusted=floor(session.time,checkNotNull(guard.priorTime()))
+            val url=identity.metadata.apiOrigin+AdminControl.PATH
+            val proof=scope.request {
+                controlAccess(session)
+                checkWindow()
+                Identity.proof(key.publicKey,key::sign,"POST",url,trusted.proofSecond(started.boot,elapsed()),
+                    token=session.accessToken,body=body,maxBody=AdminControl.REVOCATION_LIMIT)
+            }
+            val reply=scope.request(checkDispatch={checkWindow()}) {
+                controlAccess(session)
+                checkWindow()
+                exchange.request("POST",url,mapOf("Content-Type" to "application/json","Cache-Control" to "no-store",
+                    "Authorization" to "DPoP ${session.accessToken}","DPoP" to proof),body.copyOf(),it,AdminControl.REVOCATION_LIMIT)
+                    .also {controlAccess(session)}
+            }
+            if(reply.status!=200)throw AdminException(actionFailure(reply))
+            require(reply.headers.keys.none {it.equals("dpop-nonce",true)} &&
+                reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
+            val time=observed(reply,started,trusted)
+            val result=scope.request {
+                controlAccess(session,time)
+                checkWindow(time)
+                AdminControl.revocationReceipt(reply.body,review,requestId,time.window(boot(),elapsed()))
+                    .also {controlAccess(session,time)}
+            }
+            val accepted=guard.record(time)
+            controlAccess(session,accepted,admit=false)
+            checkWindow(accepted)
+            scope.ensureActive()
+            result
+        } finally {body.fill(0)}
+    }
+
+    private fun actionFailure(reply:Reply):AdminFailure {
+        val code=catalogCode(reply)
+        return when {
+            reply.status==401->AdminFailure.REAUTHENTICATE
+            reply.status==403->forbidden(reply)
+            reply.status==409 && code=="catalog_revision_conflict"->AdminFailure.CONFLICT
+            reply.status==400 && code=="catalog_invalid"->AdminFailure.INVALID_CONFIGURATION
+            reply.status==429 && code=="catalog_quota"->AdminFailure.LIMITED
+            reply.status in 500..599->AdminFailure.TRANSPORT
+            else->AdminFailure.INVALID_REPLY
+        }
+    }
     fun diagnosticWindow(id:String,session:AdminSession,scope:IdentityScope):AdminDiagnosticWindow =
         controlRead(AdminControl.Read.DIAGNOSTIC_WINDOW,id,session,scope) {document,time,wire,_->
             AdminDiagnostics.window(document,id,time,wire)
@@ -395,18 +479,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 exchange.request("POST",url,headers.toMap(),body.copyOf(),it,action.maxReplyBytes)
                     .also {controlAccess(current)}
             }
-            if(reply.status!=200) {
-                val code=catalogCode(reply)
-                throw AdminException(when {
-                    reply.status==401->AdminFailure.REAUTHENTICATE
-                    reply.status==403->forbidden(reply)
-                    reply.status==409 && code=="catalog_revision_conflict"->AdminFailure.CONFLICT
-                    reply.status==400 && code=="catalog_invalid"->AdminFailure.INVALID_CONFIGURATION
-                    reply.status==429 && code=="catalog_quota"->AdminFailure.LIMITED
-                    reply.status in 500..599->AdminFailure.TRANSPORT
-                    else->AdminFailure.INVALID_REPLY
-                })
-            }
+            if(reply.status!=200)throw AdminException(actionFailure(reply))
             val time=observed(reply,started,trusted)
             val result=scope.request {
                 require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")

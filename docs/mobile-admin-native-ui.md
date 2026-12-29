@@ -38,6 +38,21 @@ still exist outside managed enrollment. This check cannot prove the
 VPN stopped, cached configuration was erased, or an external proxy
 provider disabled a credential. Closing the result discards it.
 
+## Block a lost device
+
+Open the device card and check its registration. For an active registration
+choose «Заблокировать потерянное устройство». Read the warning, enter the
+full device ID again with the same letter case, and choose «Отозвать
+регистрацию». Closing the dialog discards the review. An expired review
+or a request for fresh authentication requires a new check.
+
+A confirmed withdrawal stops new access to SYN443 through that registration
+and ends its sessions. The phone may still have a cached configuration.
+Use «Проверить доступ» to see the last recorded NetBird operation. Check
+external proxy credentials with their provider. A missing reply leaves the
+result unknown. The same button then reads the status once without sending
+a second withdrawal request.
+
 ## Read a diagnostic result
 
 Open a device card and use «Проверить запрос» to see whether a diagnostic

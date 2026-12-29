@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -158,6 +159,8 @@ class AdminNativeUiTest {
         }
         val model = mutableStateOf<AdminDiagnosticView?>(null)
         val access = mutableStateOf<AdminAccessView?>(null)
+        val outcome = mutableStateOf<AdminBlockNotice?>(null)
+        val clock = mutableStateOf(10_000L)
         val enabled = mutableStateOf(true)
         val calls = mutableListOf<String>()
         compose.setContent {
@@ -168,13 +171,16 @@ class AdminNativeUiTest {
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                             val result = access.value
-                            if (result == null) {
+                            val notice = outcome.value
+                            if (notice != null) {
+                                AdminBlockResult(notice, enabled.value, verify = { calls += "verify" },
+                                    clear = { calls += "close"; outcome.value = null })
+                            } else if (result == null) {
                                 AdminDiagnosticControls(model.value, enabled.value, { calls += "window" }, { calls += it })
                             } else {
-                                AdminAccessReceipt(result, enabled.value) {
-                                    calls += "clear"
-                                    access.value = null
-                                }
+                                AdminAccessReceipt(result, enabled.value,
+                                    clear = { calls += "clear"; access.value = null },
+                                    block = { calls += "block:$it" }, elapsedMs = { clock.value })
                             }
                         }
                     }
@@ -252,6 +258,7 @@ class AdminNativeUiTest {
         node("result").assertDoesNotExist()
         hidden()
         verifyAccessReceipt(access, enabled, calls)
+        verifyDeviceBlock(access, outcome, clock, enabled, calls)
     }
 
     private fun assertFullText(node: SemanticsNodeInteraction) {
@@ -291,6 +298,7 @@ class AdminNativeUiTest {
         node("registration").assertTextEquals("Регистрация в SYN443 активна.")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         node("peer").assertTextEquals("NetBird. Пир зарегистрирован.")
+        compose.onNodeWithTag("admin-block-start").assertDoesNotExist()
         compose.onAllNodes(hasClickAction()).assertCountEquals(1)
         compose.onNodeWithText("Проверка не показывает, работает ли VPN и очищен ли кеш устройства.").assertExists()
         compose.onNodeWithText("SYN443 не отзывает доступ к внешним прокси. Для отзыва обратитесь к провайдеру.")
@@ -326,6 +334,104 @@ class AdminNativeUiTest {
         node("device").assertDoesNotExist()
         node("peer").assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, calls.count { it == "clear" }) }
+    }
+
+    private fun verifyDeviceBlock(
+        access: MutableState<AdminAccessView?>,
+        outcome: MutableState<AdminBlockNotice?>,
+        clock: MutableState<Long>,
+        enabled: MutableState<Boolean>,
+        calls: List<String>,
+    ) {
+        val id = "Wa_-" + "W".repeat(60)
+        val checked = 1_700_000_123_000L
+        val handle = "a".repeat(42) + "A"
+        val review = AdminAccessView(id, "active", "managed", checked,
+            reviewUntilElapsedMs = 189_000L, reviewHandle = handle)
+        val before = calls.toList()
+        fun node(suffix: String) = compose.onNodeWithTag("admin-block-$suffix")
+        fun button(suffix: String) = node(suffix).performScrollTo().assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp).assertHasClickAction().assertIsEnabled()
+        fun open() {
+            button("start").performClick()
+            node("confirm").performScrollTo().assertIsDisplayed()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+            node("apply").assertIsNotEnabled()
+        }
+        fun enter(text: String) = node("confirm").performScrollTo().performTextReplacement(text)
+        compose.runOnIdle { access.value = review }
+        open()
+        assertFullText(node("device").performScrollTo().assertIsDisplayed().assertTextEquals("ID устройства - $id"))
+        compose.onAllNodes(hasText(handle, substring = true) or hasContentDescription(handle, substring = true),
+            useUnmergedTree = true).assertCountEquals(0)
+        enter(id.lowercase())
+        node("apply").assertIsNotEnabled()
+        enter(id)
+        node("apply").assertIsEnabled()
+        enter(id + "x")
+        node("apply").assertIsNotEnabled()
+        node("confirm").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        node("confirm").performTextInput(id)
+        node("confirm").performImeAction()
+        node("apply").assertIsEnabled()
+        compose.runOnIdle { assertEquals(before, calls); enabled.value = false }
+        for (tag in listOf("confirm", "apply", "cancel")) node(tag).assertIsNotEnabled()
+        compose.runOnIdle { enabled.value = true }
+        button("cancel").performClick()
+        node("confirm").assertDoesNotExist()
+        open()
+        enter(id)
+        compose.runOnIdle { access.value = review.copy(device = "device-b") }
+        node("confirm").assertDoesNotExist()
+        open()
+        enter("device-b")
+        // Expire exactly on the click, before a frame can remove the enabled action.
+        button("apply").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            clock.value = review.reviewUntilElapsedMs
+            click()
+        }
+        node("expired").assertExists()
+        for (tag in listOf("start", "confirm", "apply")) node(tag).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(before, calls)
+            access.value = review.copy(reviewUntilElapsedMs = clock.value + 179_000L,
+                reviewHandle = "b".repeat(42) + "A")
+        }
+        open()
+        enter(id)
+        button("apply").performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+        node("confirm").assertDoesNotExist()
+        node("start").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(before + "block:$id", calls)
+            access.value = null
+        }
+        for (error in listOf("ACCESS_DENIED", "CONFLICT", "REAUTHENTICATE", "REVIEW_EXPIRED",
+            "UNAVAILABLE", "INVALID_REPLY")) {
+            compose.runOnIdle { outcome.value = AdminBlockNotice(id, error = error) }
+            node("notice").assertTextEquals("Отзыв регистрации не подтверждён")
+            node("apply").assertDoesNotExist()
+            node("verify").assertIsEnabled()
+            if (error == "REAUTHENTICATE") node("detail").assert(hasText("Keycloak", substring = true))
+        }
+        compose.runOnIdle {
+            assertEquals(before + "block:$id", calls)
+            outcome.value = AdminBlockNotice(id, recordedAtMs = checked)
+            enabled.value = false
+        }
+        node("verify").assertIsNotEnabled()
+        node("clear").assertIsNotEnabled()
+        assertFullText(node("notice").performScrollTo().assertIsDisplayed().assertTextEquals("Регистрация отозвана")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)))
+        node("device").assertTextEquals("ID устройства - $id")
+        val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM)
+            .format(java.util.Date(checked))
+        node("detail").assert(hasText(time, substring = true))
+        compose.runOnIdle { enabled.value = true }
+        button("verify").performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+        button("clear").performClick()
+        node("notice").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(before + listOf("block:$id", "verify", "close"), calls) }
     }
 
     private fun verifyRuntimeReceipts(): Unit = runBlocking(Dispatchers.IO) {

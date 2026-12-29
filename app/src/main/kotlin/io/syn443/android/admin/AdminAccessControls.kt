@@ -33,25 +33,37 @@ internal fun AdminAccessButton(model: AdminUiModel, fromCard: Boolean, enabled: 
 }
 
 @Composable
-internal fun AdminAccessDialog(notice: AdminAccessNotice, enabled: Boolean, clear: () -> Unit) {
+internal fun AdminAccessFrame(enabled: Boolean, clear: () -> Unit, content: @Composable () -> Unit) {
     val properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false)
     Dialog(onDismissRequest = { if (enabled) clear() }, properties = properties) {
-        Box(Modifier.safeDrawingPadding().padding(16.dp).widthIn(max = 480.dp)) {
+        Box(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 480.dp)) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                if (notice.view != null) {
-                    AdminAccessReceipt(notice.view, enabled, clear)
-                } else {
-                    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Не удалось проверить доступ", style = MaterialTheme.typography.titleMediumEmphasized)
-                            Text(adminErrorText(notice.error), Modifier.testTag("admin-access-error"))
-                            Text("Этот ответ не подтверждает отзыв регистрации.")
-                            FilledTonalButton(
-                                shapes = ButtonDefaults.shapes(), enabled = enabled, onClick = { if (enabled) clear() },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin-access-clear"),
-                            ) { Text("Закрыть") }
-                        }
-                    }
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AdminAccessDialog(
+    notice: AdminAccessNotice,
+    enabled: Boolean,
+    clear: () -> Unit,
+    block: (String) -> Unit,
+) {
+    AdminAccessFrame(enabled, clear) {
+        if (notice.view != null) {
+            AdminAccessReceipt(notice.view, enabled, clear, block)
+        } else {
+            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Не удалось проверить доступ", style = MaterialTheme.typography.titleMediumEmphasized)
+                    Text(adminErrorText(notice.error), Modifier.testTag("admin-access-error"))
+                    Text("Этот ответ не подтверждает отзыв регистрации.")
+                    FilledTonalButton(
+                        shapes = ButtonDefaults.shapes(), enabled = enabled, onClick = { if (enabled) clear() },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin-access-clear"),
+                    ) { Text("Закрыть") }
                 }
             }
         }

@@ -2,6 +2,16 @@
 
 ## Mobile administrative entry and card refresh
 
+Five mandatory AdminOperationRouteTest cases cover registration withdrawal.
+They exercise a fresh device confirmation, cancellation, two taps, a lost
+response, an explicit status check, a changed user scope, an account switch
+and expiry of a report while the write is in flight. A timer may close a
+filtered card without invalidating the result of an already sent command
+from the same administrator. Changing the session still discards that reply.
+The component suite uses a 280 dp column at 200% font scale. The protocol
+and controller suites use synthetic credentials and fixtures. No test
+revokes a working registration.
+
 Two required AdminOperationRouteTest cases cover the user directory. They
 exercise explicit search, keyboard submission, a literal prefix, invalid and
 empty input, continuation across two pages, owner selection, device search,

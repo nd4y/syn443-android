@@ -200,3 +200,23 @@ assert _result["properties"]["netbirdPeer"]["enum"] == [
     "untracked", "never_issued", "managed", "pending", "blocked", "confirmed"]
 assert _result["properties"]["proxyRevocation"]["const"] == "unsupported"
 print("Scoped five-field revocation status contract verified")
+_apply, = [a for a in _rev["Action"]["oneOf"]
+           if a["properties"]["action"].get("const") == "configuration.revocation.apply"]
+_req = _apply["properties"]
+_payload = _req["payload"]
+_input = _payload["properties"]
+assert _apply["additionalProperties"] is False and _payload["additionalProperties"] is False
+assert _req["version"]["const"] == 1
+assert set(_apply["required"]) == set(_req) == {"version", "action", "requestId", "payload"}
+assert set(_payload["required"]) == set(_input) == {"id", "confirmDevice", "reviewRequestId"}
+assert _input["id"] == _input["confirmDevice"] == _read["properties"]["payload"]["properties"]["id"]
+assert _input["reviewRequestId"] == _req["requestId"]
+assert _req["requestId"]["pattern"] == "^[A-Za-z0-9_-]{24,128}$"
+_receipt = _rev["ConfigurationRevocationReceipt"]
+_out = _receipt["properties"]
+assert _receipt["additionalProperties"] is False
+assert set(_receipt["required"]) == set(_out) == {"device", "requestId", "recordedAtMs", "controlAccess", "proxyRevocation"}
+assert _out["device"] == _input["id"] and _out["requestId"] == _req["requestId"]
+assert _out["controlAccess"]["const"] == "revoked" and _out["proxyRevocation"]["const"] == "unsupported"
+assert _out["recordedAtMs"] == {"type": "integer", "minimum": 1, "maximum": 9_007_199_254_740_991}
+print("Scoped device confirmation and registration receipt contract verified")

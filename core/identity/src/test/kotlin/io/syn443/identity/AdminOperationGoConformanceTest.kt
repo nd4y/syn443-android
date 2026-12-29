@@ -22,7 +22,7 @@ import java.util.HexFormat
  * No specimen resources, live roots or signed wire values enter diagnostics. */
 class AdminOperationGoConformanceTest {
     companion object {
-        private const val SOURCE="1467ac0fb4839a7c6c81d6e2eddeef62a0efb9bf"
+        private const val SOURCE="abc4d0121e0a778b2c116ad94c6150f0834b0447"
         private val names=listOf("draft-put","draft-discard","preview","publish")
         private val actions=listOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH)
         private fun must(value:Boolean,code:String) {if(!value)throw AssertionError(code)}
@@ -164,6 +164,40 @@ class AdminOperationGoConformanceTest {
         }catch(_:Exception) {throw AssertionError("go_runtime_selector_interop_failed")}
     }
 
+    // Detached wire specimens confer no permission to submit a real operation.
+    private fun verifyMobileRevocation(now:Long) {
+        try {
+            val owned=Path.of(checkNotNull(System.getenv("SYN443_OPERATION_OWNED"))).toRealPath()
+            val path=owned.resolve("mobile-revocation-go.json")
+            val permissions=PosixFilePermissions.fromString("rw-------")
+            require(Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))
+            require(Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS)==permissions)
+            val bytes=Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(4097) }
+            require(bytes.size in 1..4096)
+            val pair=AdminLayerJson.parse(Policy.utf8(bytes)).jsonObject
+            require(pair.keys==setOf("status","receipt"))
+            val device="synthetic-mobile-device-a"
+            val reviewId=Identity.hash("syn443-synthetic-mobile-review-v1".toByteArray())
+            val applyId=Identity.hash("syn443-synthetic-mobile-apply-v1".toByteArray())
+            val wire=text(pair.getValue("status"))
+            val value=AdminControl.objectReply(wire,AdminControl.Read.REVOCATION)
+            val view=AdminControl.revocationStatus(value,device,TimeWindow(now,now),wire)
+            must(view.device==device && view.controlAccess=="active" && view.netbirdPeer=="managed" &&
+                view.proxyRevocation=="unsupported" && view.observedAtMs==now && view.wireJson()==wire &&
+                view.reviewUntilElapsedMs==0L,"go_revocation_status")
+            val request=AdminControl.revocationBody(view.device,device,reviewId,applyId)
+            val receipt=AdminControl.revocationReceipt(text(pair.getValue("receipt")).toByteArray(),
+                view,applyId,TimeWindow(now,now+250))
+            must(receipt.device==device && receipt.recordedAtMs==now+250,"go_revocation_receipt")
+            val flags=setOf(StandardOpenOption.WRITE,StandardOpenOption.CREATE_NEW)
+            Files.newByteChannel(owned.resolve("mobile-revocation-kotlin.json"),flags,
+                PosixFilePermissions.asFileAttribute(permissions)).use { channel->
+                val buffer=ByteBuffer.wrap(request)
+                while(buffer.hasRemaining())check(channel.write(buffer)>0)
+            }
+        }catch(_:Exception) {throw AssertionError("go_mobile_revocation_interop_failed")}
+    }
+
     @Test fun generatedGoCorpusIsRequiredBoundedOwnedAndPinnedToAcceptedSource() {
         val f=Corpus()
         must(f.bytes.size in 1..65536 && f.samples.size==8 && f.samples.sumOf {it.outcomes.size}==36,"go_corpus_bounds")
@@ -172,6 +206,7 @@ class AdminOperationGoConformanceTest {
         must(f.publicKey().encoded.size==91,"go_public_spki_bound")
         must(hash(f.bytes).matches(Regex("[a-f0-9]{64}")),"go_fixture_digest")
         verifyRuntimeSelector(f.now)
+        verifyMobileRevocation(f.now)
     }
 
     @Test fun allEightGoOriginalsRetainExactBytesHashesVersionsAndDerivedJobIds() {

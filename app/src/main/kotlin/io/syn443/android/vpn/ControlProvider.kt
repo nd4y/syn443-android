@@ -15,6 +15,7 @@ import android.system.OsConstants
 import android.util.Base64
 import androidx.core.os.BundleCompat
 import io.syn443.android.admin.AdminReadAction
+import io.syn443.android.admin.editorDigest
 import io.syn443.android.chat.ChatIpc
 import io.syn443.android.chat.ChatLimits
 import io.syn443.recovery.Recovery
@@ -95,6 +96,30 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
         input.get("windowId") as? String ?: return false
     } else ""
     return generation>=0 && input.keySet()==fields && readStart(id,generation,kind,target,prefix,revision,hash,owner,windowId)
+}
+
+/** The review capability stays separate from the public, read-only status document. */
+@Suppress("DEPRECATION")
+internal fun AdminController.revocationIpc(method: String, id: String?, input: Bundle): Boolean {
+    val generation = (input.get("generation") as? Long)?.takeIf { it >= 0 } ?: return false
+    if (method == "admin-revocation-discard" && id != null) return false
+    if (method != "admin-revocation-discard" && (id == null || !id.matches(Regex("[a-f0-9]{32}")))) return false
+    val handle = if (method == "admin-revocation-review") "" else
+        (input.get("reviewHandle") as? String)?.takeIf(::editorDigest) ?: return false
+    val fields = input.keySet()
+    return when (method) {
+        "admin-revocation-review" -> fields == setOf("generation", "device") &&
+            readStart(checkNotNull(id), generation, AdminReadAction.REVOCATION.wire,
+                input.get("device") as? String ?: return false, prepareRevocation = true)
+        "admin-revocation-receive" -> fields == setOf("generation", "reviewHandle") &&
+            receiveRevocation(checkNotNull(id), generation, handle)
+        "admin-revocation-discard" -> fields == setOf("generation", "reviewHandle") &&
+            discardRevocation(generation, handle)
+        "admin-revocation-apply" -> fields == setOf("generation", "device", "reviewHandle", "confirmDevice") &&
+            applyRevocationStart(checkNotNull(id), generation, input.get("device") as? String ?: return false,
+                handle, input.get("confirmDevice") as? String ?: return false)
+        else -> false
+    }
 }
 
 /** Decode only the editor envelope. The provider checks the caller and operation ID
@@ -501,6 +526,11 @@ class ControlProvider : ContentProvider() {
                         putBoolean("ok",true)
                         putBoolean("admitted",AdminController.get(context).promotionDraftStart(id,generation,command))
                     }
+                }
+                "admin-revocation-review", "admin-revocation-receive", "admin-revocation-discard", "admin-revocation-apply" -> {
+                    require(caller == Process.myUid())
+                    val admitted = AdminController.get(context).revocationIpc(method, arg, requireNotNull(extras))
+                    return Bundle().apply { putBoolean("ok", true); putBoolean("admitted", admitted) }
                 }
                 "admin-read-start", "admin-read-result", "admin-read-cancel" -> {
                     require(caller==Process.myUid())

@@ -22,7 +22,7 @@ case " $* " in
   *) echo 'local_trial_interop_command_required' >&2; exit 1 ;;
 esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=1467ac0fb4839a7c6c81d6e2eddeef62a0efb9bf
+SYN443_OPERATION_SOURCE_SHA=abc4d0121e0a778b2c116ad94c6150f0834b0447
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
@@ -52,7 +52,7 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-if source != '1467ac0fb4839a7c6c81d6e2eddeef62a0efb9bf':
+if source != 'abc4d0121e0a778b2c116ad94c6150f0834b0447':
     raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
@@ -101,10 +101,10 @@ try:
         raise ValueError('missing runtime selector fixture')
     if not (destination / 'internal/policy/local_trial_interop_test.go').is_file():
         raise ValueError('missing local trial signer fixture')
-    for name in ('local-trial.schema.json', 'local-trial-vectors.json'):
+    for name in ('local-trial.schema.json', 'local-trial-vectors.json', 'control-openapi.json'):
         contract = Path('contracts/v1') / name
         if (destination / contract).read_bytes() != contract.read_bytes():
-            raise ValueError('local trial contract drift')
+            raise ValueError('operation contract drift')
     assert (destination / 'go.mod').read_text(encoding='utf-8').splitlines()[0] == 'module github.com/nd4y/syn443-control-plane'
 except Exception:
     raise SystemExit('operation_conformance_source_unavailable')
@@ -119,6 +119,7 @@ fi
   GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly bash tools/test_enrollment.sh --measurement-scope
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestSupportStatusGoInteropSpecimen$' ./internal/policy
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestLocalTrialGoInteropSpecimen$' ./internal/policy
+  GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestConsoleRevocationApplyBindsConfirmationAndSeparateReview$' ./internal/chatweb
 )
 python3 - <<'PY'
 import os
@@ -137,6 +138,7 @@ if not 0 < info.st_size <= 8192 or info.st_nlink != 1 or (info.st_mode & 0o777) 
     raise SystemExit('local_trial_fixture_invalid')
 PY
 python3 tools/runtime_selector_interop.py generate
+python3 tools/revocation_interop.py generate
 # Preserve the original Gradle command/status. Do not exec: EXIT owns cleanup.
 set +e
 "$@"
@@ -144,5 +146,6 @@ status=$?
 set -e
 if [[ "$status" -eq 0 ]]; then
   python3 tools/runtime_selector_interop.py validate
+  python3 tools/revocation_interop.py validate
 fi
 exit "$status"

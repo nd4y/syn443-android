@@ -1,4 +1,4 @@
-# Typed read-only native administrative API
+# Native administrative API for inventory and registration
 
 The [mobile administrator screen](mobile-admin-native-ui.md) uses typed
 reads on `AdminProtocol` for user and device lists, configuration and
@@ -10,8 +10,9 @@ The access check uses `configuration.revocation.get` with exactly one
 device ID. It uses the administrator session and a fresh DPoP proof.
 A response contains only the device ID, its registration state, the
 NetBird broker outcome, the external revocation limit and the server
-timestamp. The protocol and IPC decoders both cap the reply at 1024
-bytes and validate all five fields. Server records can show an active
+timestamp. The protocol and IPC decoders cap the server reply at 1024 bytes and
+validate all five fields. A separate local envelope of at most 1536 bytes
+can carry a single-use handle and its elapsed-time deadline. Server records can show an active
 registration with a confirmed peer retirement. A revoked registration
 cannot have a managed peer. An unfinished operation could concern
 initial issuance.
@@ -22,6 +23,30 @@ a user, the device must already appear on the current page. Two fresh
 owner-scoped reads must confirm that membership around the status
 query. A disappearance clears the scoped inventory. An administrator
 change discards any reply in flight. No read can revoke access.
+
+### Revoke one registration
+
+Only a reviewed, active registration opened from a card can start a write.
+The controller retains the reviewed request ID, session and protocol in RAM.
+The UI gets a one-time handle. Its lifetime is at most 179 seconds from the
+start of the read and ends earlier on session expiry. Server time and the
+original read still bound it after DNS and TLS. A refreshed session cannot
+redeem an old handle.
+
+An exact device confirmation triggers one `configuration.revocation.apply`.
+The request binds the device, typed confirmation and original review ID to
+a different request ID and a fresh DPoP proof. Server-side MFA, the exact
+grant and the current device scope are mandatory. The controller checks
+the returned device, request ID, withdrawal status, external proxy limit
+and timestamp. The 128-byte private reply to the app carries only the
+device and timestamp.
+
+If the reply is lost, the operator can explicitly check that registration
+again. Neither reauthentication nor a status read repeats a write. The
+fixed-ID check can confirm that a registration left the inventory. It
+cannot reopen a card, expand a user filter or supply another approval.
+
+### Read a diagnostic window
 
 The card sends `diagnostics.window.get` only on an explicit check. A
 second action reads `diagnostics.window.result.read` for the displayed

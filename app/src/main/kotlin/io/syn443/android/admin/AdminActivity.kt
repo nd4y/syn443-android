@@ -63,7 +63,7 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false,
     val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false,
     val userFilter:AdminUserFilter=AdminUserFilter(), val diagnostics:AdminDiagnosticView?=null,
-    val diagnosticError:String="",val access:AdminAccessNotice?=null) {
+    val diagnosticError:String="",val access:AdminAccessNotice?=null,val blockNotice:AdminBlockNotice?=null) {
     override fun toString()="AdminUiModel([redacted])"
 }
 
@@ -92,7 +92,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={},
     val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions(),
     val restoreDevice:(String)->Unit={}, val loadDiagnostics:(String)->Unit={},
-    val checkAccess:(String,Boolean)->Unit={_,_->}, val clearAccess:()->Unit={})
+    val checkAccess:(String,Boolean)->Unit={_,_->}, val clearAccess:()->Unit={},
+    val blockAccess:(String)->Unit={}, val verifyBlock:()->Unit={}, val clearBlock:()->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
@@ -109,9 +110,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     var sequence by remember {mutableStateOf(0L)}
     var resumedVisit by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
     val readClock by rememberUpdatedState(elapsedMs)
+    fun discardReview(view: AdminAccessView?, generation: Long) {
+        val handle = view?.reviewHandle?.takeIf { it.isNotEmpty() } ?: return
+        scope.launch {
+            try { bridge.discardRevocation(generation, handle) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* The controller also expires and replaces this single-use handle. */ }
+        }
+    }
     fun expireReceipts() {
         val next = model.expireReports(readClock())
-        if (next !== model) model = next
+        if (next !== model) {
+            if (next.access !== model.access) discardReview(model.access?.view, model.status.generation)
+            model = next
+        }
     }
     // One foreground alarm for at most 32 rows and both selected documents.
     // Re-arm at resume because Android delay and elapsedRealtime count sleep differently.
@@ -135,7 +147,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         sequence++
         val ticket=sequence
         operation=scope.launch {
-            model=model.copy(working=true,message="",cardFilteredOut=false,access=null,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
+            model=model.copy(working=true,message="",cardFilteredOut=false,access=null,blockNotice=null,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
             try {block(ticket)}
             catch(e:CancellationException){throw e}
             catch(e:Exception) {if(current(ticket)) {
@@ -199,6 +211,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     }
     DisposableEffect(lifecycle, bridge) {
         fun retireVisibleSession() {
+            discardReview(model.access?.view, model.status.generation)
             visible = false
             sequence++
             operation?.cancel()
@@ -319,7 +332,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val favoriteVisit = foregroundSession
     fun inventoryActionAllowed() = visible && favoriteVisit == foregroundSession &&
         favoriteOwner == model.status.generation && model.status.phase == AdminUiPhase.AUTHENTICATED &&
-        !model.status.busy && !model.working && model.editor == null && model.access == null
+        !model.status.busy && !model.working && model.editor == null && model.access == null && model.blockNotice == null
 
     suspend fun loadFavorite(ticket: Long, device: String) {
         suspend fun currentOwner(): Boolean {
@@ -367,9 +380,12 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             displayedFilter.owner == model.userFilter.owner
     }
 
-    suspend fun checkCardOwner(ticket: Long, device: String, owner: String, afterRead: Boolean = true): Boolean {
+    suspend fun checkCardOwner(ticket: Long, device: String, owner: String, afterRead: Boolean = true,
+                               blockSent: Boolean = false): Boolean {
         fun ownsCard() = current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
-            model.status.phase == AdminUiPhase.AUTHENTICATED && model.selected == device && model.userFilter.owner == owner
+            model.status.phase == AdminUiPhase.AUTHENTICATED && model.userFilter.owner == owner &&
+            (model.selected == device || (blockSent && device.isNotEmpty() && model.selected.isEmpty() &&
+                model.cardFilteredOut && model.issuesOnly && model.page?.devices?.any { it.id == device } == true))
         // readResult can publish a body just before finishWorker clears busy.
         // Only poll local status after a finished read. Never retry the read.
         repeat(if (afterRead) 4 else 1) { attempt ->
@@ -384,13 +400,13 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
 
     // A failed read can arrive after a generation change just like a
     // successful one. Only the local session check may be repeated.
-    suspend fun verifiedFailure(ticket: Long, cause: Exception): AdminUiFailure? {
+    suspend fun verifiedFailure(ticket: Long, cause: Exception, blockSent: Boolean = false): AdminUiFailure? {
         if (cause is CancellationException) throw cause
         if (!current(ticket, favoriteOwner) || favoriteVisit != foregroundSession) return null
         val error = cause as? AdminUiFailure ?: AdminUiFailure("UNAVAILABLE")
         if (error.code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
         return try {
-            if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner)) error else null
+            if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner, blockSent = blockSent)) error else null
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (statusFailure: Exception) {
@@ -532,10 +548,15 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             try {
                 if (!verified(afterRead = false) || !verifyScope()) return@execute
                 val result = bridge.revocationStatus(favoriteOwner, id)
-                if (!verified()) return@execute
-                if (result.device != id) throw AdminUiFailure("INVALID_REPLY")
-                if (!verifyScope()) return@execute
-                model = model.withAccessReceipt(result)
+                try {
+                    if (!verified()) return@execute
+                    if (result.device != id) throw AdminUiFailure("INVALID_REPLY")
+                    if (!verifyScope()) return@execute
+                    val view = if (fromCard && reviewIsFresh(result, readClock())) result else result.readOnly()
+                    model = model.withAccessReceipt(view)
+                } finally {
+                    if (model.access?.view !== result) discardReview(result, favoriteOwner)
+                }
             } catch (cause: Exception) {
                 val error = verifiedFailure(ticket, cause) ?: return@execute
                 if (!stillOpen()) return@execute
@@ -547,11 +568,112 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    val displayedBlock = model.blockNotice
+    fun blockDialogCurrent() = current(cardTicket, favoriteOwner) && favoriteVisit == foregroundSession &&
+        model.status.phase == AdminUiPhase.AUTHENTICATED && !model.status.busy && !model.working &&
+        model.selected == selectedDevice && model.userFilter.owner == displayedFilter.owner &&
+        model.editor == null && operation?.isActive != true
+
+    fun blockDevice(confirmation: String) {
+        expireReceipts()
+        val review = displayedAccess?.view ?: return
+        val id = review.device
+        if (!blockDialogCurrent() || displayedAccess !== model.access || model.blockNotice != null ||
+            !model.hasAccessTarget(id, fromCard = true) || review.controlAccess != "active" ||
+            review.reviewHandle.isEmpty() || confirmation != id) return
+        val owner = displayedFilter.owner
+        val cardOwner = model.configuration?.owner.orEmpty()
+        focusManager.clearFocus()
+        execute { ticket ->
+            suspend fun ready(afterRead: Boolean): Boolean {
+                if (!checkCardOwner(ticket, id, owner, afterRead)) return false
+                expireReceipts()
+                if (!model.hasAccessTarget(id, fromCard = true) || model.configuration?.owner != cardOwner) return false
+                if (!reviewIsFresh(review, readClock())) throw AdminUiFailure("REVIEW_EXPIRED")
+                return true
+            }
+            var sent = false
+            try {
+                if (!ready(afterRead = false)) return@execute
+                // A prefix can match many IDs. Revalidate the exact entry under
+                // the same owner without using a wider fallback on denial.
+                val page = devicesFor(favoriteOwner, owner.ifEmpty { cardOwner }, after = "", prefix = id)
+                if (!ready(afterRead = true)) return@execute
+                if (page.devices.singleOrNull { it.id == id } == null) throw AdminUiFailure(
+                    if (page.next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
+                // An expiring report can remove this card from the issue filter
+                // while the command is in flight. Its row still owns the outcome.
+                sent = true
+                val recordedAtMs = bridge.applyRevocation(favoriteOwner, id, review.reviewHandle, confirmation)
+                // Successful revocation removes the row. Only the local session
+                // can be checked here without discarding the write receipt.
+                if (!checkCardOwner(ticket, id, owner, blockSent = true)) return@execute
+                if (recordedAtMs !in 1..9_007_199_254_740_991L) throw AdminUiFailure("INVALID_REPLY")
+                model = model.retireRegistration(id).copy(blockNotice = AdminBlockNotice(id, recordedAtMs))
+            } catch (cause: Exception) {
+                val error = verifiedFailure(ticket, cause, blockSent = sent) ?: return@execute
+                // An absent receipt does not establish that the write failed.
+                // Keep no editable documents or automatic retry in this state.
+                val reason = when (error.code) {
+                    "ACCESS_DENIED", "CONFLICT", "REVIEW_EXPIRED", "INVALID_REPLY" -> error.code
+                    else -> "UNAVAILABLE"
+                }
+                model = AdminUiModel(status = model.status, working = true,
+                    userFilter = AdminUserFilter(owner = owner),
+                    favorites = if (reason == "ACCESS_DENIED") emptyList() else model.favorites,
+                    blockNotice = AdminBlockNotice(id, error = reason))
+            } finally {
+                discardReview(review, favoriteOwner)
+            }
+        }
+    }
+
+    fun verifyBlock() {
+        val fixed = displayedBlock ?: return
+        if (!blockDialogCurrent() || fixed !== model.blockNotice || model.access != null ||
+            selectedDevice.isNotEmpty()) return
+        val owner = displayedFilter.owner
+        execute { ticket ->
+            val id = fixed.device
+            try {
+                if (!checkCardOwner(ticket, "", owner, afterRead = false)) return@execute
+                // This explicit action checks one registration, even after it
+                // left the inventory. It cannot reopen the card or write again.
+                val view = bridge.revocationStatus(favoriteOwner, id)
+                try {
+                    if (!checkCardOwner(ticket, "", owner)) return@execute
+                    if (view.device != id) throw AdminUiFailure("INVALID_REPLY")
+                    if (owner.isNotEmpty() && view.controlAccess == "active") {
+                        val page = devicesFor(favoriteOwner, owner, after = "", prefix = id)
+                        if (!checkCardOwner(ticket, "", owner)) return@execute
+                        if (page.devices.singleOrNull { it.id == id } == null) throw AdminUiFailure("ACCESS_DENIED")
+                    }
+                    model = model.withAccessReceipt(view.readOnly())
+                } finally {
+                    discardReview(view, favoriteOwner)
+                }
+            } catch (cause: Exception) {
+                val error = verifiedFailure(ticket, cause) ?: return@execute
+                model = AdminUiModel(status = model.status, working = true, userFilter = AdminUserFilter(owner = owner),
+                    access = AdminAccessNotice(error = error.code))
+            }
+        }
+    }
+
     val actions=AdminUiActions(
+        blockAccess = ::blockDevice,
+        verifyBlock = ::verifyBlock,
+        clearBlock = {
+            if (displayedBlock != null && displayedBlock === model.blockNotice && blockDialogCurrent())
+                model = model.copy(blockNotice = null)
+        },
         checkAccess = ::loadAccess,
         clearAccess = {
             if (displayedAccess != null && displayedAccess === model.access && current(cardTicket, favoriteOwner) &&
-                favoriteVisit == foregroundSession && !model.working) model = model.copy(access = null)
+                favoriteVisit == foregroundSession && !model.working) {
+                discardReview(displayedAccess.view, favoriteOwner)
+                model = model.copy(access = null)
+            }
         },
         loadDiagnostics = ::loadDiagnostics,
         users = AdminUserActions(
@@ -784,9 +906,15 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         inventory.scrollToItem(0)
     }
     if (authenticated && model.access != null) {
-        key(status.generation, model.access) { AdminAccessDialog(model.access, !model.working, actions.clearAccess) }
+        key(status.generation, model.access) {
+            AdminAccessDialog(model.access, !busy, actions.clearAccess, actions.blockAccess)
+        }
+    } else if (authenticated && model.blockNotice != null) {
+        key(status.generation, model.blockNotice) {
+            AdminBlockDialog(model.blockNotice, !busy, actions.verifyBlock, actions.clearBlock)
+        }
     }
-    BackHandler(enabled = selected && model.access == null) { if (!busy) actions.closeSelection() }
+    BackHandler(enabled = selected && model.access == null && model.blockNotice == null) { if (!busy) actions.closeSelection() }
     LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp).testTag("admin-content"),
         state = inventory,
         verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {

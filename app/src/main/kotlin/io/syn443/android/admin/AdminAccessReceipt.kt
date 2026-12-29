@@ -1,5 +1,6 @@
 package io.syn443.android.admin
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,9 +26,20 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 
-/** A dated, read-only record. The enclosing dialog owns scrolling and dismissal. */
+/** A dated receipt alone never grants a destructive action. */
 @Composable
 internal fun AdminAccessReceipt(view: AdminAccessView, enabled: Boolean, clear: () -> Unit) {
+    AdminAccessReceipt(view, enabled, clear, block = null)
+}
+
+@Composable
+internal fun AdminAccessReceipt(
+    view: AdminAccessView,
+    enabled: Boolean,
+    clear: () -> Unit,
+    block: ((String) -> Unit)?,
+    elapsedMs: () -> Long = SystemClock::elapsedRealtime,
+) {
     val observed = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
         .format(Date(view.observedAtMs))
     val registration = when (view.controlAccess) {
@@ -68,7 +80,11 @@ internal fun AdminAccessReceipt(view: AdminAccessView, enabled: Boolean, clear: 
                 style = MaterialTheme.typography.bodyMedium)
             Text("SYN443 не отзывает доступ к внешним прокси. Для отзыва обратитесь к провайдеру.",
                 style = MaterialTheme.typography.bodyMedium)
-            key(view.device, view.observedAtMs) {
+            if (block != null && view.controlAccess == "active" && view.reviewHandle.isNotEmpty() &&
+                view.reviewUntilElapsedMs > 0L) {
+                key(view) { AdminBlockControls(view, enabled, elapsedMs, block) }
+            }
+            key(view) {
                 OutlinedButton(
                     onClick = { if (enabled) clear() },
                     enabled = enabled,

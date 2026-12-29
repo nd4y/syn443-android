@@ -8,7 +8,7 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'ChatRefreshGate', 'Identity', 'Bootstrap', 'Pending', 'BoundedHttp', 'BoundedHttpKt', 'BoundedHttp.Scope',
     'AdminDiscovery', 'AdminDiscoveryGuard', 'AdminProtocol.Companion',
     'AdminControl', 'AdminControl.Read', 'AdminActivation', 'AdminDeviceSummary', 'AdminDevicePage', 'AdminUserPage',
-    'AdminDiagnosticWindow', 'AdminDiagnosticResult', 'AdminDiagnostics', 'AdminRevocationStatus', 'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',
+    'AdminDiagnosticWindow', 'AdminDiagnosticResult', 'AdminDiagnostics', 'AdminRevocationStatus', 'AdminRevocationReview', 'AdminRevocationReceipt', 'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',
     'AdminServiceDiscovery', 'AdminServiceDiscovery.Companion', 'AdminServiceManifest',
     'AdminLayerControl', 'AdminLayerAction', 'AdminLayerEdit',
     'AdminLayerRequest', 'AdminLayerExpected', 'AdminLayerProposal', 'AdminLayerReply',

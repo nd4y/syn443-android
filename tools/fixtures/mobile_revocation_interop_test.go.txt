@@ -1,0 +1,92 @@
+package chatweb
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nd4y/syn443-control-plane/internal/deviceprovisioning"
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+)
+
+// Installed only in the Actions wrapper's private copy of the pinned source.
+// Exercise wire types and the console decoder without calling a service.
+func TestMobileRevocationInterop(t *testing.T) {
+	owned := os.Getenv("SYN443_OPERATION_OWNED")
+	wd, err := os.Getwd()
+	if err != nil || os.Getenv("GITHUB_ACTIONS") != "true" || !filepath.IsAbs(owned) ||
+		wd != filepath.Join(owned, "source", "internal", "chatweb") {
+		t.Fatal("foreign fixture directory")
+	}
+	const device = "synthetic-mobile-device-a"
+	const now = 1_800_000_000_000
+	applyID := identity.Hash([]byte("syn443-synthetic-mobile-apply-v1"))
+	reviewID := identity.Hash([]byte("syn443-synthetic-mobile-review-v1"))
+
+	switch os.Getenv("SYN443_MOBILE_REVOCATION_PHASE") {
+	case "generate":
+		t.Run("generate", func(t *testing.T) {
+			status, err := json.Marshal(deviceprovisioning.RevocationStatus{
+				Device: device, ControlAccess: "active", NetBirdPeer: "managed",
+				ProxyRevocation: "unsupported", ObservedAtMs: now,
+			})
+			if err != nil {
+				t.Fatal("status encoding")
+			}
+			receipt, err := json.Marshal(deviceprovisioning.RevocationReceipt{
+				Device: device, RequestID: applyID, ControlAccess: "revoked",
+				ProxyRevocation: "unsupported", RecordedAtMs: now + 250,
+			})
+			if err != nil {
+				t.Fatal("receipt encoding")
+			}
+			// Preserve the original JSON of both replies, including field names.
+			pair, err := json.Marshal(map[string]string{"status": string(status), "receipt": string(receipt)})
+			if err != nil || len(pair) > 4096 {
+				t.Fatal("pair encoding")
+			}
+			out, err := os.OpenFile(filepath.Join(owned, "mobile-revocation-go.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				t.Fatal("pair creation")
+			}
+			n, err := out.Write(pair)
+			if closeErr := out.Close(); closeErr != nil || err != nil || n != len(pair) {
+				t.Fatal("pair write")
+			}
+		})
+	case "validate":
+		in, err := os.Open(filepath.Join(owned, "mobile-revocation-kotlin.json"))
+		if err != nil {
+			t.Fatal("request missing")
+		}
+		raw, err := io.ReadAll(io.LimitReader(in, 1025))
+		if closeErr := in.Close(); closeErr != nil || err != nil || len(raw) == 0 || len(raw) > 1024 {
+			t.Fatal("request read")
+		}
+		t.Run("accept", func(t *testing.T) {
+			var request consoleActionEnvelope
+			var payload map[string]string
+			if !validConsoleAction(raw, false, consoleActionCapabilities{}) ||
+				identity.DecodeSourceUpload(raw, &request) != nil || request.Version != 1 ||
+				request.Action != "configuration.revocation.apply" || request.RequestID != applyID ||
+				json.Unmarshal(request.Payload, &payload) != nil || len(payload) != 3 ||
+				payload["id"] != device || payload["confirmDevice"] != device || payload["reviewRequestId"] != reviewID {
+				t.Fatal("Kotlin request mismatch")
+			}
+		})
+		t.Run("reject_other_confirmation", func(t *testing.T) {
+			match := []byte("\"confirmDevice\":\"" + device + "\"")
+			other := []byte("\"confirmDevice\":\"synthetic-mobile-device-b\"")
+			changed := bytes.Replace(raw, match, other, 1)
+			if bytes.Count(raw, match) != 1 || bytes.Equal(raw, changed) || !json.Valid(changed) ||
+				validConsoleAction(changed, false, consoleActionCapabilities{}) {
+				t.Fatal("different device confirmation not rejected")
+			}
+		})
+	default:
+		t.Fatal("missing interop phase")
+	}
+}

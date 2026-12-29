@@ -122,6 +122,9 @@ internal interface AdminUiBridge {
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument
     suspend fun revocationStatus(generation:Long,device:String):AdminAccessView = throw AdminUiFailure("UNAVAILABLE")
+    suspend fun applyRevocation(generation:Long,device:String,reviewHandle:String,confirmDevice:String):Long =
+        throw AdminUiFailure("UNAVAILABLE")
+    suspend fun discardRevocation(generation:Long,reviewHandle:String) {}
     suspend fun diagnostics(generation:Long,device:String,windowId:String=""):AdminDiagnosticView =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
@@ -266,9 +269,54 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val raw = read(generation, action, target)
         try { AdminWire.document(raw, action, target, started) } finally { raw.fill(0) }
     }
-    override suspend fun revocationStatus(generation:Long,device:String)=withContext(Dispatchers.IO) {
-        val raw=read(generation,AdminReadAction.REVOCATION,device)
-        try { accessView(raw,device) } finally { raw.fill(0) }
+    private fun reviewInput(generation: Long, handle: String) = Bundle().apply {
+        putLong("generation", generation)
+        putString("reviewHandle", handle)
+    }
+
+    override suspend fun revocationStatus(generation: Long, device: String): AdminAccessView {
+        require(generation >= 0 && AdminReadAction.REVOCATION.accepts(device))
+        val input = Bundle().apply { putLong("generation", generation); putString("device", device) }
+        var transferring = ""
+        try {
+            return operationReply(generation, "admin-revocation-review", input, AdminRevocationIpc.REVIEW_BYTES) { id, raw ->
+                val view = try { AdminRevocationIpc.view(raw, device, SystemClock.elapsedRealtime()) }
+                    catch (_: Exception) { throw AdminUiFailure("INVALID_REPLY") }
+                    finally { raw.fill(0) }
+                if (view.reviewHandle.isNotEmpty()) {
+                    transferring = view.reviewHandle
+                    if (!rpc("admin-revocation-receive", id, reviewInput(generation, transferring)).getBoolean("admitted"))
+                        throw AdminUiFailure("REVIEW_EXPIRED")
+                }
+                view
+            }
+        } catch (error: Exception) {
+            if (transferring.isNotEmpty()) withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { discardRevocation(generation, transferring) }
+            }
+            throw error
+        }
+    }
+
+    override suspend fun discardRevocation(generation: Long, reviewHandle: String) {
+        if (generation >= 0 && editorDigest(reviewHandle))
+            rpc("admin-revocation-discard", extras = reviewInput(generation, reviewHandle))
+    }
+
+    override suspend fun applyRevocation(generation: Long, device: String, reviewHandle: String,
+        confirmDevice: String): Long {
+        if (generation < 0 || !AdminReadAction.REVOCATION.accepts(device) || device != confirmDevice)
+            throw AdminUiFailure("INVALID_CONFIGURATION")
+        if (!editorDigest(reviewHandle)) throw AdminUiFailure("REVIEW_EXPIRED")
+        val input = reviewInput(generation, reviewHandle).apply {
+            putString("device", device)
+            putString("confirmDevice", confirmDevice)
+        }
+        return operationReply(generation, "admin-revocation-apply", input, AdminRevocationIpc.RECEIPT_BYTES) { _, raw ->
+            try { AdminRevocationIpc.recorded(raw, device) }
+            catch (_: Exception) { throw AdminUiFailure("INVALID_REPLY") }
+            finally { raw.fill(0) }
+        }
     }
     override suspend fun diagnostics(generation:Long,device:String,windowId:String)=withContext(Dispatchers.IO) {
         val action=if(windowId.isEmpty())AdminReadAction.DIAGNOSTIC_WINDOW else AdminReadAction.DIAGNOSTIC_RESULT
@@ -346,16 +394,25 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
             val raw=editorReply(generation,"admin-promotion-draft-start",input,AdminPromotionWire.MAX_STATUS_BYTES)
             try {AdminPromotionWire.decodeStatus(raw)} finally {raw.fill(0)}
         }
-    private suspend fun editorReply(generation:Long,startMethod:String,input:Bundle,maxBody:Int):ByteArray=withContext(Dispatchers.IO) {
-        require(startMethod in setOf("admin-editor-start","admin-comparison-start","admin-promotion-start","admin-promotion-draft-start") && maxBody in 1..524_288)
+    private suspend fun editorReply(generation:Long,startMethod:String,input:Bundle,maxBody:Int):ByteArray {
+        require(startMethod in setOf("admin-editor-start","admin-comparison-start","admin-promotion-start","admin-promotion-draft-start"))
+        return operationReply(generation,startMethod,input,maxBody) { _, bytes -> bytes }
+    }
+    private suspend fun <T> operationReply(generation:Long,startMethod:String,input:Bundle,maxBody:Int,
+        receive:suspend (String,ByteArray)->T):T=withContext(Dispatchers.IO) {
+        require(maxBody in 1..524_288)
         val id=UUID.randomUUID().toString().replace("-","")
         val resultInput=Bundle().apply {putLong("generation",generation)}
-        if(!rpc(startMethod,id,input).getBoolean("admitted")) {
-            val current=status()
-            throw AdminUiFailure(if(current.generation!=generation || current.phase!=AdminUiPhase.AUTHENTICATED)"REAUTHENTICATE" else "BUSY")
-        }
-        val started=SystemClock.elapsedRealtime()
         try {
+            if(!rpc(startMethod,id,input).getBoolean("admitted")) {
+                val current=status()
+                throw AdminUiFailure(when {
+                    current.generation!=generation || current.phase!=AdminUiPhase.AUTHENTICATED -> "REAUTHENTICATE"
+                    startMethod=="admin-revocation-apply" && !current.busy -> "REVIEW_EXPIRED"
+                    else -> "BUSY"
+                })
+            }
+            val started=SystemClock.elapsedRealtime()
             while(SystemClock.elapsedRealtime()-started in 0..59_999) {
                 val reply=rpc("admin-read-result",id,resultInput)
                 val raw=reply.getString("json")?:throw AdminUiFailure("INVALID_REPLY")
@@ -363,7 +420,11 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 val meta=Canonical.parse(raw).jsonObject
                 when(meta.getValue("state").jsonPrimitive.content) {
                     "pending"->delay(1000)
-                    "done"->return@withContext (reply.getByteArray("body")?:throw AdminUiFailure("INVALID_REPLY")).also {require(it.size in 1..maxBody)}
+                    "done"->{
+                        val bytes=reply.getByteArray("body")?:throw AdminUiFailure("INVALID_REPLY")
+                        if(bytes.size !in 1..maxBody)throw AdminUiFailure("INVALID_REPLY")
+                        return@withContext receive(id,bytes)
+                    }
                     "failed"->throw AdminUiFailure(meta["reason"]?.jsonPrimitive?.content?:"UNAVAILABLE")
                     "gone"->{
                         val current=status()

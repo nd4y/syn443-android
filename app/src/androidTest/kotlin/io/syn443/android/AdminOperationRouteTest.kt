@@ -110,6 +110,19 @@ class AdminOperationRouteTest {
             diagnosticReads += windowId
             return checkNotNull(readDiagnostic).invoke(windowId)
         }
+        val dispatched = CopyOnWriteArrayList<Triple<String, String, String>>()
+        val forgotten = CopyOnWriteArrayList<Pair<Long, String>>()
+        @Volatile var onBlock: (suspend () -> Long)? = null
+        override suspend fun applyRevocation(
+            generation: Long, device: String, reviewHandle: String, confirmDevice: String,
+        ): Long {
+            check(generation == status.generation && device == this.device && confirmDevice == device)
+            dispatched += Triple(device, reviewHandle, confirmDevice)
+            return checkNotNull(onBlock).invoke()
+        }
+        override suspend fun discardRevocation(generation: Long, reviewHandle: String) {
+            forgotten += generation to reviewHandle
+        }
         val accessReads = CopyOnWriteArrayList<String>()
         @Volatile var readAccess: (suspend (String) -> AdminAccessView)? = null
         override suspend fun revocationStatus(generation: Long, device: String): AdminAccessView {
@@ -325,6 +338,240 @@ class AdminOperationRouteTest {
         compose.onNodeWithTag(tag).performScrollTo().assertIsEnabled().performClick()
         compose.waitUntil(5000L) {
             compose.onAllNodesWithTag(tag).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+    }
+
+    private fun acknowledge(tag: String) {
+        waitNode(tag)
+        compose.onNodeWithTag(tag).performScrollTo().assertIsEnabled().assertHasClickAction().performClick()
+    }
+
+    private fun review(bridge: Bridge, id: String, salt: Int = 0): AdminAccessView {
+        check(id == bridge.device)
+        val handle = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + salt).toByte() })
+        return AdminAccessView(id, "active", "managed", 9000L,
+            android.os.SystemClock.elapsedRealtime() + 120_000L, handle)
+    }
+
+    private fun enterConfirmation(bridge: Bridge) {
+        clickInventory("admin-card-access")
+        acknowledge("admin-block-start")
+        waitNode("admin-block-confirm")
+        compose.onNodeWithTag("admin-block-confirm").performScrollTo().performTextReplacement(bridge.device)
+        compose.onNodeWithTag("admin-block-apply").assertIsEnabled()
+    }
+
+    @Test fun revocationNeedsLiveCardAndFreshConfirmationThenRetiresOnlyThatRegistration() {
+        val bridge = Bridge()
+        val id = bridge.device
+        val sequence = AtomicInteger()
+        bridge.readAccess = { review(bridge, it, sequence.incrementAndGet()) }
+        bridge.onBlock = { 12_345L }
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-favorite-mark-0")
+        clickInventory("admin-device-$id")
+        enterConfirmation(bridge)
+        closeAccessDialog()
+        compose.waitUntil(5000L) { bridge.forgotten.isNotEmpty() }
+        assertEquals(8L to review(bridge, id, 1).reviewHandle, bridge.forgotten.single())
+        assertTrue(bridge.dispatched.isEmpty())
+
+        enterConfirmation(bridge)
+        val apply = compose.onNodeWithTag("admin-block-apply").performScrollTo().assertIsEnabled()
+        val action = checkNotNull(apply.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action)
+        compose.runOnIdle { action(); action() }
+        waitNode("admin-block-notice")
+        compose.onNodeWithTag("admin-block-notice").assertTextEquals("Регистрация отозвана")
+        assertEquals(listOf(Triple(id, review(bridge, id, 2).reviewHandle, id)), bridge.dispatched.toList())
+        assertEquals(listOf(id, id), bridge.accessReads.toList())
+        compose.onNodeWithTag("admin-access-receipt").assertDoesNotExist()
+        bridge.readAccess = { AdminAccessView(it, "revoked", "pending", 13_000L) }
+        acknowledge("admin-block-verify")
+        waitNode("admin-access-registration")
+        compose.onNodeWithTag("admin-access-registration").assertTextContains("отозвана", substring = true)
+        compose.onNodeWithTag("admin-access-peer").assertTextContains("ещё не подтверждена", substring = true)
+        compose.onNodeWithTag("admin-block-start").assertDoesNotExist()
+        closeAccessDialog()
+        waitEnabled("admin-content", "admin-devices-empty")
+        assertCardDataRetired()
+        assertNoInventoryNode(hasTestTag("admin-device-$id") or hasTestTag("admin-favorites"))
+        assertEquals(3, bridge.accessReads.size)
+        assertEquals(1, bridge.dispatched.size)
+        assertTrue(bridge.commands.isEmpty())
+    }
+
+    @Test fun revocationKeepsTheReceiptWhenTheIssueReportExpiresDuringTheWrite() {
+        val bridge = Bridge()
+        val id = bridge.device
+        val owner = bridge.owners.last()
+        val panel = "admin-content"
+        val page = bridge.agingPage()
+        // Keep the dialog's real elapsed clock and the route clock in the same window.
+        // Advance only the report alarm while the server is holding the write receipt.
+        val start = android.os.SystemClock.elapsedRealtime()
+        val clock = AtomicLong(start)
+        bridge.rootPage = page.copy(devices = page.devices.map { row ->
+            row.copy(validUntilElapsedMs = start + checkNotNull(row.validUntilElapsedMs) - page.observedAtMs)
+        })
+        bridge.cardDocument = AdminDocument(listOf("synthetic configuration"), "Конфигурация устройства", owner = owner)
+        val approval = review(bridge, id).copy(reviewUntilElapsedMs = start + 120_000L)
+        bridge.readAccess = { check(it == id); approval }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        bridge.onBlock = { entered.complete(Unit); release.await(); 12_345L }
+        compose.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) { AdminRoute(bridge, elapsedMs = clock::get) }
+        }
+        clickInventory("admin-issues-only")
+        clickInventory("admin-favorite-mark-0")
+        clickInventory("admin-favorite-mark-1")
+        waitEnabled(panel, "admin-favorites")
+        compose.onNodeWithTag("admin-favorites").assertTextEquals("Избранные устройства (2)")
+        clickInventory("admin-device-$id")
+        enterConfirmation(bridge)
+        try {
+            acknowledge("admin-block-apply")
+            compose.waitUntil(5_000L) { entered.isCompleted }
+            compose.runOnIdle { clock.set(start + 2_000L) }
+            compose.mainClock.advanceTimeBy(2_100L)
+            waitEnabled(panel, "admin-card-filtered")
+            compose.onNodeWithTag("admin-block-notice").assertDoesNotExist()
+            assertFalse(release.isCompleted)
+            release.complete(Unit)
+            waitNode("admin-block-notice")
+            compose.onNodeWithTag("admin-block-notice").assertTextEquals("Регистрация отозвана")
+            compose.onNodeWithTag("admin-block-device").assertTextEquals("ID устройства - $id")
+            acknowledge("admin-block-clear")
+            waitEnabled(panel, "admin-issues-only")
+            compose.onNodeWithTag("admin-issues-only").assertIsOn()
+            assertNoInventoryNode(hasTestTag("admin-card-filtered"))
+            // Removing the filter distinguishes retirement from just hiding an expired report.
+            clickInventory("admin-issues-only")
+            compose.onNodeWithTag("admin-issues-only").assertIsOff()
+            waitEnabled(panel, "admin-device-synthetic-second")
+            compose.onNodeWithTag("admin-device-synthetic-second").assert(hasText(AdminPolicyOutcome.DEGRADED.label))
+            waitEnabled(panel, "admin-favorite-mark-0")
+            compose.onNodeWithTag("admin-favorite-mark-0").assertIsOn()
+            waitEnabled(panel, "admin-favorites")
+            compose.onNodeWithTag("admin-favorites").assertTextEquals("Избранные устройства (1)")
+            assertNoInventoryNode(hasTestTag("admin-device-$id"))
+            assertEquals(listOf(Triple(id, approval.reviewHandle, id)), bridge.dispatched.toList())
+            assertEquals(listOf(Triple(owner, "", id)), bridge.scopedSearches.toList())
+            assertEquals(listOf("" to ""), bridge.searches.toList())
+            assertEquals(listOf(id), bridge.accessReads.toList())
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun revocationWithoutReceiptRequiresExplicitReadAndNeverRepeatsTheWrite() {
+        val bridge = Bridge()
+        val id = bridge.device
+        bridge.readAccess = { review(bridge, it) }
+        bridge.onBlock = { throw AdminUiFailure("TRANSPORT") }
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-device-$id")
+        enterConfirmation(bridge)
+        acknowledge("admin-block-apply")
+        waitNode("admin-block-notice")
+        compose.onNodeWithTag("admin-block-notice").assertTextEquals("Отзыв регистрации не подтверждён")
+        assertEquals(listOf(id), bridge.accessReads.toList())
+        assertEquals(1, bridge.dispatched.size)
+        compose.onNodeWithTag("admin-block-apply").assertDoesNotExist()
+        // A second active reading without an open card is informational only.
+        bridge.readAccess = { review(bridge, it, 1) }
+        acknowledge("admin-block-verify")
+        waitNode("admin-access-registration")
+        compose.onNodeWithTag("admin-access-registration").assertTextContains("активна", substring = true)
+        compose.onNodeWithTag("admin-block-start").assertDoesNotExist()
+        closeAccessDialog()
+        waitEnabled("admin-content", "admin-devices-unknown")
+        assertCardDataRetired()
+        waitEnabled("admin-content", "admin-prefix")
+        compose.onNodeWithTag("admin-prefix").performTextReplacement(id)
+        clickInventory("admin-access-exact")
+        waitNode("admin-access-registration")
+        compose.onNodeWithTag("admin-block-start").assertDoesNotExist()
+        closeAccessDialog()
+        assertEquals(3, bridge.accessReads.size)
+        assertEquals(1, bridge.dispatched.size)
+    }
+
+    @Test fun revocationRechecksExactMembershipAndNeverFallsBackAfterScopeLoss() {
+        val bridge = Bridge()
+        val owner = bridge.owners.last()
+        val id = bridge.device
+        val panel = "admin-content"
+        bridge.cardDocument = AdminDocument(listOf("synthetic configuration"), "Конфигурация пользователя", owner = owner)
+        bridge.readAccess = { review(bridge, it) }
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-user-picker")
+        waitEnabled(panel, "admin-user-prefix")
+        compose.onNodeWithTag("admin-user-prefix").performTextReplacement(owner)
+        clickInventory("admin-user-search")
+        clickInventory("admin-user-0")
+        clickInventory("admin-device-$id")
+        enterConfirmation(bridge)
+        val beforeWrite = bridge.scopedSearches.size
+        bridge.scopedDevices = listOf(id + "-other", id.uppercase())
+        acknowledge("admin-block-apply")
+        waitNode("admin-block-notice")
+        compose.onNodeWithTag("admin-block-notice").assertTextEquals("Отзыв регистрации не подтверждён")
+        assertEquals(beforeWrite + 1, bridge.scopedSearches.size)
+        assertEquals(Triple(owner, "", id), bridge.scopedSearches.last())
+        assertTrue(bridge.dispatched.isEmpty())
+        acknowledge("admin-block-clear")
+        waitEnabled(panel, "admin-devices-unknown")
+        waitEnabled(panel, "admin-user-scope")
+        compose.onNodeWithTag("admin-user-scope").assertTextEquals(owner)
+        assertCardDataRetired()
+        assertEquals(listOf("" to ""), bridge.searches.toList())
+        assertEquals(listOf(id), bridge.accessReads.toList())
+    }
+
+    @Test fun revocationDropsLateReceiptsAndDoesNotReuseApprovalAfterSessionChange() {
+        val bridge = Bridge()
+        val release = CompletableDeferred<Unit>()
+        val entered = AtomicBoolean()
+        val id = bridge.device
+        bridge.readAccess = { review(bridge, it) }
+        bridge.onBlock = {
+            entered.set(true)
+            release.await()
+            12_345L
+        }
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-device-$id")
+        enterConfirmation(bridge)
+        val apply = compose.onNodeWithTag("admin-block-apply").performScrollTo().assertIsEnabled()
+        try {
+            apply.performClick()
+            compose.waitUntil(5000L) { entered.get() }
+            bridge.status = AdminUiStatus(9, AdminUiPhase.AUTHENTICATED)
+            release.complete(Unit)
+            waitEnabled("admin-content", "admin-devices-unknown")
+            compose.onNodeWithTag("admin-access-receipt").assertDoesNotExist()
+            compose.onNodeWithTag("admin-block-notice").assertDoesNotExist()
+            compose.onNodeWithTag("admin-block-apply").assertDoesNotExist()
+            assertCardDataRetired()
+            assertEquals(1, bridge.dispatched.size)
+            assertEquals(listOf(id), bridge.accessReads.toList())
+            assertEquals(listOf("" to "", "" to id), bridge.searches.toList())
+            // The new session must open the device and explicitly check it again.
+            bridge.readAccess = { review(bridge, it, 1) }
+            clickInventory("admin-refresh")
+            clickInventory("admin-device-$id")
+            waitEnabled("admin-content", "admin-card-access")
+            assertEquals(listOf(id), bridge.accessReads.toList())
+            clickInventory("admin-card-access")
+            waitNode("admin-block-start")
+            compose.onNodeWithTag("admin-block-confirm").assertDoesNotExist()
+            compose.onNodeWithTag("admin-block-apply").assertDoesNotExist()
+            assertEquals(listOf(id, id), bridge.accessReads.toList())
+            assertEquals(1, bridge.dispatched.size)
+            closeAccessDialog()
+        } finally {
+            release.complete(Unit)
         }
     }
 

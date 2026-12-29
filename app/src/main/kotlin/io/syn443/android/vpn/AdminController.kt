@@ -10,6 +10,8 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
 import io.syn443.android.admin.AdminReadAction
+import io.syn443.android.admin.AdminRevocationIpc
+import io.syn443.android.admin.editorDigest
 import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.identity.*
 import org.json.JSONArray
@@ -50,7 +52,12 @@ internal class AdminController private constructor(private val context:Applicati
         val generation:Long get()=record.generation
     }
     private class Mailbox(val id:String,val generation:Long,val createdAt:Long,val expiresAt:Long,
-        var state:String="pending",var reason:String="",var body:ByteArray=ByteArray(0))
+        var state:String="pending",var reason:String="",var body:ByteArray=ByteArray(0),
+        var review:RevocationReview?=null)
+    private class RevocationReview(
+        val epoch: Long, val admin: Owner, val session: AdminSession, val status: AdminRevocationStatus,
+        val created: Long, val until: Long, val handle: String,
+    )
     private class BrowserTicket(val id:String,val generation:Long,val epoch:Long,var createdAt:Long,var expiresAt:Long,
         var state:String="pending",var reason:String="",var url:String?=null)
     private class AdvisoryReview(
@@ -91,6 +98,13 @@ internal class AdminController private constructor(private val context:Applicati
     private var mailbox:Mailbox?=null
     private var browserTicket:BrowserTicket?=null
     private var advisoryReview: AdvisoryReview? = null
+    private var revocationReview: RevocationReview? = null
+    private val expireReview = Runnable {
+        synchronized(commands) {
+            val review = revocationReview
+            if (review != null && elapsed() !in review.created until review.until) revocationReview = null
+        }
+    }
     private val uiDeadline by lazy { Handler(Looper.getMainLooper()) }
     private var retirementRequested=false
     private var retirementPhase=Phase.REAUTHENTICATE
@@ -119,6 +133,38 @@ internal class AdminController private constructor(private val context:Applicati
     private fun publishRecord(record:AdminKeyRecord)=synchronized(commands) {generation=maxOf(generation,record.generation)}
     private fun clearMailbox() {mailbox?.body?.fill(0);mailbox=null}
     private fun clearBrowser() {browserTicket?.url=null;browserTicket=null}
+    private fun clearRevocation() {
+        if (revocationReview != null) uiDeadline.removeCallbacks(expireReview)
+        revocationReview = null
+    }
+
+    /** Explicit handoff, separate from ordinary read cancellation. Never retain a server request ID in the UI. */
+    fun receiveRevocation(id: String, expectedGeneration: Long, handle: String): Boolean = synchronized(commands) {
+        val ticket = mailbox ?: return false
+        val review = ticket.review ?: return false
+        if (generation != expectedGeneration || ticket.generation != generation || ticket.id != id ||
+            ticket.state != "done" || review.handle != handle) return false
+        val now = elapsed()
+        clearMailbox()
+        if (now !in ticket.createdAt..ticket.expiresAt || !currentRevocation(review, now)) return false
+        clearRevocation()
+        if (!uiDeadline.postDelayed(expireReview, review.until - now)) return false
+        revocationReview = review
+        true
+    }
+
+    fun discardRevocation(expectedGeneration: Long, handle: String): Boolean = synchronized(commands) {
+        if (generation != expectedGeneration || revocationReview?.handle != handle) return false
+        clearRevocation()
+        true
+    }
+
+    private fun currentRevocation(review: RevocationReview, now: Long) =
+        phase == Phase.AUTHENTICATED && !retirementRequested && epoch == review.epoch &&
+            owner === review.admin && review.admin.session === review.session &&
+            review.status.controlAccess == "active" && review.status.reviewUntilElapsedMs == review.until &&
+            now in review.created until review.until
+
     private fun clearAdvisory() {
         val review = advisoryReview ?: return
         advisoryReview = null
@@ -244,7 +290,7 @@ internal class AdminController private constructor(private val context:Applicati
         val retired=synchronized(commands) {
             if(epoch!=expected)return
             epoch++;retirementRequested=true;retirementPhase=Phase.REAUTHENTICATE;retirementReason=why
-            phase=Phase.REAUTHENTICATE;reason=why;clearMailbox();clearBrowser();clearAdvisory()
+            phase=Phase.REAUTHENTICATE;reason=why;clearMailbox();clearBrowser();clearAdvisory();clearRevocation()
             owner to activeScope
         }
         closeSession(retired.first);retired.second?.cancel()
@@ -502,7 +548,7 @@ internal class AdminController private constructor(private val context:Applicati
             if(generation!=expectedGeneration)return false
             if(!retirementRequested)epoch++
             retirementRequested=true;retirementPhase=Phase.SIGNED_OUT;retirementReason=""
-            phase=Phase.REAUTHENTICATE;reason="SIGNING_OUT";clearMailbox();clearBrowser();clearAdvisory()
+            phase=Phase.REAUTHENTICATE;reason="SIGNING_OUT";clearMailbox();clearBrowser();clearAdvisory();clearRevocation()
             if(!busy) {busy=true;schedule=true}
             owner to activeScope
         }
@@ -534,8 +580,9 @@ internal class AdminController private constructor(private val context:Applicati
         return body.put("outcome","available").put("result",JSONObject(result.wireJson())).toString()
     }
     fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String="",publicationRevision:Long=0,
-        publicationHash:String="",userOwner:String="",windowId:String=""):Boolean {
+        publicationHash:String="",userOwner:String="",windowId:String="",prepareRevocation:Boolean=false):Boolean {
         val action=AdminReadAction.entries.singleOrNull { it.wire==kind } ?: return false
+        if(prepareRevocation && action!=AdminReadAction.REVOCATION)return false
         if(!operationID.matches(id) || !action.accepts(target,prefix,userOwner,windowId))return false
         if(action==AdminReadAction.PUBLICATION) {
             if(publicationRevision !in 1..9_007_199_254_740_991L || !publicationHash.matches(Regex("[0-9a-f]{64}")))return false
@@ -544,6 +591,7 @@ internal class AdminController private constructor(private val context:Applicati
             if(busy || retirementRequested || phase!=Phase.AUTHENTICATED || generation!=expectedGeneration)return false
             val owned=owner?.takeIf {it.session!=null} ?:return false
             val now=elapsed();if(now<0 || now>Long.MAX_VALUE-60_000)return false
+            if(action==AdminReadAction.REVOCATION)clearRevocation()
             clearMailbox();mailbox=Mailbox(id,expectedGeneration,now,now+60_000)
             busy=true;activeRead=id;epoch to owned
         }
@@ -556,7 +604,7 @@ internal class AdminController private constructor(private val context:Applicati
                     val rotated=owned.protocol.refresh(session,owned.issuer,scope)
                     try {
                         context(admitted,owned.deviceBinding,owned.discoveryBinding)
-                        synchronized(commands) {requireCurrent(admitted);check(owner===owned);owned.session=rotated;session=rotated}
+                        synchronized(commands) {requireCurrent(admitted);check(owner===owned);clearRevocation();owned.session=rotated;session=rotated}
                     }
                     catch(error:Exception) {
                         owned.protocol.logout(rotated)
@@ -564,6 +612,7 @@ internal class AdminController private constructor(private val context:Applicati
                         throw error
                     }
                 }
+                var review: RevocationReview? = null
                 val body=when(action) {
                     AdminReadAction.DEVICES->owned.protocol.listDevices(target,session,scope,prefix,includeReportExpiry=true).wireJson()
                     AdminReadAction.USERS->owned.protocol.listUsers(target,session,scope,prefix).wireJson()
@@ -579,16 +628,29 @@ internal class AdminController private constructor(private val context:Applicati
                             .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
                     }
                     AdminReadAction.RUNTIME->owned.protocol.deviceRuntime(target,session,scope,includeSelectedRoute=true).wireJson()
-                    AdminReadAction.REVOCATION->owned.protocol.revocationStatus(target,session,scope).wireJson()
+                    AdminReadAction.REVOCATION-> {
+                        val status = owned.protocol.revocationStatus(target,session,scope)
+                        if (!prepareRevocation) status.wireJson() else {
+                            val checkedAt = elapsed()
+                            val until = minOf(status.reviewUntilElapsedMs, session.accessUntilElapsedMs)
+                            if (status.device == target && status.controlAccess == "active" && checkedAt >= now &&
+                                until > checkedAt && until - checkedAt <= AdminRevocationIpc.MAX_AGE_MS) {
+                                review = RevocationReview(admitted, owned, session, status, checkedAt, until, Identity.random())
+                            }
+                            AdminRevocationIpc.review(status, review?.handle.orEmpty(), review?.until ?: 0L)
+                        }
+                    }
                     AdminReadAction.DIAGNOSTIC_WINDOW,AdminReadAction.DIAGNOSTIC_RESULT->
                         diagnosticRead(owned,session,scope,target,windowId)
                 }.toByteArray(Charsets.UTF_8)
                 try {
-                    require(body.size in 1..action.maxBytes);context(admitted,owned.deviceBinding,owned.discoveryBinding)
+                    val maxBytes = if (prepareRevocation) AdminRevocationIpc.REVIEW_BYTES else action.maxBytes
+                    require(body.size in 1..maxBytes);context(admitted,owned.deviceBinding,owned.discoveryBinding)
                     synchronized(commands) {
                         val ticket=mailbox
                         val ended=elapsed()
                         if(current(admitted) && ticket?.id==id && ticket.generation==expectedGeneration && ended in ticket.createdAt..ticket.expiresAt) {
+                            ticket.review=review
                             ticket.body=body.copyOf();ticket.state="done"
                         }
                     }
@@ -600,6 +662,68 @@ internal class AdminController private constructor(private val context:Applicati
             }
         }
     }
+    /** Admit the exact review once. Never refresh the token or replay a write on this path. */
+    fun applyRevocationStart(id: String, expectedGeneration: Long, device: String, handle: String,
+        confirmDevice: String): Boolean {
+        if (!operationID.matches(id) || !AdminReadAction.REVOCATION.accepts(device) ||
+            confirmDevice != device || !editorDigest(handle)) return false
+        val review = synchronized(commands) {
+            if (generation != expectedGeneration || busy) return false
+            val selected = revocationReview ?: return false
+            if (selected.handle != handle || selected.status.device != device) return false
+            clearRevocation()
+            val now = elapsed()
+            if (!currentRevocation(selected, now) || now > Long.MAX_VALUE - 60_000) return false
+            clearMailbox()
+            mailbox = Mailbox(id, generation, now, now + 60_000)
+            busy = true
+            activeRead = id
+            selected
+        }
+        return enqueue {
+            var enteredProtocol = false
+            try {
+                withScope(review.epoch) { scope ->
+                    val owned = review.admin
+                    context(review.epoch, owned.deviceBinding, owned.discoveryBinding)
+                    synchronized(commands) {
+                        requireCurrent(review.epoch)
+                        if (!currentRevocation(review, elapsed())) throw AdminException(AdminFailure.CANCELLED)
+                    }
+                    enteredProtocol = true
+                    val result = owned.protocol.applyRevocation(review.status, confirmDevice, review.session, scope)
+                    context(review.epoch, owned.deviceBinding, owned.discoveryBinding)
+                    if (result.device != device || result.recordedAtMs <= 0) throw AdminException(AdminFailure.INVALID_REPLY)
+                    val body = AdminRevocationIpc.receipt(result.device, result.recordedAtMs)
+                    try {
+                        synchronized(commands) {
+                            requireCurrent(review.epoch)
+                            if (generation == expectedGeneration && owner === owned && owned.session === review.session) {
+                                val ticket = checkNotNull(mailbox)
+                                ticket.body = body.copyOf()
+                                ticket.state = "done"
+                            }
+                        }
+                    } finally { body.fill(0) }
+                }
+            } catch (error: Exception) {
+                if (error is AdminException && error.reason in setOf(AdminFailure.REAUTHENTICATE, AdminFailure.SESSION_EXPIRED)) {
+                    requestRetirement(review.epoch, finite(error))
+                } else synchronized(commands) {
+                    mailbox?.takeIf { it.id == id && it.generation == expectedGeneration }?.let {
+                        it.state = "failed"
+                        it.reason = when (val reason = finite(error)) {
+                            // A late cancellation can also follow a committed server write.
+                            "CANCELLED" -> if (enteredProtocol) "UNAVAILABLE" else "REVIEW_EXPIRED"
+                            "INVALID_CONFIGURATION", "CONFLICT", "ACCESS_DENIED", "INVALID_REPLY", "LIMITED", "TRANSPORT" -> reason
+                            else -> "UNAVAILABLE"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun readResult(id:String,expectedGeneration:Long):ReadResult=synchronized(commands) {
         val ticket=mailbox;val now=elapsed()
         if(!operationID.matches(id) || generation!=expectedGeneration || ticket?.id!=id || ticket.generation!=expectedGeneration)
@@ -657,7 +781,7 @@ internal class AdminController private constructor(private val context:Applicati
                         val rotated=owned.protocol.refresh(session,owned.issuer,scope)
                         try {
                             context(admitted,owned.deviceBinding,owned.discoveryBinding)
-                            synchronized(commands) {requireCurrent(admitted);check(owner===owned);owned.session=rotated;session=rotated}
+                            synchronized(commands) {requireCurrent(admitted);check(owner===owned);clearRevocation();owned.session=rotated;session=rotated}
                         }catch(error:Exception) {
                             owned.protocol.logout(rotated);requestRetirement(admitted,"REAUTHENTICATE");throw error
                         }
@@ -723,7 +847,7 @@ internal class AdminController private constructor(private val context:Applicati
     internal fun shutdownForTest():Boolean {
         check(test!=null && android.os.Looper.myLooper()!=android.os.Looper.getMainLooper() &&
             !Thread.currentThread().name.startsWith("Binder:"))
-        synchronized(commands) {if(busy)return false;worker.shutdown()}
+        synchronized(commands) {if(busy)return false;clearRevocation();clearMailbox();worker.shutdown()}
         val stopped=worker.awaitTermination(10,TimeUnit.SECONDS)
         if(stopped)http.close()
         return stopped

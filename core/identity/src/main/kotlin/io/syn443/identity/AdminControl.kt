@@ -67,7 +67,8 @@ internal object AdminControl {
     }
     fun id(raw:String)=raw.matches(Regex("[A-Za-z0-9_-]{1,64}"))
     fun request(read:Read,target:String,prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
-        includeSelectedRoute:Boolean=false,window:AdminDiagnosticWindow?=null):ByteArray {
+        includeSelectedRoute:Boolean=false,window:AdminDiagnosticWindow?=null,reviewRequestId:String?=null):ByteArray {
+        if(reviewRequestId!=null)require(read==Read.REVOCATION && AdminIdentity.digest(reviewRequestId))
         if(read==Read.DIAGNOSTIC_RESULT) {
             require(window!=null && window.device==target && window.state in setOf("requested","expired"))
             require(AdminIdentity.digest(window.windowId))
@@ -82,7 +83,7 @@ internal object AdminControl {
         } else require(id(target) || read==Read.DEVICES && target.isEmpty())
         require(prefix.isEmpty() || page && id(prefix))
         return Canonical.encode(buildJsonObject {
-            put("version",1);put("requestId",Identity.random());put("action",read.action)
+            put("version",1);put("requestId",reviewRequestId?:Identity.random());put("action",read.action)
             put("payload",buildJsonObject {
                 put(if(page)"after" else "id",target)
                 if(window!=null)put("windowId",window.windowId)
@@ -195,7 +196,8 @@ internal object AdminControl {
         // All nested layer/effective/issued fields survive privately; this is not their compiler/schema validator.
         return AdminDeviceConfiguration(device,state,revision,policy,mode,publication,activation,wire,timing)
     }
-    fun revocationStatus(value:JsonObject,target:String,time:TimeWindow,wire:String):AdminRevocationStatus {
+    fun revocationStatus(value:JsonObject,target:String,time:TimeWindow,wire:String,
+        review:((Long)->AdminRevocationReview?)?=null):AdminRevocationStatus {
         shape(value,setOf("device","controlAccess","netbirdPeer","proxyRevocation","observedAtMs"))
         val device=value.getValue("device").text()
         require(device==target && id(device))
@@ -208,7 +210,31 @@ internal object AdminControl {
         require(proxy=="unsupported")
         val observed=value.number("observedAtMs",1)
         require(time.lowerMs<=observed+30_000 && observed<=time.upperMs)
-        return AdminRevocationStatus(device,access,peer,proxy,observed,wire)
+        return AdminRevocationStatus(device,access,peer,proxy,observed,wire,
+            if(access=="active")review?.invoke(observed) else null)
+    }
+
+    const val REVOCATION_LIMIT=1024
+    fun revocationBody(device:String,confirmDevice:String,reviewId:String,requestId:String):ByteArray {
+        if(confirmDevice!=device || !id(device))throw AdminException(AdminFailure.INVALID_CONFIGURATION)
+        require(AdminIdentity.digest(reviewId) && AdminIdentity.digest(requestId) && reviewId!=requestId)
+        return Canonical.encode(buildJsonObject {
+            put("version",1);put("action","configuration.revocation.apply");put("requestId",requestId)
+            put("payload",buildJsonObject {
+                put("id",device);put("confirmDevice",confirmDevice);put("reviewRequestId",reviewId)
+            })
+        }).toByteArray(Charsets.UTF_8).also {require(it.size in 1..REVOCATION_LIMIT)}
+    }
+
+    fun revocationReceipt(raw:ByteArray,view:AdminRevocationStatus,requestId:String,time:TimeWindow):AdminRevocationReceipt {
+        require(raw.size in 1..REVOCATION_LIMIT)
+        val value=Canonical.parse(Policy.utf8(raw)).jsonObject
+        shape(value,setOf("device","requestId","controlAccess","recordedAtMs","proxyRevocation"))
+        require(value.getValue("device").text()==view.device && value.getValue("requestId").text()==requestId)
+        require(value.getValue("controlAccess").text()=="revoked" && value.getValue("proxyRevocation").text()=="unsupported")
+        val recorded=value.number("recordedAtMs",1)
+        require(recorded>=view.observedAtMs && time.lowerMs<=recorded+30_000 && recorded<=time.upperMs)
+        return AdminRevocationReceipt(view.device,recorded)
     }
     private fun selectedRoute(route:JsonObject,sample:RuntimeObservation.Report,received:Long,
         observed:Long,until:Long):AdminSelectedRoute {

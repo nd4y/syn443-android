@@ -67,7 +67,45 @@ class AdminControlTest {
         }
         verifyDiagnosticRequests(f,session)
         verifyRevocationRequests(f,session)
+        verifyRevocationApply(f,session)
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
+    }
+
+    private fun verifyRevocationApply(f:AdminControlFixture,session:AdminSession) {
+        val consumed=f.review(session).consume(f.client,session)
+        assertEquals("AdminRevocationReview([redacted])",consumed.toString())
+        val checked=f.review(session)
+        val read=f.calls.last()
+        assertNotEquals(consumed.requestId,f.requestId(read))
+        val reviewId=f.requestId(read)
+        assertFalse(checked.wireJson().contains(reviewId))
+        assertEquals(f.oauth.elapsed+179_000L,checked.reviewUntilElapsedMs)
+        val before=f.calls.size
+        val signed=f.signatures
+        fun duplicate()=AdminAuthFixture.failure(AdminFailure.CANCELLED) {
+            f.client.applyRevocation(checked,f.device,session,IdentityScope())
+        }
+        f.signHook={f.signHook=null;duplicate()}
+        f.beforeWrite={assertTrue(it.hasDispatchCheck);it.admitRequestWrite()}
+        f.handler={call->f.reply((" \n"+f.revocationReceipt(call)).padEnd(1024))}
+        val result=f.client.applyRevocation(checked,f.device,session,IdentityScope())
+        f.beforeWrite=null
+        assertEquals(f.device,result.device);assertEquals(f.oauth.wall,result.recordedAtMs)
+        assertEquals("AdminRevocationReceipt([redacted])",result.toString())
+        assertEquals(0L,checked.reviewUntilElapsedMs)
+        duplicate()
+        assertEquals(before+1,f.calls.size);assertEquals(signed+1,f.signatures)
+        val call=f.calls.last()
+        f.verify(call,session,reviewRequestId=reviewId)
+        assertNotEquals(reviewId,f.requestId(call))
+        assertNotEquals(f.claims(read).getValue("jti"),f.claims(call).getValue("jti"))
+        assertEquals("no-store",call.headers["Cache-Control"])
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminControl.revocationBody(f.device,f.device,reviewId,reviewId)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AdminControl.request(AdminControl.Read.CONFIGURATION,f.device,reviewRequestId=reviewId)
+        }
     }
 
     private fun verifyRevocationRequests(f:AdminControlFixture,session:AdminSession) {
@@ -83,6 +121,8 @@ class AdminControlTest {
             assertEquals(peer,status.netbirdPeer);assertEquals("unsupported",status.proxyRevocation)
             assertEquals(observed,status.observedAtMs);assertEquals(wire,status.wireJson())
             assertEquals("AdminRevocationStatus([redacted])",status.toString())
+            if(access=="active")assertTrue(status.reviewUntilElapsedMs in (f.oauth.elapsed+1)..(f.oauth.elapsed+179_000))
+            else assertEquals(0L,status.reviewUntilElapsedMs)
             val call=f.calls.drop(before).single()
             val envelope=Identity.objectJSON(checkNotNull(call.body).decodeToString())
             assertEquals(JsonPrimitive("configuration.revocation.get"),envelope.getValue("action"))
@@ -455,7 +495,54 @@ class AdminControlTest {
         late.handler={late.reply(late.runtime()).also {late.enabled=false}}
         AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE){late.client.deviceRuntime(late.device,current,IdentityScope())}
         assertEquals(1,late.calls.size);assertTrue(current.available())
+        verifyRevocationOwnership()
     }
+
+    private fun verifyRevocationOwnership() {
+        val f=AdminControlFixture()
+        val session=f.login()
+        val sameClaims=AdminSession(session.accessToken,session.refreshToken,session.subject,session.keyThumbprint,
+            session.authority,session.bootCount,session.accessUntilElapsedMs,session.sessionUntilElapsedMs,
+            session.time,session.originalNonce,session.family)
+        val foreign=AdminControlFixture()
+        fun refused(review:AdminRevocationStatus,reason:AdminFailure=AdminFailure.CANCELLED,
+                    client:AdminProtocol=f.client,owner:AdminSession=session,id:String=f.device,
+                    scope:IdentityScope=IdentityScope()) {
+            val before=f.calls.size;val signatures=f.signatures
+            AdminAuthFixture.failure(reason){client.applyRevocation(review,id,owner,scope)}
+            assertEquals(before,f.calls.size);assertEquals(signatures,f.signatures)
+            assertEquals(0L,review.reviewUntilElapsedMs)
+        }
+        refused(f.review(session),client=foreign.client)
+        assertTrue(foreign.calls.isEmpty())
+        refused(f.review(session),owner=sameClaims)
+        val mismatch=f.review(session)
+        refused(mismatch,AdminFailure.INVALID_CONFIGURATION,id=f.device+" ")
+        refused(mismatch)
+        refused(f.review(session),scope=IdentityScope().apply {cancel()})
+        val revoked=f.review(session,"revoked","pending")
+        assertEquals(0L,revoked.reviewUntilElapsedMs)
+        refused(revoked)
+        val prior=f.review(session)
+        f.oauth.boot++
+        refused(prior)
+        f.oauth.boot--
+        val duringSigning=f.review(session)
+        val sent=f.calls.size
+        f.signHook={f.enabled=false}
+        AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE) {
+            f.client.applyRevocation(duringSigning,f.device,session,IdentityScope())
+        }
+        assertEquals(sent,f.calls.size)
+        f.enabled=true;f.signHook=null
+        val afterWrite=f.review(session)
+        f.handler={call->f.reply(f.revocationReceipt(call)).also {session.retire()}}
+        AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE) {
+            f.client.applyRevocation(afterWrite,f.device,session,IdentityScope())
+        }
+        assertEquals(0L,afterWrite.reviewUntilElapsedMs)
+    }
+
     @Test fun cancellationAndLogoutDuringReadNeverPublishDataOrConsumeRefreshOwnership() {
         val f=AdminControlFixture();val session=f.login();val signed=f.signatures
         val cancelled=IdentityScope().apply {cancel()}
@@ -602,7 +689,41 @@ class AdminControlTest {
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
         verifyDiagnosticDenials(f,session)
         verifyRevocationDenials(f,session)
+        verifyRevocationApplyFailures(f,session)
         assertEquals(oauth,f.oauth.calls.size);assertTrue(session.available())
+    }
+
+    private fun verifyRevocationApplyFailures(f:AdminControlFixture,session:AdminSession) {
+        fun attempt(reason:AdminFailure,scope:IdentityScope=IdentityScope(),respond:(AdminControlFixture.Call)->Reply) {
+            val status=f.review(session)
+            val read=f.requestId(f.calls.last())
+            f.handler=respond
+            val before=f.calls.size
+            AdminAuthFixture.failure(reason){f.client.applyRevocation(status,f.device,session,scope)}
+            AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.applyRevocation(status,f.device,session,IdentityScope())}
+            assertEquals(before+1,f.calls.size)
+            f.verify(f.calls.last(),session,reviewRequestId=read)
+        }
+        for((status,code,reason) in listOf(
+            Triple(401,"catalog_denied",AdminFailure.REAUTHENTICATE),
+            Triple(403,"catalog_reauthentication_required",AdminFailure.REAUTHENTICATE),
+            Triple(403,"catalog_denied",AdminFailure.ACCESS_DENIED),
+            Triple(403,"other",AdminFailure.ACCESS_DENIED),
+            Triple(400,"catalog_invalid",AdminFailure.INVALID_CONFIGURATION),
+            Triple(409,"catalog_revision_conflict",AdminFailure.CONFLICT),
+            Triple(409,"other",AdminFailure.INVALID_REPLY),
+            Triple(429,"catalog_quota",AdminFailure.LIMITED),
+            Triple(503,"catalog_unavailable",AdminFailure.TRANSPORT)
+        ))attempt(reason){f.reply("""{"code":"$code"}""",status)}
+        attempt(AdminFailure.REAUTHENTICATE){f.reply("{}",401,mapOf("DPoP-Nonce" to listOf("synthetic-nonce")))}
+        val cancelled=IdentityScope()
+        attempt(AdminFailure.CANCELLED,cancelled){call->cancelled.cancel();f.reply(f.revocationReceipt(call))}
+        // A server commit can outlive its response. Recover by one explicit read only.
+        attempt(AdminFailure.TRANSPORT){throw DeliveryException(DeliveryFailure.EOF)}
+        val before=f.calls.size
+        val verified=f.review(session,"revoked","pending")
+        assertEquals("revoked",verified.controlAccess);assertEquals(0L,verified.reviewUntilElapsedMs)
+        assertEquals(before+1,f.calls.size);f.verify(f.calls.last(),session)
     }
 
     private fun verifyRevocationDenials(f:AdminControlFixture,session:AdminSession) {
@@ -680,6 +801,29 @@ class AdminControlTest {
         AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.deviceRuntime(f.device,session,IdentityScope())}
         verifyDiagnosticBounds(f,session)
         verifyRevocationBounds(f,session)
+        verifyRevocationReceiptBounds(f,session)
+    }
+
+    private fun verifyRevocationReceiptBounds(f:AdminControlFixture,session:AdminSession) {
+        fun bad(make:(AdminControlFixture.Call)->Reply) {
+            val status=f.review(session);val before=f.calls.size
+            f.handler=make
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.applyRevocation(status,f.device,session,IdentityScope())}
+            assertEquals(before+1,f.calls.size);assertEquals(0L,status.reviewUntilElapsedMs)
+        }
+        for((name,wrong) in listOf(
+            "device" to JsonPrimitive("other"),"requestId" to JsonPrimitive(Identity.random()),
+            "controlAccess" to JsonPrimitive("active"),"proxyRevocation" to JsonPrimitive("confirmed"),
+            "extra" to JsonPrimitive(true),"recordedAtMs" to JsonNull,"recordedAtMs" to JsonPrimitive(0),
+            "recordedAtMs" to JsonPrimitive(f.oauth.wall.toString()),"recordedAtMs" to JsonPrimitive(f.oauth.wall-1),
+            "recordedAtMs" to JsonPrimitive(f.oauth.wall+1_001),"recordedAtMs" to JsonPrimitive(9_007_199_254_740_992L)
+        ))bad {call->f.reply(JsonObject(Identity.objectJSON(f.revocationReceipt(call))+(name to wrong)).toString())}
+        bad {call->f.reply(f.revocationReceipt(call).padEnd(1025))}
+        bad {call->f.reply(f.revocationReceipt(call).replaceFirst("{","{\"controlAccess\":\"revoked\","))}
+        bad {call->f.reply(f.revocationReceipt(call),202)}
+        bad {call->f.reply(f.revocationReceipt(call),headers=mapOf("DPoP-Nonce" to listOf("challenge")))}
+        bad {call->f.reply(f.revocationReceipt(call),headers=mapOf("content-type" to listOf("text/plain")))}
+        bad {call->f.reply(f.revocationReceipt(call),headers=mapOf("date" to listOf("invalid")))}
     }
 
     private fun verifyRevocationBounds(f:AdminControlFixture,session:AdminSession) {
@@ -690,6 +834,8 @@ class AdminControlTest {
             val value=AdminControl.objectReply(wire,AdminControl.Read.REVOCATION)
             val status=AdminControl.revocationStatus(value,id,TimeWindow(at,at),wire)
             assertEquals(id,status.device);assertEquals(at,status.observedAtMs)
+            assertEquals(0L,status.reviewUntilElapsedMs)
+            AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.applyRevocation(status,id,session,IdentityScope())}
         }
         val raw=f.revocation()
         val document=Identity.objectJSON(raw)
@@ -775,7 +921,41 @@ class AdminControlTest {
         ))AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){readResult(wire,open)}
     }
 
+    private fun verifyRevocationDeadlines() {
+        val f=AdminControlFixture();val session=f.login()
+        val start=f.oauth.elapsed
+        f.handler={f.oauth.elapsed+=5_000;f.reply(f.revocation(at=f.oauth.wall+950))}
+        val delayed=f.client.revocationStatus(f.device,session,IdentityScope())
+        assertEquals(start+179_000,delayed.reviewUntilElapsedMs)
+        f.oauth.elapsed=delayed.reviewUntilElapsedMs
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){f.client.applyRevocation(delayed,f.device,session,IdentityScope())}
+        assertEquals(1,f.calls.size)
+        val signing=AdminControlFixture();val signed=signing.login()
+        val budget=signing.review(signed)
+        signing.signHook={signing.oauth.elapsed+=20_000L}
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){signing.client.applyRevocation(budget,signing.device,signed,IdentityScope())}
+        assertEquals(1,signing.calls.size)
+        val tls=AdminControlFixture();val current=tls.login()
+        val stale=tls.review(current)
+        val until=stale.reviewUntilElapsedMs
+        tls.oauth.elapsed=until-1_000
+        tls.beforeWrite={child->tls.oauth.elapsed=until;child.admitRequestWrite()}
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){tls.client.applyRevocation(stale,tls.device,current,IdentityScope())}
+        assertEquals(1,tls.calls.size)
+        val aged=AdminControlFixture();val active=aged.login()
+        aged.handler={aged.reply(aged.revocation(at=aged.oauth.wall-30_000L))}
+        val earlier=aged.client.revocationStatus(aged.device,active,IdentityScope())
+        assertEquals(aged.oauth.elapsed+149_000L,earlier.reviewUntilElapsedMs)
+        val moved=AdminControlFixture();val owner=moved.login()
+        val review=moved.review(owner)
+        moved.oauth.elapsed=review.reviewUntilElapsedMs-10_000
+        moved.handler={call->moved.reply(moved.revocationReceipt(call),at=moved.oauth.wall+15_000)}
+        AdminAuthFixture.failure(AdminFailure.CANCELLED){moved.client.applyRevocation(review,moved.device,owner,IdentityScope())}
+        assertEquals(2,moved.calls.size)
+    }
+
     @Test fun newApiClockCanRejectAccessButCannotExtendLeaseOrRollBackItsAcceptedFloor() {
+        verifyRevocationDeadlines()
         val f=AdminControlFixture();val session=f.login();val deadline=session.accessUntilElapsedMs
         f.oauth.elapsed=deadline-5000
         f.handler={f.reply(f.page(),at=f.oauth.wall+10_000)}
@@ -945,7 +1125,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
     }
     fun claims(call:Call)=Identity.objectJSON(Policy.utf8(Policy.decode64(call.headers.getValue("DPoP").split('.')[1])))
     fun verify(call:Call,session:AdminSession,after:String="",prefix:String="",includeReportExpiry:Boolean=false,owner:String="",
-        includeSelectedRoute:Boolean=false,windowId:String="") {
+        includeSelectedRoute:Boolean=false,windowId:String="",reviewRequestId:String="") {
         assertEquals("POST",call.method);assertEquals(oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("DPoP "+session.accessToken,call.headers["Authorization"])
         assertFalse(call.headers.keys.any {it.equals("origin",true)})
@@ -960,6 +1140,11 @@ internal class AdminControlFixture(lifetime:Long=3600) {
                 if(prefix.isNotEmpty())put("prefix",prefix)
                 if(owner.isNotEmpty())put("owner",owner)
             } else put("id",device)
+            if(reviewRequestId.isNotEmpty()) {
+                assertEquals("configuration.revocation.apply",action)
+                assertTrue(body.size in 1..1024)
+                put("confirmDevice",device);put("reviewRequestId",reviewRequestId)
+            }
             if(windowId.isNotEmpty()) {
                 assertEquals("diagnostics.window.result.read",action)
                 put("windowId",windowId)
@@ -974,7 +1159,7 @@ internal class AdminControlFixture(lifetime:Long=3600) {
         assertEquals(when(action) {
             "configuration.devices.list"->32_768
             "configuration.inventory.get"->524_288
-            "diagnostics.window.get","diagnostics.window.result.read","configuration.revocation.get"->1024
+            "diagnostics.window.get","diagnostics.window.result.read","configuration.revocation.get","configuration.revocation.apply"->1024
             else->4096
         },call.max)
         val raw=call.headers.getValue("DPoP").split('.')
@@ -1032,6 +1217,15 @@ internal class AdminControlFixture(lifetime:Long=3600) {
         put("device",device);put("owner","synthetic-owner");put("state","unassigned");put("revision",0);put("hash","")
         put("policyRevision",0);put("mode","");put("approvalUntilMs",0);put("layers",JsonArray(emptyList()));put("currentRevision",0)
         put("publicationSource","not_issued");put("activation",buildJsonObject {put("state","not_issued");put("activePolicyRevision",0)})
+    })
+    fun review(session:AdminSession,access:String="active",peer:String="managed"):AdminRevocationStatus {
+        handler={reply(revocation(access,peer))}
+        return client.revocationStatus(device,session,IdentityScope())
+    }
+    fun requestId(call:Call)=Identity.objectJSON(checkNotNull(call.body).decodeToString()).getValue("requestId").jsonPrimitive.content
+    fun revocationReceipt(call:Call)=Canonical.encode(buildJsonObject {
+        put("device",device);put("requestId",requestId(call));put("controlAccess","revoked")
+        put("recordedAtMs",oauth.wall);put("proxyRevocation","unsupported")
     })
     fun revocation(access:String="active",peer:String="managed",at:Long=oauth.wall,id:String=device)=
         Canonical.encode(buildJsonObject {
