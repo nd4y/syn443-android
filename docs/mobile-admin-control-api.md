@@ -57,8 +57,15 @@ No claim, approval or withdrawal is automatically replayed by this screen.
 
 The UI and controller exchange strictly typed, same-UID messages. Results
 are bounded at 16 KiB. References expire on session replacement or dismissal.
-The recipient's local account screen shows the key thumbprint and comparison
-code together while approval is pending. The ADB status path omits both.
+Within the same admin session the running inventory may keep the last
+nonterminal invitation ID, recipient ID and expiry bounds in memory.
+After a return, only a deliberate status check can read that invitation.
+It must match the recipient. This reference cannot restore a QR code,
+approve a device, authorize a write or survive a new session.
+While approval is pending, the recipient can reveal the key thumbprint
+and comparison code together in a secure dialog. Pause, replacement or the
+local elapsed deadline hides both. A new foreground visit requires another
+tap. The ADB status path omits both values and the disclosure deadline.
 The administrator's secure window renders the QR locally. Copy requires an
 explicit action and marks the clip as sensitive. The system owns clipboard
 retention.

@@ -2,7 +2,7 @@
 
 ## Source usage and scheduling
 
-The local subscription inventory requires 41 journal, 12 scheduling and
+The local subscription inventory requires 42 journal, 12 scheduling and
 9 control outcomes on each emulator. Verify fresh and spent uint64 counters,
 independent quota ages, missing or contradictory evidence, separate readers,
 clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
@@ -15,10 +15,12 @@ delay and verifies that recorded attempts retain their exact next due time.
 A separate encrypted-journal case commits two responses out of receipt order
 at millisecond precision. It checks both lifetime bounds after a delayed
 write, a real backward adjustment, cold reopen and an already expired lease.
+A second case holds the decoder lock through receipt. The response time must
+precede the wait. Cancelling a waiting reader must clear the response body.
 
 ## Mobile invitations
 
-Actions requires 15 named JVM outcomes and 24 instrumentation outcomes
+Actions requires 15 named JVM outcomes and 28 instrumentation outcomes
 for the wire format, signed discovery, invitation lifetime, bounded Binder
 messages, controller, QR delivery and on-device admin screens. Missing,
 duplicated and foreign-class substitutions fail the evidence checks.
@@ -26,6 +28,12 @@ Five invitation classes each retain the 90% line coverage requirement.
 The recipient lookup accepts the exact account, signed service ID and
 revision only. A 280 dp screen with 200% font scale verifies the displayed
 expiration. Changing owners and switching to manual entry retire the review.
+Stop and resume the activity with an issued invitation. Verify that only
+an explicit status check reads it again and that no QR code is restored.
+Replace the session, expire a captured action and confirm that neither
+can dispatch a stale request. The recipient must explicitly reveal the
+pairing details on each visit. Both values disappear together on expiry,
+including when a controller read stalls.
 
 The pinned Control Plane produces a fresh signed test enrollment link.
 The Android administrative protocol verifies that link and processes

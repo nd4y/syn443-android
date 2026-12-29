@@ -7,9 +7,12 @@ import android.content.ContentResolver
 import androidx.activity.compose.LocalActivity
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.selection.DisableSelection
 import io.syn443.android.EnrollmentActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
@@ -20,11 +23,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -40,13 +46,24 @@ import org.json.JSONObject
 internal class AccountStatusUpdates {
     private var previous: String? = null
 
-    fun changed(payload: String?): JSONObject? {
+    fun changed(payload: String?, consumePair: (JSONObject) -> Unit = {}): JSONObject? {
         val raw = payload ?: "{}"
         // JSONObject uses reference equality. Replacing it on every poll
         // would invalidate the entire account and VPN controls every second.
         if (previous == raw) return null
-        previous = raw
-        return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        val status = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        if (status.has("pairCode") || status.has("inviteThumbprint") || status.has("inviteUntilElapsedMs")) {
+            // Never keep a code or fingerprint in the account's deduplication
+            // cache. Even an identical reply must be read again after resume.
+            consumePair(status)
+            status.remove("pairCode")
+            status.remove("inviteThumbprint")
+            status.remove("inviteUntilElapsedMs")
+            val withoutPair = status.toString()
+            if (previous == withoutPair) return null
+            previous = withoutPair
+        } else previous = raw
+        return status
     }
 
     override fun toString() = "AccountStatusUpdates([redacted])"
@@ -55,7 +72,35 @@ internal class AccountStatusUpdates {
 // The controls must render one reply with the foreground visit that admitted
 // it. Child compositions never re-read the mutable holder for display. Only
 // event admissions and results crossing a suspension consult the live reply.
-private class AccountFrame(val status: JSONObject, val visit: Long)
+private class AccountFrame(val status: JSONObject, val visit: Long, val pairing: Pairing? = null)
+
+private class Pairing(
+    val generation: Long, val code: String, val fingerprint: String, val untilMs: Long, val owner: Any = Any(),
+) {
+    override fun toString() = "Pairing([redacted])"
+}
+
+private fun pairingReview(status: JSONObject, previous: Pairing?, nowMs: Long): Pairing? {
+    if (status.opt("phase") != "INVITING" || status.opt("inviteState") != "pending_approval") return null
+    val code = status.opt("pairCode") as? String ?: return null
+    val key = status.opt("inviteThumbprint") as? String ?: return null
+    fun number(name: String): Long? = when (val value = status.opt(name)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }
+    val until = number("inviteUntilElapsedMs") ?: return null
+    val generation = number("generation") ?: return null
+    if (generation < 0 || nowMs < 0 || until <= nowMs || until - nowMs > 600_000L ||
+        !code.matches(Regex("[0-9]{6}")) ||
+        !key.matches(Regex("[A-Za-z0-9_-]{43}"))) return null
+    if (previous != null && previous.untilMs > nowMs && previous.generation == generation &&
+        previous.code == code && previous.fingerprint == key) {
+        // Polls may shorten the bound, but never extend an existing disclosure.
+        return if (previous.untilMs <= until) previous else Pairing(generation, code, key, until, previous.owner)
+    }
+    return Pairing(generation, code, key, until)
+}
 
 @Composable
 internal fun LoginControls(
@@ -65,6 +110,7 @@ internal fun LoginControls(
     startLogin: (suspend (Long) -> Boolean)? = null,
     restartLogin: (suspend (Long,Long) -> Boolean)? = null,
     chooseRouteSelection: (suspend (Long, Boolean) -> Boolean)? = null,
+    pairingClock: () -> Long = SystemClock::elapsedRealtime,
     readAccount: suspend (ContentResolver) -> Bundle? = { resolver ->
         resolver.withControllerReader { it.accountStatus() }
     },
@@ -83,6 +129,9 @@ internal fun LoginControls(
     DisposableEffect(lifecycle) {
         val observer=LifecycleEventObserver {_,event->
             if (event == Lifecycle.Event.ON_PAUSE) foregroundVisit++
+            if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) && published.pairing != null) {
+                published = AccountFrame(published.status, -1L)
+            }
             visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             panelForeground=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }
@@ -113,11 +162,14 @@ internal fun LoginControls(
                 // with a result belonging to the previous foreground visit.
                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@repeatOnLifecycle
                 if (visit != foregroundVisit || readResumed != panelForeground) continue
-                val fresh = updates.changed(payload)
+                var pairing: Pairing? = null
+                val fresh = updates.changed(payload) {
+                    if (readResumed) pairing = pairingReview(it, published.pairing, pairingClock())
+                }
                 val admittedVisit = if (readResumed) visit else -1L
                 val status = fresh ?: published.status
-                if (fresh != null || published.visit != admittedVisit) {
-                    published = AccountFrame(status, admittedVisit)
+                if (fresh != null || published.visit != admittedVisit || published.pairing !== pairing) {
+                    published = AccountFrame(status, admittedVisit, pairing)
                 }
                 // Authorization work must keep advancing on identical snapshots.
                 val awaitingPermit = needsForegroundRenewal(
@@ -132,6 +184,15 @@ internal fun LoginControls(
         }
     }
     val frame = published
+    val pairing = frame.pairing
+    LaunchedEffect(pairing) {
+        if (pairing != null) {
+            // The account reader can be suspended in Binder beyond the deadline.
+            delay((pairing.untilMs - pairingClock()).coerceAtLeast(0L))
+            val live = published
+            if (live.pairing === pairing) published = AccountFrame(live.status, live.visit)
+        }
+    }
     val status = frame.status
     val statusVisit = frame.visit
     val phase=status.optString("phase");val generation=status.optLong("generation",-1)
@@ -307,6 +368,19 @@ internal fun LoginControls(
         val updateOffline = phase == "POLICY_CACHED" && cachedPermit &&
             (reason == "TRANSPORT" || reason == "UNAVAILABLE")
         AccountHeading(status, phase, cachedPermit, updateOffline)
+        if (current && pairing != null) {
+            val owner = pairing.owner
+            // An action captured by accessibility must not be rebound to a different recipient.
+            key(owner) {
+                PairingControls(pairing) {
+                    val live = published
+                    val details = live.pairing
+                    panelForeground && foregroundVisit == statusVisit && live.visit == statusVisit &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        details != null && details.owner === owner && pairingClock() < details.untilMs
+                }
+            }
+        }
         AccountMessage(status, phase, reason, cachedPermit, updateOffline)
         if(canRestartLogin && !vpnStopped)
             Text("Отключите VPN, чтобы открыть Keycloak. После входа подключите VPN снова.",Modifier.testTag("auth-reauth-stop-required"))
@@ -512,16 +586,45 @@ private fun AccountHeading(status: JSONObject, phase: String, cachedPermit: Bool
         Modifier.testTag("auth-title").semantics { heading() },
         style = MaterialTheme.typography.titleLargeEmphasized,
     )
-    val pairCode = status.optString("pairCode")
-    val thumbprint = status.optString("inviteThumbprint")
-    if (phase == "INVITING" && status.optString("inviteState") == "pending_approval" &&
-        pairCode.matches(Regex("[0-9]{6}")) && thumbprint.matches(Regex("[A-Za-z0-9_-]{43}"))) {
-        Text("Код сверки с администратором - " + pairCode, Modifier.testTag("invite-pair-code"))
-        Text("Отпечаток ключа этого устройства", style = MaterialTheme.typography.labelLarge)
-        Text(thumbprint, Modifier.fillMaxWidth().testTag("invite-key-fingerprint"),
-            style = MaterialTheme.typography.bodyMedium.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
-    }
     Text(phaseMessage(status, phase, cachedPermit, updateOffline), Modifier.testTag("auth-phase"))
+}
+
+@Composable
+private fun PairingControls(pairing: Pairing, current: () -> Boolean) {
+    var offer by remember { mutableStateOf<Any?>(Any()) }
+    val ticket = offer
+    key(ticket) {
+        FilledTonalButton(
+            shapes = ButtonDefaults.shapes(), enabled = ticket != null,
+            onClick = { if (ticket != null && offer === ticket && current()) offer = null },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("invite-show-pair"),
+        ) { Text("Показать код и отпечаток ключа") }
+    }
+    if (ticket == null) {
+        AlertDialog(
+            onDismissRequest = { offer = Any() },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            title = { Text("Сверка с администратором") },
+            text = {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+                    DisableSelection {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Сверьте отпечаток ключа и сообщите код только администратору, который вас пригласил.")
+                            Text("Код сверки с администратором - " + pairing.code, Modifier.testTag("invite-pair-code"),
+                                style = MaterialTheme.typography.titleMediumEmphasized)
+                            Text("Отпечаток ключа этого устройства", style = MaterialTheme.typography.labelLarge)
+                            Text(pairing.fingerprint, Modifier.fillMaxWidth().testTag("invite-key-fingerprint"),
+                                style = MaterialTheme.typography.bodyMedium.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(shapes = ButtonDefaults.shapes(), onClick = { offer = Any() },
+                    modifier = Modifier.testTag("invite-hide-pair")) { Text("Скрыть") }
+            },
+        )
+    }
 }
 
 @Composable

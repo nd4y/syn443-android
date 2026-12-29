@@ -615,7 +615,8 @@
         "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionLimitsTest.kt",
         "tools/run_local_feed_https.py",
         "tools/test_run_local_feed_https.py",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#responseTimePrecedesDecoderContentionAndCancellationClearsTheBody"
       ],
       "remainingScope": "Separate local estimates, accounting for shared chains, freshness thresholds for cost-based selection and physical acceptance remain open.",
       "implementationScope": "Local source cards separate accepted addresses, the most recent attempt, expiry, exhaustion and the provider observation time. Verified direct counters and an optional reader-scoped panel header supply full uint64 byte amounts, clamped remainder and a distinct unknown-limit state. Samples expire at the earliest applicable lease or period boundary, including across sleep or restart. They cannot change access, select an exit or measure an individual device. Writers keep independent response times and age other sources at the serialized update. Waiting for the journal cannot extend a sample lifetime."
@@ -2998,7 +2999,9 @@
         "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/InvitationProtocol.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationWireTest.kt",
-        "tools/fixtures/mobile_invitation_interop_test.go.txt"
+        "tools/fixtures/mobile_invitation_interop_test.go.txt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationReturnTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationPrivacyTest.kt"
       ],
       "remainingScope": "Verify both phones with an isolated live invitation, QR scanning, system clipboard preview and registration withdrawal using a disposable registration.",
       "implementationScope": "A read-only check shows the dated SYN443 registration state and managed NetBird outcome for an exact ID, even after the registration leaves the active inventory. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result. The administrator prepares and issues a time-limited invitation, reviews its current status, confirms a device key with six digits and can revoke the invitation independently of the registration. QR rendering is local. Copying is explicit and the app does not send the link to a third party. A one-owner lookup can prepare a review for the first device. The signed service revision and server deadline bound the separate issue request. Manual entry remains explicit."
@@ -3429,7 +3432,9 @@
         "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
         "docs/mobile-admin-native-ui.md",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationWireTest.kt",
-        "tools/fixtures/mobile_invitation_interop_test.go.txt"
+        "tools/fixtures/mobile_invitation_interop_test.go.txt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationReturnTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationPrivacyTest.kt"
       ],
       "implementationScope": "Local QR decoding, URI and paste share the invitation preview. Camera access is requested on an explicit scan. Cancellation and denial preserve manual enrollment. The administrator can show the enrollment URI as a local QR or explicitly copy the identical URI. Oversized links have a copy option. A one-owner lookup can prepare a review for the first device. The signed service revision and server deadline bound the separate issue request. Manual entry remains explicit.",
       "remainingScope": "Verify an optical read of a newly issued invitation on a clean physical device and the full claim, pairing and policy delivery flow."

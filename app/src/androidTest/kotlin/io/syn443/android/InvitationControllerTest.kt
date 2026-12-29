@@ -322,6 +322,12 @@ class InvitationControllerTest {
             server.claimUnavailable=false
             onNodeWithTag("auth-retry").assertTextEquals("Повторить").assertIsDisplayed().performClick()
             screen("Ожидается подтверждение администратора")
+            onNodeWithTag("invite-pair-code").assertDoesNotExist()
+            onNodeWithTag("invite-key-fingerprint").assertDoesNotExist()
+            assertFalse(controller.status().has("inviteUntilElapsedMs"))
+            val deadline = controller.accountStatus().getLong("inviteUntilElapsedMs")
+            assertTrue(deadline - SystemClock.elapsedRealtime() in 1L..600_000L)
+            onNodeWithTag("invite-show-pair").assertIsEnabled().assertIsDisplayed().performClick()
             onNodeWithTag("invite-pair-code").assertTextContains(server.state.pairCode,substring=true)
             onNodeWithTag("invite-key-fingerprint").assertTextContains(claim.first, substring = false)
             assertFalse(controller.status().has("inviteThumbprint"))

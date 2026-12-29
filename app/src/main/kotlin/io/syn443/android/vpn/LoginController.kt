@@ -103,6 +103,17 @@ class LoginController private constructor(private val context:android.app.Applic
         val code = if (state == "pending_approval" && reply.state.error.isEmpty()) reply.state.pairCode else ""
         val expiry = reply.state.expires
         val time = reply.time
+
+        fun untilElapsedMs(boot: Int, now: Long): Long {
+            val upper = time.window(boot, now).upperMs
+            val remaining = Math.subtractExact(Math.multiplyExact(expiry, 1_000L), upper)
+            if (remaining <= 0L) return 0L
+            // The same upper drift bound as TrustedTime, even if the next
+            // controller status read stalls while the code is on screen.
+            val delta = minOf(remaining, 600_000L)
+            return Math.addExact(now, delta - (delta + 4_999L) / 5_000L)
+        }
+
         override fun toString() = "InvitePresentation([redacted])"
     }
     @Volatile private var invitePresentation: InvitePresentation? = null
@@ -1388,11 +1399,14 @@ class LoginController private constructor(private val context:android.app.Applic
                     s.phase == LoginPhase.INVITING && it.generation == s.generation && it.key == s.thumbprint
                 }
                 result.put("inviteState", claim?.state.orEmpty())
-                if (privateAccount && claim != null && claim.code.isNotEmpty() &&
-                    runCatching { claim.time.window(boot(), elapsed()).upperMs / 1000 < claim.expiry }.getOrDefault(false) &&
-                    journal.isCurrent(s) && invitePresentation === claim) {
-                    result.put("pairCode", claim.code)
-                    result.put("inviteThumbprint", claim.key)
+                if (privateAccount && claim != null && claim.code.isNotEmpty()) {
+                    val now = elapsed()
+                    val deadline = runCatching { claim.untilElapsedMs(boot(), now) }.getOrDefault(0L)
+                    if (now in 0L until deadline && journal.isCurrent(s) && invitePresentation === claim) {
+                        result.put("pairCode", claim.code)
+                        result.put("inviteThumbprint", claim.key)
+                        result.put("inviteUntilElapsedMs", deadline)
+                    }
                 }
             }
             .put("assignedPolicy",assignedRuntime.status(s))

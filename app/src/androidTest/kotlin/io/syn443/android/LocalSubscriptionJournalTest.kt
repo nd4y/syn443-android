@@ -229,6 +229,98 @@ class LocalSubscriptionJournalTest {
         assertEquals(digest, open(dir).project(base, 1001L).digest)
     }
 
+    @Test fun responseTimePrecedesDecoderContentionAndCancellationClearsTheBody(): Unit = runBlocking {
+        val panel = plan()
+        val source = panel.subscriptions.single()
+        val receivedAt = 4_000_000L
+        val receivedTick = 7_000_000L
+        val started = receivedAt - 100L
+        var wall = receivedAt
+        var tick = receivedTick
+        var checks = 0
+        val route = object : HttpRoute by TestNetwork() {
+            override fun check() {
+                checks++
+                if (checks == 1) {
+                    // Revalidating ownership can itself wait for the journal lock.
+                    wall += 5L
+                    tick += 500L
+                }
+            }
+        }
+        // At receipt, exactly one second of this hourly measurement remains.
+        fun reply() = accessReply("v1;quota=ok;expires=7200").withAge("3598900")
+            .withUsage("v1;used=2;total=10;ageMs=3598900")
+        val response = reply()
+        val decoder = kotlinx.coroutines.sync.Mutex(locked = true)
+        val stamped = CompletableDeferred<Unit>()
+        var fetchThread: Thread? = null
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            LocalSubscriptionRefresh.fetchAndObserve(panel, source, 0L, started, route, decoder,
+                elapsedMs = { assertSame(fetchThread, Thread.currentThread()); tick },
+                wallMs = {
+                    assertSame(fetchThread, Thread.currentThread())
+                    wall.also { stamped.complete(Unit) }
+                }) {
+                fetchThread = Thread.currentThread()
+                response
+            }
+        }
+        try {
+            kotlinx.coroutines.withTimeout(5_000L) { stamped.await() }
+            assertFalse(pending.isCompleted)
+            assertEquals(0, checks)
+            wall += 5L
+            tick += 1_500L
+        } finally { decoder.unlock() }
+        val update = pending.await()
+        assertTrue(response.body.isNotEmpty() && response.body.all { it == 0.toByte() })
+        assertEquals(2, checks)
+        assertEquals("ok", update.result)
+        assertEquals(receivedAt, update.at)
+        val usage = checkNotNull(update.usage)
+        assertEquals(receivedTick, checkNotNull(usage.receivedElapsedMs))
+        assertEquals(receivedAt + 1_000L, usage.observedAtMs + 3_600_000L)
+        assertEquals(10L, wall - receivedAt)
+        assertEquals(2_000L, tick - receivedTick)
+        fun open() = LocalSubscriptionJournal(folder.root, { 13 }, { tick }) { secret }
+        open().record(panel, 0, update, maintenanceAtMs = wall)
+        val row = open().describeAt(panel, wall).getJSONObject(0)
+        assertEquals(receivedAt, row.getLong("updatedAt"))
+        assertEquals(receivedAt, row.getLong("attemptedAtMs"))
+        assertEquals(7200L, row.getLong("effectiveUntilSeconds"))
+        assertFalse(row.has("usage"))
+        assertEquals(panel.withAddresses(mapOf(0 to mapOf(key to address()))).digest,
+            open().project(panel, 4_001L).digest)
+
+        // Cancellation may win either before IO hands off the reply or while decoding is queued.
+        for (atHandoff in listOf(true, false)) {
+            val late = reply()
+            val blocked = kotlinx.coroutines.sync.Mutex(locked = true)
+            val captured = CompletableDeferred<Unit>()
+            val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+                val job = checkNotNull(coroutineContext[kotlinx.coroutines.Job])
+                LocalSubscriptionRefresh.fetchAndObserve(panel, source, 0L, started, route, blocked,
+                    elapsedMs = { receivedTick }, wallMs = { captured.complete(Unit); receivedAt }) {
+                    if (atHandoff) job.cancel()
+                    late
+                }
+            }
+            try {
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    if (!atHandoff) {
+                        captured.await()
+                        cancelled.cancel()
+                    }
+                    cancelled.join()
+                }
+                assertTrue(cancelled.isCancelled)
+                assertTrue(late.body.isNotEmpty() && late.body.all { it == 0.toByte() })
+                assertEquals(2, checks)
+            } finally { blocked.unlock() }
+        }
+    }
+
     @Test fun delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance() {
         val panel = twoSources(60, 1440)
         val other = listOf(8, 8, 8, 8).joinToString(".")

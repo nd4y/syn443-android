@@ -134,8 +134,8 @@ internal object LocalSubscriptionRefresh {
                 val scope = IdentityScope()
                 try {
                     val committing = AtomicBoolean(false)
-                    val response = try {
-                        runInterruptible(Dispatchers.IO) {
+                    try {
+                        fetchAndObserve(target.plan, source, previous, requestStartedAt, route) {
                             SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
                                 .fetch(request, route, scope, deniedOrigins, strictOrigin = true,
                                     requestPanelUsage = source.isPanel, onFirstWrite = {
@@ -153,17 +153,33 @@ internal object LocalSubscriptionRefresh {
                         if (committing.get()) throw RefreshDeferred()
                         throw failure
                     }
-                    try {
-                        decoding.withLock {
-                            route.check()
-                            val received = android.os.SystemClock.elapsedRealtime()
-                            observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt, received)
-                                .also { route.check() }
-                        }
-                    } finally { response.body.fill(0) }
                 } finally { scope.cancel() }
             }
         }
+    }
+
+    internal suspend fun fetchAndObserve(
+        plan: LocalRoutePlan, source: LocalSubscription, previous: Long, requestStartedAt: Long, route: HttpRoute,
+        decoder: Mutex = decoding, elapsedMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+        wallMs: () -> Long = System::currentTimeMillis, fetch: () -> Reply,
+    ): Observation {
+        // Cancellation can discard the result on the way back from IO.
+        // Own the body across that handoff as well as the wait for the decoder.
+        var body: ByteArray? = null
+        try {
+            val (response, receivedElapsed, receivedAt) = runInterruptible(Dispatchers.IO) {
+                val reply = fetch()
+                body = reply.body
+                // Neither the dispatcher queue nor route revalidation can renew a sample.
+                Triple(reply, elapsedMs(), wallMs())
+            }
+            return decoder.withLock {
+                currentCoroutineContext().ensureActive()
+                route.check()
+                observe(plan, source, response, receivedAt, previous, requestStartedAt, receivedElapsed)
+                    .also { route.check() }
+            }
+        } finally { body?.fill(0) }
     }
 
     /** A worker can consume only its own slot. A missing grant is a controller

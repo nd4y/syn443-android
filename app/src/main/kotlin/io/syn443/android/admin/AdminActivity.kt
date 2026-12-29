@@ -108,6 +108,19 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     var visible by remember(lifecycle, bridge) { mutableStateOf(false) }
     var foregroundSession by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
     var invitationVisit by remember(lifecycle, bridge) { mutableStateOf<Any?>(null) }
+    val recentInvitation = remember(lifecycle, bridge, model.status.generation, model.status.phase) {
+        RecentInvitation()
+    }
+    DisposableEffect(recentInvitation) {
+        onDispose { recentInvitation.clear() }
+    }
+    recentInvitation.reference?.let { reference ->
+        LaunchedEffect(reference) {
+            val now = elapsedMs()
+            if (reference.valid(now)) delay(reference.untilElapsedMs - now)
+            if (recentInvitation.reference === reference) recentInvitation.clear()
+        }
+    }
     var operation by remember {mutableStateOf<Job?>(null)}
     var sequence by remember {mutableStateOf(0L)}
     var resumedVisit by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
@@ -771,6 +784,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             } else throw AdminUiFailure("REAUTHENTICATE")
         }},
         logout={val generation=model.status.generation;execute(cancelExisting=true) {ticket->
+            recentInvitation.clear()
             model = AdminUiModel(status = model.status, working = true)
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
@@ -892,7 +906,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 }
             }
             AdminInvitationDialog(favoriteOwner, model.userFilter.owner, bridge,
-                close = { endVisit(false) }, sessionLost = { endVisit(true) }, elapsedMs = elapsedMs)
+                close = { endVisit(false) }, sessionLost = { endVisit(true) },
+                elapsedMs = elapsedMs, recent = recentInvitation)
         }
     }
     else if(comparison!=null)AdminComparisonScreen(comparison,AdminComparisonActions(
@@ -919,6 +934,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         viewComparison={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.PAGE,
             section=AdminComparisonSection.DIFF,binding=editor.comparisonBinding)},
         login={val generation=model.status.generation;model=model.copy(editor=null);execute {ticket->
+            recentInvitation.clear()
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
             val observed=status(ticket)

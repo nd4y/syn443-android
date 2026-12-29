@@ -2162,6 +2162,10 @@ ADMIN_INVITATION_REQUIRED = {
         ('io.syn443.android.AdminInvitationUiTest', 'phoneApprovalAndWithdrawalRequireSeparateFreshLookups'),
         ('io.syn443.android.AdminInvitationUiTest', 'expiredConfirmationAndChangedOwnerCannotReuseAReview'),
         ('io.syn443.android.AdminInvitationUiTest', 'sessionChangeOrClosingDiscardsLateInvitationResults'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationRequiresExplicitStatusReadAfterReturn'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationCannotCrossGenerationOrExpiry'),
+        ('io.syn443.android.InvitationPrivacyTest', 'pairingDetailsRequireAnExplicitTapOnEachForegroundVisit'),
+        ('io.syn443.android.InvitationPrivacyTest', 'changedOrExpiredApprovalHidesBothDetailsAndRejectsLateTaps'),
     ],
 }
 if mode in ADMIN_INVITATION_REQUIRED:
@@ -3300,6 +3304,7 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'responseTimePrecedesDecoderContentionAndCancellationClearsTheBody',
             'delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance',
             'countersNeverAuthorizeAccessAndOnlyBelongToTheirMeasuredSource',
             'providerSamplesExpireOnEitherClockWithoutLosingAConfirmedAddress',

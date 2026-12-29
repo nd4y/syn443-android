@@ -82,6 +82,30 @@ private fun invitationStatus(view: AdminInviteView): String = when (view.state) 
     else -> "Состояние не подтверждено"
 }
 
+// Retain one reference in the authenticated activity during a switch to
+// another app. Never keep the QR, URL, pairing code, fingerprint or handle.
+internal class RecentInvitation {
+    class Reference(val id: String, val owner: String, private val issuedAt: Long, val untilElapsedMs: Long) {
+        fun valid(now: Long) = now in issuedAt until untilElapsedMs
+        override fun toString() = "InvitationReference([redacted])"
+    }
+
+    var reference by mutableStateOf<Reference?>(null)
+        private set
+
+    fun record(view: AdminInviteView, now: Long) {
+        if (view.state == "issued" && view.link.isNotEmpty()) {
+            reference = if (editorDigest(view.id) && editorDigest(view.owner) && now >= 0L &&
+                view.untilElapsedMs > now && view.untilElapsedMs - now <= 600_000L)
+                Reference(view.id, view.owner, now, view.untilElapsedMs) else null
+        } else if (view.id == reference?.id && view.state in setOf("completed", "expired", "revoked")) {
+            clear()
+        }
+    }
+
+    fun clear() { reference = null }
+}
+
 /** This visit owns the volatile form, the only active operation and all of its callbacks. */
 private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initialOwner: String) {
     val screen = UUID.randomUUID().toString().replace("-", "")
@@ -193,8 +217,12 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
         }
     }
 
-    fun submit(from: InvitePage, command: AdminInviteCommand, scope: CoroutineScope, now: () -> Long, lost: () -> Unit) {
+    fun submit(from: InvitePage, command: AdminInviteCommand, scope: CoroutineScope, now: () -> Long,
+               lost: () -> Unit, recent: RecentInvitation?, resume: RecentInvitation.Reference? = null) {
         if (closed || !foreground || page !== from || from.step == InviteStep.WAIT) return
+        fun canResume() = resume == null || (resume === recent?.reference && resume.valid(now()) &&
+            from.step == InviteStep.FORM && command.action == "get" && command.id == resume.id)
+        if (!canResume()) return
         if (!from.fresh(now())) { page = from.expired(); return }
         // Remove the previous controls and the pairing code synchronously, before any suspension.
         val waiting = InvitePage(InviteStep.WAIT)
@@ -205,6 +233,7 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
                 checkSession(start = true)
                 if (closed || page !== waiting) return@launch
                 if (!foreground || !from.fresh(now())) { page = from.expired(); return@launch }
+                if (!canResume()) { page = InvitePage(notice = "Срок приглашения истёк."); return@launch }
                 val result = try {
                     bridge.invitation(generation, screen, command)
                 } catch (cancel: CancellationException) {
@@ -217,7 +246,16 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
                     throw error
                 }
                 checkSession(start = false)
-                if (!closed && page === waiting) page = receive(from, command, result, now())
+                if (!closed && page === waiting) {
+                    if (resume != null) {
+                        if (!canResume()) { page = InvitePage(notice = "Срок приглашения истёк."); return@launch }
+                        require(result.owner == resume.owner)
+                    }
+                    val observed = now()
+                    page = receive(from, command, result, observed)
+                    if (command.action == "issue" || command.action == "get" || command.action == "revoke")
+                        recent?.record(result, observed)
+                }
             } catch (cancel: CancellationException) {
                 if (!closed && page === waiting && isActive) page = failure(from, command.action, "CANCELLED", false)
                 throw cancel
@@ -242,8 +280,9 @@ internal fun AdminInvitationDialog(
     close: () -> Unit,
     sessionLost: () -> Unit,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime,
+    recent: RecentInvitation? = null,
 ) {
-    AdminInvitationRoute(generation, initialOwner, bridge, close, sessionLost, elapsedMs) { dismiss, content ->
+    AdminInvitationRoute(generation, initialOwner, bridge, close, sessionLost, elapsedMs, recent) { dismiss, content ->
         AdminAccessFrame(true, dismiss, content)
     }
 }
@@ -256,6 +295,7 @@ internal fun AdminInvitationRoute(
     close: () -> Unit,
     sessionLost: () -> Unit,
     elapsedMs: () -> Long,
+    recent: RecentInvitation? = null,
     frame: @Composable (dismiss: () -> Unit, content: @Composable () -> Unit) -> Unit,
 ) {
     val visit = remember(generation, initialOwner, bridge) { InviteVisit(generation, bridge, initialOwner) }
@@ -309,11 +349,20 @@ internal fun AdminInvitationRoute(
                 if (review != null && !page.fresh(clock())) {
                     SideEffect { visit.expire(review) }
                 } else {
-                    InviteContent(page, clock, change = {
+                    val previous = recent?.reference?.takeIf {
+                        (initialOwner.isEmpty() || initialOwner == it.owner) && it.valid(clock())
+                    }
+                    InviteContent(page, clock, resume = previous?.let { ref ->
+                        {
+                            focus.clearFocus()
+                            visit.submit(page, AdminInviteCommand("get", id = ref.id), scope,
+                                { clock() }, { lost() }, recent, ref)
+                        }
+                    }, change = {
                         visit.change(page, if (page.fresh(clock())) it else page.expired())
                     }, send = {
                         focus.clearFocus()
-                        visit.submit(page, it, scope, { clock() }, { lost() })
+                        visit.submit(page, it, scope, { clock() }, { lost() }, recent)
                     }, close = ::finish)
                 }
             }
@@ -360,6 +409,7 @@ private fun InviteInput(tag: String, label: String, value: String, update: (Stri
 private fun InviteContent(
     page: InvitePage,
     clock: () -> Long,
+    resume: (() -> Unit)?,
     change: (InvitePage) -> Unit,
     send: (AdminInviteCommand) -> Unit,
     close: () -> Unit,
@@ -387,6 +437,7 @@ private fun InviteContent(
             }
             when (page.step) {
                 InviteStep.FORM -> {
+                    if (resume != null) InviteButton("recent", "Проверить последнее приглашение") { resume() }
                     Text("Новое устройство", style = MaterialTheme.typography.titleMediumEmphasized)
                     Text(if (page.manual) "Для прежних версий сервиса введите отпечаток прав получателя вручную."
                         else "Проверьте права получателя на сервере. Срок ссылки может быть короче выбранного.",
@@ -436,6 +487,9 @@ private fun InviteContent(
                 }
                 InviteStep.DELIVERY -> {
                     val issued = checkNotNull(view)
+                    if (resume != null) Text("После отправки вернитесь в «Приглашения» и нажмите " +
+                        "«Проверить последнее приглашение». Ссылка повторно не показывается.",
+                        style = MaterialTheme.typography.bodyMedium)
                     AdminInvitationLink(issued.link, issued.untilElapsedMs, true,
                         { change(lookup(page.id, "Ссылка скрыта. Проверьте состояние приглашения.")) }, clock)
                     InviteButton("inspect", "Проверить состояние") { send(AdminInviteCommand("get", id = page.id)) }
