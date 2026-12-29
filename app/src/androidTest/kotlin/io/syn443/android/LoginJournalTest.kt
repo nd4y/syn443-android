@@ -64,6 +64,29 @@ class LoginJournalTest {
     }
     private fun assignment(s:LoginIntent)=AssignmentState(AssignmentIdentity(s.authority,s.generation,s.deviceId,s.thumbprint),
         Journal(desired="synthetic-private-assignment-"+"x".repeat(70_000)),TrustedTime(1,1000,1_800_000_000_000,1_800_000_001_000))
+
+    @Test fun diagnosticCounterFenceStopsAtAssignmentRewriteAndAccountRetirement() = withFixture { fixture ->
+        val login = registered(fixture)
+        val store = fixture.journal
+        val accepted = store.captureDiagnosticFence(login)
+        assertTrue(store.ownsDiagnosticFence(accepted))
+        assertSame(accepted, store.captureDiagnosticFence(login))
+        store.prepareAssignment(login, assignment(login)).use { candidate ->
+            assertTrue(store.ownsDiagnosticFence(accepted))
+            store.commitAssignment(login, candidate)
+        }
+        assertFalse(store.ownsDiagnosticFence(accepted))
+        val current = store.captureDiagnosticFence(login)
+        assertNotSame(accepted, current)
+        assertFalse(LoginJournal(context, fixture.name).ownsDiagnosticFence(current))
+        val retired = store.commit(login, LoginRecovery.cancel(login, login.generation))
+        assertFalse(store.ownsDiagnosticFence(current))
+        reason(LoginStorageFailure.STALE) { store.captureDiagnosticFence(login) }
+        val retiring = store.captureDiagnosticFence(retired)
+        assertTrue(store.eraseRetired(retired))
+        assertFalse(store.ownsDiagnosticFence(retiring))
+    }
+
     @Test fun assignmentJournalIsSeparateEncryptedAndCancellationFencesLateStorage() = withFixture {f->
         val s=registered(f);val value=assignment(s)
         assertNull(f.journal.readAssignment(s))

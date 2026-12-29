@@ -2,6 +2,8 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
+import io.syn443.policy.Verified
+import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -48,6 +50,9 @@ data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val ti
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
     val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null) {
     override fun toString()="PolicyReply([redacted])"
+}
+data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:TrustedTime) {
+    override fun toString()="DiagnosticWindowReply([redacted])"
 }
 
 /** Immutable request must be persisted before dispatch; retries retain the exact body and ID. */
@@ -176,10 +181,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class TelemetryUnavailable:Exception()
     private class RuntimeObservationUnavailable:Exception()
     private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
-        maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false):Delivered =
-        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope)
+        maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
+        acceptDiagnosticWindow:Boolean=false):Delivered =
+        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,acceptDiagnosticWindow)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
-        maxReply:Int, acceptMeasurementScope:Boolean=false):Delivered {
+        maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
@@ -193,6 +199,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             if(acceptMeasurementScope) {
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Measurement-Scope"]="1"
+            }
+            if(acceptDiagnosticWindow) {
+                check(path=="/v1/device/policy" && body==null && !acceptMeasurementScope)
+                headers["X-SYN443-Accept-Diagnostic-Window"]="1"
             }
             val reply=request(scope,method,url,headers,body,maxReply)
             if(reply.status==401 && attempt==0 && json(reply)["code"]?.text()=="use_dpop_nonce") {
@@ -302,6 +312,25 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             result.reply.single("x-syn443-measurement-scope")?.let { VerifiedMeasurementScope.verify(it,policy,bootstrap.roots) }
         }.getOrNull() else null
         PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope)
+    }
+    /** This pull never returns a policy for staging or changes the device session. */
+    fun diagnosticWindow(current:SessionReply,active:Verified,scope:IdentityScope):DiagnosticWindowReply?=checked {
+        bound(current)
+        val device=current.session.deviceId
+        require(active.payload.targetDevice==device && active.payload.keyThumbprint==thumbprint)
+        val authorizedUntil=minOf(current.session.accessUntilMs,active.payload.offlineUntilMs)
+        require(current.time.window(boot(),elapsed()).upperMs<authorizedUntil)
+        val response=api("/v1/device/policy",null,current.session.accessToken,current.session.nonce,current.time,scope,
+            acceptDiagnosticWindow=true)
+        val raw=response.reply.single("x-syn443-diagnostic-window") ?: return@checked null
+        require(response.reply.single("content-type")=="application/jose")
+        val window=response.time.window(boot(),elapsed())
+        require(window.upperMs<authorizedUntil)
+        val delivered=Policy.verifyBound(Policy.utf8(response.reply.body),bootstrap.roots,device,thumbprint,window.upperMs)
+        val diagnostic=VerifiedDiagnosticWindow.verify(raw,active,bootstrap.roots)
+        require(diagnostic.matches(delivered))
+        require(diagnostic.current(window.lowerMs,window.upperMs))
+        DiagnosticWindowReply(diagnostic,response.time)
     }
     fun controlPanelUntilElapsed(current:SessionReply,scope:IdentityScope):Long=checked {
         bound(current)

@@ -148,13 +148,18 @@ internal object LocalDiagnosticJournal {
             EventLevel.WARN else EventLevel.INFO
         val pending = PendingJournalEvent(wallMs, elapsedMs, EventGenerations(generation, epoch),
             EventDetail.Lifecycle(knownPhase, knownCode, safeDecision), level)
-        owner(context.applicationContext, base).offer(pending)
+        observe(context, base, pending)
     }
     fun engine(context: Context, base: File, signal: EngineSignal, epoch: Long, generation: Long, wallMs: Long, elapsedMs: Long) {
         if (Application.getProcessName() != context.packageName + ":controller") return
         val level = if (signal == EngineSignal.FAILED || signal == EngineSignal.INVALID) EventLevel.ERROR else EventLevel.INFO
-        owner(context.applicationContext, base).offer(PendingJournalEvent(wallMs, elapsedMs, EventGenerations(generation, epoch),
+        observe(context, base, PendingJournalEvent(wallMs, elapsedMs, EventGenerations(generation, epoch),
             EventDetail.Engine(signal), level))
+    }
+
+    private fun observe(context: Context, base: File, event: PendingJournalEvent) {
+        DiagnosticWindowCounters.live.observe(event)
+        owner(context.applicationContext, base).offer(event)
     }
     private fun owner(context: Context, base: File): JournalWriter = writer ?: synchronized(this) {
         writer ?: run {

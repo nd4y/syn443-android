@@ -62,6 +62,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
     private val protected:AtomicFile
     private val previousProtected:AtomicFile
     private val assignment:AtomicFile
+    @Volatile private var diagnosticFence=Any()
     init {
         require(namespace.matches(Regex("[a-z0-9-]{1,48}")))
         directory=File(context.noBackupFilesDir,"login/$namespace")
@@ -108,6 +109,11 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
     }
     fun snapshot():LoginIntent = guarded {synchronized(intentLock) {snapshotLocked()}}
     fun isCurrent(expected:LoginIntent):Boolean = guarded {synchronized(intentLock) {snapshotLocked()==expected}}
+    internal fun captureDiagnosticFence(expected:LoginIntent):Any = guarded {synchronized(intentLock) {
+        requireCurrent(expected)
+        diagnosticFence
+    }}
+    internal fun ownsDiagnosticFence(fence:Any):Boolean = diagnosticFence===fence
     private fun requireCurrent(expected:LoginIntent) {
         if(snapshotLocked()!=expected)throw LoginStorageException(LoginStorageFailure.STALE)
     }
@@ -140,6 +146,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         require(next.revision==expected.revision+1 && next.generation in expected.generation..expected.generation+1)
         synchronized(intentLock) {
             requireCurrent(expected)
+            diagnosticFence=Any()
             // Retirement acknowledgement follows successful erasure, including a retry after I/O
             // failure. Cancel itself still persists its generation before attempting erasure.
             if(next.phase==LoginPhase.SIGNED_OUT)eraseLocked()
@@ -225,6 +232,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         requireCurrent(expected)
         synchronized(prepared) {
             require(!prepared.closed && prepared.namespace==namespace && prepared.identity==assignmentIdentity(expected))
+            diagnosticFence=Any()
             write(assignment,prepared.data)
             if(Identity.hash(read(assignment,assignmentMaximum+29))!=prepared.hash)throw LoginStorageException(LoginStorageFailure.CORRUPT)
         }
@@ -254,6 +262,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         } finally {plain.fill(0)}
     }
     private fun eraseLocked() {
+        diagnosticFence=Any()
         protected.delete();previousProtected.delete();assignment.delete()
         check(!exists(protected) && !exists(previousProtected) && !exists(assignment))
     }
