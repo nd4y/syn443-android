@@ -16,12 +16,12 @@ import sys
 import tempfile
 import time
 
+from admin_keycloak_gateway import GATEWAY_FAILURES, Gateway, LOOPBACK, REALM, origin
 from admin_keycloak_realm import configure
 
 # Same public distribution and digest as the control plane's OIDC tests.
 IMAGE = ("quay.io/keycloak/keycloak:26.8.2@sha256:"
          "b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43")
-LOOPBACK = "127.0.0.1"
 OK = b"Native administrator HTTPS discovery, OTP, DPoP exchange and refresh passed"
 FAIL = b"Native administrator HTTPS failed at "
 _COMMON = b"http type json no_date date clock".split()
@@ -75,41 +75,40 @@ def certificates(folder):
             "-days", "1", "-subj", "/CN=Ephemeral administrator test CA",
             "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", signing, "-out", ca)
-    command("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-sha256",
-            "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", csr)
-    command("openssl", "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", signing,
-            "-set_serial", "2", "-days", "1", "-sha256", "-extfile", ext, "-out", leaf)
-    command("openssl", "verify", "-CAfile", ca, "-purpose", "sslserver", "-verify_ip", LOOPBACK, leaf)
+    # Separate leaf keys. Only the Keycloak leaf is exposed to the container.
+    for serial, cert, private in (("2", leaf, key), ("3", folder / "gateway.pem", folder / "gateway.key")):
+        command("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-sha256",
+                "-subj", "/CN=127.0.0.1", "-keyout", private, "-out", csr)
+        command("openssl", "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", signing,
+                "-set_serial", serial, "-days", "1", "-sha256", "-extfile", ext, "-out", cert)
+        command("openssl", "verify", "-CAfile", ca, "-purpose", "sslserver", "-verify_ip", LOOPBACK, cert)
     signing.unlink()
     parent.chmod(0o755)
     for path in (leaf, key):
         path.chmod(0o444)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_verify_locations(cafile=str(ca))
     der = ssl.PEM_cert_to_DER_cert(ca.read_text(encoding="ascii"))
     return parent, context, der
 
 
-def origin(port):
-    if type(port) is not int or not 1024 <= port <= 65535:
-        raise ValueError("Invalid fixture port")
-    return f"https://{LOOPBACK}:{port}"
-
-
-def container_args(folder, port, name):
+def container_args(folder, port, name, public):
+    if origin(port) == origin(public):
+        raise ValueError("Invalid fixture ports")
     return ["docker", "create", "--name", name, "--log-driver=none",
             "--cpus=2", "--memory=1g", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--publish", f"{LOOPBACK}:{port}:8443",
             "--mount", f"type=bind,src={folder},dst=/run/syn443,readonly",
             "-e", "KC_BOOTSTRAP_ADMIN_USERNAME=fixture-admin", "-e", "KC_BOOTSTRAP_ADMIN_PASSWORD",
             "-e", "JAVA_OPTS_KC_HEAP=-Xms64m -Xmx384m -XX:MaxMetaspaceSize=224m",
-            IMAGE, "start-dev", "--db=dev-mem", "--http-enabled=false", "--hostname=" + origin(port),
+            IMAGE, "start-dev", "--db=dev-mem", "--http-enabled=false", "--hostname=" + origin(public),
             "--https-certificate-file=/run/syn443/server.pem",
             "--https-certificate-key-file=/run/syn443/server.key"]
 
 
-def ready(port, context):
-    expected = origin(port) + "/realms/master"
+def ready(port, context, public):
+    expected = origin(public) + "/realms/master"
     start = time.monotonic()
     while time.monotonic() - start < 150:
         connection = http.client.HTTPSConnection(LOOPBACK, port=port, context=context, timeout=3)
@@ -132,9 +131,9 @@ def ready(port, context):
 
 
 @contextlib.contextmanager
-def local_issuer(folder, port, password):
+def local_issuer(folder, port, password, public):
     name = "syn443-admin-" + secrets.token_hex(16)
-    container = command(*container_args(folder, port, name), timeout=135,
+    container = command(*container_args(folder, port, name, public), timeout=135,
                         env={**environment(), "KC_BOOTSTRAP_ADMIN_PASSWORD": password})
     if not re.fullmatch(rb"[a-f0-9]{64}", container):
         raise RuntimeError("Could not identify test container")
@@ -166,6 +165,7 @@ REASONS = frozenset(b"CANCELLED TRANSPORT INVALID_REPLY ACCESS_DENIED REAUTHENTI
 ADMITTED = {"native_" + stage.decode("ascii") for stage in STAGES}
 ADMITTED.update("native_" + (stage + b"_" + why).decode("ascii") for stage in STAGES for why in REASONS)
 ADMITTED.add("native_gradle")
+ADMITTED.update(GATEWAY_FAILURES)
 ADMITTED.update("keycloak_fixture_" + stage for stage in
                 ("admission", "bootstrap", "realm", "user", "otp", "flow", "client"))
 
@@ -182,17 +182,20 @@ def verify_result(code, raw):
     raise RuntimeError("native_gradle")
 
 
-def verify(port, context, der, password):
-    ready(port, context)
-    issuer = origin(port) + "/realms/syn443-test"
-    credentials = configure(issuer, context, password)
-    # No issuer password, cookie, credential, callback or token on the command line.
-    result = subprocess.run(
-        ["./gradlew", "--offline", "--quiet", "--console=plain", "--no-configuration-cache",
-         "--no-build-cache", ":core:identity:verifyAdminKeycloak"],
-        cwd=ROOT, timeout=215, env=environment(),
-        input=fixture_input(issuer, der, credentials), capture_output=True)
-    verify_result(result.returncode, result.stdout)
+def verify(port, context, der, password, gateway):
+    # Setup goes directly to Keycloak over verified TLS. No realm admin paths
+    # or bootstrap credentials can be routed through the browser ingress.
+    ready(port, context, gateway.port)
+    credentials = configure(origin(port) + REALM, context, password)
+    issuer = origin(gateway.port) + REALM
+    with gateway.serving(port):
+        # No issuer password, cookie, credential, callback or token on the command line.
+        result = subprocess.run(
+            ["./gradlew", "--offline", "--quiet", "--console=plain", "--no-configuration-cache",
+             "--no-build-cache", ":core:identity:verifyAdminKeycloak"],
+            cwd=ROOT, timeout=215, env=environment(),
+            input=fixture_input(issuer, der, credentials), capture_output=True)
+        verify_result(result.returncode, result.stdout)
 
 
 def stop(*unused):
@@ -207,12 +210,13 @@ def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="syn443-auth-", dir="/dev/shm") as folder:
         server, context, der = certificates(Path(folder))
-        with socket.socket() as sock:
-            sock.bind((LOOPBACK, 0))
-            port = sock.getsockname()[1]
-        password = secrets.token_hex(32)
-        with local_issuer(server, port, password):
-            verify(port, context, der, password)
+        with Gateway(Path(folder), context) as gateway:
+            with socket.socket() as sock:
+                sock.bind((LOOPBACK, 0))
+                port = sock.getsockname()[1]
+            password = secrets.token_hex(32)
+            with local_issuer(server, port, password, gateway.port):
+                verify(port, context, der, password, gateway)
     print(OK.decode("ascii"))
 
 

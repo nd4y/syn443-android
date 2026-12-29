@@ -37,7 +37,7 @@ jobs:
           cmdline-tools-version: '15859902'
           packages: 'platform-tools platforms;android-37.1 build-tools;36.0.0'
       - run: python3 -m unittest discover -s tools -p 'test_admin_keycloak_runner.py' -v
-      - run: ./gradlew :core:identity:testClasses --console=plain
+      - run: ./gradlew :core:identity:test --tests io.syn443.identity.AdminProtocolTest --console=plain
       - name: Verify native admin sign-in and refresh with a disposable HTTPS Keycloak
         timeout-minutes: 10
         env:

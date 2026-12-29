@@ -2080,6 +2080,7 @@ ADMIN_AUTH_REQUIRED = {
         "optionalIdTokenAccessHashMustMatchBothInitialAndRotatedAccessTokens",
         "refreshMustRotateItsPairAndCanOnlyShortenTheRemainingSessionLease",
         "signedTokenSubstitutionsCannotTurnDeviceAudienceOrForeignClaimsIntoAdminAuthority",
+        "mobileConfirmationAcceptsOnlyAnExactDpopTypeAndBoundKeyAcrossRotation",
         "tokenReplyTypesBoundsDuplicateJsonSignatureAndExpiryConsistencyAreRequired",
         "issuerNonceChallengeIsOneRetryWithFreshProofAndIdenticalCodeRequest",
         "refreshNonceChallengeKeepsOneDispatchOwnerAndMissingOrStaleChallengeCannotRetry",
@@ -2095,7 +2096,7 @@ ADMIN_AUTH_REQUIRED = {
     }
 }
 if mode == "identity":
-    assert len(ADMIN_AUTH_REQUIRED) == 23 and ADMIN_AUTH_REQUIRED <= set(identities), "Missing separate administrative OAuth identity outcomes"
+    assert len(ADMIN_AUTH_REQUIRED) == 24 and ADMIN_AUTH_REQUIRED <= set(identities), "Missing separate administrative OAuth identity outcomes"
     verify_classes(root/"core/identity/build/reports/jacoco/test/jacocoTestReport.xml", {
         "io.syn443.identity.AdminIdentity", "io.syn443.identity.AdminIdentity.Companion", "io.syn443.identity.AdminPending",
         "io.syn443.identity.AdminProtocol", "io.syn443.identity.AdminIssuerState", "io.syn443.identity.AdminSession",

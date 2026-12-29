@@ -372,7 +372,9 @@ object AdminKeycloakFixture {
         val audience = claims.getValue("aud")
         val audiences = if (audience is JsonArray) audience.map { it.text() } else listOf(audience.text())
         check(AdminBootstrap.AUDIENCE in audiences && audiences.none { it == "syn443-api" || it == "syn443-android" })
-        check(claims.getValue("cnf").jsonObject.getValue("jkt").text() == thumbprint)
+        val confirmation = claims.getValue("cnf").jsonObject
+        check(confirmation.keys == setOf("jkt", "kc-jkt-type"))
+        check(confirmation.getValue("jkt").text() == thumbprint && confirmation.getValue("kc-jkt-type").text() == "DPoP")
         val scopes = AdminIdentity.scope(claims.getValue("scope").text())
         check(scopes.containsAll(setOf("openid", "syn443.control")) && "offline_access" !in scopes)
         val authenticated = claims["auth_time"]?.integer()
