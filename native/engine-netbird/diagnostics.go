@@ -91,6 +91,7 @@ type DiagnosticJob struct {
 	tailPending           bool
 	nextAfter             string // One owned address, scoped to this outbound and network epoch.
 	unknown               bool
+	service               string // Final result only. No target, port, or provider error.
 }
 
 func activeOutbound() *Outbound {
@@ -420,25 +421,40 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		}
 		close(queue)
 		wg.Wait()
+		// In the existing manual job only. Take a new SDK snapshot after
+		// the peer workers drain. Never infer service health from ICMP.
+		service := o.checkLocalPeerService(ctx, epoch, id, client, p)
 		o.diagMu.Lock()
 		if ctx.Err() != nil {
 			o.finishInterruptedDiagnostic(id, ctx.Err())
 		} else if !time.Now().Before(deadline) {
 			o.finishInterruptedDiagnostic(id, context.DeadlineExceeded)
 		} else if o.job.State == "running" {
-			report := o.diagnosticReportLocked()
-			o.job.State = "completed"
-			if report.MetadataUnknown || report.Coverage.Checked != report.Coverage.Total || report.Coverage.Planned != report.Coverage.Total || report.Coverage.Omitted != 0 {
-				o.job.State = "partial"
-				o.advanceDiagnosticWindow()
-			}
-			o.job.Finished = time.Now()
+			o.finishScannedPeers(id, epoch, service)
 		}
 		o.diagCancel = nil
 		o.diagBusy = false
 		o.diagMu.Unlock()
 	}()
 	return o.diagnosticsSnapshot()
+}
+
+// Caller holds diagMu and all echo workers have drained. Ending a visible
+// job never frees a worker that is still in a non-cooperative SDK call.
+func (o *Outbound) finishScannedPeers(id string, epoch uint64, service string) {
+	if o.job.id != id || o.job.State != "running" {
+		return
+	}
+	if service != "" && !o.job.Stale && o.diagnosticCurrentLocked(epoch) {
+		o.job.service = service
+	}
+	report := o.diagnosticReportLocked()
+	o.job.State = "completed"
+	if report.MetadataUnknown || report.Coverage.Checked != report.Coverage.Total || report.Coverage.Planned != report.Coverage.Total || report.Coverage.Omitted != 0 {
+		o.job.State = "partial"
+		o.advanceDiagnosticWindow()
+	}
+	o.job.Finished = time.Now()
 }
 
 // Caller holds diagMu. Paging stays read-only and preserves the cursor.

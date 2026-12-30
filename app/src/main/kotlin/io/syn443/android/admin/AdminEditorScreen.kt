@@ -5,18 +5,24 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.syn443.identity.AdminDnsStrategy
 import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.delay
+import java.text.DateFormat
 import java.util.Collections
+import java.util.Date
 
 /** Guard the application callback itself. Compose semantics nodes, on the
  * other hand, may only be invoked while their Android view is attached. */
@@ -39,11 +45,16 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     val latestElapsed by rememberUpdatedState(elapsed)
     // A worker acknowledgement/reload changes this binding. Phase/reauth/busy
     // updates alone cannot erase unacknowledged local input.
-    val pages=remember(model.device,model.documentBinding) {model.pages.toMutableStateList()}
-    var dirty by remember(model.device,model.documentBinding) {mutableStateOf(false)}
-    var page by remember(model.device,model.documentBinding) {mutableIntStateOf(0)}
+    val initial = model.initialAssignment
+    val conflictWithoutCopy = model.phase == AdminEditorPhase.CONFLICT && model.localRevision == 0L
+    val chooser = !initial && model.unassigned && model.phase == AdminEditorPhase.INVENTORY && model.localRevision == 0L
+    var initialSubmitted by remember(model) { mutableStateOf(false) }
+    val pages=remember(model.device,model.documentBinding,initial) {model.pages.toMutableStateList()}
+    var dirty by remember(model.device,model.documentBinding,initial) {mutableStateOf(false)}
+    var page by remember(model.device,model.documentBinding,initial) {mutableIntStateOf(0)}
     var pageInputError by remember(model.device,model.documentBinding,page) {mutableStateOf("")}
-    var confirmation by remember(model.device,model.documentBinding) {mutableStateOf<EditorConfirmation?>(null)}
+    var confirmation by remember(model.device,model.documentBinding,initial) {mutableStateOf<EditorConfirmation?>(null)}
+    val reviewOwner = remember(model.reviewBinding) { model.device to initial }
     val originalReviewDeadline=remember(model.reviewBinding) {model.reviewDeadlineElapsed}
     val reviewDocumentBinding=remember(model.reviewBinding) {model.documentBinding}
     val reviewObservedAt=remember(model.reviewBinding) {elapsed()}
@@ -53,7 +64,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     var localError by remember(model.device,model.documentBinding,model.reviewBinding) {mutableStateOf("")}
     var leaveConfirmation by remember(model.device,model.documentBinding) {mutableStateOf(false)}
     var leaveTarget by remember(model.device,model.documentBinding) {mutableStateOf("BACK")}
-    var closeConfirmation by remember(model.device,model.documentBinding) {mutableStateOf(false)}
+    var closeConfirmation by remember(model) {mutableStateOf(false)}
     var sealConfirmation by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf<String?>(null)}
     var sealSubmitted by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf(false)}
     var promotionOpen by remember(model.device,model.documentBinding,model.localRevision) { mutableStateOf(false) }
@@ -93,8 +104,13 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         if(dirty){leaveTarget=target;leaveConfirmation=true} else proceed(target)
     }
     BackHandler {if(!activeBusy)navigate("BACK")}
-    fun reviewAllowed(current:AdminEditorModel,now:Long)=!dirty && !expired && !reviewSubmitted && !reviewInvalidated && !editorBusy(current) && !current.readOnly && !current.unassigned &&
-        current.phase==AdminEditorPhase.REVIEW && current.reviewBinding.isNotEmpty() && current.recipients.isNotEmpty() && reviewObservedAt>=0 && now>=reviewObservedAt &&
+    val fullPanel: @Composable () -> Unit = {
+        TextButton(shapes = ButtonDefaults.shapes(), onClick = { navigate("WEB") }, enabled = !activeBusy,
+            modifier = Modifier.testTag("editor-full-web")) { Text("Полная веб-панель") }
+    }
+    fun reviewAllowed(current:AdminEditorModel,now:Long)=!dirty && !expired && !reviewSubmitted && !reviewInvalidated && !editorBusy(current) && !current.readOnly &&
+        current.device==reviewOwner.first && current.initialAssignment==reviewOwner.second && editorRecipientsAllowed(current) &&
+        current.phase==AdminEditorPhase.REVIEW && current.reviewBinding.isNotEmpty() && reviewObservedAt>=0 && now>=reviewObservedAt &&
         current.documentBinding==reviewDocumentBinding && current.reviewDeadlineElapsed==originalReviewDeadline && now<originalReviewDeadline
     LaunchedEffect(model.reviewBinding) {
         if(model.reviewBinding.isNotEmpty()) {
@@ -106,27 +122,70 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         }
     }
     LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp).testTag("editor-content"),
+        state = key(model.device, initial, conflictWithoutCopy) { rememberLazyListState() },
         verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {
         item {Text("Редактор конфигурации",Modifier.testTag("editor-title"),style=MaterialTheme.typography.headlineSmallEmphasized)}
         item {TextButton(shapes = ButtonDefaults.shapes(), onClick={navigate("BACK")},enabled=!activeBusy,
             modifier=Modifier.testTag("editor-back")) {Text("К карточке устройства")}}
         item {Text("Устройство: ${model.device.ifEmpty {"не выбрано"}}",Modifier.testTag("editor-device"),fontFamily=FontFamily.Monospace)}
-        item {
-            val revisions=if(model.phase==AdminEditorPhase.LOCAL_OFFLINE) "Локальная ревизия: ${model.localRevision}"
+        if (initial) item {
+            Text("Первая конфигурация устройства", Modifier.semantics { heading() }.testTag("editor-initial-assignment"),
+                style = MaterialTheme.typography.titleMediumEmphasized)
+        }
+        if (!chooser && !conflictWithoutCopy) item {
+            val revisions=if(initial) "Версия личного черновика ${model.privateDraftRevision}"
+            else if(model.phase==AdminEditorPhase.LOCAL_OFFLINE) "Локальная ревизия: ${model.localRevision}"
             else "Ревизия частного черновика: ${model.privateDraftRevision}; желаемая ревизия устройства: ${model.desiredHeadRevision}"
             Text(revisions,Modifier.testTag("editor-revisions"))
         }
-        item {Text(editorPhaseText(model.phase),Modifier.testTag("editor-phase"))}
+        item {
+            val phase = when {
+                chooser -> "Первое назначение"
+                conflictWithoutCopy -> "Открыть черновик не удалось."
+                initial && model.phase in setOf(AdminEditorPhase.EDITING, AdminEditorPhase.LOCAL_DIRTY) ->
+                    if (model.readOnly) "Черновик открыт для просмотра." else "Перед публикацией проверьте предложение на сервере."
+                else -> editorPhaseText(model.phase)
+            }
+            Text(phase, Modifier.testTag("editor-phase"))
+        }
         if(activeBusy)item {LinearProgressIndicator(Modifier.fillMaxWidth().testTag("editor-progress"))}
         if(model.error.isNotEmpty() || localError.isNotEmpty())item {
-            Text(adminEditorErrorText(localError.ifEmpty {model.error}),Modifier.testTag("editor-error"),color=MaterialTheme.colorScheme.error)
+            val code = localError.ifEmpty { model.error }
+            val message = if (conflictWithoutCopy && code in setOf("CONFLICT", "CONFIGURATION_CONFLICT", "COMPARISON_STALE"))
+                "Данные на сервере изменились. Обновите карточку и откройте редактор заново."
+            else adminEditorErrorText(code)
+            Text(message,Modifier.testTag("editor-error"),color=MaterialTheme.colorScheme.error)
         }
         if(dirty)item {Text("Есть несохранённый локальный ввод. Предыдущая проверка больше не подходит для публикации.",Modifier.testTag("editor-dirty"))}
         if(model.phase==AdminEditorPhase.NEEDS_REAUTH)item {
             Button(shapes = ButtonDefaults.shapes(), onClick={navigate("LOGIN")},enabled=!activeBusy,modifier=Modifier.testTag("editor-login")) {Text("Подтвердить доступ, сохранив черновик")}
         }
-        if(model.unassigned)item {
-            Text("Устройство ещё не имеет конфигурации. Первую конфигурацию пока создайте в полной веб-панели.",Modifier.testTag("editor-unassigned"))
+        if (conflictWithoutCopy) {
+            item { Text("Вернитесь в карточку устройства.", Modifier.testTag("editor-conflict")) }
+        } else if (model.unassigned && !initial) {
+            item {
+                val message = if (chooser && model.initialDrafts.isNotEmpty())
+                    "Выберите один личный черновик для первой конфигурации. Открытие не публикует его."
+                else "У устройства пока нет конфигурации. Создайте личный черновик первого назначения в полной веб-панели."
+                Text(message, Modifier.testTag("editor-unassigned"))
+            }
+            if (chooser && model.initialDrafts.isNotEmpty()) {
+                item { fullPanel() }
+                item {
+                    Text("Сохранённые черновики", Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleMediumEmphasized)
+                }
+                itemsIndexed(model.initialDrafts, key = { index, _ -> "initial-$index" }) { index, draft ->
+                    // One choice per inventory, including clicks on different rows before the worker takes ownership.
+                    val open = rememberDraftConfirmation(model) {
+                        if (latestModel === model && !initialSubmitted && !editorBusy(model)) {
+                            initialSubmitted = true
+                            latestActions.openInitial(draft)
+                        }
+                    }
+                    InitialDraftCard(draft, index, enabled = !activeBusy && !initialSubmitted, onOpen = open)
+                }
+            }
         } else if(pages.isNotEmpty()) {
             item {HorizontalDivider();Text("Полное переносимое предложение",style=MaterialTheme.typography.titleMedium)}
             item {Text("Родительские слои сохраняются отдельно. Редактор не заменяет их плоской итоговой конфигурацией.",Modifier.testTag("editor-provenance"))}
@@ -165,8 +224,24 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                         Modifier.testTag("editor-page-limit"))
                 }
             }
-            if(model.readOnly)item {Text("Для этой конфигурации доступно только чтение.",Modifier.testTag("editor-read-only"))}
-            if(model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.CONFLICT,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LIMITED,AdminEditorPhase.UNAVAILABLE)) {
+            if (initial) {
+                item {
+                    Text("Предложение доступно только для чтения. Изменить черновик можно в полной веб-панели.",
+                        Modifier.testTag("editor-read-only"))
+                }
+                if (model.phase in setOf(AdminEditorPhase.EDITING, AdminEditorPhase.LOCAL_DIRTY)) item {
+                    val enabled = initialTarget(model) && !activeBusy && !model.readOnly && !initialSubmitted
+                    val preview = rememberDraftConfirmation(model) {
+                        if (latestModel === model && enabled && !initialSubmitted) {
+                            initialSubmitted = true
+                            latestActions.preview()
+                        }
+                    }
+                    OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = preview, enabled = enabled,
+                        modifier = Modifier.fillMaxWidth().testTag("editor-preview")) { Text("Проверить предложение") }
+                }
+            } else if(model.readOnly)item {Text("Для этой конфигурации доступно только чтение.",Modifier.testTag("editor-read-only"))}
+            if(!initial && model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.CONFLICT,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LIMITED,AdminEditorPhase.UNAVAILABLE)) {
                 item {Button(shapes = ButtonDefaults.shapes(), onClick={if(dirty && editable)actions.saveLocal(Collections.unmodifiableList(ArrayList(pages)))},
                     enabled=dirty && editable,modifier=Modifier.fillMaxWidth().testTag("editor-save-local")) {Text("Сохранить локальную копию")}}
                 if(model.phase!=AdminEditorPhase.LOCAL_OFFLINE) {
@@ -177,9 +252,9 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 }
             }
         } else if(!model.unassigned)item {Text("Предложение ещё не загружено.",Modifier.testTag("editor-no-document"))}
-        if (model.canPreparePromotion) item {
+        if (!initial && model.canPreparePromotion) item {
             OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = {
-                if (latestModel.canPreparePromotion && !dirty && !editorBusy(latestModel)) {
+                if (!latestModel.initialAssignment && latestModel.canPreparePromotion && !dirty && !editorBusy(latestModel)) {
                     latestActions.clearPromotion()
                     promotionOpen = true
                 }
@@ -187,14 +262,14 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Проверить перенос стратегии DNS")
             }
         }
-        if(checkDraft)item {
+        if(!initial && checkDraft)item {
             OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = {
                 if (latestPendingCheck === pendingCheck && pendingCheck.value && !editorBusy(latestModel))
                     latestActions.checkPromotionDraft()
             }, enabled = !activeBusy,
                 modifier=Modifier.fillMaxWidth().testTag("editor-promotion-draft-check")) {Text("Проверить сохранение черновика переноса")}
         }
-        if(!promotionOpen && promotionDraftStatus!=null)item {
+        if(!initial && !promotionOpen && promotionDraftStatus!=null)item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(promotionDraftStatusText(promotionDraftStatus),Modifier.testTag("editor-promotion-draft-status"))
                 if (canSealDestination && !destinationSubmitted) OutlinedButton(
@@ -207,22 +282,29 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 ) { Text("Зафиксировать отсутствие сохранения") }
             }
         }
-        if(!promotionOpen && checkDraft && promotionError.isNotEmpty())item {
+        if(!initial && !promotionOpen && checkDraft && promotionError.isNotEmpty())item {
             Text(promotionError,color=MaterialTheme.colorScheme.error)
         }
         if(model.phase==AdminEditorPhase.LOCAL_OFFLINE)item {
             OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
                 enabled=!dirty && !activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-revalidate")) {Text("Перепроверить на сервере")}
         }
-        if(model.phase==AdminEditorPhase.REVIEW && !model.unassigned) {
-            item {Text("Проверьте получателей и изменения перед публикацией.",Modifier.testTag("editor-review"))}
-            if(model.comparisonBinding.isNotEmpty())item {
-                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(!dirty && !editorBusy(latestModel))latestActions.viewComparison()},enabled=!activeBusy && !dirty,
+        if(model.phase==AdminEditorPhase.REVIEW && (!model.unassigned || initial)) {
+            item {
+                if (initial && !editorRecipientsAllowed(model)) {
+                    Text("Не удалось подтвердить назначение только выбранному устройству. Откройте черновик заново.",
+                        Modifier.testTag("editor-recipient-mismatch"), color = MaterialTheme.colorScheme.error)
+                } else {
+                    Text("Проверьте получателей и изменения перед публикацией.",Modifier.testTag("editor-review"))
+                }
+            }
+            if(model.comparisonBinding.isNotEmpty() && (!initial || editorRecipientsAllowed(model)))item {
+                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(latestModel === model && !dirty && !editorBusy(latestModel))latestActions.viewComparison()},enabled=!activeBusy && !dirty,
                     modifier=Modifier.fillMaxWidth().testTag("editor-full-comparison")) {Text("Показать полное сравнение изменений")}
             }
             if(expired)item {Text(adminEditorErrorText("REVIEW_EXPIRED"),Modifier.testTag("editor-review-expired"))}
             item {Button(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel;val now=latestElapsed()
-                if(reviewAllowed(current,now))confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now)
+                if(current === model && reviewAllowed(current,now))confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now)
                 else localError="REVIEW_EXPIRED"
             },enabled=reviewAllowed(model,elapsed()),modifier=Modifier.fillMaxWidth().testTag("editor-publish")) {Text("Опубликовать после подтверждения")}}
         }
@@ -236,22 +318,28 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             item {Button(shapes = ButtonDefaults.shapes(), onClick={actions.poll()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-poll")) {Text("Проверить предыдущую операцию")}}
             item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={actions.retryExact()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-retry-exact")) {Text("Повторить ту же операцию")}}
         }
-        if(model.phase==AdminEditorPhase.CONFLICT) {
+        if (model.phase == AdminEditorPhase.CONFLICT && initial) {
+            item {
+                Text("Конфигурация или черновик изменились. Закройте локальную копию и снова откройте редактор.",
+                    Modifier.testTag("editor-conflict"))
+            }
+        } else if(model.phase==AdminEditorPhase.CONFLICT && !conflictWithoutCopy) {
             item {Text("Конфликт не устранён. Загрузите сравнение версий и подготовьте новое предложение.",Modifier.testTag("editor-conflict"))}
             item {Button(shapes = ButtonDefaults.shapes(), onClick={actions.comparison()},enabled=!activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-comparison")) {Text("Загрузить сравнение")}}
             item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={actions.rebase()},enabled=!activeBusy && !model.readOnly,modifier=Modifier.fillMaxWidth().testTag("editor-rebase")) {Text("Подготовить перенос изменений")}}
         }
         if(model.phase==AdminEditorPhase.PUBLISHED)item {
-            Text("Желаемая конфигурация опубликована. Применение на устройстве и работа VPN проверяются отдельно.",Modifier.testTag("editor-published"))
+            val next = if (initial) "Закройте локальную копию и обновите карточку устройства."
+                else "Вернитесь в карточку устройства и обновите её."
+            Text("Желаемая конфигурация опубликована. Применение на устройстве и работа VPN проверяются отдельно. $next",
+                Modifier.testTag("editor-published"))
         }
-        if(model.phase!=AdminEditorPhase.LOCAL_OFFLINE)item {
-            TextButton(shapes = ButtonDefaults.shapes(), onClick={navigate("WEB")},enabled=!activeBusy,modifier=Modifier.testTag("editor-full-web")) {Text("Полная веб-панель")}
-        }
-        if(model.localRevision>0 && model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LOCAL_OFFLINE))item {
+        if (model.phase != AdminEditorPhase.LOCAL_OFFLINE && model.initialDrafts.isEmpty()) item { fullPanel() }
+        if(editorCanClose(model))item {
             TextButton(shapes = ButtonDefaults.shapes(), onClick={closeConfirmation=true},enabled=!activeBusy,modifier=Modifier.testTag("editor-close")) {Text("Закрыть локальную копию")}
         }
     }
-    if (promotionOpen && model.canPreparePromotion && !dirty) {
+    if (!initial && promotionOpen && model.canPreparePromotion && !dirty) {
         AdminPromotionDialog(model.parents, promotion, promotionError, promotionDraftStatus, activeBusy, elapsed,
             onPrepare = { kind, target -> latestActions.preparePromotion(kind, target) },
             onSave = { binding, deadline -> latestActions.savePromotionDraft(binding,deadline) },
@@ -285,8 +373,11 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             enabled=!activeBusy,modifier=Modifier.testTag("editor-leave-confirm")) {Text("Выйти без сохранения")}},
         dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={leaveConfirmation=false}) {Text("Продолжить редактирование")}})
     if(closeConfirmation)AlertDialog(onDismissRequest={closeConfirmation=false},
-        title={Text("Закрыть локальную копию?")},text={Text("Локальный ввод будет удалён. Серверный черновик и опубликованная конфигурация сохранятся. После этого можно открыть редактор другого устройства.", Modifier.verticalScroll(rememberScrollState()))},
-        confirmButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={if(closeConfirmation && !editorBusy(latestModel)){closeConfirmation=false;latestActions.close()}},
+        title={Text("Закрыть локальную копию?")},text={Text(
+            if (initial && model.unassigned) "Серверный черновик сохранится. Откройте редактор снова, чтобы выбрать другой черновик."
+            else "Локальный ввод будет удалён. Серверный черновик и опубликованная конфигурация сохранятся. После этого можно открыть редактор другого устройства.",
+            Modifier.verticalScroll(rememberScrollState()))},
+        confirmButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={if(closeConfirmation && latestModel === model && editorCanClose(latestModel) && !editorBusy(latestModel)){closeConfirmation=false;latestActions.close()}},
             enabled=!activeBusy,modifier=Modifier.testTag("editor-close-confirm")) {Text("Закрыть копию")}},
         dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={closeConfirmation=false}) {Text("Продолжить работу")}})
     destinationPrompt?.let { prompt ->
@@ -342,7 +433,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         val currentTime=elapsed()
         val valid=reviewAllowed(current,currentTime) && currentTime>=captured.openedAt && captured.binding==current.reviewBinding && captured.deadline==current.reviewDeadlineElapsed
         AlertDialog(onDismissRequest={confirmation=null},modifier=Modifier.testTag("editor-confirm-dialog"),
-            title={Text("Подтвердить публикацию?")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            title={Text(if (initial) "Опубликовать первую конфигурацию?" else "Подтвердить публикацию?")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Будет изменена желаемая конфигурация получателей. Это не подтверждение применения и не включение VPN.")
                 Text("Получатели",style=MaterialTheme.typography.titleSmall)
                 current.recipients.forEachIndexed {index,id->Text(id,Modifier.testTag("editor-confirm-recipient-$index"),fontFamily=FontFamily.Monospace)}
@@ -350,12 +441,35 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 if(current.diffSummaries.isEmpty())Text("Краткое описание отсутствует; сверяйте полное предложение.")
                 current.diffSummaries.forEachIndexed {index,text->Text(text,Modifier.testTag("editor-confirm-diff-$index"))}
             }},confirmButton={Button(shapes = ButtonDefaults.shapes(), onClick={
-                val latest=latestModel;val now=latestElapsed()
-                val allowed=reviewAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
-                confirmation=null
-                if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
+                if (confirmation === captured) {
+                    val latest=latestModel;val now=latestElapsed()
+                    val allowed=reviewAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
+                    confirmation=null
+                    if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
+                }
             },enabled=valid,modifier=Modifier.testTag("editor-confirm-publish")) {Text("Опубликовать желаемую конфигурацию")}},
             dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={confirmation=null},modifier=Modifier.testTag("editor-confirm-cancel")) {Text("Отмена")}})
+    }
+}
+
+@Composable
+private fun InitialDraftCard(draft: AdminInitialDraft, index: Int, enabled: Boolean, onOpen: () -> Unit) {
+    val saved = remember(draft.savedAtMs) {
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(draft.savedAtMs))
+    }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(draft.id, Modifier.testTag("editor-initial-id-$index"), fontFamily = FontFamily.Monospace)
+            Text("Версия ${draft.revision}", Modifier.testTag("editor-initial-revision-$index"),
+                style = MaterialTheme.typography.titleSmall)
+            Text("Сохранён $saved", Modifier.testTag("editor-initial-date-$index"),
+                style = MaterialTheme.typography.bodyMedium)
+            FilledTonalButton(
+                shapes = ButtonDefaults.shapes(), onClick = onOpen, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("editor-initial-open-$index")
+                    .semantics { contentDescription = "Открыть черновик ${draft.id}, версия ${draft.revision}" }
+            ) { Text("Открыть черновик") }
+        }
     }
 }
 
@@ -467,9 +581,16 @@ private fun dnsStrategyLabel(strategy: AdminDnsStrategy): String = when (strateg
 }
 
 private fun editorBusy(model:AdminEditorModel)=model.busy || model.phase in setOf(AdminEditorPhase.SAVING,AdminEditorPhase.PREVIEWING,AdminEditorPhase.PUBLISHING)
-private fun editorEditable(model:AdminEditorModel)=!model.readOnly && !model.unassigned && model.phase in setOf(
+private fun initialTarget(model: AdminEditorModel) =
+    model.initialAssignment && model.unassigned && model.desiredHeadRevision == 0L
+private fun editorRecipientsAllowed(model: AdminEditorModel) =
+    if (model.initialAssignment) initialTarget(model) && model.recipients.singleOrNull() == model.device
+    else !model.unassigned && model.recipients.isNotEmpty()
+private fun editorCanClose(model: AdminEditorModel) =
+    model.localRevision > 0 && model.phase !in setOf(AdminEditorPhase.UNCERTAIN, AdminEditorPhase.NEEDS_REAUTH, AdminEditorPhase.LOCAL_OFFLINE)
+private fun editorEditable(model:AdminEditorModel)=!model.readOnly && !model.unassigned && !model.initialAssignment && model.phase in setOf(
     AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.LOCAL_OFFLINE,AdminEditorPhase.REVIEW,AdminEditorPhase.PUBLISHED)
-private fun editorMutationAllowed(model:AdminEditorModel)=!model.readOnly && !model.unassigned && !editorBusy(model) && model.pages.isNotEmpty() &&
+private fun editorMutationAllowed(model:AdminEditorModel)=!model.readOnly && !model.unassigned && !model.initialAssignment && !editorBusy(model) && model.pages.isNotEmpty() &&
     model.phase in setOf(AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY)
 private fun editorPhaseText(phase:AdminEditorPhase)=when(phase) {
     AdminEditorPhase.INVENTORY->"Загружена конфигурация и её происхождение"

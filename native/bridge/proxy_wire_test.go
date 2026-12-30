@@ -68,6 +68,7 @@ func wireNetworkBoxWithResolver(t *testing.T, listeners, nodes []map[string]any,
 	vless.RegisterInbound(ir)
 	dr := dns.NewTransportRegistry()
 	registerPhysicalDNS(dr, resolver)
+	netbird.RegisterDNSTransport(dr)
 	registerRemoteDNS(dr)
 	ctx := box.Context(context.Background(), ir, registry,
 		endpoint.NewRegistry(), dr, boxservice.NewRegistry())

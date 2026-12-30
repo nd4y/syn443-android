@@ -86,7 +86,8 @@ object DiagnosticCounterDelivery {
             receipt["windowId"] == JsonPrimitive(windowId) && receipt["bodyHash"] == JsonPrimitive(bodyHash)
 }
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
-    val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null) {
+    val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null,
+    val runtimeSelection:Boolean=false) {
     override fun toString()="PolicyReply([redacted])"
 }
 data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:TrustedTime) {
@@ -726,12 +727,15 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             requireNotNull(approval).check(current)
         val fetch=runCatching {result.reply.single("x-syn443-device-source-fetch")=="1"}.getOrDefault(false)
         val validators=fetch && runCatching {result.reply.single("x-syn443-device-source-validators")=="1"}.getOrDefault(false)
-        val telemetry=runCatching {result.reply.single("x-syn443-telemetry")=="1"}.getOrDefault(false)
+        fun advertised(name:String,expected:String)=result.reply.headers.entries
+            .singleOrNull { it.key.equals(name,ignoreCase=true) }?.value?.singleOrNull()==expected
+        val telemetry=advertised("x-syn443-telemetry","1")
+        val runtimeSelection=telemetry && advertised("x-syn443-runtime-observation","2")
         val measurementScope=if(acceptMeasurementScope)runCatching {
             result.reply.single("x-syn443-measurement-scope")?.let { VerifiedMeasurementScope.verify(it,policy,bootstrap.roots) }
         }.getOrNull() else null
         if (restricted != null) checkRestricted(result.time)
-        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope)
+        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope,runtimeSelection)
     }
     /** This pull never returns a policy for staging or changes the device session. */
     fun diagnosticWindow(current:SessionReply,active:Verified,scope:IdentityScope,
@@ -839,8 +843,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         } finally { body.fill(0) }
     }
     enum class RuntimeResult { ACKNOWLEDGED, UNSUPPORTED, CONFLICT, THROTTLED }
-    fun reportRuntime(report:RuntimeObservation.Report,current:SessionReply,scope:IdentityScope):RuntimeResult=checked {
+    fun reportRuntime(report:RuntimeObservation.Report,current:SessionReply,scope:IdentityScope,
+        allowSelection:Boolean=false):RuntimeResult=checked {
         bound(current)
+        require(allowSelection || report.version==1)
         require(current.time.window(boot(),elapsed()).upperMs<current.session.accessUntilMs)
         val body=report.body()
         try {

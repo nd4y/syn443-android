@@ -218,6 +218,7 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 		r.routeGroups = localGroupCatalogue(routeConfig.Outbounds)
 		r.activity = newLocalActivity(instance.Router().Rules(), applicationRules, &routeConfig, routes, guard)
 		if r.activity != nil {
+			r.activity.replies = localReplyNodes(routeConfig.allNodes(), options.Outbounds)
 			instance.Router().AppendTracker(r.activity)
 		}
 	}
@@ -257,6 +258,7 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 			_ = instance.Close()
 			return nil, errors.New("managed graph owner failed")
 		}
+		instance.Router().AppendTracker(&privateReplyTracker{ref: adaptiveReference})
 	}
 	r.routes.limit = func() time.Duration {
 		if !guard.allowed() {

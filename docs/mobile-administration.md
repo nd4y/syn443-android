@@ -1,5 +1,20 @@
 # Administration entry
 
+The [native inventory](mobile-admin-native-ui.md) lets a signed-in operator
+find users by account ID, choose one account and search or page through
+its accessible devices. This needs a server with the user directory action.
+An older server can still open the existing device inventory.
+
+The [native editor](native-layered-editor.md) can publish a saved first
+configuration for one unassigned device after an explicit preview and
+confirmation. Creating the first draft requires the web panel. The shortcut
+below is also available for proposals the native editor cannot project.
+
+For devices with at least two published versions, the same editor can
+prepare an encrypted local draft from the preceding device overrides.
+Confirmation of the draft and publication are separate actions. Restoring
+a shared template or changing an access grant requires a different workflow.
+
 An optional `controlPanelOrigin` can be supplied by the owner bootstrap or the
 offline-root-signed service descriptor. It must be a canonical HTTPS origin:
 no userinfo, path, query, fragment, trailing hostname dot, uppercase authority or
@@ -7,7 +22,7 @@ explicit default443 port. Empty/absent metadata provides no button and does not
 invent an address from the enrollment API. Existing serialized authority bytes
 remain unchanged when the optional field is absent.
 
-The home screen exposes Administration after the current device session receives
+The home screen and its application menu expose Administration after the current device session receives
 a live navigation hint from the server. The controller checks login generation,
 session generation, device, owner and a monotonic deadline before returning the
 URL. It refreshes the hint at most once a minute while the home screen is visible.
@@ -18,8 +33,10 @@ contains only flags, with the URL returned to the app's own UI on explicit click
 The link contains no token, private key, invitation or device credential. The
 control console obtains its own Keycloak control-audience session and fresh MFA;
 server-side granular ACL remains mandatory. A visible button grants no rights.
-A browser session has its own server logout and expiry lifecycle. Native quick
-screens, the menu entry and the full managed editor remain separate work.
+A browser session has its own server logout and expiry lifecycle. Both links
+share the same foreground authorization and one pending lookup. A separate
+native sign-in remains available in the account settings. See the
+[device screens](mobile-admin-native-ui.md) for readback and editing scope.
 
 Core tests cover authenticated metadata, canonical URL rejection, authority
 binding and legacy omission. Android controller tests cover current generation,

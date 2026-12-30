@@ -256,6 +256,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
 fi
 peer_tests=(TestDirectFirstDefersRelayUntilUnreachable TestSuccessfulP2PDoesNotOpenRelayUntilLost TestDirectFirstWaitCancelsWithEngine TestDirectFirstRearmsAfterRestoration TestDirectFirstDiscardsReplacedWorker)
 peer_tests+=(TestRelayRetryBudgetWithoutNetworkChange TestRelayRetryResetsOnNetworkRecovery TestRelayRetrySkipsIneligiblePeers)
+peer_tests+=(TestDirectFirstLeaseGraceBoundary)
 peer_package=github.com/netbirdio/netbird/client/internal/peer
 retry_source="$root/native/netbird-guard/relay_retry_test.go"
 retry_target="$work/netbird/client/internal/peer/syn443_relay_retry_test.go"
@@ -268,13 +269,52 @@ run_direct_first_tests() {
     local report=$1
     shift
     go test "$@" -overlay="$work/peer-test-overlay.json" -json "$peer_package" -run "^($peer_filter)$" -count=1 | tee "$report"
-    for test in "${peer_tests[@]}"; do
+    for test in "${peer_tests[@]}" TestDirectFirstLeaseGraceBoundary/{default,minimum,maximum,active,cancelled,lost}; do
         jq -es --arg pkg "$peer_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
     done
 }
 run_direct_first_tests "$work/direct-first-peer.jsonl"
+stdnet_package=github.com/netbirdio/netbird/client/internal/stdnet
+discovery_source="$root/native/netbird-guard/interface_discovery_test.go"
+discovery_target="$work/netbird/client/internal/stdnet/syn443_interface_discovery_test.go"
+test ! -e "$discovery_target"
+test -z "$(gofmt -l "$discovery_source")"
+jq -n --arg target "$discovery_target" --arg source "$discovery_source" \
+    '{Replace:{($target):$source}}' >"$work/interface-test-overlay.json"
+run_interface_tests() {
+    local report=$1 test
+    local entry=TestEmbeddedInterfaceDiscovery
+    shift
+    go test "$@" -overlay="$work/interface-test-overlay.json" -json "$stdnet_package" \
+        -run "^$entry$" -count=1 | tee "$report"
+    for test in "$entry" "$entry"/{NewNet,NewNetWithDiscover} \
+        "$entry"/{NewNet,NewNetWithDiscover}/{direct,callback_error,strict,no_callback}; do
+        jq -es --arg pkg "$stdnet_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
+    done
+}
+run_interface_tests "$work/physical-interface.jsonl"
+registration_package=github.com/netbirdio/netbird/shared/management/client
+registration_source="$root/native/netbird-guard/registration_test.go"
+registration_target="$work/netbird/shared/management/client/syn443_guarded_setup_test.go"
+test ! -e "$registration_target"
+test -z "$(gofmt -l "$registration_source")"
+jq -n --arg target "$registration_target" --arg source "$registration_source" \
+    '{Replace:{($target):$source}}' >"$work/registration-test-overlay.json"
+run_registration_tests() {
+    local report=$1 test
+    local entry=TestGuardedSetupRPC
+    shift
+    go test "$@" -overlay="$work/registration-test-overlay.json" -json "$registration_package" \
+        -run "^$entry$" -count=1 | tee "$report"
+    for test in "$entry" "$entry"/{preparation,canceled,storage,interrupted,concurrent,ordinary}; do
+        jq -es --arg pkg "$registration_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
+    done
+}
+run_registration_tests "$work/registration.jsonl"
 if [[ "${SYN443_RACE:-0}" == 1 ]]; then
     run_direct_first_tests "$work/direct-first-peer-race.jsonl" -race
+    run_interface_tests "$work/physical-interface-race.jsonl" -race
+    run_registration_tests "$work/registration-race.jsonl" -race
 fi
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1

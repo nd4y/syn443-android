@@ -9,7 +9,8 @@ import org.json.JSONObject
 
 /** Consent is keyed to the enrollment's pseudonym, never a username or endpoint. */
 internal class TelemetryCapture(context:Context,namespace:String="technical-telemetry-consent-v1") {
-    data class Consent(val scope:String,val session:String,val through:Long,val attemptedAt:Long) {
+    data class Consent(val scope:String,val session:String,val through:Long,val attemptedAt:Long,
+                       val routeSelection:Boolean = false) {
         override fun toString()="TelemetryConsent([redacted])"
     }
     init {require(namespace.matches(Regex("[a-z0-9-]{8,64}")))}
@@ -22,7 +23,9 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
 
     @Synchronized fun consent(scope:String):Consent? {
         if(prefs.getString("scope",null)!=scope)return null
-        return Consent(scope,prefs.getString("session",null) ?: return null,prefs.getLong("through",0),prefs.getLong("attempt",0))
+        val session = prefs.getString("session", null) ?: return null
+        return Consent(scope, session, prefs.getLong("through", 0), prefs.getLong("attempt", 0),
+            routeSelection = prefs.getString("routeSelectionSession", null) == session)
     }
     @Synchronized fun enable(scope:String,sequence:Long) {
         require(sequence>=0)
@@ -31,6 +34,20 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
         })
     }
     @Synchronized fun disable() {check(commit {clear()})}
+    // A grant belongs to this enrollment's current consent session. Ordinary
+    // sampling can advance the upload cursor while the user reviews the choice.
+    @Synchronized fun chooseRouteSelection(expected: Consent, enabled: Boolean): Boolean {
+        val current = consent(expected.scope) ?: return false
+        if (current.session != expected.session) return false
+        if (current.routeSelection == enabled) return true
+        val saved = commit {
+            if (enabled) putString("routeSelectionSession", current.session)
+            else remove("routeSelectionSession")
+        }
+        // SharedPreferences can update memory even when its durable write fails.
+        if (!saved && enabled) commit { remove("routeSelectionSession") }
+        return saved
+    }
     @Synchronized fun recorded(value:Consent,through:Long):Boolean {
         val latest=consent(value.scope) ?: return false
         if(latest.session!=value.session || through<latest.through)return false

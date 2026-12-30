@@ -19,6 +19,18 @@ TRANSPORT_REQUIRED = {
     'TestLocalGroupsObserveURLTestButCannotOverrideIt',
     'TestLocalRoutesMixedDNSRejectsInvalidBindings',
     'TestLocalRoutesMixedDNSRouting',
+    'TestLocalRoutesMixedDNSRouting/home',
+    'TestLocalRoutesMixedDNSRouting/other',
+    'TestLocalRoutesMixedDNSRouting/mobile',
+    'TestLocalRoutesMixedDNSRouting/home/before_refresh',
+    'TestLocalRoutesMixedDNSRouting/home/after_refresh',
+    'TestLocalXHTTPImportedOptions',
+    'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
+    'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
+    'TestLocalReplyExcludesNestedDialAndSharedCarrier',
+    'TestLocalReplyBoundsAndConcurrentObservation',
+    'TestLocalReplyTCPKeepsSelectedChainAcrossSwitch',
+    'TestLocalReplyUDPKeepsSelectedVLESSAcrossSwitch',
 
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
     'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',
@@ -33,21 +45,38 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredSSHKeyThroughXHTTP',
     'TestRegisteredSSHRejectsUnsafeConfiguration',
     'TestRegisteredVLESSIPv6Loopback',
+    'TestRegisteredSSHIPv6Loopback',
+    'TestRegisteredProxyDNSAAAAIPv6',
+    'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP',
+    'TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
     'TestRegisteredDNSAAAAThroughXHTTP',
     'TestRegisteredDNSAAAAThroughH3XHTTP',
 }
+TRANSPORT_REQUIRED.update('TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP/' + case for case in (
+    'valid', 'wrong-carrier-uuid', 'wrong-exit-uuid'))
 TRANSPORT_REQUIRED.update('TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH/' + case for case in (
     'valid', 'wrong-root', 'wrong-name', 'wrong-connect-password', 'wrong-socks-password'))
 TRANSPORT_REQUIRED.update('TestRegisteredSOCKS5AuthenticatedUDPAssociation/' + case for case in (
     'valid', 'wrong-user', 'wrong-password'))
 _XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
 TRANSPORT_REQUIRED.update(
+    f'TestLocalXHTTPImportedOptions/{mode}/{case}'
+    for mode in ('packet-up', 'stream-one') for case in ('valid', 'wrong-uuid'))
+TRANSPORT_REQUIRED.update(
     f'TestRegisteredXHTTPClientServerMatrix/{version}/{client}/{server}'
     for version in ('h2', 'h3') for client in _XHTTP_MODES for server in _XHTTP_MODES)
 TRANSPORT_REQUIRED.update('TestRegisteredSSHPasswordHostKeyAndActualChannelPayload/' + case for case in (
     'none', 'password', 'host-key', 'refused'))
+TRANSPORT_REQUIRED.update('TestRegisteredSSHIPv6Loopback/' + case for case in (
+    'valid', 'wrong-host', 'denied-destination'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP/{transport}/{scenario}'
+    for transport in ('udp', 'tcp') for scenario in ('valid', 'wrong-host', 'wrong-uuid'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredProxyDNSAAAAIPv6/{path}/{case}'
+    for path in ('https-connect', 'socks5-udp') for case in ('valid', 'wrong-password'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHKeyThroughXHTTP/' + case for case in (
     'plain', 'encrypted', 'rotated-pin', 'wrong-key', 'wrong-host', 'wrong-uuid', 'denied-destination'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHRejectsUnsafeConfiguration/' + case for case in (
@@ -110,6 +139,8 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+    'TestPrivateTCPReplyRequiresWinningRoutedStream',
+    'TestPrivateTCPReplyRejectsUnboundAndRetiredChoices',
     'TestPrivateDNSRcodeRequiresTypedFailure',
     'TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof',
     'TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof',

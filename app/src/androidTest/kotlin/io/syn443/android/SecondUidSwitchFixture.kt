@@ -2,6 +2,9 @@ package io.syn443.android
 
 import android.net.InetAddresses
 import io.syn443.android.acceptance.TunnelTrafficProvider.SWITCH_FRAMES
+import io.syn443.android.acceptance.TunnelTrafficProvider.SWITCH_V6_APP_PORT
+import io.syn443.android.acceptance.TunnelTrafficProvider.SWITCH_V6_TARGET
+import io.syn443.android.acceptance.TunnelTrafficProvider.SWITCH_V6_TEST_PORT
 import java.io.Closeable
 import java.io.DataInputStream
 import java.net.DatagramPacket
@@ -38,7 +41,8 @@ internal class SecondUidSwitchFixture : Closeable {
     private val failure = AtomicReference<Throwable?>()
     @Volatile private var closing = false
 
-    fun config(healthPort: Int): String {
+    fun config(healthPort: Int, testUid: Int, appUid: Int): String {
+        require(testUid > 0 && appUid > 0 && testUid != appUid)
         val first = listen(0)
         val second = listen(1)
         return """{"outbounds":[
@@ -48,7 +52,12 @@ internal class SecondUidSwitchFixture : Closeable {
             {"type":"urltest","tag":"pool","outbounds":["first","second"],
              "url":"http://192.0.2.80/generate_204","interval":"1s","interrupt_exist_connections":false}],
             "route":{"final":"health","rules":[
-                {"ip_cidr":["203.0.113.44/32"],"action":"route","outbound":"pool"}]}}"""
+                {"ip_cidr":["203.0.113.44/32"],"action":"route","outbound":"pool"},
+                {"ip_cidr":["$SWITCH_V6_TARGET/128"],"network":["udp"],"port":[$SWITCH_V6_TEST_PORT],
+                 "user_id":[$testUid],"action":"route","outbound":"pool"},
+                {"ip_cidr":["$SWITCH_V6_TARGET/128"],"network":["udp"],"port":[$SWITCH_V6_APP_PORT],
+                 "user_id":[$appUid],"action":"route","outbound":"pool"},
+                {"ip_cidr":["$SWITCH_V6_TARGET/128"],"action":"reject","method":"drop"}]}}"""
     }
 
     fun token(leg: Int): String = legs[leg].token
@@ -60,7 +69,8 @@ internal class SecondUidSwitchFixture : Closeable {
             val next = legs[leg + 1]
             check(next.accepted.count == 0L && next.refused.count == 0L) { "Switch not witnessed by both proxies" }
         }
-        val expected = (0 until SWITCH_FRAMES).flatMap { listOf("tcp$it", "udp$it") }.toSet()
+        val expected = (0 until SWITCH_FRAMES).flatMap { listOf("tcp$it", "udp$it") }.toMutableSet()
+        if (leg == legs.lastIndex) expected.addAll(listOf("udp6a", "udp6b"))
         check(legs[leg].received == expected) { "Missing traffic at selected proxy" }
     }
 
@@ -96,10 +106,26 @@ internal class SecondUidSwitchFixture : Closeable {
         }
         serve {
             val header = byteArrayOf(0, 0, 0, 1) + target.address + byteArrayOf(0x20, 0xfb.toByte())
+            val header6 = byteArrayOf(0, 0, 0, 4) + InetAddresses.parseNumericAddress(SWITCH_V6_TARGET).address +
+                byteArrayOf((SWITCH_V6_TEST_PORT ushr 8).toByte(), SWITCH_V6_TEST_PORT.toByte())
             while (!closing) {
                 val packet = DatagramPacket(ByteArray(128), 128)
                 relay.receive(packet)
-                check(packet.address.isLoopbackAddress && packet.length == header.size + 17)
+                check(packet.address.isLoopbackAddress)
+                if (packet.length >= 4 && packet.data[3] == 4.toByte()) {
+                    // Neither relay may receive the app-only port, even if it never answers.
+                    val leg = legs.last()
+                    check(current.get() == legs.lastIndex && exit == leg.exit) { "Unexpected IPv6 exit" }
+                    check(packet.length == header6.size + 17 && packet.data.copyOf(header6.size).contentEquals(header6)) {
+                        "Unexpected IPv6 UDP destination"
+                    }
+                    val marker = if ("udp6a" in leg.received) "b" else "a"
+                    check(String(packet.data, header6.size, 17, Charsets.US_ASCII) == leg.token + marker)
+                    check(leg.received.add("udp6$marker")) { "Duplicate IPv6 datagram" }
+                    relay.send(packet)
+                    continue
+                }
+                check(packet.length == header.size + 17)
                 check(packet.data.copyOf(header.size).contentEquals(header))
                 if (echo(exit, "udp", packet.data.copyOfRange(header.size, packet.length))) relay.send(packet)
             }

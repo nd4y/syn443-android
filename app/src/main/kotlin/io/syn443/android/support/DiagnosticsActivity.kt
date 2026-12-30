@@ -36,6 +36,7 @@ internal fun DiagnosticsRoute(
     rpc: (suspend (String, String?) -> JSONObject)? = null,
     exporter: (suspend (String, Uri, String, Int) -> Unit)? = null,
     windowLifecycle: Lifecycle? = null,
+    operatorRead: (suspend (String) -> Long)? = null,
 ) {
     val context = LocalContext.current
     val engines = remember(context.assets) { EmbeddedEngineBuilds.read(context.assets) }
@@ -158,7 +159,7 @@ internal fun DiagnosticsRoute(
             },
             cancelling = cancelling,
         )
-        LocalOperatorReadControls()
+        LocalOperatorReadControls(operatorRead)
         if (windowLifecycle != null) {
             DiagnosticWindowPanel(windowLifecycle) { method, owner -> diagnosticWindowCall(context, method, owner) }
             SupportStatusPanel(windowLifecycle) { method, owner -> supportStatusCall(context, method, owner) }

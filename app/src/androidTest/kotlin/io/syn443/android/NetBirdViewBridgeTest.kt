@@ -1,12 +1,16 @@
 package io.syn443.android
 
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import bridge.Bridge
 import bridge.Protector
+import io.syn443.android.vpn.NetBirdCommandOwner
 import io.syn443.android.vpn.OverlayViewRequest
+import io.syn443.android.vpn.OverlayViewDelivery
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.Description
@@ -14,6 +18,193 @@ import org.junit.runner.notification.Failure
 import org.junit.runner.notification.RunListener
 
 class NetBirdViewBridgeTest {
+    @Test fun viewSlotsDeliverOnlyCurrentCachedPagesWithoutAnExtraHeartbeat() {
+        var clock = 0L
+        val delivery = OverlayViewDelivery { clock }
+        val queue = mutableListOf<Pair<Long, Runnable>>()
+        val requests = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        var raw = "{}"
+        var owner = true
+        var reads = 0
+        fun next() {
+            check(reads < 16)
+            val entry = queue.minBy { it.first }
+            queue.remove(entry)
+            clock = maxOf(clock, entry.first)
+            entry.second.run()
+        }
+        fun enqueue(section: String, request: String, onRead: () -> Unit = {}) =
+            delivery.enqueue(OverlayViewRequest(section, 1, request),
+                owns = { owner },
+                ready = { true },
+                select = { requests += request; true },
+                read = { reads++; onRead(); raw },
+                publish = { sent += request },
+                remove = { task -> queue.removeAll { it.second === task } },
+                post = { task, delay -> queue.add((clock + delay) to task) })
+
+        assertTrue(enqueue("peers", "roster"))
+        assertTrue(enqueue("diagnostics", "results"))
+        assertFalse(enqueue("peers", "duplicate"))
+        assertFalse(enqueue("diagnostics", "duplicate"))
+        assertEquals(2, queue.size)
+        assertTrue(requests.isEmpty())
+        next(); next()
+        assertEquals(listOf("roster", "results"), requests)
+        assertEquals(0, reads)
+        // The first user-visible snapshot still has the old peers and an
+        // unconfirmed diagnostic header. A matching ID in the wrong section
+        // is not a receipt.
+        raw = """{"peer_state":{"view":{"request":"results"},"metadata_unknown":false},"diagnostics":{"view":{"request":"results"},"metadata_unknown":true}}"""
+        next(); next()
+        assertTrue(sent.isEmpty())
+        assertFalse(enqueue("peers", "still-busy"))
+        raw = """{"diagnostics":{"view":{"request":"results","page":0},"metadata_unknown":false}}"""
+        next(); next()
+        assertEquals(listOf("results"), sent)
+        assertTrue(enqueue("diagnostics", "next-results"))
+        next()
+        // The roster changes between the tap and the next five-second sample.
+        raw = """{"peer_state":{"view":{"request":"roster","page":0},"metadata_unknown":false}}"""
+        while (queue.isNotEmpty() && queue.minOf { it.first } < 5_000L) {
+            val saved = raw
+            raw = "{}"
+            next()
+            raw = saved
+        }
+        while (queue.isNotEmpty()) next()
+        assertEquals(listOf("results", "roster"), sent)
+        assertEquals(4 + 2 + 4, reads)
+        assertEquals(listOf("roster", "results", "next-results"), requests)
+        // Rotation during a cached read invalidates even an exact echo.
+        val before = reads
+        raw = """{"peer_state":{"view":{"request":"old-owner"},"metadata_unknown":false}}"""
+        assertTrue(enqueue("peers", "old-owner") { owner = false })
+        next(); next()
+        assertEquals(before + 1, reads)
+        assertEquals(listOf("results", "roster"), sent)
+        assertTrue(queue.isEmpty())
+        owner = true
+        assertTrue(enqueue("peers", "late"))
+        clock += 8_000
+        next()
+        assertEquals(listOf("roster", "results", "next-results", "old-owner"), requests)
+        assertTrue(queue.isEmpty())
+    }
+
+    @Test fun newNetworkReplacesOnlyRetiredPeerPage() = verifyPageHandover("peers", "peer_state")
+
+    @Test fun newNetworkReplacesOnlyRetiredDiagnosticPage() = verifyPageHandover("diagnostics", "diagnostics")
+
+    private fun verifyPageHandover(section: String, key: String) {
+        var clock = 0L
+        val delivery = OverlayViewDelivery { clock }
+        val queue = mutableListOf<Pair<Long, Runnable>>()
+        val selected = mutableListOf<String>()
+        val reads = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        var network = 0
+        var ready = true
+        fun receipt(id: String) =
+            """{"$key":{"view":{"request":"$id","page":1},"metadata_unknown":false}}"""
+        fun enqueue(id: String, owner: Int = network, onRead: () -> Unit = {}) =
+            delivery.enqueue(OverlayViewRequest(section, 1, id),
+                owns = { owner == network },
+                ready = { ready },
+                select = { selected += id; true },
+                read = { reads += id; onRead(); receipt(id) },
+                publish = { sent += it },
+                remove = { task -> queue.removeAll { it.second === task } },
+                post = { task, delay -> queue.add(delay to task) })
+        fun next(expectedDelay: Long) {
+            val (delay, callback) = queue.single()
+            assertEquals(expectedDelay, delay)
+            queue.clear()
+            clock += delay
+            callback.run()
+        }
+
+        assertTrue(enqueue("page-a"))
+        next(0L)
+        val lateA = queue.single().second
+        network++
+        ready = false // Applying the new network precedes B on the serial worker.
+        assertTrue(enqueue("page-b"))
+        assertFalse(enqueue("page-c"))
+        ready = true
+        next(0L)
+        lateA.run() // removeCallbacks cannot recall a callback already dispatched.
+        assertTrue(reads.isEmpty())
+        assertTrue(sent.isEmpty())
+        assertFalse(enqueue("page-c"))
+        next(500L)
+        assertEquals(listOf("page-a", "page-b"), selected)
+        assertEquals(listOf("page-b"), reads)
+        assertEquals(listOf(receipt("page-b")), sent)
+        assertTrue(queue.isEmpty())
+        assertFalse(enqueue("page-a", owner = 0))
+
+        // Even an exact late result cannot publish or release its successor.
+        assertTrue(enqueue("reading") {
+            network++
+            assertTrue(enqueue("successor"))
+        })
+        next(0L)
+        next(500L)
+        assertFalse(enqueue("duplicate"))
+        assertEquals(listOf(receipt("page-b")), sent)
+        next(0L)
+        // Repeated rotations must replace the worker callback, not just
+        // prevent publication while an unbounded queue of old reads grows.
+        repeat(32) {
+            network++
+            assertTrue(enqueue("rotation-$it"))
+            next(0L)
+        }
+        next(500L)
+        assertEquals(listOf("page-b", "reading", "rotation-31"), reads)
+        assertEquals(listOf(receipt("page-b"), receipt("rotation-31")), sent)
+        assertTrue(queue.isEmpty())
+    }
+
+    @Test fun viewSlotsReleaseAfterRejectedDispatchOrReadFailure() {
+        val delivery = OverlayViewDelivery { 1L }
+        val request = OverlayViewRequest("peers", 0, "test")
+        val queue = mutableListOf<Runnable>()
+        var selected = 0
+        var reads = 0
+        var published = 0
+        fun enqueue(failure: String) = delivery.enqueue(request,
+            owns = { true },
+            ready = { failure != "retired" },
+            select = { selected++; failure != "select" },
+            read = {
+                reads++
+                if (failure == "read") error("engine retired")
+                """{"peer_state":{"view":{"request":"test"},"metadata_unknown":false}}"""
+            },
+            publish = { if (failure == "publish") error("controller retired"); published++ },
+            remove = { task -> queue.remove(task) },
+            post = { task, delay ->
+                when {
+                    failure == "post" -> false
+                    failure == "follow" && delay > 0L -> false
+                    else -> queue.add(task)
+                }
+            })
+        assertFalse(enqueue("post"))
+        for (case in listOf("retired", "select", "follow", "read", "publish", "ok")) {
+            assertTrue(enqueue(case))
+            assertFalse(enqueue("duplicate"))
+            repeat(2) { if (queue.isNotEmpty()) queue.removeAt(0).run() }
+            assertTrue(queue.isEmpty())
+        }
+        assertEquals(5, selected)
+        assertEquals(3, reads)
+        assertEquals(1, published)
+    }
+
     @Test fun nativeViewBridgeExistsAndInactiveQueryStartsNoEngineOrProbe() {
         val valid = """{"kind":"overlay-view","section":"peers","page":0,"request":"view-test"}"""
         assertEquals(OverlayViewRequest("peers", 0, "view-test"), OverlayViewRequest.parse(valid))
@@ -27,6 +218,35 @@ class NetBirdViewBridgeTest {
             valid.replace("\"request\":\"view-test\"", "\"request\":true"), " ".repeat(1025), "{}")
         for (raw in invalid) assertNull("malformed local view accepted", OverlayViewRequest.parse(raw))
         assertNull(OverlayViewRequest.parse(null))
+
+        fun status() = JSONObject().put("desiredOn", true).put("generation", 0).put("networkEpoch", 0L)
+        val frame = status()
+        val displayed = checkNotNull(NetBirdCommandOwner.read(frame))
+        frame.put("networkEpoch", 1L)
+        val extras = displayed.viewExtras()
+        assertFalse(checkNotNull(NetBirdCommandOwner.read(frame)).acceptsView(extras, shell = false))
+        assertTrue(displayed.acceptsView(extras, shell = false))
+        assertFalse(displayed.acceptsView(null, shell = false))
+        assertFalse(displayed.acceptsView(Bundle(), shell = false))
+        assertTrue(displayed.acceptsView(null, shell = true))
+        assertTrue(displayed.acceptsView(Bundle(), shell = true))
+        assertFalse(displayed.acceptsView(extras, shell = true))
+        assertFalse(displayed.acceptsView(Bundle(extras).apply { putLong("page", 0) }, shell = false))
+        for (field in listOf("generation", "networkEpoch")) {
+            assertFalse(displayed.acceptsView(Bundle(extras).apply { remove(field) }, shell = false))
+            assertFalse(displayed.acceptsView(Bundle(extras).apply { putInt(field, 0) }, shell = false))
+            assertFalse(displayed.acceptsView(Bundle(extras).apply { putString(field, "0") }, shell = false))
+            assertNull(NetBirdCommandOwner.read(status().apply { remove(field) }))
+            for (bad in listOf(-1L, 0.0, "0", true, JSONObject.NULL)) {
+                assertNull(NetBirdCommandOwner.read(status().put(field, bad)))
+            }
+            val changed = checkNotNull(NetBirdCommandOwner.read(status().put(field, Long.MAX_VALUE)))
+            assertFalse(changed.acceptsView(extras, shell = false))
+            assertTrue(changed.acceptsView(changed.viewExtras(), shell = false))
+        }
+        assertNull(NetBirdCommandOwner.read(status().put("desiredOn", false)))
+        assertNull(NetBirdCommandOwner.read(status().put("desiredOn", "true")))
+
         // Construct through the packaged public API, without starting an engine,
         // opening a TUN, acquiring a managed owner or using a managed lease.
         val protects = AtomicInteger()

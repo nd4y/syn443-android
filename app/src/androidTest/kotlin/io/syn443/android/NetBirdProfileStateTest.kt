@@ -640,13 +640,22 @@ class NetBirdProfileStateTest {
                 NetBirdControls(report.value) { _, _ -> error("unexpected command") }
             }
         }
+        val freshness = compose.onNodeWithTag("netbird-freshness")
+        val localPeer = compose.onNodeWithTag("netbird-new-local-peer")
+        val localAdvice = "Для нового пира в локальном профиле нужен файл от администратора с новым именем пира " +
+            "и новым одноразовым ключом. Замены одного ключа недостаточно."
         compose.onNodeWithTag("local-mesh-registration").assertTextContains("ключ NetBird удалён после регистрации", substring = true)
         compose.onNodeWithTag("netbird-status").assertTextContains("требуется действие", substring = true)
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("ключи этого пира", substring = true)
+        localPeer.assertDoesNotExist()
         compose.runOnIdle { report.value = failed("enrollment_rejected") }
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("Сервер отклонил", substring = true)
+        freshness.assertTextContains("Данные о пирах сейчас недоступны.")
+        localPeer.assertTextContains(localAdvice)
         compose.runOnIdle { report.value = failed("identity_unavailable", 25_001) }
         compose.onNodeWithTag("netbird-status").assertTextContains("нет свежих данных", substring = true)
+        freshness.assertTextContains("Статус NetBird устарел или ещё не получен")
+        localPeer.assertDoesNotExist()
         compose.onNodeWithTag("netbird-action-hint").assertDoesNotExist()
         compose.runOnIdle {
             confirmed.value = false
@@ -654,6 +663,38 @@ class NetBirdProfileStateTest {
         }
         compose.onNodeWithTag("local-mesh-registration").assertTextContains("ожидает подтверждения", substring = true)
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("нужна регистрация", substring = true)
+
+        fun unconfirmed(mode: String, age: Long = 0L) = failed("enrollment_unconfirmed", age)
+            .put("mode", mode).put("configuredInRunningProfile", true).put("connectionState", "NEEDS_ACTION")
+        val hint = compose.onNodeWithTag("netbird-action-hint")
+        for (mode in listOf("direct", "vless")) {
+            compose.runOnIdle { report.value = unconfirmed(mode) }
+            compose.onNodeWithTag("netbird-transport").assertTextContains(
+                if (mode == "direct") "напрямую" else "Через VLESS", substring = true)
+            hint.assertTextContains("Регистрация NetBird не подтверждена. Одноразовый ключ повторно не отправляется. " +
+                "Попросите администратора проверить пир и при необходимости выдать новую привязку.")
+            freshness.assertTextContains("Данные о пирах сейчас недоступны.")
+            localPeer.assertTextContains(localAdvice)
+            compose.runOnIdle { report.value = unconfirmed(mode, 25_001) }
+            hint.assertDoesNotExist()
+            localPeer.assertDoesNotExist()
+            freshness.assertTextContains("Статус NetBird устарел или ещё не получен")
+        }
+        // A fresh receipt may outlive its network, owner or registration attempt.
+        for (snapshot in listOf(
+            unconfirmed("direct").put("connectionState", "UNKNOWN"),
+            unconfirmed("direct").put("reason", "enrollment_rejected").put("connectionState", "UNKNOWN"),
+            unconfirmed("vless").put("configuredInRunningProfile", JSONObject.NULL),
+            unconfirmed("direct").put("active", false),
+            unconfirmed("vless").put("phase", "Recovering").put("connectionState", "RECOVERING"),
+            unconfirmed("direct").put("phase", "Started").put("connectionState", "DIRECT"),
+        )) {
+            compose.runOnIdle { report.value = snapshot }
+            hint.assertDoesNotExist()
+            localPeer.assertDoesNotExist()
+        }
+        compose.runOnIdle { report.value = failed("enrollment_rejected") }
+        hint.assertTextContains("Сервер отклонил регистрацию или вход. Попросите администратора проверить доступ пира.")
     }
 
     @Test fun profileWithoutNetBirdHasOneExplanationAndConfiguredModuleKeepsItsControls() {
@@ -730,14 +771,55 @@ class NetBirdProfileStateTest {
             val data = JSONObject().put("active", true).put("phase", "NeedsAction")
             OverlaySnapshot.update(data.toString(), 8, 12)
             fun read(generation: Long, epoch: Long) = OverlaySnapshot.forStatus(generation, epoch, true, true)
+            fun assertUnknown(report: JSONObject, declared: Boolean) {
+                val fields = mutableSetOf("phase", "configuredInRunningProfile")
+                if (declared) {
+                    fields.add("connectionState")
+                    assertTrue(report.getBoolean("configuredInRunningProfile"))
+                    assertEquals("UNKNOWN", report.getString("connectionState"))
+                } else assertTrue(report.isNull("configuredInRunningProfile"))
+                assertEquals(fields, report.keys().asSequence().toSet())
+                assertEquals("Unknown", report.getString("phase"))
+                assertNull(NetBirdPresentation.read(report).probePage)
+            }
             assertEquals("NEEDS_ACTION", read(8, 12).getString("connectionState"))
-            assertEquals("UNKNOWN", read(8, 13).getString("connectionState"))
-            assertFalse(read(9, 12).has("connectionState"))
+
+            val full = NetBirdReportFixture.overlay(total = 1).put("phase", "Started").put("mode", "vless")
+            full.getJSONObject("peer_state").put("mode", "vless").put("connection_unknown", false)
+                .put("selected_proxy", "edge-open").put("tcp_path", NetBirdReportFixture.tcpPath())
+            OverlaySnapshot.update(full.toString(), 8, 12)
+            fun assertCurrent() {
+                val report = read(8, 12)
+                assertTrue(report.getBoolean("configuredInRunningProfile"))
+                assertEquals("vless", report.getString("mode"))
+                val peers = report.getJSONObject("peer_state")
+                assertEquals(1, peers.getJSONArray("peers").length())
+                assertEquals("edge-open", peers.getJSONObject("tcp_path").getString("proxy"))
+                assertEquals("completed", report.getJSONObject("diagnostics").getString("state"))
+                assertEquals(1, NetBirdPresentation.read(report, NetBirdReportFixture.NOW).probePage?.replies)
+            }
+            assertCurrent()
+            assertUnknown(read(8, 13), true)
+            assertUnknown(read(9, 12), false)
+            assertUnknown(OverlaySnapshot.forStatus(8, 12, false, true), false)
+            assertUnknown(OverlaySnapshot.forStatus(8, 12, true, false), false)
+            assertCurrent()
+
+            ReadyConfig.publish(ReadyConfig(8, active.summary))
+            assertUnknown(read(8, 12), true)
+            OverlaySnapshot.update(full.toString(), 8, 12)
+            assertCurrent()
             OverlaySnapshot.clear()
-            assertEquals("UNKNOWN", read(8, 12).getString("connectionState"))
+            assertUnknown(read(8, 12), true)
             OverlaySnapshot.update(data.toString(), 7, 12)
-            assertEquals("UNKNOWN", read(8, 12).getString("connectionState"))
-            assertFalse(OverlaySnapshot.forStatus(8, 12, false, true).has("connectionState"))
+            assertUnknown(read(8, 12), true)
+            ReadyConfig.publish(ReadyConfig(8, EffectiveConfig.fromRendered(
+                JSONObject("""{"outbounds":[{"type":"direct"}]}"""))))
+            val absent = read(8, 12)
+            assertEquals("Off", absent.getString("phase"))
+            assertFalse(absent.getBoolean("configuredInRunningProfile"))
+            assertFalse(absent.has("peer_state"))
+            assertFalse(absent.has("diagnostics"))
         } finally {
             OverlaySnapshot.clear()
             ReadyConfig.publish(previous)

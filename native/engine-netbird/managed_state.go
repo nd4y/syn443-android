@@ -19,6 +19,11 @@ var errManagedIdentity = errors.New("managed netbird identity unavailable")
 
 const managedManifestName = "syn443-managed-identity.json"
 
+// The controller and native owner can die independently. A completed SDK
+// Start suppresses further setup attempts even before the controller receives
+// a live registration proof. Keep the v1 ownership manifest unchanged.
+const managedStartName = "syn443-managed-start-v1"
+
 // An immutable ownership fence, not a registration receipt. It is initialized
 // and synced before SDK Start can contact management. Keep acquireIdentity held
 // throughout prepare/seal/Start/Stop: an absent or corrupt established config
@@ -34,6 +39,8 @@ type managedIdentity struct {
 	directory string
 	manifest  managedManifest
 	expected  string
+	started   bool
+	attempted bool
 }
 
 func managedDigest(value string) bool {
@@ -86,7 +93,8 @@ func readPrivateFile(path string, limit int64, syncData bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 1 || info.Size() > limit {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 1 || info.Size() > limit ||
+		registrationFileSupported && !identityFileOwned(info) {
 		return nil, errManagedIdentity
 	}
 	f, err := os.Open(path)
@@ -95,7 +103,7 @@ func readPrivateFile(path string, limit int64, syncData bool) ([]byte, error) {
 	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
+	if err != nil || !os.SameFile(info, opened) || registrationFileSupported && !identityFileOwned(opened) {
 		return nil, errManagedIdentity
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -143,6 +151,17 @@ func writeManagedManifest(directory string, value managedManifest) error {
 	if err != nil {
 		return errManagedIdentity
 	}
+	if writeManagedFile(directory, managedManifestName, data) != nil {
+		return errManagedIdentity
+	}
+	actual, err := readManagedManifest(directory)
+	if err != nil || actual != value {
+		return errManagedIdentity
+	}
+	return nil
+}
+
+func writeManagedFile(directory, target string, data []byte) error {
 	f, err := os.CreateTemp(directory, ".managed-identity-*")
 	if err != nil {
 		return errManagedIdentity
@@ -153,11 +172,7 @@ func writeManagedManifest(directory string, value managedManifest) error {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || os.Rename(name, filepath.Join(directory, managedManifestName)) != nil || syncManagedDirectory(directory) != nil {
-		return errManagedIdentity
-	}
-	actual, err := readManagedManifest(directory)
-	if err != nil || actual != value {
+	if err != nil || closeErr != nil || os.Rename(name, filepath.Join(directory, target)) != nil || syncManagedDirectory(directory) != nil {
 		return errManagedIdentity
 	}
 	return nil
@@ -254,12 +269,21 @@ func prepareManagedIdentity(directory, namespace string) (*managedIdentity, erro
 	if configErr != nil && (!os.IsNotExist(configErr) || manifest.Initialized) || manifest.Initialized && manifest.IdentityEvidence != evidence {
 		return nil, errManagedIdentity
 	}
-	return &managedIdentity{directory: directory, manifest: manifest, expected: evidence}, nil
+	started, err := readManagedStart(directory, manifest)
+	if err != nil {
+		return nil, errManagedIdentity
+	}
+	attempted, err := readRegistrationAttempt(directory, manifest.IdentityEvidence)
+	if err != nil {
+		return nil, errManagedIdentity
+	}
+	return &managedIdentity{directory: directory, manifest: manifest, expected: evidence, started: started, attempted: attempted}, nil
 }
 
 func (identity *managedIdentity) seal() (string, error) {
 	actual, err := readManagedManifest(identity.directory)
-	if err != nil || actual != identity.manifest {
+	if err != nil || actual != identity.manifest ||
+		!registrationAttemptMatches(identity.directory, actual.IdentityEvidence, identity.attempted) {
 		return "", errManagedIdentity
 	}
 	evidence, err := managedConfigEvidence(identity.directory, identity.manifest.Namespace, true)
@@ -267,8 +291,62 @@ func (identity *managedIdentity) seal() (string, error) {
 		return "", errManagedIdentity
 	}
 	actual.Initialized, actual.IdentityEvidence = true, evidence
-	if writeManagedManifest(identity.directory, actual) != nil {
+	// A controller reading a valid attempt also checks that the manifest
+	// inode stays stable. Recovery must not replace an unchanged file.
+	if actual != identity.manifest && writeManagedManifest(identity.directory, actual) != nil {
 		return "", errManagedIdentity
 	}
+	identity.manifest, identity.expected = actual, evidence
 	return evidence, nil
+}
+
+// The digest commits to both SDK public keys and the authenticated namespace.
+// No setup material, peer address or policy data is written to this file.
+func readManagedStart(directory string, manifest managedManifest) (bool, error) {
+	data, err := readPrivateFile(filepath.Join(directory, managedStartName), 43, false)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil || !manifest.Initialized || !managedDigest(manifest.IdentityEvidence) || string(data) != manifest.IdentityEvidence {
+		return false, errManagedIdentity
+	}
+	return true, nil
+}
+
+// The directory lease covers the pre-dispatch and post-Start checks.
+func (identity *managedIdentity) checkSealed() error {
+	dir := identity.directory
+	if validateManagedDirectory(dir, identity.manifest.Namespace) != nil {
+		return errManagedIdentity
+	}
+	actual, err := readManagedManifest(dir)
+	if err != nil || !actual.Initialized || actual != identity.manifest {
+		return errManagedIdentity
+	}
+	evidence, err := managedConfigEvidence(dir, actual.Namespace, true)
+	if err != nil || evidence != identity.expected || evidence != actual.IdentityEvidence {
+		return errManagedIdentity
+	}
+	started, err := readManagedStart(dir, actual)
+	if err != nil || started != identity.started || !registrationAttemptMatches(dir, evidence, identity.attempted) {
+		return errManagedIdentity
+	}
+	return nil
+}
+
+func (identity *managedIdentity) completeStart() error {
+	if err := identity.checkSealed(); err != nil {
+		return err
+	}
+	if !identity.started {
+		dir := identity.directory
+		if writeManagedFile(dir, managedStartName, []byte(identity.expected)) != nil {
+			return errManagedIdentity
+		}
+		if ok, err := readManagedStart(dir, identity.manifest); err != nil || !ok {
+			return errManagedIdentity
+		}
+		identity.started = true
+	}
+	return nil
 }

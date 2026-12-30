@@ -68,7 +68,7 @@ class AdminEditorCoordinatorTest {
         var afterInventory:(()->Unit)?=null
         private val inventories=mutableMapOf<Long,String>()
         var device=hosted?.device ?: "device-a"
-        val owner=Identity.hash("synthetic-device-owner".toByteArray())
+        var owner=Identity.hash("synthetic-device-owner".toByteArray())
         val baseHash="a".repeat(64)
         val calls=mutableListOf<AdminLayerAction>()
         val requestedDevices=mutableListOf<String>()
@@ -144,6 +144,11 @@ class AdminEditorCoordinatorTest {
                             assertEquals(if(poll)"reasons" else null,headers["X-SYN443-Configuration-Review"])
                             val result=if(url.endsWith(AdminOperationReconcile.PATH))promotionOutcome(Policy.utf8(raw)) else control(Policy.utf8(raw))
                             if(revokeNext){revokeNext=false;enabled=false}
+                            if (loseAction != null && url.endsWith("/v1/control/action") &&
+                                JSONObject(Policy.utf8(raw)).getString("action") == loseAction) {
+                                loseAction = null
+                                throw AdminException(AdminFailure.TRANSPORT)
+                            }
                             if(loseNext){loseNext=false;throw AdminException(AdminFailure.TRANSPORT)}
                             reply(result)
                         } else when {
@@ -230,7 +235,127 @@ class AdminEditorCoordinatorTest {
                 put("expires_in",300);put("refresh_expires_in",86_400);put("scope",AdminBootstrap.SCOPE)}))
         }
         private fun reply(text:String)=Reply(200,mapOf("content-type" to listOf("application/json"),"date" to listOf(date(wall))),text.toByteArray(Charsets.UTF_8))
+        var previewOwner: String? = null
+        var loseAction: String? = null
+
+        fun firstAssignment() {
+            desiredRevision = 0L
+            val plan = JSONObject("""{
+                "schemaVersion":1,
+                "graph":{"profiles":{},"chains":{},"balancers":{},"final":"direct"},
+                "network":{"schemaVersion":1,"requiredNetworks":["tcp"],"dnsFinal":"system","dnsStrategy":"prefer_ipv4"},
+                "activation":{"timeoutSeconds":60,"allowDegraded":false,"checks":[
+                    {"id":"internet","type":"https_204","target":"https://health.example.invalid/generate_204","required":true}]}
+            }""")
+            val changes = JSONArray()
+            for (key in listOf("schemaVersion", "graph", "network", "activation")) {
+                changes.put(JSONObject().put("path", "/$key").put("operation", "set").put("value", plan.get(key)))
+            }
+            val template = JSONObject().put("kind", "template").put("id", "first-template")
+                .put("revision", 1).put("priority", 0).put("changes", changes).put("permissions", JSONArray())
+            val bundle = JSONObject().put("device", device).put("baseRevision", 0).put("baseHash", "")
+                .put("layers", JSONArray().put(template))
+            val proposal = JSONObject().put("targetKind", "device").put("targetId", device)
+                .put("draftId", "first-draft").put("draftRevision", 2).put("mode", "wifi")
+                .put("approvalUntilMs", wall + 3_600_000).put("bundles", JSONArray().put(bundle))
+            saved = JSONObject().put("id", "first-draft").put("revision", 2)
+                .put("savedAtMs", wall).put("proposal", proposal)
+        }
+
+        fun openFirst(model: AdminEditorModel = run(AdminEditorCoordinator.Kind.OPEN),
+                      row: AdminInitialDraft = model.initialDrafts.single(), binding: String = model.documentBinding) =
+            worker {
+                coordinator.execute(AdminEditorCoordinator.Command(AdminEditorCoordinator.Kind.OPEN_INITIAL,
+                    model.device, binding, initialDraft = row), access)
+            }
+
+        fun roundTrip(model: AdminEditorModel) = worker { AdminEditorWire.decode(AdminEditorWire.encode(model)) }
+
+        private var restoring = false
+        private val oldHash = "9".repeat(64)
+        var afterPrevious: (() -> Unit)? = null
+        fun setupHistory(): String {
+            restoring = true
+            desiredRevision = 2L
+            inventories[1L] = restoreView(1L).toString()
+            inventories[2L] = restoreView(2L).toString()
+            return AdminRestoreBinding.of(owner, AdminPublicationRef(device, desiredRevision, baseHash))
+        }
+        fun noLocalCopy() = worker {
+            val sessionOwner = protocol.layerOwnership(session)
+            store().recoverOwned(sessionOwner.serviceHash, sessionOwner.actor) == null
+        }
+
+        private fun history(payload: JSONObject): String {
+            val revision = payload.getLong("revision")
+            val captured = checkNotNull(inventories[revision])
+            if (!restoring) return captured.dropLast(1) + ",\"historical\":true}"
+            val row = JSONObject(captured).put("historical", true)
+            assertEquals(row.getString("hash"), payload.getString("hash"))
+            if (payload.optBoolean("includePrevious")) {
+                assertEquals(2L, revision)
+                row.put("previous", JSONObject().put("revision", 1).put("hash", oldHash))
+                assertEquals(setOf("id", "hash", "revision", "includePrevious"), payload.keys().asSequence().toSet())
+            } else {
+                assertEquals(setOf("id", "hash", "revision"), payload.keys().asSequence().toSet())
+                if (revision == 1L) afterPrevious?.invoke()
+            }
+            return row.toString()
+        }
+
+        // The template supplies a complete network plan. The second publication
+        // changes only the device DNS strategy. History has no activation report.
+        private fun restoreView(revision: Long): JSONObject {
+            val plan = JSONObject("""{
+                "activation":{"allowDegraded":false,"checks":[
+                    {"id":"internet","required":true,"target":"https://health.example.invalid/generate_204","type":"https_204"}],
+                    "timeoutSeconds":60},
+                "graph":{"balancers":{},"chains":{},"final":"direct","profiles":{}},
+                "network":{"dnsFinal":"system","dnsStrategy":"prefer_ipv4","requiredNetworks":["tcp"],"schemaVersion":1},
+                "schemaVersion":1
+            }""")
+            val changes = JSONArray()
+            for (key in listOf("schemaVersion", "graph", "network", "activation")) {
+                changes.put(JSONObject().put("path", "/$key").put("operation", "set").put("value", plan.get(key)))
+            }
+            val path = "/network/dnsStrategy"
+            val permission = JSONObject().put("path", path).put("mode", "free")
+            val template = JSONObject().put("id", "template-a").put("kind", "template").put("priority", 0)
+                .put("revision", 1).put("changes", changes).put("permissions", JSONArray().put(permission))
+            val document = JSONObject(plan.toString())
+            val overrides = JSONArray()
+            if (revision == 2L) {
+                overrides.put(JSONObject().put("path", path).put("operation", "set").put("value", "prefer_ipv6"))
+                document.getJSONObject("network").put("dnsStrategy", "prefer_ipv6")
+            }
+            val active = JSONObject().put("id", device).put("kind", "device").put("priority", 0)
+                .put("revision", revision).put("changes", overrides).put("permissions", JSONArray())
+            val parent = JSONObject().put("layerId", "template-a").put("kind", "template").put("revision", 1)
+            val own = JSONObject().put("layerId", device).put("kind", "device").put("revision", revision)
+            // Merge treats each array and each empty map as one leaf.
+            val fields = JSONObject()
+            for (field in listOf(
+                "/activation/allowDegraded", "/activation/checks", "/activation/timeoutSeconds",
+                "/graph/balancers", "/graph/chains", "/graph/final", "/graph/profiles",
+                "/network/dnsFinal", path, "/network/requiredNetworks", "/network/schemaVersion", "/schemaVersion"
+            )) {
+                fields.put(field, if (field == path && revision == 2L) own else parent)
+            }
+            val restriction = JSONObject().put("permission", permission).put("origin", parent)
+            val effective = JSONObject().put("document", document).put("fields", fields)
+                .put("restrictions", JSONArray().put(restriction))
+            val hash = when (revision) { 1L -> oldHash; 2L -> baseHash; else -> "c".repeat(64) }
+            return JSONObject().put("device", device).put("owner", owner).put("state", "assigned")
+                .put("revision", revision).put("hash", hash).put("policyRevision", 0)
+                .put("mode", "wifi").put("approvalUntilMs", WALL + 3_600_000)
+                .put("layers", JSONArray().put(template).put(active)).put("effective", effective)
+                .put("currentRevision", desiredRevision)
+        }
+
         private fun inventory():String {
+            if (restoring) return restoreView(desiredRevision).put("publicationSource", "not_issued")
+                .put("activation", JSONObject().put("state", "not_issued").put("activePolicyRevision", 0)).toString()
+            if (desiredRevision == 0L) return """{"device":"$device","owner":"$owner","state":"unassigned","revision":0,"currentRevision":0,"hash":"","mode":"","approvalUntilMs":0,"policyRevision":0,"layers":[]}"""
             val ownRevision=if(remoteOwnValue==null)1 else 2
             val ownChanges=remoteOwnValue?.let {"""[{"path":"/schemaVersion","operation":"set","value":$it}]"""}?:"[]"
             val origin=if(remoteOwnValue==null)"""{"layerId":"template-a","kind":"template","revision":1}""" else """{"layerId":"$device","kind":"device","revision":$ownRevision}"""
@@ -244,7 +369,7 @@ class AdminEditorCoordinatorTest {
             val v=JSONObject().put("schemaVersion",1).put("origin",o.apiOrigin).put("actor",o.actor).put("requestId",request.getString("requestId"))
                 .put("draftId",p.getString("draftId")).put("draftRevision",p.getLong("draftRevision")).put("draftHash","c".repeat(64))
                 .put("targetKind","device").put("targetId",device).put("mode",p.getString("mode")).put("dependencyHash","d".repeat(64)).put("effectiveHash","e".repeat(64))
-                .put("recipients",JSONArray().put(JSONObject().put("owner",owner).put("device",device).put("thumbprint",Identity.hash("phone-key".toByteArray()))
+                .put("recipients",JSONArray().put(JSONObject().put("owner",previewOwner ?: owner).put("device",device).put("thumbprint",Identity.hash("phone-key".toByteArray()))
                     .put("grantHash",Identity.hash("grant".toByteArray())).put("baseRevision",b.getLong("baseRevision")).put("baseHash",b.getString("baseHash")).put("capabilitiesHash","b".repeat(64))))
                 .put("issuedAtMs",wall).put("expiresAtMs",wall+120_000)
             val message=Identity.encode("""{"alg":"ES256","typ":"syn443-configuration-preview+jws","kid":"synthetic-preview"}""".toByteArray())+"."+Identity.encode(v.toString().toByteArray())
@@ -282,7 +407,7 @@ class AdminEditorCoordinatorTest {
                 }
                 "configuration.promotion.prepare" -> promotionReply(payload)
                 "configuration.inventory.get"->inventory().also {afterInventory?.invoke()}
-                "configuration.history.get"->{val captured=checkNotNull(inventories[payload.getLong("revision")]);captured.dropLast(1)+",\"historical\":true}"}
+                "configuration.history.get"->history(payload)
                 "configuration.layers.drafts.list"->{if(failList)throw AdminException(AdminFailure.ACCESS_DENIED)
                     JSONObject().put("targetKind","device").put("targetId",device).put("drafts",JSONArray().also {rows->saved?.let {rows.put(JSONObject().put("id",it.getString("id")).put("revision",it.getLong("revision")).put("savedAtMs",it.getLong("savedAtMs")))}}).toString()}
                 "configuration.layers.draft.get"->checkNotNull(listOfNotNull(saved,savedDestination).singleOrNull {it.getString("id")==payload.getString("id")}).toString()
@@ -438,6 +563,382 @@ class AdminEditorCoordinatorTest {
                 check(fixture.calls.count { it == AdminLayerAction.PUBLISH } == 1 && AdminLayerAction.HISTORY in fixture.calls)
                 fixture.worker { host.finish(fixture.key) }
             }
+        }
+    }
+
+    @Test fun deviceRestoreUsesBoundHistoryAndOnlyAnExplicitNewPublication() {
+        Fixture().use { f ->
+            val binding = f.setupHistory()
+            val opened = f.roundTrip(f.run(AdminEditorCoordinator.Kind.OPEN_RESTORE, binding = binding))
+            assertEquals("", opened.error)
+            assertEquals(AdminEditorPhase.EDITING, opened.phase)
+            assertFalse(opened.initialAssignment || opened.unassigned || opened.readOnly)
+            assertEquals(2L, opened.desiredHeadRevision)
+            assertEquals(1L, opened.privateDraftRevision)
+            assertTrue(opened.localRevision > 0L)
+            assertEquals(listOf(AdminLayerAction.INVENTORY, AdminLayerAction.HISTORY,
+                AdminLayerAction.HISTORY, AdminLayerAction.INVENTORY), f.calls)
+            assertEquals(List(4) { f.device }, f.requestedDevices)
+            val text = opened.pages.joinToString("")
+            val draft = JSONObject(text)
+            val bundle = draft.getJSONArray("bundles").getJSONObject(0)
+            assertEquals(2L, bundle.getLong("baseRevision"))
+            assertEquals(f.baseHash, bundle.getString("baseHash"))
+            val layers = bundle.getJSONArray("layers")
+            assertEquals(2, layers.length())
+            val template = layers.getJSONObject(0)
+            assertEquals("template-a", template.getString("id"))
+            assertEquals(1L, template.getLong("revision"))
+            val network = template.getJSONArray("changes").getJSONObject(2)
+            assertEquals("/network", network.getString("path"))
+            assertEquals("prefer_ipv4", network.getJSONObject("value").getString("dnsStrategy"))
+            val active = layers.getJSONObject(1)
+            assertEquals(f.device, active.getString("id"))
+            assertEquals(3L, active.getLong("revision"))
+            assertEquals(0, active.getJSONArray("changes").length())
+            val stored = f.record()
+            assertEquals("", stored.initialBinding)
+            assertNull(stored.pending)
+            assertArrayEquals(text.toByteArray(), stored.proposal)
+            assertTrue(f.sent.isEmpty())
+            assertNull(f.saved)
+
+            f.coordinator = f.newCoordinator()
+            val reopened = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(text, reopened.pages.joinToString(""))
+            assertEquals(stored, f.record())
+            assertTrue(f.sent.isEmpty())
+            val saved = f.run(AdminEditorCoordinator.Kind.SAVE_DRAFT, reopened)
+            assertEquals("", saved.error)
+            assertEquals(1L, checkNotNull(f.saved).getLong("revision"))
+            assertEquals(2L, f.desiredRevision)
+            val preview = f.roundTrip(f.run(AdminEditorCoordinator.Kind.PREVIEW, saved))
+            assertEquals(AdminEditorPhase.REVIEW, preview.phase)
+            assertEquals(listOf(f.device), preview.recipients)
+            val review = checkNotNull(f.worker { f.coordinator.comparisonSnapshot(f.access) })
+            assertTrue(review.readOnly && review.rows.isNotEmpty())
+            assertEquals(2L, review.baseRevision)
+            assertEquals(AdminComparisonSection.DIFF, review.section)
+            assertEquals(1, review.total)
+            val row = review.rows.single()
+            assertEquals("/network/dnsStrategy", row.path)
+            assertEquals("VALUE_CHANGED", row.code)
+            fun detail(side: AdminComparisonSide): String {
+                val result = f.compare(AdminEditorCoordinator.ComparisonKind.DETAIL, preview, review, row = row.id, side = side)
+                assertEquals("", result.error)
+                return checkNotNull(result.detail).text
+            }
+            assertEquals("\"prefer_ipv6\"", detail(AdminComparisonSide.BEFORE))
+            assertEquals("\"prefer_ipv4\"", detail(AdminComparisonSide.AFTER))
+            val before = JSONObject(detail(AdminComparisonSide.BEFORE_ORIGIN))
+            assertEquals("device", before.getString("kind"))
+            assertEquals(f.device, before.getString("layerId"))
+            assertEquals(2L, before.getLong("revision"))
+            val after = JSONObject(detail(AdminComparisonSide.AFTER_ORIGIN))
+            assertEquals("template", after.getString("kind"))
+            assertEquals("template-a", after.getString("layerId"))
+            assertEquals(1L, after.getLong("revision"))
+            assertEquals(2L, f.desiredRevision)
+            assertFalse(AdminLayerAction.PUBLISH in f.calls)
+            val published = f.roundTrip(f.run(AdminEditorCoordinator.Kind.PUBLISH, preview))
+            assertEquals(AdminEditorPhase.PUBLISHED, published.phase)
+            assertEquals(3L, published.desiredHeadRevision)
+            assertEquals(3L, f.desiredRevision)
+            assertEquals(1, f.calls.count { it == AdminLayerAction.PUBLISH })
+            assertEquals(3, f.sent.size)
+            assertNull(f.record().pending)
+        }
+    }
+
+    @Test fun deviceRestoreRefusesHeadDriftAndNeverOverwritesAnExistingOperation() {
+        Fixture().use { f ->
+            val binding = f.setupHistory()
+            val opened = f.run(AdminEditorCoordinator.Kind.OPEN_RESTORE, binding = binding)
+            val saved = f.run(AdminEditorCoordinator.Kind.SAVE_DRAFT, opened)
+            assertEquals("", saved.error)
+            f.previewOwner = Identity.hash("another-owner".toByteArray())
+            val refused = f.run(AdminEditorCoordinator.Kind.PREVIEW, saved)
+            assertEquals("INVALID_REPLY", refused.error)
+            assertEquals("", refused.reviewBinding)
+            assertTrue(refused.recipients.isEmpty())
+            assertNull(f.record().pending)
+            assertFalse(AdminLayerAction.PUBLISH in f.calls)
+        }
+        Fixture().use { f ->
+            val binding = f.setupHistory()
+            val restore = AdminEditorCoordinator.Kind.OPEN_RESTORE
+            assertThrows(IllegalArgumentException::class.java) {
+                AdminEditorCoordinator.Command(restore, f.device, binding, localRevision = 1L)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                AdminEditorCoordinator.Command(restore, f.device, binding, pages = listOf("{}"))
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                AdminEditorCoordinator.Command(restore, f.device, "invalid")
+            }
+            fun failed(expected: String, key: String = binding) {
+                val view = f.roundTrip(f.run(restore, binding = key))
+                assertEquals(expected, view.error)
+                assertEquals(0L, view.localRevision)
+                assertTrue(view.readOnly && view.pages.isEmpty() && view.recipients.isEmpty())
+                assertEquals(f.device, view.device)
+                assertTrue(f.sent.isEmpty())
+                assertTrue(f.noLocalCopy())
+            }
+            failed("RESTORE_CHANGED", Identity.hash("foreign-owner".toByteArray()))
+            assertEquals(listOf(AdminLayerAction.INVENTORY), f.calls)
+            f.unavailableRead = AdminLayerAction.HISTORY
+            failed("TRANSPORT")
+            f.unavailableRead = null
+            val original = f.owner
+            f.afterPrevious = { f.owner = Identity.hash("different-owner".toByteArray()) }
+            failed("RESTORE_CHANGED")
+            f.owner = original
+            f.afterPrevious = { f.desiredRevision++ }
+            failed("RESTORE_CHANGED")
+            f.desiredRevision = 2
+            f.afterPrevious = null
+            val first = f.run(restore, binding = binding)
+            assertEquals(AdminEditorPhase.EDITING, first.phase)
+            val stored = f.record()
+            f.coordinator = f.newCoordinator()
+            val count = f.calls.size
+            val blocked = f.run(restore, binding = binding)
+            assertEquals("RESTORE_IN_USE", blocked.error)
+            assertTrue(blocked.pages.isEmpty())
+            assertEquals(stored, f.record())
+            assertEquals(count, f.calls.size)
+            val open = f.run(AdminEditorCoordinator.Kind.OPEN)
+            f.loseNext = true
+            val uncertain = f.run(AdminEditorCoordinator.Kind.SAVE_DRAFT, open)
+            assertEquals(AdminEditorPhase.UNCERTAIN, uncertain.phase)
+            val held = f.record()
+            assertNotNull(held.pending)
+            assertEquals(1, f.sent.size)
+            assertEquals("RESTORE_IN_USE", f.run(restore, binding = binding).error)
+            assertEquals(held, f.record())
+            assertEquals(AdminEditorPhase.UNCERTAIN, f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            assertEquals(held, f.record())
+            assertEquals(1, f.sent.size)
+        }
+    }
+
+    @Test fun encryptedFirstAssignmentPublishesOneReviewedRecipientFromTheExactSavedDraft() {
+        Fixture().use { f ->
+            f.firstAssignment()
+            val original = checkNotNull(f.saved).toString()
+            val inventory = f.roundTrip(f.run(AdminEditorCoordinator.Kind.OPEN))
+            assertEquals(AdminEditorPhase.INVENTORY, inventory.phase)
+            assertTrue(inventory.unassigned)
+            assertEquals(0L, inventory.localRevision)
+            assertTrue(inventory.pages.isEmpty())
+            assertEquals(listOf(AdminLayerAction.INVENTORY, AdminLayerAction.DRAFT_LIST), f.calls)
+            assertEquals("first-draft", inventory.initialDrafts.single().id)
+            val chosen = f.roundTrip(f.openFirst(inventory))
+            assertTrue(chosen.initialAssignment && chosen.unassigned)
+            assertEquals(2L, chosen.privateDraftRevision)
+            assertEquals(0L, chosen.desiredHeadRevision)
+            assertEquals(AdminEditorPhase.EDITING, chosen.phase)
+            val exact = checkNotNull(f.saved).getJSONObject("proposal").toString()
+            assertEquals(exact, chosen.pages.joinToString(""))
+            assertArrayEquals(exact.toByteArray(), f.record().proposal)
+            assertFalse(chosen.canPreparePromotion)
+            val local = f.record()
+            assertTrue(editorDigest(local.initialBinding))
+            f.coordinator = f.newCoordinator()
+            var m = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.EDITING, m.phase)
+            assertEquals(local, f.record())
+            assertTrue(f.sent.isEmpty())
+
+            f.queuePreview = true
+            m = f.run(AdminEditorCoordinator.Kind.PREVIEW, m)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            assertTrue(m.recipients.isEmpty())
+            m = f.roundTrip(f.run(AdminEditorCoordinator.Kind.POLL, m))
+            assertEquals(AdminEditorPhase.REVIEW, m.phase)
+            assertEquals(listOf(f.device), m.recipients)
+            assertTrue(m.reviewDeadlineElapsed > f.now)
+            val diff = checkNotNull(f.worker { f.coordinator.comparisonSnapshot(f.access) })
+            assertTrue(diff.readOnly && !diff.ready)
+            assertEquals(m.comparisonBinding, diff.binding)
+            assertEquals(0L, diff.baseRevision)
+            assertEquals(0L, diff.currentRevision)
+            assertEquals(AdminComparisonSection.DIFF, diff.section)
+            assertTrue(diff.rows.isNotEmpty())
+            val page = f.compare(AdminEditorCoordinator.ComparisonKind.PAGE, m, diff)
+            assertEquals("", page.error)
+            assertEquals(diff.binding, page.binding)
+            assertEquals(0L, f.desiredRevision)
+            assertEquals(1, f.sent.size)
+
+            f.queuePublish = true
+            m = f.run(AdminEditorCoordinator.Kind.PUBLISH, m)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            m = f.roundTrip(f.run(AdminEditorCoordinator.Kind.POLL, m))
+            assertEquals(AdminEditorPhase.PUBLISHED, m.phase)
+            assertTrue(m.readOnly && !m.unassigned && m.reviewBinding.isEmpty())
+            assertEquals(1L, m.desiredHeadRevision)
+            assertEquals(1L, f.desiredRevision)
+            assertEquals(local.initialBinding, f.record().initialBinding)
+            assertNull(f.record().pending)
+            f.run(AdminEditorCoordinator.Kind.CLOSE, m)
+            assertEquals(2, f.sent.size)
+            assertEquals(1, f.calls.count { it == AdminLayerAction.PUBLISH })
+            assertFalse(AdminLayerAction.HISTORY in f.calls)
+            assertEquals(original, checkNotNull(f.saved).toString())
+        }
+    }
+
+    @Test fun initialChoiceRejectsUnlistedChangedEmptyOrUnsupportedServerDrafts() {
+        Fixture().use { f ->
+            f.firstAssignment()
+            val old = f.run(AdminEditorCoordinator.Kind.OPEN)
+            val fresh = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertNotEquals(old.documentBinding, fresh.documentBinding)
+            assertEquals("INITIAL_DRAFT_CHANGED", f.openFirst(old).error)
+            assertEquals("INITIAL_DRAFT_CHANGED", f.openFirst(fresh).error)
+            for (row in listOf(AdminInitialDraft("other", 2, f.wall), AdminInitialDraft("first-draft", 1, f.wall),
+                    AdminInitialDraft("first-draft", 2, f.wall - 1))) {
+                val refused = f.openFirst(row = row)
+                assertEquals("INITIAL_DRAFT_CHANGED", refused.error)
+                assertTrue(refused.pages.isEmpty())
+            }
+            assertFalse(AdminLayerAction.DRAFT_GET in f.calls)
+            val listed = f.run(AdminEditorCoordinator.Kind.OPEN)
+            val saved = checkNotNull(f.saved)
+            saved.put("savedAtMs", f.wall - 1)
+            assertEquals("INITIAL_DRAFT_CHANGED", f.openFirst(listed).error)
+            val proposal = saved.getJSONObject("proposal")
+            proposal.getJSONArray("bundles").getJSONObject(0).getJSONArray("layers").getJSONObject(0).put("revision", 2)
+            val unsupported = f.openFirst()
+            assertEquals("INITIAL_DRAFT_UNSUPPORTED", unsupported.error)
+            assertEquals(0L, unsupported.localRevision)
+            proposal.put("approvalUntilMs", f.wall - 1)
+            assertEquals("INITIAL_DRAFT_CHANGED", f.openFirst().error)
+            f.saved = null
+            val empty = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertTrue(empty.unassigned && empty.initialDrafts.isEmpty() && empty.documentBinding.isEmpty())
+            f.failList = true
+            assertEquals("ACCESS_DENIED", f.run(AdminEditorCoordinator.Kind.OPEN).error)
+            assertFalse(File(f.directory, "editor.bin").exists())
+            assertTrue(f.sent.isEmpty())
+        }
+    }
+
+    @Test fun initialConfirmationRechecksBodyOwnerTimeRecipientAndNeverRequestsZeroHistory() {
+        Fixture().use { f ->
+            f.firstAssignment()
+            var m = f.openFirst()
+            val original = f.record()
+            for (kind in listOf(AdminEditorCoordinator.Kind.SAVE_LOCAL, AdminEditorCoordinator.Kind.SAVE_DRAFT,
+                    AdminEditorCoordinator.Kind.REBASE, AdminEditorCoordinator.Kind.COMPARE)) {
+                assertEquals("LIMITED", f.run(kind, m, listOf("unused")).error)
+                assertEquals(original, f.record())
+                m = f.run(AdminEditorCoordinator.Kind.OPEN)
+            }
+            assertTrue(f.sent.isEmpty())
+            f.desiredRevision = 1
+            assertEquals("INITIAL_DRAFT_CHANGED", f.run(AdminEditorCoordinator.Kind.PREVIEW, m).error)
+            assertEquals(AdminEditorPhase.CONFLICT, f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            assertFalse(AdminLayerAction.HISTORY in f.calls)
+            assertTrue(f.sent.isEmpty())
+            f.desiredRevision = 0
+            f.previewOwner = Identity.hash("another-owner".toByteArray())
+            m = f.run(AdminEditorCoordinator.Kind.PREVIEW, f.run(AdminEditorCoordinator.Kind.OPEN))
+            assertEquals("INVALID_REPLY", m.error)
+            assertTrue(m.recipients.isEmpty() && m.comparisonBinding.isEmpty() && m.reviewBinding.isEmpty())
+            f.previewOwner = null
+            val saved = checkNotNull(f.saved)
+            val originalOwner = f.owner
+            for (change in listOf("body", "owner", "time", "head")) {
+                m = f.run(AdminEditorCoordinator.Kind.PREVIEW, f.run(AdminEditorCoordinator.Kind.OPEN))
+                assertEquals(change, AdminEditorPhase.REVIEW, m.phase)
+                when (change) {
+                    "body" -> saved.getJSONObject("proposal").put("mode", "home_wifi")
+                    "owner" -> f.owner = Identity.hash("new-owner".toByteArray())
+                    "time" -> saved.put("savedAtMs", f.wall - 1)
+                    "head" -> f.desiredRevision = 1
+                }
+                val denied = f.run(AdminEditorCoordinator.Kind.PUBLISH, m)
+                assertEquals(change, "INITIAL_DRAFT_CHANGED", denied.error)
+                assertTrue(denied.reviewBinding.isEmpty() && denied.comparisonBinding.isEmpty())
+                f.coordinator = f.newCoordinator()
+                assertEquals(change, AdminEditorPhase.CONFLICT, f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+                assertNull(f.record().pending)
+                saved.getJSONObject("proposal").put("mode", "wifi")
+                f.owner = originalOwner
+                saved.put("savedAtMs", f.wall)
+                f.desiredRevision = 0
+            }
+            f.saved = null
+            assertEquals(AdminEditorPhase.CONFLICT, f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            assertFalse(f.calls.any { it == AdminLayerAction.PUBLISH || it == AdminLayerAction.HISTORY })
+        }
+    }
+
+    @Test fun initialPendingAndRecoveredPreviewStayBoundToTheOriginalDeviceAndOperation() {
+        Fixture().use { f ->
+            f.firstAssignment()
+            val target = f.device
+            assertTrue(f.openFirst().initialAssignment)
+            fun checkOtherDevice() {
+                val retained = f.record()
+                val count = f.calls.size
+                f.device = "device-b"
+                val other = f.roundTrip(f.run(AdminEditorCoordinator.Kind.OPEN))
+                assertEquals("OTHER_DRAFT_OPEN", other.error)
+                assertEquals(f.device, other.device)
+                assertEquals(AdminEditorPhase.CONFLICT, other.phase)
+                assertTrue(other.pages.isEmpty() && other.reviewBinding.isEmpty() && other.operationBinding.isEmpty())
+                assertEquals(0L, other.localRevision)
+                assertEquals(count, f.calls.size)
+                assertEquals(retained, f.record())
+                f.device = target
+            }
+            checkOtherDevice()
+            var m = f.run(AdminEditorCoordinator.Kind.OPEN)
+            f.loseAction = "configuration.preview.request"
+            m = f.run(AdminEditorCoordinator.Kind.PREVIEW, m)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            val pending = f.record()
+            checkOtherDevice()
+            f.coordinator = f.newCoordinator()
+            m = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            val actor = f.owner
+            f.owner = Identity.hash("different-owner".toByteArray())
+            m = f.run(AdminEditorCoordinator.Kind.RETRY_EXACT, m)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            assertEquals("INITIAL_DRAFT_CHANGED", m.error)
+            assertEquals(pending, f.record())
+            assertEquals(1, f.sent.size)
+            f.owner = actor
+            m = f.run(AdminEditorCoordinator.Kind.POLL, m)
+            assertEquals(AdminEditorPhase.EDITING, m.phase)
+            assertEquals("REVIEW_REQUIRED", m.error)
+            assertTrue(m.unassigned && m.initialAssignment && m.reviewBinding.isEmpty() && m.comparisonBinding.isEmpty())
+            assertEquals(1, f.sent.size)
+            assertNull(f.record().pending)
+
+            m = f.run(AdminEditorCoordinator.Kind.PREVIEW, m)
+            assertEquals(AdminEditorPhase.REVIEW, m.phase)
+            f.loseAction = "configuration.publish"
+            m = f.run(AdminEditorCoordinator.Kind.PUBLISH, m)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            val publication = f.record()
+            f.coordinator = f.newCoordinator()
+            m = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(3, f.sent.size)
+            m = f.run(AdminEditorCoordinator.Kind.RETRY_EXACT, m)
+            assertEquals(AdminEditorPhase.UNCERTAIN, m.phase)
+            assertEquals(publication, f.record())
+            m = f.run(AdminEditorCoordinator.Kind.POLL, m)
+            assertEquals(AdminEditorPhase.PUBLISHED, m.phase)
+            assertEquals(1L, m.desiredHeadRevision)
+            assertEquals(3, f.sent.size)
+            assertEquals(1, f.calls.count { it == AdminLayerAction.PUBLISH })
+            assertFalse(AdminLayerAction.HISTORY in f.calls)
         }
     }
 

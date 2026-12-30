@@ -7,7 +7,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 sourceSets { test { resources.srcDir(rootProject.file("contracts/v1")) } }
-tasks.test { finalizedBy(tasks.jacocoTestReport) }
+tasks.test {
+    // Each Actions invocation writes its own Kotlin reply for the pinned Go decoder.
+    if (providers.environmentVariable("SYN443_OPERATION_OWNED").isPresent) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("The interop response belongs only to this run") { true }
+    }
+    finalizedBy(tasks.jacocoTestReport)
+}
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }
 jacoco { toolVersion = "0.8.13" }
 tasks.jacocoTestCoverageVerification {
@@ -19,13 +26,15 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.SupportArchiveDelivery", "io.syn443.identity.SupportArchiveSession", "io.syn443.identity.SupportArchiveOffer",
             "io.syn443.identity.SupportArchivePreview", "io.syn443.identity.SupportArchiveSubmission", "io.syn443.identity.SupportArchiveReceipt", "io.syn443.identity.PendingArchiveBody",
             "io.syn443.identity.ChatRefreshGate", "io.syn443.identity.Identity", "io.syn443.identity.Bootstrap", "io.syn443.identity.Pending",
-            "io.syn443.identity.BoundedHttp", "io.syn443.identity.BoundedHttpKt", "io.syn443.identity.BoundedHttp.Scope", "io.syn443.identity.RuntimeObservation", "io.syn443.identity.RuntimeObservation.Report", "io.syn443.identity.RuntimeObservation.Snapshot", "io.syn443.identity.AuthProtocol", "io.syn443.identity.IdentityScope",
+            "io.syn443.identity.BoundedHttp", "io.syn443.identity.BoundedHttpKt", "io.syn443.identity.BoundedHttp.Scope", "io.syn443.identity.RuntimeObservation", "io.syn443.identity.RuntimeObservation.Report", "io.syn443.identity.RuntimeObservation.Selection", "io.syn443.identity.RuntimeObservation.Snapshot", "io.syn443.identity.AuthProtocol", "io.syn443.identity.IdentityScope",
             "io.syn443.identity.TrustedTime", "io.syn443.identity.TrustedTime.Companion",
             "io.syn443.identity.AdminIdentity", "io.syn443.identity.AdminIdentity.Companion", "io.syn443.identity.AdminPending",
             "io.syn443.identity.AdminProtocol", "io.syn443.identity.AdminIssuerState", "io.syn443.identity.AdminSession",
             "io.syn443.identity.AdminSessionFamily", "io.syn443.identity.AdminLogout",
             "io.syn443.identity.AdminDiscovery", "io.syn443.identity.AdminDiscoveryGuard", "io.syn443.identity.AdminProtocol.Companion",
-            "io.syn443.identity.AdminControl", "io.syn443.identity.AdminControl.Read", "io.syn443.identity.AdminActivation", "io.syn443.identity.AdminDeviceSummary", "io.syn443.identity.AdminDevicePage",
+            "io.syn443.identity.AdminControl", "io.syn443.identity.AdminControl.Read", "io.syn443.identity.AdminActivation", "io.syn443.identity.AdminDeviceSummary", "io.syn443.identity.AdminDevicePage", "io.syn443.identity.AdminUserPage",
+            "io.syn443.identity.AdminDiagnosticWindow", "io.syn443.identity.AdminDiagnosticResult", "io.syn443.identity.AdminDiagnostics",
+            "io.syn443.identity.AdminRevocationStatus", "io.syn443.identity.AdminRevocationReview", "io.syn443.identity.AdminRevocationReceipt",
             "io.syn443.identity.AdminDeviceConfiguration", "io.syn443.identity.AdminRuntimeReport", "io.syn443.identity.AdminDeviceRuntime",
             "io.syn443.identity.AdminControlJson", "io.syn443.identity.AdminControlJson.Reader",
             "io.syn443.identity.AdminServiceDiscovery", "io.syn443.identity.AdminServiceDiscovery.Companion", "io.syn443.identity.AdminServiceManifest",
@@ -34,7 +43,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.AdminLayerInventory", "io.syn443.identity.AdminPublicationFacts", "io.syn443.identity.AdminLayerDraft", "io.syn443.identity.AdminLayerDraftSummary", "io.syn443.identity.AdminLayerDraftList",
             "io.syn443.identity.AdminLayerDiscarded", "io.syn443.identity.AdminLayerPublishedHead", "io.syn443.identity.AdminLayerPreview", "io.syn443.identity.AdminLayerJob",
             "io.syn443.identity.AdminLayerJson", "io.syn443.identity.AdminLayerJson.Reader", "io.syn443.identity.AdminLayerJson.Document", "io.syn443.identity.AdminLayerOwnership",
-            "io.syn443.identity.AdminLayerConflict", "io.syn443.identity.AdminLayerDifference", "io.syn443.identity.AdminLayerDiff", "io.syn443.identity.AdminLayerComparison",
+            "io.syn443.identity.AdminLayerConflict", "io.syn443.identity.AdminLayerDifference", "io.syn443.identity.AdminLayerDiff", "io.syn443.identity.AdminLayerComparison", "io.syn443.identity.AdminLayerInitial", "io.syn443.identity.AdminLayerRestore",
             "io.syn443.identity.AdminLayerComparison.Inputs", "io.syn443.identity.AdminLayerComparison.Row", "io.syn443.identity.AdminLayerComparison.Companion",
             "io.syn443.identity.AdminLayerProjectionException", "io.syn443.identity.AdminLayerProjection", "io.syn443.identity.AdminLayerValues", "io.syn443.identity.AdminLayerProjector",
             "io.syn443.identity.AdminOperationRequest", "io.syn443.identity.AdminOperationJob", "io.syn443.identity.AdminOperationReceipt", "io.syn443.identity.AdminOperationReconcile",

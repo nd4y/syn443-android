@@ -13,6 +13,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import io.syn443.android.vpn.BootReceiver
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalSubscriptionRefresh.Observation
 import io.syn443.android.vpn.LocalSubscriptionWork
 import io.syn443.android.vpn.LocalSubscriptionWorker
 import io.syn443.android.vpn.StateStore
@@ -22,8 +23,8 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Disposable debug install only. Both attempts are already recorded and are
- * due far after the test deadline. Never run or expedite a download here. */
+/** Disposable debug install only. Two sources are due far after the test
+ * deadline. The third is revoked and rejects delivery mode changes. */
 internal class LocalScheduleFixture(private val context: Context) {
     private val periods = listOf(60, 1440)
     private val elapsedMinutes = listOf(20, 120)
@@ -43,6 +44,14 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(pm.getComponentEnabledSetting(bootReceiver) == next)
     }
 
+    /** No reader may schedule an empty slot during the initial journal seed. */
+    fun beforeFirstControllerRead(seed: () -> Unit) {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        bootState(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+        try { seed() }
+        finally { bootState(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) }
+    }
+
     fun beforeColdRead() {
         // Do not credit OS restoration of jobs that predate the cold read.
         check(active().isEmpty())
@@ -51,17 +60,22 @@ internal class LocalScheduleFixture(private val context: Context) {
 
     fun document(base: LocalRoutePlan): LocalRoutePlan {
         val root = JSONObject(base.raw)
+        root.getJSONObject("local_routes").put("subscriptions", sources(listOf(2, 3, 0)))
+        return LocalRoutePlan.parse(root.toString())
+    }
+
+    fun sources(positions: List<Int>): JSONArray {
         val rows = JSONArray()
-        periods.forEachIndexed { index, minutes ->
+        positions.forEachIndexed { index, position ->
+            val minutes = (periods + 120)[index]
             val proof = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + index).toByte() })
             val panel = JSONObject().put("url", "https://panel.example.invalid/v1/local/addresses").put("token", proof)
             val direct = JSONObject().put("url", "https://origin.example.invalid/source/$index")
-            val slot = JSONObject().put("index", index + 2).put("key", LocalRoutePlan.sha256("schedule-$index"))
+            val slot = JSONObject().put("index", position).put("key", LocalRoutePlan.sha256("schedule-$index"))
             rows.put(JSONObject().put("minutes", minutes).put("panel", panel).put("direct", direct)
                 .put("slots", JSONArray().put(slot)))
         }
-        root.getJSONObject("local_routes").put("subscriptions", rows)
-        return LocalRoutePlan.parse(root.toString())
+        return rows
     }
 
     /** Reproduce death after durable profile and journal writes, before any
@@ -92,14 +106,22 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(next.raw == switched.raw && !store.ownsSubscription(schedule))
         check(store.ownsSubscription(downloading))
         val now = System.currentTimeMillis()
-        store.storeSubscription(downloading, 0, "failed", now - elapsedMinutes[0] * 60_000L)
+        store.storeSubscription(downloading, 0, Observation("failed", now - elapsedMinutes[0] * 60_000L))
+        // A recent attempt in each mode keeps the editable daily source
+        // inside its interval through both changes, without any real traffic.
+        val daily = checkNotNull(store.subscriptionTarget())
+        check(!daily.plan.subscriptions[1].isPanel)
+        store.storeSubscription(daily, 1, Observation("failed", now - elapsedMinutes[1] * 60_000L))
+        check(store.subscriptionSchedule(daily, now).single { it.slot == 1 }.delayMs == remainingMillis(1))
         // Restore the exact input expected by the cold phase. The import must
         // retire the request even though the document is back at its first digest.
         check(store.saveLocalRoutes(candidate, next.digest, 0L).raw == saved.raw)
         check(!store.ownsSubscription(downloading))
         val target = checkNotNull(store.subscriptionTarget())
         check(target.plan.digest == saved.digest)
-        store.storeSubscription(target, 1, "failed", now - elapsedMinutes[1] * 60_000L)
+        store.storeSubscription(target, 1, Observation("failed", now - elapsedMinutes[1] * 60_000L))
+        store.storeSubscription(target, 2, Observation("denied", now))
+        check(store.subscriptionSchedule(target, now).map { it.slot } == listOf(0, 1))
         check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
         check(active().isEmpty())
     }
@@ -120,7 +142,7 @@ internal class LocalScheduleFixture(private val context: Context) {
     private fun JobInfo.owns(id: UUID): Boolean =
         extras.getString("EXTRA_WORK_SPEC_ID") == id.toString()
 
-    fun awaitRestored(): Set<UUID> {
+    fun awaitRestored(): List<UUID> {
         val deadline = SystemClock.elapsedRealtime() + 25_000L
         do {
             val rows = active()
@@ -144,8 +166,8 @@ internal class LocalScheduleFixture(private val context: Context) {
                         check(job.minLatencyMillis in (remaining - 600_000L)..(remaining + 30_000L))
                     }
                     info.id
-                }.toSet()
-                check(ids.size == periods.size)
+                }
+                check(ids.toSet().size == periods.size)
                 if (ids.all { id -> jobs.any { it.owns(id) } }) return ids
             }
             SystemClock.sleep(150)

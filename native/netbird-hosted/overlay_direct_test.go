@@ -23,6 +23,7 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/client/iface"
 	combined "github.com/netbirdio/netbird/combined/cmd"
+	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	netbird "io.syn443/engine-netbird"
 )
@@ -122,7 +123,9 @@ func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide) {
 	if strings.HasPrefix(interfaces[side.directIP], controlInterface) {
 		t.Fatal("fixture control exclusion would also match the direct interface")
 	}
-	writeDirectFixtureProfile(t, controlInterface)
+	if side.name == "b" {
+		writeDirectFixtureProfile(t, controlInterface)
+	}
 	t.Setenv("SSL_CERT_FILE", filepath.Join(directFixtureState, "local-ca.crt"))
 	root, err := os.ReadFile(filepath.Join(directFixtureState, "local-ca.crt"))
 	ca := x509.NewCertPool()
@@ -169,10 +172,11 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	// Run the same resolver adapter as the app. Docker's /etc/hosts entry serves
 	// the raw SDK receiver and management control probe, not the physical DNS callback.
 	installOverlayPlatform(dnsProtector{exchange: directFixtureDNS})
+	owner := newDirectLocalOwner(t, side)
 	box := wireBox(t, map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "direct",
 		"management_url": directControlURL, "setup_key": key,
-		"hostname": "direct-fixture-a", "state_directory": directProfileDir,
+		"hostname": "direct-fixture-a", "state_directory": owner.directory, "local_namespace": owner.namespace,
 	})
 	mesh, ok := box.Outbound().Outbound("mesh")
 	if !ok {
@@ -203,11 +207,18 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 		recordDirectDiagnostic(t, "a.diag-first-nonce")
 		return true
 	})
+	if owner.discovery.Load() == 0 {
+		t.Fatal("first direct owner did not discover the physical link")
+	}
+	writeDirectMarker(t, "a.diag-local-interface")
+	owner.confirm(t, ctx, false)
+	writeDirectMarker(t, "a.diag-local-registered")
 	writeDirectMarker(t, "a.p2p")
 	requireDirectLoss(t, ctx, side, ca)
 	waitDirect(t, ctx, "same direct mode did not deliver a fresh nonce through relay", func() bool {
 		return hostedPeerTransport(endpoint.Addr(), "direct", "", true) && hostedProbe(ctx, mesh, endpoint, 1)
 	})
+	owner.confirm(t, ctx, false)
 	writeDirectMarker(t, "a.relay")
 	waitDirect(t, ctx, "receiver did not verify unchanged identity and new delivery", func() bool {
 		return hasDirectMarker("b.relay")
@@ -221,12 +232,14 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	if !hostedProbe(ctx, mesh, endpoint, 1) || !hostedPeerTransport(endpoint.Addr(), "direct", "", false) {
 		t.Fatal("fresh nonce did not complete with the restored direct transport active")
 	}
+	owner.confirm(t, ctx, false)
 	writeDirectMarker(t, "a.returned")
 	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
 	recordDirectDiagnostic(t, "a.diag-cycle-start")
 	requireStoppedOverlay(t, box.Close)
+	owner.retired(t)
 	recordDirectDiagnostic(t, "a.diag-cycle-direct-stopped")
-	cycleDirectSender(t, ctx, side, ca, endpoint)
+	cycleDirectSender(t, ctx, side, ca, endpoint, owner)
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
 }
 
@@ -239,7 +252,8 @@ func requireStoppedOverlay(t *testing.T, closeBox func() error) {
 	}
 }
 
-func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, endpoint netip.AddrPort) {
+func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool,
+	endpoint netip.AddrPort, owner *directLocalOwner) {
 	t.Helper()
 	// /etc/hosts only verifies the independent management control probe.
 	// The VLESS server must resolve the original name through its own adapter.
@@ -250,8 +264,9 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	}
 	stage("hosts-ready")
 	var answers atomic.Uint32
+	var mobile cycleURLTest
 	entry, server := vlessWireWithResolver(t, dnsProtector{exchange: func(raw []byte) ([]byte, error) {
-		response, err := directFixtureDNS(raw)
+		response, err := mobile.serverDNS(raw)
 		var message mdns.Msg
 		if err == nil && message.Unpack(response) == nil && message.Response && message.Rcode == mdns.RcodeSuccess &&
 			len(message.Question) == 1 && message.Question[0].Name == mdns.Fqdn(directControlHost) &&
@@ -270,12 +285,21 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
 	stage("ingress-ready")
 	baseline := verifyCycleControl(t, ctx, ca, entry, ingress, &answers, stage)
+	unavailable, poolNode := mobile.nodes(t, entry, ingress, baseline)
 	// A's existing SDK profile is the only available credential in either
 	// replacement. Do not recreate the profile or supply another setup key.
-	emergency := wireBox(t, entry, map[string]any{
-		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
-		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": directProfileDir,
+	discoveries := owner.discovery.Load()
+	emergency := wireBox(t, entry, unavailable, poolNode, map[string]any{
+		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": cycleURLGroup,
+		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": owner.directory,
+		"local_namespace": owner.namespace, "local_identity_evidence": owner.evidence,
+		"local_peer_service": netip.AddrPortFrom(endpoint.Addr(), cycleServicePort).String(),
 	})
+	candidate, exists := emergency.Outbound().Outbound(cycleURLGroup)
+	pool, isURLTest := candidate.(*group.URLTest)
+	if !exists || !isURLTest || pool == nil {
+		t.Fatal("mobile URLTest group is missing")
+	}
 	mesh, ok := emergency.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("VLESS-backed NetBird outbound is missing")
@@ -286,16 +310,26 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 			stage("sdk-ingress")
 		}
 		observeCycleSender(stage, endpoint.Addr(), "vless", "exit")
-		ready := hostedRelayPeer(endpoint.Addr())
+		ready := mobile.ready(pool, endpoint.Addr(), time.Time{})
 		if ready {
 			stage("sender-ready")
 		}
 		return hasDirectMarker("b.cycle-vless-ready") && ready
 	})
 	before := ingress.forwarded.Load()
-	if before <= baseline || !hostedProbe(ctx, mesh, endpoint, 1) || ingress.forwarded.Load() <= before || !hostedRelayPeer(endpoint.Addr()) {
+	if before <= baseline || !hostedProbe(ctx, mesh, endpoint, 1) || ingress.forwarded.Load() <= before || !mobile.ready(pool, endpoint.Addr(), time.Time{}) {
 		t.Fatal("fourth delivery lacks a fresh nonce, VLESS ingress or relay evidence")
 	}
+	delivered := time.Now()
+	owner.confirm(t, ctx, true)
+	writeDirectMarker(t, "a.diag-local-vless")
+	requireCycleDiagnostics(t, ctx, endpoint.Addr(), ingress)
+	// DeferredStatus caches SDK reports. Require a later observation on this
+	// same owner without retrying the nonce or the diagnostic job.
+	waitDirect(t, ctx, "no fresh mobile URLTest path after delivery", func() bool {
+		return mobile.ready(pool, endpoint.Addr(), delivered)
+	})
+	writeDirectMarker(t, "a.cycle-urltest")
 	writeDirectMarker(t, "a.cycle-vless")
 	waitDirect(t, ctx, "receiver did not confirm the fourth delivery", func() bool { return hasDirectMarker("b.cycle-vless") })
 
@@ -317,6 +351,14 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	writeDirectMarker(t, "a.cycle-blocked")
 	waitDirect(t, ctx, "receiver did not confirm VLESS isolation", func() bool { return hasDirectMarker("b.cycle-blocked") })
 	requireStoppedOverlay(t, emergency.Close)
+	if !mobile.observed() {
+		t.Fatal("unexpected mobile probe traffic during the VLESS cycle")
+	}
+	owner.retired(t)
+	requireUnusedCycleDiagnostics(t, "")
+	if owner.discovery.Load() != discoveries {
+		t.Fatal("VLESS owner consulted physical ICE candidates")
+	}
 	stage("stopped")
 	if server.Close() != nil {
 		t.Fatal("local VLESS server did not stop")
@@ -324,7 +366,8 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 
 	restored := wireBox(t, map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "direct",
-		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": directProfileDir,
+		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": owner.directory,
+		"local_namespace": owner.namespace, "local_identity_evidence": owner.evidence,
 	})
 	direct, ok := restored.Outbound().Outbound("mesh")
 	if !ok {
@@ -344,6 +387,12 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		ingress.forwarded.Load() != drained {
 		t.Fatal("fifth delivery did not complete over direct P2P with VLESS closed")
 	}
+	if owner.discovery.Load() <= discoveries {
+		t.Fatal("replacement owner did not discover the physical link")
+	}
+	owner.confirm(t, ctx, true)
+	requireUnusedCycleDiagnostics(t, "")
+	writeDirectMarker(t, "a.diag-local-restored")
 	writeDirectMarker(t, "a.cycle-direct")
 }
 
@@ -611,18 +660,21 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	})
 	writeDirectMarker(t, "b.returned")
 	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
-	requireCycleDelivery(t, ctx, client, side, original, "cycle-vless", 4, true)
+	service := openCycleService(t, client, original)
+	defer service.close(t)
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-vless", 4, true, service)
 	waitDirect(t, ctx, "sender did not check closed VLESS entrance", func() bool { return hasDirectMarker("a.cycle-blocked") })
 	if !directUDPProbe(side.peerDirectIP) || !hostedManagementAt(ctx, ca, directControlAddress) ||
 		hostedDeliveryCount(directFixtureState, 1) != 4 {
 		t.Fatal("closed VLESS entrance changed reachability or allowed an extra delivery")
 	}
 	writeDirectMarker(t, "b.cycle-blocked")
-	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 5, false)
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 5, false, nil)
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
 }
 
-func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Client, side directSide, original directIdentity, phase string, deliveries int, relayed bool) {
+func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Client, side directSide, original directIdentity,
+	phase string, deliveries int, relayed bool, service *cycleServiceListener) {
 	t.Helper()
 	// A newly restarted sender may not have sent its first WireGuard payload
 	// yet. Require both connected peers before allowing the single nonce, then
@@ -665,6 +717,9 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 		return status.ManagementState.Connected && status.SignalState.Connected && id == original &&
 			peer.ConnStatus == embed.PeerStatusConnected && peer.Relayed == relayed && countOK
 	})
+	if service != nil && service.accepted.Load() != 0 {
+		t.Fatal("diagnostic service received a connection before the sender was released")
+	}
 	writeDirectMarker(t, "b."+phase+"-ready")
 	stage := directProofStages(t, phase)
 	waitDirect(t, ctx, "receiver did not verify the next delivery with unchanged identity", func() bool {
@@ -672,6 +727,9 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 		return ok && id == original
 	})
 	stage("identity-unchanged")
+	if service != nil {
+		service.confirm(t, ctx)
+	}
 	writeDirectMarker(t, "b."+phase)
 }
 
@@ -972,8 +1030,8 @@ func requireDirectAddresses(t *testing.T, expected ...string) map[string]string 
 
 func writeDirectFixtureProfile(t *testing.T, controlInterface string) {
 	t.Helper()
-	// Both peers have exactly two addressed Linux links and use userspace
-	// WireGuard. Exclude control and loopback only from ICE discovery. The
+	// Only the raw receiver is preconfigured. The local sender supplies
+	// the shared bridge through its physical interface callback. The
 	// control link still carries management, signal and relay sockets.
 	// Include the new-profile defaults that differ when an existing JSON
 	// profile is read. In particular, the legacy SSH default is enabled.

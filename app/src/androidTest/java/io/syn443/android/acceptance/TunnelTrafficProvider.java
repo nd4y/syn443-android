@@ -14,6 +14,7 @@ import android.net.InetAddresses;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -21,10 +22,14 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.view.Display;
 
 import java.io.BufferedReader;
 import java.io.DataInputStream;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -76,11 +81,13 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean baseline = "handoverInitialPair".equals(method);
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
-        boolean signed = "signed-probe".equals(method);
+        boolean xhttpDns = "xhttp-dns6".equals(method);
+        boolean signedV6 = "signed-probe-v6".equals(method);
+        boolean signed = signedV6 || "signed-probe".equals(method);
         boolean display = "enrollmentDisplay".equals(method);
         boolean cut = "switchCut".equals(method);
         boolean switching = cut || "switchRecovered".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !display && !switching)
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !xhttpDns && !display && !switching)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
@@ -124,11 +131,23 @@ public final class TunnelTrafficProvider extends ContentProvider {
             stage = "before";
             vpn = requireTunnel(connectivity);
             if (switching) {
-                stage = "switch";
-                switchTraffic(arg, cut);
+                AtomicReference<String> step = new AtomicReference<>("switch");
+                try {
+                    switchTraffic(arg, cut, step);
+                } finally {
+                    stage = step.get();
+                }
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
-                result.putString("result", arg + (cut ? "_cut" : "_recovered"));
+                result.putString("result", arg + (cut ? "_cut" : "_recovered_udp6"));
+                return result;
+            }
+            if (xhttpDns) {
+                stage = "dns_aaaa";
+                String answer = dns(arg, 28, Sample.XHTTP, trace);
+                stage = "after";
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                result.putString("result", arg + "_aaaa_" + answer);
                 return result;
             }
             if (signed) {
@@ -137,12 +156,12 @@ public final class TunnelTrafficProvider extends ContentProvider {
                     return result;
                 }
                 stage = "connect";
-                String answer = signedProbe(arg, deadline);
+                String answer = signedProbe(arg, deadline, signedV6);
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 // A late post-check invalidates success, but must not replace an
                 // earlier socket failure with an unrelated timeout.
-                if (answer.equals(arg + "_ok") && SystemClock.elapsedRealtime() >= deadline) {
+                if (answer.equals(signedReceipt(arg, signedV6)) && SystemClock.elapsedRealtime() >= deadline) {
                     answer = "invalid_timeout_after";
                 }
                 result.putString("result", answer);
@@ -248,6 +267,38 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return active.equals(connectivity.getActiveNetwork()) ? active : null;
     }
 
+    // UDP connect performs a route lookup for this UID without transmitting
+    // a payload. A broken socket, denied permission or timeout is not proof.
+    private static boolean localIPv6Blocked(ConnectivityManager connectivity, Network vpn) throws IOException {
+        // Older SDKs only expose unicast routes. On recent Android require
+        // the IPv6 prohibition itself in the route table.
+        if (Build.VERSION.SDK_INT >= 33) {
+            LinkProperties link = connectivity.getLinkProperties(vpn);
+            if (link == null) return false;
+            boolean blocked = false;
+            for (RouteInfo route : link.getRoutes()) {
+                if (!(route.getDestination().getAddress() instanceof Inet6Address)) continue;
+                if (route.getType() != RouteInfo.RTN_UNREACHABLE) return false;
+                if (route.getDestination().getPrefixLength() == 0) blocked = true;
+            }
+            if (!blocked) return false;
+        }
+        if (!vpn.equals(connectivity.getActiveNetwork())) return false;
+        try {
+            FileDescriptor fd = Os.socket(OsConstants.AF_INET6, OsConstants.SOCK_DGRAM, OsConstants.IPPROTO_UDP);
+            try {
+                Os.connect(fd, InetAddresses.parseNumericAddress("2001:db8::443"), 443);
+                return false;
+            } catch (ErrnoException error) {
+                return error.errno == OsConstants.EHOSTUNREACH || error.errno == OsConstants.ENETUNREACH;
+            } finally {
+                Os.close(fd);
+            }
+        } catch (ErrnoException error) {
+            throw new IOException(error);
+        }
+    }
+
     private static String localProbe(Context context, String argument, boolean datagram) {
         long deadline = SystemClock.elapsedRealtime() + (datagram ? 16_000L : 12_000L);
         String invalid = datagram ? "invalid_datagram_" : "invalid_local_";
@@ -267,7 +318,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
                     localExchange(context, socket, datagrams, port, nonce, deadline, stage));
             String failure = reply.get(signedRemaining(deadline), TimeUnit.MILLISECONDS);
             signedRemaining(deadline);
-            return failure == null ? nonce + "_ok" : invalid + failure;
+            if (failure != null) return invalid + failure;
+            return nonce + (datagram ? "_v6_blocked_ok" : "_ok");
         } catch (SocketTimeoutException | TimeoutException timeout) {
             return invalid + "timeout_" + stage.get();
         } catch (InterruptedException interrupted) {
@@ -320,7 +372,11 @@ public final class TunnelTrafficProvider extends ContentProvider {
             String failure = localStream(socket, client, alias, port, nonce, deadline, stage);
             if (failure != null) return failure;
         } else {
+            stage.set("ipv6_before");
+            if (!localIPv6Blocked(connectivity, vpn)) return stage.get();
             datagrams.exchange(socket, client, alias, dns, port, nonce, deadline, stage);
+            stage.set("ipv6_after");
+            if (!localIPv6Blocked(connectivity, vpn)) return stage.get();
         }
         stage.set("after");
         return vpn.equals(localTunnel(connectivity, client, dns)) ? null : "after";
@@ -396,10 +452,17 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return (int) remaining;
     }
 
-    private static String signedProbe(String token, long deadline) {
-        byte[] request = ("GET /syn443-start/" + token + " HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n")
+    private static String signedReceipt(String token, boolean ipv6) {
+        return token + (ipv6 ? "_v6_ok" : "_ok");
+    }
+
+    private static String signedProbe(String token, long deadline, boolean ipv6) {
+        String destination = ipv6 ? "2001:db8::443" : "203.0.113.10";
+        String start = ipv6 ? "GET /syn443-start-v6/" : "GET /syn443-start/";
+        String header = ipv6 ? "X-Syn443-Start-V6: " : "X-Syn443-Start: ";
+        byte[] request = (start + token + " HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n")
                 .getBytes(StandardCharsets.US_ASCII);
-        byte[] expected = ("HTTP/1.1 204 No Content\r\nX-Syn443-Start: " + token + "\r\nConnection: close\r\n\r\n")
+        byte[] expected = ("HTTP/1.1 204 No Content\r\n" + header + token + "\r\nConnection: close\r\n\r\n")
                 .getBytes(StandardCharsets.US_ASCII);
         String stage = "connect";
         // One ordinary socket from the test UID. No network binding or retries.
@@ -410,8 +473,11 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 timer.schedule(() -> {
                     try { socket.close(); } catch (IOException ignored) { }
                 }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
-                socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.10"), 80),
+                socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress(destination), 80),
                         signedRemaining(deadline));
+                if (ipv6 && !InetAddresses.parseNumericAddress("fd00:443::1").equals(socket.getLocalAddress())) {
+                    throw new IOException();
+                }
                 signedRemaining(deadline);
                 stage = "write";
                 socket.getOutputStream().write(request);
@@ -433,7 +499,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 int trailing = input.read();
                 signedRemaining(deadline);
                 if (trailing != -1) return "invalid_reply";
-                return token + "_ok";
+                return signedReceipt(token, ipv6);
             } finally {
                 timer.shutdownNow();
             }
@@ -448,6 +514,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
     }
 
     public static final int SWITCH_FRAMES = 8;
+    public static final String SWITCH_V6_TARGET = "2001:db8::44";
+    public static final int SWITCH_V6_TEST_PORT = 8443;
+    public static final int SWITCH_V6_APP_PORT = 8444;
 
     // The TUN can still have a live UDP association after the app closes
     // its socket. Use three distinct source ports for the A-B-A sequence.
@@ -469,7 +538,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     // Send both frames before either read. The two proxy handlers rendezvous
     // for every sequence, including the pair deliberately lost on a switch.
-    private static void switchTraffic(String token, boolean cut) throws IOException {
+    private static void switchTraffic(String token, boolean cut, AtomicReference<String> stage) throws IOException {
         InetSocketAddress target = new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.44"), 8443);
         long deadline = SystemClock.elapsedRealtime() + 25_000L;
         try (Socket tcp = new Socket(); DatagramSocket udp = nextSwitchSocket()) {
@@ -512,10 +581,62 @@ public final class TunnelTrafficProvider extends ContentProvider {
                         throw new IOException();
                     }
                 }
+                if (!cut) switchUdp6(token, deadline, timer, stage);
                 signedRemaining(deadline);
             } finally {
                 timer.shutdownNow();
             }
+        }
+    }
+
+    // Only on the recovered leg. Both connected sockets must use the VPN's IPv6 source.
+    private static void switchUdp6(String token, long outerDeadline, ScheduledExecutorService timer,
+                                   AtomicReference<String> stage) throws IOException {
+        stage.set("udp6_source");
+        long deadline = Math.min(outerDeadline, SystemClock.elapsedRealtime() + 4_000L);
+        InetAddress address = InetAddresses.parseNumericAddress(SWITCH_V6_TARGET);
+        try (DatagramSocket allowed = new DatagramSocket(); DatagramSocket blocked = new DatagramSocket()) {
+            timer.schedule(() -> {
+                allowed.close();
+                blocked.close();
+            }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
+            allowed.connect(new InetSocketAddress(address, SWITCH_V6_TEST_PORT));
+            blocked.connect(new InetSocketAddress(address, SWITCH_V6_APP_PORT));
+            InetAddress source = InetAddresses.parseNumericAddress("fd00:443::1");
+            if (!source.equals(allowed.getLocalAddress()) || !source.equals(blocked.getLocalAddress())) {
+                throw new IOException();
+            }
+            // A timeout on the other UID's port counts only between two successful exchanges.
+            stage.set("udp6_first");
+            switchUdp6Frame(allowed, token + "a", true, deadline);
+            stage.set("udp6_deny");
+            switchUdp6Frame(blocked, token + "x", false, deadline);
+            stage.set("udp6_last");
+            switchUdp6Frame(allowed, token + "b", true, deadline);
+        }
+    }
+
+    private static void switchUdp6Frame(DatagramSocket socket, String value, boolean expectReply, long deadline)
+            throws IOException {
+        byte[] frame = value.getBytes(StandardCharsets.US_ASCII);
+        signedRemaining(deadline);
+        socket.send(new DatagramPacket(frame, frame.length, socket.getRemoteSocketAddress()));
+        DatagramPacket reply = new DatagramPacket(new byte[frame.length + 1], frame.length + 1);
+        int remaining = signedRemaining(deadline);
+        if (!expectReply && remaining <= TIMEOUT_MS) throw new SocketTimeoutException();
+        socket.setSoTimeout(expectReply ? remaining : TIMEOUT_MS);
+        try {
+            socket.receive(reply);
+        } catch (SocketTimeoutException timeout) {
+            if (expectReply) throw timeout;
+            signedRemaining(deadline);
+            return;
+        }
+        signedRemaining(deadline);
+        if (!expectReply || !socket.getRemoteSocketAddress().equals(reply.getSocketAddress())
+                || reply.getLength() != frame.length
+                || !Arrays.equals(Arrays.copyOf(reply.getData(), reply.getLength()), frame)) {
+            throw new IOException();
         }
     }
 
@@ -626,7 +747,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         }
     }
 
-    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP }
+    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP, XHTTP }
 
     private static void requireUnavailable(String token, int type, DnsTrace trace) throws IOException {
         String result = dns(token + ".overlay", type, Sample.UNAVAILABLE, trace);
@@ -639,6 +760,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
         byte[] query = question(token, type);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
+            if (sample == Sample.XHTTP && !socket.getLocalAddress().equals(
+                    InetAddresses.parseNumericAddress("192.0.2.1"))) throw new IOException();
             socket.setSoTimeout(TIMEOUT_MS);
             socket.send(new DatagramPacket(query, query.length));
             trace.sent(socket.getLocalPort());

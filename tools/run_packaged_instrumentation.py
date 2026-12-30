@@ -15,22 +15,35 @@ from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_in
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
-LIFECYCLE_COUNT = 28
+LIFECYCLE_COUNT = 29
 ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
                        'io.syn443.android.AdminEditorUiTest',
                        'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN_SECONDS = 600
+# Keep the remaining operator screens together and leave login's budget intact.
+ADMIN_UI_CLASSES = tuple('io.syn443.android.' + name for name in (
+    'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
+    'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
+    'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest',
+))
+ADMIN_UI_COUNT = 48
+ADMIN_UI_SECONDS = 360
 # A separate bounded invocation on the same APK pair. No retries or source
 # exclusions from the final identity inventory. The evidence gate independently
 # checks the exact methods required for every class in this group.
 LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
-    'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteControlsTest',
+    'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteActivityTest', 'LocalRouteControlsTest',
     'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
     'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',
     'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
     'LocalWireGuardTest', 'RoutingPlatformTest',
 ))
 LOCAL_ROUTE_SECONDS = 360
+# Isolate the encrypted SQL and real media work on the same APK pair. The
+# shell still caps the total runtime independently of per-phase ceilings.
+CHAT_STORAGE_CLASS = 'io.syn443.android.ChatStorageTest'
+CHAT_STORAGE_COUNT = 24
+CHAT_STORAGE_SECONDS = 240
 
 
 def source_inventory(root):
@@ -58,19 +71,26 @@ def source_inventory(root):
     return frozenset(identities)
 
 
+def separate_classes():
+    return (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS, *ADMIN_UI_CLASSES)
+
+
 def phase_inventory(expected):
     """Partition by exact class, keeping all present and future methods in that class."""
     lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
     admin_login = {identity for identity in expected if identity[0] in ADMIN_LOGIN_CLASSES}
+    admin_ui = {identity for identity in expected if identity[0] in ADMIN_UI_CLASSES}
     local_routes = {identity for identity in expected if identity[0] in LOCAL_ROUTE_CLASSES}
-    ordinary = expected - lifecycle - admin_login - local_routes
-    separate = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES)
-    if (not ordinary or not local_routes or not admin_login or not lifecycle
+    chat_storage = {identity for identity in expected if identity[0] == CHAT_STORAGE_CLASS}
+    separate = separate_classes()
+    ordinary = {identity for identity in expected if identity[0] not in separate}
+    if (not ordinary or len(chat_storage) != CHAT_STORAGE_COUNT or not local_routes or not admin_login or not lifecycle
             or len(set(separate)) != len(separate)
+            or len(admin_ui) != ADMIN_UI_COUNT or {owner for owner, _ in admin_ui} != set(ADMIN_UI_CLASSES)
             or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)
             or {owner for owner, _ in local_routes} != set(LOCAL_ROUTE_CLASSES)):
         raise ValueError('Incomplete instrumentation phase inventory')
-    return ordinary, local_routes, admin_login, lifecycle
+    return ordinary, admin_ui, chat_storage, local_routes, admin_login, lifecycle
 
 
 def verify_phase(suite, expected):
@@ -82,9 +102,9 @@ def verify_phase(suite, expected):
         raise ValueError('Instrumentation phase identity inventory mismatch')
 
 
-def merge_phases(main_suite, local_suite, admin_login_suite, lifecycle_suite, expected):
+def merge_phases(main_suite, admin_ui_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected):
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
-    phases = (main_suite, local_suite, admin_login_suite, lifecycle_suite)
+    phases = (main_suite, admin_ui_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite)
     for phase, identities in zip(phases, phase_inventory(expected), strict=True):
         verify_phase(phase, identities)
         if any(len(case) for case in phase):
@@ -122,8 +142,13 @@ _FAILURE_HEADS = {
     'java.lang.IllegalArgumentException': 'unknown',
     'java.lang.RuntimeException': 'unknown',
 }
-_FAILURE_CODES = frozenset(_FAILURE_HEADS.values()) | {'slot_table', 'compose_change', 'compose_assertion', 'lifecycle'}
-_COMPOSE_FAILURES = frozenset(('slot_table', 'compose_change'))
+_COMPOSE_FAILURES = frozenset(('slot_table', 'compose_change', 'compose_measure'))
+_FAILURE_CODES = frozenset(_FAILURE_HEADS.values()) | _COMPOSE_FAILURES | {'compose_assertion', 'lifecycle'}
+_MEASURE_THROW = 'androidx.compose.ui.internal.InlineClassHelperKt.throwIllegalArgumentException'
+_MEASURE_FRAMES = {
+    'androidx.compose.ui.node.MeasureAndLayoutDelegate.measureAndLayout': 'measure_delegate',
+    'androidx.compose.ui.platform.AndroidComposeView.measureAndLayout': 'measure_view',
+}
 _FRAME_LIMIT = 8
 _FRAME_LABELS = {
     'androidx.compose.runtime.' + package + method: label
@@ -142,6 +167,8 @@ _FRAME_LABELS = {
     }.items()
 }
 _FRAME_LABELS.update({
+    **_MEASURE_FRAMES,
+    'androidx.compose.ui.platform.AndroidComposeView.dispatchDraw': 'dispatch_draw',
     'androidx.compose.runtime.ComposerKt.removeCurrentGroup': 'remove_current_group',
     'androidx.compose.runtime.changelist.Operation$RemoveCurrentGroup.execute': 'change_remove',
     'androidx.compose.runtime.changelist.ChangeList.executeAndFlushAllPendingChanges': 'flush_changes',
@@ -160,6 +187,8 @@ class _InterruptedStack:
     def __init__(self):
         self.category = None
         self.await_frame = False
+        self.measure_candidate = False
+        self.inline_layout = False
         self.depth = 0
         self.frames = []
 
@@ -171,12 +200,14 @@ class _InterruptedStack:
             return
         self.category = _FAILURE_HEADS.get(exception, 'unknown')
         self.await_frame = exception in _FAILURE_HEADS and self.category != 'compose_timeout'
+        self.measure_candidate = exception == 'java.lang.IllegalArgumentException'
 
     def frame(self, line):
         if not self.await_frame:
             return
-        # Assertions often contain multiple lines. Only the first direct frame may
-        # refine the category, never a later wrapper, suppressed error or nested cause.
+        # Use the first direct frame. The pinned Compose UI can put its fixed
+        # argument helper immediately before measureAndLayout. Accept only that
+        # adjacent pair, never a later wrapper, suppressed error or nested cause.
         text = line.lstrip()
         if not text.startswith('at '):
             if self.depth or text.startswith(('Caused by:', 'Suppressed:')):
@@ -190,6 +221,16 @@ class _InterruptedStack:
             return
         target = match[1]
         if not self.depth:
+            if self.measure_candidate and target == _MEASURE_THROW:
+                self.inline_layout = True
+                self.depth = 1
+                self.await_frame = True
+                return
+            self._classify(target)
+        elif self.inline_layout:
+            self.inline_layout = False
+            if target not in _MEASURE_FRAMES:
+                return
             self._classify(target)
         if self.category in _COMPOSE_FAILURES:
             # Unknown frames consume a position too. Never search deeper or emit
@@ -200,7 +241,9 @@ class _InterruptedStack:
                 self.frames.append(_FRAME_LABELS[target])
 
     def _classify(self, target):
-        if re.match(r'androidx\.compose\.runtime\.(?:composer\.gapbuffer\.)?Slot(?:Table|Writer|Reader)[.$]', target):
+        if self.measure_candidate and target in _MEASURE_FRAMES:
+            self.category = 'compose_measure'
+        elif re.match(r'androidx\.compose\.runtime\.(?:composer\.gapbuffer\.)?Slot(?:Table|Writer|Reader)[.$]', target):
             self.category = 'slot_table'
         elif target.startswith(('androidx.compose.runtime.changelist.', 'androidx.compose.runtime.CompositionImpl.applyChanges',
                                 'androidx.compose.runtime.CompositionImpl.applyLateChanges')):
@@ -212,7 +255,8 @@ class _InterruptedStack:
             self.category = 'lifecycle'
 
 
-def interruption(reporter_line, cases, total, active, expected=None, timing=None, previous_failure=None, previous_frames=()):
+def interruption(reporter_line, cases, total, active, expected=None, timing=None, previous_failure=None,
+                 previous_frames=(), owner_checkpoints=None):
     """Keep the checked-in active name and report a paired outcome only for a known phase."""
     reason = {
         None: 'deadline',
@@ -246,6 +290,11 @@ def interruption(reporter_line, cases, total, active, expected=None, timing=None
                 if (previous_failure in _COMPOSE_FAILURES and 0 < len(previous_frames) <= _FRAME_LIMIT
                         and all(label in _FRAME_CODES for label in previous_frames)):
                     summary += '; previous_frames=' + ','.join(previous_frames)
+                # Never borrow a checkpoint from a partly reported active case
+                # or scan back to an earlier failure that had more information.
+                checkpoint = owner_checkpoints.get(previous) if owner_checkpoints else None
+                if valid_owner_checkpoint(previous, checkpoint):
+                    summary += '; previous_owner=' + ','.join(checkpoint)
     return InstrumentationInterrupted(summary)
 
 
@@ -528,6 +577,44 @@ def _report_vpn_snapshot(snapshot):
         print(f'VPN fixture Wi-Fi: {fixture}')
 
 
+_ACCOUNT_OWNER = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
+_OWNER_STAGES = {
+    ('io.syn443.android.NetBirdPagingUiTest', 'peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests'):
+        {'START', 'PAGES_OPEN', 'PAGES_REQUEST', 'PEERS_ACK', 'RESULTS_ACK', 'START_PROBE', 'REFRESH_PROBE',
+         'CANCEL_REOPEN', 'CANCEL_WAIT', 'CANCEL_REPLACE', 'CANCEL_REJECT', 'CANCEL_QUEUE', 'CANCEL_CLOSED', 'DISPOSE'},
+    _ACCOUNT_OWNER: {'START', 'FIRST_GRANT', 'REVOKED', 'HELD_READ', 'RECREATE', 'REPLACEMENT', 'LATE_READ',
+                     'NEW_GRANT', 'DISPOSE'},
+    ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner'):
+        {'START', 'FIRST_RECIPIENT', 'FIRST_PICK', 'PICK_CANCELLED', 'REPLACE_RECIPIENT',
+         'SECOND_PICK', 'LATE_PICK', 'CURRENT_PICK', 'CLOSE_RECIPIENT', 'DISPOSE'},
+}
+_OWNER_KINDS = frozenset(('compose_timeout', 'compose_busy', 'app_busy', 'coroutine_busy', 'read_timeout',
+                          'missing', 'argument', 'state', 'index', 'multiple', 'assertion', 'other'))
+_OWNER_SITES = frozenset(('slots', 'runtime', 'measure', 'semantics', 'espresso', 'lifecycle', 'coroutine', 'app', 'other'))
+
+
+def valid_owner_checkpoint(identity, checkpoint):
+    if not isinstance(checkpoint, tuple) or len(checkpoint) != 3:
+        return False
+    stage, kind, site = checkpoint
+    if kind == 'layout_thread':
+        # Only the two explicit LayoutWitness.verify() calls in this owner.
+        return identity == _ACCOUNT_OWNER and stage in ('RECREATE', 'NEW_GRANT') and site == 'app'
+    return stage in _OWNER_STAGES.get(identity, ()) and kind in _OWNER_KINDS and site in _OWNER_SITES
+
+
+def owner_checkpoint(identity, stack):
+    if len(stack) > 160:
+        return None
+    match = re.fullmatch(r'java[.]lang[.]AssertionError: SYN443_OWNER_STAGE ([A-Z_]{1,24}) ([a-z_]{1,24}) ([a-z_]{1,24})', stack)
+    if match is None:
+        return None
+    checkpoint = match.groups()
+    if valid_owner_checkpoint(identity, checkpoint):
+        return checkpoint
+    return None
+
+
 def parse_run(output, *, timed_out=False, timing=None, expected=None):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
@@ -546,12 +633,14 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     video_ui_checkpoints = {}
+    owner_checkpoints = {}
     reading_stack = False
     total = None
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
-            raise interruption(line, cases, total, active, expected, timing, previous_failure, previous_frames)
+            raise interruption(line, cases, total, active, expected, timing, previous_failure, previous_frames,
+                               owner_checkpoints)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
                 raise ValueError('Instrumentation terminated abnormally or with missing outcomes')
@@ -567,6 +656,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 category = _FAILURE_CATEGORIES.get(exception)
                 if category:
                     failure_categories[active] = category
+                if expected is not None and active in expected and active in _OWNER_STAGES:
+                    owner_checkpoints[active] = owner_checkpoint(active, value) if active not in owner_checkpoints else None
                 if active == VIDEO_UI_IDENTITY:
                     stage = value.removeprefix('java.lang.AssertionError: SYN443_VIDEO_STAGE ')
                     video_ui_checkpoints[active] = (stage if active not in video_ui_checkpoints
@@ -652,7 +743,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     print(f'Completed VPN deadline before phase timeout: case={position}')
                     _report_vpn_snapshot(vpn_snapshots[identity])
                     break
-        raise interruption(None, cases, total, active, expected, timing, previous_failure, previous_frames)
+        raise interruption(None, cases, total, active, expected, timing, previous_failure, previous_frames,
+                           owner_checkpoints)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
     if any(cases.values()):
@@ -671,6 +763,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 print(f'Compose failure: {kind}; frames=' + ','.join(frames))
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if code == -2 and (item := owner_checkpoints.get((classname, method))) is not None:
+                print('UI owner evidence: ' + ' '.join(item))
             if video_ui_checkpoints.get((classname, method)) is not None:
                 print(f'Video cancellation stage: {video_ui_checkpoints[classname, method]}')
             if resource_ui_checkpoints.get((classname, method)) is not None:
@@ -767,7 +861,11 @@ def run_phase(root, command, seconds, expected):
     if (expected != {AC21_IDENTITY} and timing.valid and type(elapsed) is int
             and 0 <= elapsed <= MAX_RECEIPT_MS):
         owners = {owner for owner, _ in expected}
-        if owners == set(LOCAL_ROUTE_CLASSES):
+        if owners == set(ADMIN_UI_CLASSES):
+            phase = 'admin_ui'
+        elif owners == {CHAT_STORAGE_CLASS}:
+            phase = 'chat_storage'
+        elif owners == set(LOCAL_ROUTE_CLASSES):
             phase = 'local_routes'
         elif owners == set(ADMIN_LOGIN_CLASSES):
             phase = 'admin_login'
@@ -823,17 +921,21 @@ def main():
     path.unlink(missing_ok=True)
     (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
     expected = source_inventory(root)
-    ordinary, local_routes, admin_login, lifecycle = phase_inventory(expected)
-    excluded = ','.join((LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES))
+    ordinary, admin_ui, chat_storage, local_routes, admin_login, lifecycle = phase_inventory(expected)
+    excluded = ','.join(separate_classes())
     main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', excluded] + command[-1:],
                            args.timeout_seconds, ordinary)
+    admin_ui_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_UI_CLASSES)] + command[-1:],
+                               ADMIN_UI_SECONDS, admin_ui)
+    chat_suite = run_phase(root, command[:-1] + ['-e', 'class', CHAT_STORAGE_CLASS] + command[-1:],
+                           CHAT_STORAGE_SECONDS, chat_storage)
     local_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)] + command[-1:],
                             LOCAL_ROUTE_SECONDS, local_routes)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
     lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
                                 LIFECYCLE_SECONDS, lifecycle)
-    suite = merge_phases(main_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
+    suite = merge_phases(main_suite, admin_ui_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
 

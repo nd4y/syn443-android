@@ -321,7 +321,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             path.hops.joinToString(" → ").take(160), group.selectionToken, nativeEpoch, nativeScope, policyScope, policyRevision)
     }
     /** Publish owned diagnostics and retire stale tickets without starting checks. */
-    private fun publishSearch() {
+    private fun publishSearch(heartbeat: JSONObject? = null) {
         expireAddressedManual()
         val scope=routeScope ?: return
         val waiting=retireOwner || !nativeReady || nativeScope.isEmpty() || drainingSince!=null
@@ -339,8 +339,10 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 wire.groupTags().getValue(id) to it
             }
         }.toMap()
+        // A selected ACK and its first TCP reply may arrive in the same heartbeat.
+        val replies = heartbeat?.let { AdaptiveTcpReply.read(it, wire.groupTags(), selected, lastNow) }
         RouteSnapshot.adaptiveSearch(scope,order.associate {id->wire.groupTags().getValue(id) to
-            if(waiting)AdaptiveSearchState.WAITING_CONTEXT else groups.getValue(id).search}, dependencies, selected)
+            if(waiting)AdaptiveSearchState.WAITING_CONTEXT else groups.getValue(id).search}, dependencies, selected, replies)
         // A callback-owned ticket can be cancelled only through its addressed job.
         val request=manualCheck?.takeUnless {waiting || it.onFinish!=null}
         val work=pending?.takeIf {request!=null && it.manual===request}
@@ -407,7 +409,13 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                onConfirmedFailure: (Long) -> Unit = {}, onReselection: (Long, NetworkMode) -> Unit) {
         // A rejected frame must not leave an earlier acknowledgement usable.
         restrictedAckAt = -1L
-        try { reportCurrent(raw, now, dispatch, onConfirmedFailure, onReselection) } finally { publishSearch() }
+        var currentOwner = false
+        try {
+            reportCurrent(raw, now, dispatch, onConfirmedFailure, onReselection) { currentOwner = true }
+        } finally {
+            // Every heartbeat replaces the evidence, including absent or rejected frames.
+            publishSearch(if (currentOwner) raw else JSONObject())
+        }
     }
     /** A native scope change revokes selected paths even when Android's route
      * scope did not change. Negative evidence and admission debt stay owned.
@@ -559,7 +567,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
 
     private fun reportCurrent(raw:JSONObject,now:Long,dispatch:(String)->Unit,
-                              onConfirmedFailure:(Long)->Unit, onReselection:(Long, NetworkMode)->Unit) {
+                              onConfirmedFailure:(Long)->Unit, onReselection:(Long, NetworkMode)->Unit,
+                              onCurrentOwner: () -> Unit) {
         if(retireOwner || context==null)return
         if(!advanceClock(now) || raw.toString().length>32768)return
         val epoch=safeInteger(raw,"nativeEpoch") ?: return
@@ -611,6 +620,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             pending=null;drainingSince=null
         }
         groups.values.filter {it.search==AdaptiveSearchState.WAITING_CONTEXT}.forEach {it.search=AdaptiveSearchState.SEARCH_INCOMPLETE}
+        onCurrentOwner()
         recheckHints(raw,now)
         expireAddressedManual()
         val work=pending ?: run { acknowledgeRestrictedOwner(raw,now);return }

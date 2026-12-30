@@ -4,16 +4,114 @@ package peer
 import (
 	"context"
 	"io"
+	"net"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/netbirdio/netbird/client/internal/peer/conntype"
 	"github.com/netbirdio/netbird/client/internal/peer/guard"
 	"github.com/netbirdio/netbird/client/internal/peer/ice"
+	"github.com/netbirdio/netbird/client/internal/peer/worker"
 	"github.com/netbirdio/netbird/client/netevents/netstate"
+	"github.com/netbirdio/netbird/client/underlay"
 	log "github.com/sirupsen/logrus"
 )
+
+// Exercise the SDK's direct lease and relay admission worker without opening
+// a relay socket. The real offer handler and traffic run in the hosted test.
+func TestDirectFirstLeaseGraceBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		seconds int
+		want    time.Duration
+	}{
+		{"default", 0, 8 * time.Second},
+		{"minimum", 2, 2 * time.Second},
+		{"maximum", 30, 30 * time.Second},
+		{"active", 0, 8 * time.Second},
+		{"cancelled", 0, 8 * time.Second},
+		{"lost", 0, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release, err := underlay.AcquireDirectWithTimeout(func(context.Context, string) ([]net.IPAddr, error) {
+					return nil, net.ErrClosed
+				}, tc.seconds)
+				if err != nil {
+					t.Fatal("cannot acquire direct lease")
+				}
+				defer release()
+				if !underlay.DirectEnabled() {
+					t.Fatal("direct lease inactive")
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				conn := &Conn{statusICE: worker.NewAtomicStatus()}
+				w := &WorkerRelay{peerCtx: ctx, conn: conn, directLost: make(chan struct{}, 1)}
+				conn.workerRelay = w
+				opened := make(chan string, 2)
+				submit := func(address string) {
+					w.deferRelay(&OfferAnswer{RelaySrvAddress: address}, time.Duration(underlay.DirectICESeconds())*time.Second,
+						func(offer *OfferAnswer) { opened <- offer.RelaySrvAddress })
+					synctest.Wait()
+				}
+				expectClosed := func() {
+					t.Helper()
+					synctest.Wait()
+					if len(opened) != 0 {
+						t.Fatal("unexpected relay admission")
+					}
+				}
+				loseDirect := func() {
+					conn.mu.Lock()
+					conn.currentConnPriority = conntype.None
+					conn.statusICE.SetDisconnected()
+					w.NotifyDirectLost()
+					conn.mu.Unlock()
+				}
+				submit("initial")
+				time.Sleep(tc.want - time.Nanosecond)
+				expectClosed()
+				// Replacing the offer must neither shorten nor restart the timer.
+				submit("latest")
+				expectClosed()
+				if tc.name == "active" || tc.name == "lost" {
+					conn.mu.Lock()
+					conn.currentConnPriority = conntype.ICEP2P
+					conn.statusICE.SetConnected()
+					conn.mu.Unlock()
+				}
+				switch tc.name {
+				case "cancelled":
+					cancel()
+					time.Sleep(tc.want)
+					expectClosed()
+					return
+				case "lost":
+					// Loss of an established path can end the wait early.
+					loseDirect()
+				case "active":
+					time.Sleep(time.Nanosecond)
+					expectClosed()
+					w.NotifyDirectLost() // A stale signal while ICE remains active.
+					time.Sleep(tc.want)
+					expectClosed()
+					loseDirect()
+				default:
+					time.Sleep(time.Nanosecond)
+				}
+				synctest.Wait()
+				if len(opened) != 1 || <-opened != "latest" {
+					t.Fatal("expected exactly one admission of the latest offer")
+				}
+				time.Sleep(tc.want)
+				expectClosed()
+			})
+		})
+	}
+}
 
 // Count the real reconnection guard's offers, not packets or successful
 // handshakes. The hosted bridge tests exercise actual data delivery.

@@ -1,43 +1,49 @@
 package io.syn443.android.vpn
 
 /**
- * The controller serializes downloads, but route edits are allowed while a
- * download is in flight. Under the StateStore monitor keep just an opaque
- * request and its last authorized revision. Never retain a plan or credential.
+ * An independent source or a mode edit can arrive during a download.
+ * Under the StateStore monitor keep one opaque request and its last
+ * authorized revision per slot. Never retain a plan or credential.
  * WorkManager reconciliation still belongs to the entire captured document.
  */
 internal class LocalSubscriptionReads {
     internal class Request(val slot: Int)
 
-    private var active: Request? = null
-    private var accepted: String? = null
+    private class Read(val request: Request, var accepted: String)
+    private val active = arrayOfNulls<Read>(LocalSubscription.MAX_SOURCES)
 
     fun capture(plan: LocalRoutePlan, generation: Long, slot: Int? = null): LocalSubscriptionTarget? {
         if (slot == null) return LocalSubscriptionTarget(plan, generation)
         if (slot !in plan.subscriptions.indices) return null
         val request = Request(slot)
-        active = request
-        accepted = plan.digest
+        active[slot] = Read(request, plan.digest)
         return LocalSubscriptionTarget(plan, generation, request)
     }
 
     /** Only a verified single mode edit may carry a sibling request forward.
      * Returning to the original mode or importing identical bytes cannot revive it. */
     fun saved(previous: String, plan: LocalRoutePlan, changedSlot: Int?) {
-        val request = active ?: return
-        if (changedSlot != null && changedSlot in plan.subscriptions.indices &&
-            request.slot != changedSlot && previous == accepted) {
-            accepted = plan.digest
-        } else {
-            active = null
-            accepted = null
+        for (slot in active.indices) {
+            val read = active[slot] ?: continue
+            if (changedSlot != null && changedSlot in plan.subscriptions.indices &&
+                slot in plan.subscriptions.indices && slot != changedSlot && previous == read.accepted) {
+                read.accepted = plan.digest
+            } else {
+                active[slot] = null
+            }
         }
+    }
+
+    fun finish(target: LocalSubscriptionTarget) {
+        val request = target.request ?: return
+        if (active.getOrNull(request.slot)?.request === request) active[request.slot] = null
     }
 
     fun owns(target: LocalSubscriptionTarget, generation: Long, revision: String): Boolean {
         if (target.generation != generation) return false
         val request = target.request ?: return target.plan.digest == revision
-        return active === request && accepted == revision
+        val read = active.getOrNull(request.slot) ?: return false
+        return read.request === request && read.accepted == revision
     }
 
     /** Use the installed document when rebuilding the journal, including all

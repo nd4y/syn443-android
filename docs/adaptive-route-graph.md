@@ -1,8 +1,8 @@
 # Adaptive route graph - implementation contract
 
-This is an in-progress M4 contribution. It does not advertise a new device
-capability, accept a graph policy or change the installed client's routes.
-The complete stage is tracked separately from the accepted v77 device/runtime scope.
+The graph describes eligible candidates. The [managed TCP runtime](managed-adaptive-runtime.md)
+connects the graph to signed policy, native checks and the selected sockets.
+An eligible candidate needs a fresh verified selection before traffic can use it.
 
 The [closed metadata contract](../contracts/v1/route-graph.schema.json) describes
 at most 500 profiles,4096 directed edges,64 templates and 16 destination/check

@@ -65,6 +65,21 @@ func socksUDPWireObserved(t *testing.T, destination *net.UDPAddr, observe func([
 
 func socksUDPWithGreetingWire(t *testing.T, destination *net.UDPAddr, observe func([]byte), greet func(net.Conn) bool) (*wireFixture, *atomic.Int32) {
 	t.Helper()
+	if destination == nil || destination.Port < 1 || destination.Port > 65535 {
+		t.Fatal("invalid SOCKS UDP fixture destination")
+	}
+	// The association and relay stay on IPv4. Only the fixed next hop may
+	// use IPv6. Match RSV, FRAG, ATYP, the complete address and port together.
+	ip, network, atyp := destination.IP.To4(), "udp4", byte(1)
+	if ip == nil {
+		if destination.Zone != "" || !bytes.Equal(destination.IP, net.IPv6loopback) {
+			t.Fatal("expected an IPv6 loopback destination")
+		}
+		ip, network, atyp = net.IPv6loopback, "udp6", 4
+	}
+	peer := &net.UDPAddr{IP: bytes.Clone(ip), Port: destination.Port}
+	want := append([]byte{0, 0, 0, atyp}, peer.IP...)
+	want = binary.BigEndian.AppendUint16(want, uint16(peer.Port))
 	forwarded := &atomic.Int32{}
 	proxy := listenWire(t, func(c net.Conn) {
 		if !greet(c) {
@@ -114,16 +129,16 @@ func socksUDPWithGreetingWire(t *testing.T, destination *net.UDPAddr, observe fu
 				if e != nil {
 					return
 				}
-				if n < 10 || !bytes.Equal(buffer[:4], []byte{0, 0, 0, 1}) || !net.IP(buffer[4:8]).Equal(destination.IP) || int(binary.BigEndian.Uint16(buffer[8:10])) != destination.Port {
+				if n < len(want) || !bytes.Equal(buffer[:len(want)], want) {
 					continue
 				}
-				upstream, e := net.DialUDP("udp4", nil, destination)
+				upstream, e := net.DialUDP(network, nil, peer)
 				if e != nil {
 					continue
 				}
 				_ = upstream.SetDeadline(time.Now().Add(time.Second))
 				forwarded.Add(1)
-				payload := buffer[10:n]
+				payload := buffer[len(want):n]
 				written, e := upstream.Write(payload)
 				if e != nil || written != len(payload) {
 					upstream.Close()
@@ -138,7 +153,7 @@ func socksUDPWithGreetingWire(t *testing.T, destination *net.UDPAddr, observe fu
 				if e != nil {
 					continue
 				}
-				packet := append(append([]byte(nil), buffer[:10]...), answer[:count]...)
+				packet := append(bytes.Clone(want), answer[:count]...)
 				_, _ = relay.WriteToUDP(packet, source)
 			}
 		}()

@@ -28,6 +28,8 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -35,7 +37,7 @@ import org.junit.Test
 class PackagedProxyChainTest {
     private val loopback = InetAddress.getByName("127.0.0.1")
     private val banner = "SSH-2.0-SYN443-Fixture\r\n".toByteArray(Charsets.US_ASCII)
-    private val uuid = UUID.randomUUID()
+    internal val uuid = UUID.randomUUID()
 
     private fun listener() = ServerSocket(0, 2, loopback).apply { soTimeout = 8000 }
     private fun withEndpoints(test: (ServerSocket, ServerSocket, ServerSocket) -> Unit) {
@@ -69,18 +71,94 @@ class PackagedProxyChainTest {
         error("oversized CONNECT headers")
     }
 
-    private fun expectVless(socket: Socket, port: Int) {
+    internal fun expectVless(socket: Socket, port: Int) {
         expectVless(DataInputStream(socket.getInputStream()), port)
     }
 
     private fun expectVless(data: DataInputStream, port: Int) {
+        expectVlessTcpHeader(data, port)
+        assertEquals(1, data.readUnsignedByte()) // IPv4.
+        assertArrayEquals(loopback.address, ByteArray(4).also(data::readFully))
+    }
+
+    private fun expectVlessTcpHeader(data: DataInputStream, port: Int) {
         assertEquals(0, data.readUnsignedByte())
         assertEquals(uuid, UUID(data.readLong(), data.readLong()))
         assertEquals(0, data.readUnsignedByte()) // No flow extensions.
         assertEquals(1, data.readUnsignedByte()) // TCP.
         assertEquals(port, data.readUnsignedShort())
-        assertEquals(1, data.readUnsignedByte()) // IPv4.
-        assertArrayEquals(loopback.address, ByteArray(4).also(data::readFully))
+    }
+
+    // Only the second UID's IPv6 flow may reach this TLS listener. The service
+    // terminates inside the H2 stream and never opens a connection to the target.
+    internal fun withIpv6XhttpProbe(healthPort: Int, testUid: Int, exercise: (String, String, XhttpDnsWitness, () -> String) -> Unit) {
+        val name = "wire.example.invalid"
+        val identity = HeldCertificate.Builder().addSubjectAlternativeName(name).build()
+        val tls = HandshakeCertificates.Builder().heldCertificate(identity).build()
+        val nonce = UUID.randomUUID().toString().replace("-", "")
+        val destination = "2001:db8::443"
+        val address = android.net.InetAddresses.parseNumericAddress(destination).address
+        val challenge = ("GET /syn443-start-v6/$nonce HTTP/1.1\r\nHost: fixture.invalid\r\n" +
+            "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+        val reply = ("HTTP/1.1 204 No Content\r\nX-Syn443-Start-V6: $nonce\r\n" +
+            "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+        MockWebServer().use { server ->
+            server.useHttps(tls.sslSocketFactory())
+            val served = CompletableFuture<Boolean>()
+            // Snapshot only the last reached stage, even when the sender
+            // reports a failure before control returns from exercise().
+            val stage = AtomicReference("waiting")
+            server.enqueue(MockResponse.Builder().removeHeader("Content-Length").socketHandler(object : SocketHandler {
+                override fun handle(socket: okio.Socket) {
+                    try {
+                        stage.set("stream")
+                        socket.source.timeout().timeout(5, TimeUnit.SECONDS)
+                        socket.sink.timeout().timeout(5, TimeUnit.SECONDS)
+                        val data = DataInputStream(socket.source.buffer().inputStream())
+                        stage.set("vless")
+                        expectVlessTcpHeader(data, 80)
+                        stage.set("address_type")
+                        check(data.readUnsignedByte() == 3) // VLESS IPv6, not SOCKS ATYP.
+                        stage.set("address")
+                        check(ByteArray(16).also(data::readFully).contentEquals(address))
+                        stage.set("challenge")
+                        check(ByteArray(challenge.size).also(data::readFully).contentEquals(challenge))
+                        stage.set("reply")
+                        socket.sink.buffer().use { it.write(byteArrayOf(0, 0)).write(reply) }
+                        stage.set("served")
+                        served.complete(true)
+                    } catch (_: Throwable) {
+                        // Never expose protocol bytes, UUIDs or the one-time challenge.
+                        served.complete(false)
+                        socket.cancel()
+                    }
+                }
+            }).build())
+            server.start(loopback, 0)
+            val certificate = JSONObject.quote(identity.certificatePem())
+            val config = """{"outbounds":[
+                {"type":"http","tag":"health","server":"127.0.0.1","server_port":$healthPort},
+                {"type":"vless","tag":"exit","server":"127.0.0.1","server_port":${server.port},"uuid":"$uuid",
+                 "tls":{"enabled":true,"server_name":"$name","certificate":[$certificate],"alpn":["h2"]},
+                 "transport":{"type":"xhttp","mode":"stream-one","path":"/fixture"}}],
+                "route":{"final":"health","rules":[
+                    {"ip_cidr":["$destination/128"],"network":["tcp"],"port":[80],"user_id":[$testUid],
+                     "action":"route","outbound":"exit"}]}}"""
+            XhttpDnsWitness().use { dns ->
+                exercise(dns.configure(config, server, uuid), nonce, dns, stage::get)
+                val confirmed = try { served.get(2, TimeUnit.SECONDS) } catch (_: TimeoutException) { false }
+                assertTrue("XHTTP IPv6 receipt=ok stream=${stage.get()}", confirmed)
+                dns.verify()
+                repeat(3) {
+                    val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                    assertEquals("HTTP/2", request.version)
+                    assertEquals("POST", request.method)
+                    assertEquals("/fixture", request.url.encodedPath.trimEnd('/'))
+                    assertNotNull(request.handshake)
+                }
+                assertEquals(3, server.requestCount)
+            }
+        }
     }
 
     private fun result(entry: Int, exit: Int, target: Int): JSONObject {
@@ -95,7 +173,7 @@ class PackagedProxyChainTest {
         return completedCheck(config, request, listOf("route-2", "route-1"))
     }
 
-    private fun completedCheck(config: String, request: String, expectedPath: List<String>, wifi: Network? = null): JSONObject {
+    internal fun completedCheck(config: String, request: String, expectedPath: List<String>, wifi: Network? = null): JSONObject {
         val protector = object : Protector {
             override fun protect(socket: Int) {
                 check(socket >= 0)

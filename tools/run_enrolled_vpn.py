@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, ISSUER_DISCOVERY, Fixture, decode
+from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, ISSUER_DISCOVERY, Fixture, decode, digest as envelope_digest
 from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import ROOT, PACKAGE, URI, ControlUnavailable, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
@@ -768,6 +768,16 @@ def tap_connect_once():
     raise AssertionError('No stable enabled VPN Connect button on the app home screen')
 
 
+class _ReserveIPv6Reply(_StartReply):
+    """Match one probe on the signed reserve without accepting an IPv4 start."""
+    def __init__(self, challenge):
+        super().__init__(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start-V6: ' + challenge +
+                         b'\r\nConnection: close\r\n\r\n')
+        self.request = b'GET /syn443-start-v6/' + challenge + b' HTTP/1.1\r\n'
+        self.lock = threading.Lock()
+        self.claimed = False
+
+
 class _FailoverReserveProxy(EnrolledRouteProxy):
     def handle(self):
         # An earlier connection finishing its reply during the outage is not
@@ -775,6 +785,25 @@ class _FailoverReserveProxy(EnrolledRouteProxy):
         with self.server.progress_lock:
             self._during_outage = self.server.reserve_replies is not None
         super().handle()
+
+    def handle_tunnel(self, line, stream):
+        # The signed selector is the only rule with this IPv6 destination.
+        # The primary and unrelated IPv4 challenges cannot satisfy the probe.
+        if line != b'CONNECT [2001:db8::443]:80 HTTP/1.1\r\n':
+            return super().handle_tunnel(line, stream)
+        receipt = self._witness
+        if not self._during_outage or not isinstance(receipt, _ReserveIPv6Reply):
+            return
+        with receipt.lock:
+            if receipt.claimed:
+                receipt.failed.set()
+                return
+            receipt.claimed = True
+        self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+        if stream.readline(4096) != receipt.request:
+            receipt.failed.set()
+            return
+        self.start_reply(stream, receipt.expected)
 
     def ssh_banner(self):
         if self._send_ssh_banner() and self._during_outage:
@@ -789,6 +818,30 @@ def _failover_measured(member):
         return False
     group = by_tag['internal']
     return group.get('state') == 'working' and group.get('measuredPath') == [group['id'], by_tag[member]['id']]
+
+
+def _signed_reserve_ipv6(fixture, reserve, generation, engine, activation, thumb, device):
+    key = (thumb, 2)
+    peer = _probe_peer_package()
+    await_condition(lambda: key in fixture.activation_reports, 45)
+
+    def current():
+        state = call('status')
+        assert committed_online(state, 2)
+        policy = state['policy']
+        assert policy['managed'] is True and policy['source'] == 'account'
+        assert policy['activationGeneration'] == activation and pid(':engine') == engine
+        assert _failover_measured('reserve') and call('auth-status')['generation'] == generation
+        assert fixture.registrations == 1 and fixture.sessions[thumb]['deviceId'] == device
+        report = fixture.activation_reports[key]
+        assert report['outcome'] == 'committed' and report['activePolicyRevision'] == report['policyRevision'] == 2
+        assert report['activationGeneration'] == activation and fixture.activation_attempts[key] > 0
+        assert report['envelopeHash'] == envelope_digest(fixture.envelopes[key].encode())
+
+    current()
+    signed_probe_response(reserve, package=peer, stage='reserve_ipv6')
+    current()
+    print('Signed IPv6 reserve confirmed by a separate app UID and the activation report', flush=True)
 
 
 def signed_program_failover(fixture, primary, generation, case):
@@ -806,7 +859,8 @@ def signed_program_failover(fixture, primary, generation, case):
         members = [preferred, 'reserve']
         route['outbounds'] += [dict(route['outbounds'][0], tag='reserve', server_port=port),
             {'type':'selector', 'tag':'internal', 'outbounds':members, 'interrupt_exist_connections':False}]
-        route['route']['rules'] = [{'ip_cidr':['192.0.2.9/32','203.0.113.10/32'], 'action':'route', 'outbound':'internal'}]
+        route['route']['rules'] = [{'ip_cidr':['192.0.2.9/32','203.0.113.10/32','2001:db8::443/128'],
+                                    'action':'route', 'outbound':'internal'}]
         route['route_checks'] = [{'outbound':tag,'required':tag=='internal',
             'checks':[{'method':'ssh_banner','target':'192.0.2.9:22'}]} for tag in ['internal',*members]]
         route['route_failover'] = {'selector':'internal','network_mode':'wifi','intent':'INTERNAL','members':members}
@@ -847,6 +901,8 @@ def signed_program_failover(fixture, primary, generation, case):
         assert recovery_ms > 0
         case.set('failoverRecoveryMs', str(recovery_ms))
         print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
+        # Keep the independent IPv6 exchange outside the failover SLO.
+        _signed_reserve_ipv6(fixture, reserve, generation, original, activation, thumb, original_device)
         rejected_program_updates(fixture, reserve, generation, original, activation, thumb, original_device)
     finally:
         primary.refuse_payload = False
@@ -1245,19 +1301,23 @@ def signed_probe_response(proxy, *, package, stage):
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
             or package != PACKAGE + '.test' or type(stage) is not str or stage not in (
                 'baseline', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed',
-                *_PROGRAM_REJECTIONS)):
+                'reserve_ipv6', *_PROGRAM_REJECTIONS)):
         raise ValueError('Invalid signed-policy probe context')
     token = secrets.token_hex(16)
     challenge = token.encode('ascii')
-    witness = _StartReply(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge + b'\r\nConnection: close\r\n\r\n')
+    v6 = stage == 'reserve_ipv6'
+    witness = (_ReserveIPv6Reply(challenge) if v6 else
+               _StartReply(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge + b'\r\nConnection: close\r\n\r\n'))
+    method = 'signed-probe-v6' if v6 else 'signed-probe'
+    suffix = b'_v6_ok}]' if v6 else b'_ok}]'
     proxy.start_witness = witness
-    proxy.start_challenge = challenge
+    proxy.start_challenge = None if v6 else challenge
     try:
         # The provider enforces an 8 s socket deadline. Allow bounded IPC startup
         # and teardown, but never replay the call after an uncertain delivery.
         try:
             raw = adb('shell', 'content', 'call', '--uri', 'content://' + package + '.traffic',
-                      '--method', 'signed-probe', '--arg', token, timeout=15)
+                      '--method', method, '--arg', token, timeout=15)
             if type(raw) is not bytes:
                 raw = b''
             else:
@@ -1267,7 +1327,7 @@ def signed_probe_response(proxy, *, package, stage):
         except (OSError, subprocess.CalledProcessError):
             reason = 'adb_failed'
         else:
-            if raw == b'Result: Bundle[{result=' + challenge + b'_ok}]':
+            if raw == b'Result: Bundle[{result=' + challenge + suffix:
                 # The device can consume a local write just before sendall returns.
                 if witness.written.wait(1) and witness.requested.is_set() and not witness.failed.is_set():
                     return
@@ -2084,7 +2144,11 @@ def main():
             call('import',base64.b64encode(json.dumps(config,separators=(',',':')).encode()).decode())
         call('test-health','synthetic-http');proxy.allowed=True
         # Keep the assignment valid for the first periodic job while the access token rotates.
-        fixture=Fixture(config,assigned_device=device,policy_ttl_seconds=3600 if telemetry=='stopped' else 600)
+        # The failover fixture reuses one immutable signed revision across
+        # activation, measured recovery, the IPv6 receipt and four subsequent
+        # rejection trials. Their individual deadlines can exceed ten minutes.
+        policy_ttl = 3600 if telemetry == 'stopped' else (1200 if single_tap else 600)
+        fixture = Fixture(config, assigned_device=device, policy_ttl_seconds=policy_ttl)
         fixture_port=fixture.server.server_port
         fixture.telemetry_enabled=telemetry is not None
         fixture.telemetry_outage = telemetry == 'pressure'

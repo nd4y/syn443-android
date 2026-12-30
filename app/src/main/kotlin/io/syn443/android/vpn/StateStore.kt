@@ -265,7 +265,8 @@ class StateStore private constructor(private val application: Application) {
         return try { localAddresses.project(plan) } catch (_: Exception) { plan }
     }
 
-    @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan) = localAddresses.describe(plan)
+    @Synchronized internal fun subscriptionStatus(plan: LocalRoutePlan, running: Boolean, active: LocalRoutePlan? = null) =
+        localAddresses.describe(plan, running = running, activePlan = active)
 
     @Synchronized internal fun hasStoredConfig(): Boolean = config.hasRouteRecord()
 
@@ -289,6 +290,16 @@ class StateStore private constructor(private val application: Application) {
         return localAddresses.poll(source, now)
     }
 
+    @Synchronized internal fun admitSubscription(target: LocalSubscriptionTarget, index: Int): Boolean {
+        if (target.request?.slot != index || !ownsSubscription(target)) return false
+        val stored = localMaterial() ?: return false
+        val plan = subscriptionReads.forRecord(target, index, checkpoint().generation, stored.document)
+        return localAddresses.admit(plan, index, System.currentTimeMillis())
+    }
+
+    @Synchronized internal fun finishSubscription(target: LocalSubscriptionTarget) =
+        subscriptionReads.finish(target)
+
     @Synchronized internal fun ownsSubscription(target: LocalSubscriptionTarget): Boolean {
         val state = read()
         return !policyStore.managed() && subscriptionReads.owns(
@@ -296,13 +307,18 @@ class StateStore private constructor(private val application: Application) {
         )
     }
 
-    @Synchronized internal fun storeSubscription(target: LocalSubscriptionTarget, index: Int, result: String, now: Long,
-                                                expiry: Long = 0, patch: Map<String, String>? = null,
-                                                quotaVerified: Boolean = false, evidenceTimeMs: Long? = null,
-                                                bounds: LocalSubscriptionRefresh.Bounds? = null) {
+    @Synchronized internal fun storeSubscription(
+        target: LocalSubscriptionTarget, index: Int, update: LocalSubscriptionRefresh.Observation,
+    ) {
         require(ownsSubscription(target))
-        val current = subscriptionReads.forRecord(target, index, checkpoint().generation, checkNotNull(originalConfig()))
-        localAddresses.record(current, index, result, now, expiry, patch, quotaVerified, evidenceTimeMs, bounds)
+        val stored = checkNotNull(localMaterial())
+        val current = subscriptionReads.forRecord(target, index, checkpoint().generation, stored.document)
+        // The saved selector may use a longer name than the approved default.
+        // Restrictions remain authoritative even if that choice is unreadable.
+        val selected = if (update.patch == null) current else try {
+            stored.effective(current, localSelectorState::apply)
+        } catch (_: LocalMeshMaterial.SelectionUnavailable) { null }
+        localAddresses.record(current, index, update, selected)
     }
 
     @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =

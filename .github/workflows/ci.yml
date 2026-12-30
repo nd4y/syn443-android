@@ -499,6 +499,9 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - name: Build the loopback SSH peer for the packaged client
+        if: matrix.api == 35
+        run: python3 tools/run_packaged_ssh.py prepare
       - name: Prepare the pinned AC26 and AC27 server fixtures
         if: matrix.api == 35
         run: python3 tools/run_ac27_conflict_fixture.py prepare

@@ -69,6 +69,7 @@ internal fun localRouteError(code: String): String = when (code) {
     "unavailable" -> "Локальные маршруты сейчас недоступны. Нажмите «Обновить статус»."
     "selection_unavailable" -> "Не удалось проверить сохранённый выбор групп. Повторно импортируйте проверенный файл маршрутов."
     "selection_failed" -> "Не удалось переключить маршрут. Проверьте текущий выбор в группе."
+    "subscription_revoked" -> "Доступ к подписке отозван. Способ обновления не изменён."
     "operation_failed" -> "Не удалось подтвердить изменение. Нажмите «Обновить статус» и проверьте настройки."
     else -> "Не удалось проверить настройки маршрутов. Попробуйте ещё раз."
 }
@@ -228,6 +229,20 @@ internal fun canRetryLocalRouteState(snapshot: JSONObject?, current: Boolean, de
             else -> false
         }
 
+// A mode change can leave a restriction visible until the new source response arrives.
+// Only poll the local snapshot. A revoked source never requests another read.
+internal fun localSubscriptionRefreshPending(sources: JSONArray): Boolean =
+    (0 until sources.length()).any { index ->
+        val source = sources.optJSONObject(index) ?: return@any false
+        if (source.opt("result") == "denied") return@any false
+        if (source.opt("manualRefresh") == "running") return@any true
+        when (source.optString("result", "waiting")) {
+            "waiting" -> true
+            "expired", "exhausted" -> source.opt("pendingRefresh") == true
+            else -> false
+        }
+    }
+
 @Composable
 internal fun LocalRouteControls(
     uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
@@ -255,16 +270,15 @@ internal fun LocalRouteControls(
             val reply = withContext(Dispatchers.IO) { resolver.localRoutes(uri, "state", null) }
             state = reply
             if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
-            if (!desiredOn && reply.opt("writable") == true) {
-                val sources = reply.optJSONArray("subscriptions") ?: break
-                val pending = (0 until sources.length()).any {
-                    sources.optJSONObject(it)?.optString("result", "waiting") == "waiting"
-                }
-                // Follow the initial scheduled download only while this panel is visible.
-                if (!pending || ++waitingChecks > 10) break
+            val sources = reply.optJSONArray("subscriptions")
+            val checking = sources != null && (0 until sources.length()).any {
+                sources.optJSONObject(it)?.opt("manualRefresh") == "running"
+            }
+            if (!desiredOn && reply.opt("writable") == true && !checking) {
+                if (sources == null || !localSubscriptionRefreshPending(sources) || ++waitingChecks > 10) break
             }
             // The native owner may appear after the first observation of a new VPN generation.
-            delay(if (reply.opt("active") == true) 10_000L else 3_000L)
+            delay(if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L)
         } while (true)
     }
     val snapshot = state
@@ -356,19 +370,39 @@ internal fun LocalRouteControls(
                 }
                 if (current && desiredOn && engineActive && !busy && snapshot.opt("active") == true) {
                     snapshot.optJSONArray("activity")?.let { flows ->
-                        key(digest, generation, networkEpoch) { LocalActivityButton(flows) { refresh++ } }
+                        key(digest, generation, networkEpoch) {
+                            LocalActivityButton(flows, snapshot.optJSONObject("activityLabels")) { refresh++ }
+                        }
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->
-                    LocalSubscriptionControls(sources, digest, writable) { change ->
-                        if (writable) runOnce {
+                    val live = current && desiredOn && engineActive && snapshot.opt("active") == true
+                    val request: ((Bundle) -> Unit)? =
+                        if (generation == null || (!writable && !live) || busy || transfer != null) null
+                        else { selection ->
+                            if (state === snapshot) runOnce {
+                                selection.putLong("generation", generation)
+                                val reply = withContext(Dispatchers.IO) { call("refresh-subscription", selection) }
+                                // Only the source card can report the outcome.
+                                completed(reply, "")
+                            }
+                        }
+                    LocalSubscriptionControls(sources, digest, writable,
+                        showVpnAddresses = current && desiredOn && engineActive, request = request) { change ->
+                        if (writable && state === snapshot) runOnce {
                             val reply = withContext(Dispatchers.IO) { call("subscription", change) }
+                            if (reply.opt("error") == "subscription_revoked") {
+                                state = null
+                                refresh++
+                            }
                             completed(reply, "Способ обновления подписки сохранён.")
                         }
                     }
                 }
             }
-            if (available && !writable && current && !busy) Text("Остановите VPN для импорта и смены домашнего режима.")
+            if (available && !writable && current && !busy) Text(
+                if (desiredOn) "Остановите VPN для импорта и смены домашнего режима."
+                else "Проверяем состояние VPN. Изменения пока недоступны.")
             if (available) {
                 Button(onClick = {
                     if (writable && !busy && transfer == null) {
@@ -610,6 +644,9 @@ internal fun LocalRouteImportDialog(
                     Text(digest, Modifier.testTag("local-routes-file-digest"), fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
                     RouteCounts(preview)
+                    if (preview.opt("peerService") == true) Text(
+                        NetBirdPresentation.PEER_SERVICE_NOTICE, Modifier.testTag("local-peer-service-preview"),
+                    )
                     val planned = preview.optJSONArray("subscriptions")?.length() ?: 0
                     if (planned > 0) Text(
                         "Источников подписок - $planned. После установки SYN443 обратится к панели за обновлениями. " +
@@ -731,14 +768,38 @@ internal fun LocalNetworkPermissionPrompt(
 
 private val subscriptionTime = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
 
+private fun subscriptionInstant(value: Any?, seconds: Boolean = false): Instant? {
+    val n = when (value) {
+        is Long -> value
+        is Int -> value.toLong()
+        else -> return null
+    }
+    // A provider can legitimately specify a numeric bound too large to
+    // represent as a calendar date. Keep the enforcement value intact.
+    if (seconds) return n.takeIf { it in 1L..253_402_300_799L }?.let { Instant.ofEpochSecond(it) }
+    return n.takeIf { it in 1L..253_402_300_799_999L }?.let { Instant.ofEpochMilli(it) }
+}
+
+private fun Instant.displaySubscriptionTime(zone: ZoneId): String? =
+    atZone(zone).takeIf { it.year in 1..9999 }?.format(subscriptionTime)
+
 @Composable
-internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean, save: (Bundle) -> Unit) {
+internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean,
+                                      showVpnAddresses: Boolean, request: ((Bundle) -> Unit)? = null,
+                                      save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
+    val zone = ZoneId.systemDefault()
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
-    Text("Обновлённые адреса вступят в силу при следующем подключении VPN.",
-        style = MaterialTheme.typography.bodyMedium)
-    if (!writable) Text("Способ обновления можно изменить, когда VPN выключен и настройки доступны.",
-        Modifier.testTag("local-subscriptions-locked"), style = MaterialTheme.typography.bodyMedium)
+    val revokedCount = (0 until sources.length()).count { sources.optJSONObject(it)?.opt("result") == "denied" }
+    if (revokedCount < sources.length()) {
+        val schedule = if (revokedCount == 0)
+            "Фоновая загрузка выбранным способом продолжается, даже когда VPN SYN443 отключён."
+        else "Подписки с действующим доступом обновляются в фоне даже при отключённом VPN SYN443."
+        Text("$schedule Обновлённые адреса вступят в силу при следующем подключении VPN.",
+            Modifier.testTag("local-subscriptions-schedule"), style = MaterialTheme.typography.bodyMedium)
+        if (!writable) Text("Способ обновления можно изменить, когда VPN выключен и настройки доступны.",
+            Modifier.testTag("local-subscriptions-locked"), style = MaterialTheme.typography.bodyMedium)
+    }
     for (position in 0 until sources.length()) {
         val source = sources.optJSONObject(position)
         val index = source?.opt("index") as? Int
@@ -749,16 +810,24 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
         }
         val size = source.optInt("size", -1)
         val minutes = source.optInt("minutes", -1)
-        val updated = source.optLong("updatedAt", -1L)
+        val stamp = source.opt("updatedAt")
+        val updated = subscriptionInstant(stamp)
+        val successLabel = updated?.displaySubscriptionTime(zone)
+        val attempted = subscriptionInstant(source.opt("attemptedAtMs"))
         val result = source.opt("result")
+        val revoked = result == "denied"
+        val editable = writable && !revoked
         val tag = "local-subscription-$index"
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Источник №${index + 1}", Modifier.semantics { heading() },
                     style = MaterialTheme.typography.titleSmall)
-                Text(if (size >= 0 && minutes > 0) "Выходов - $size · Период - $minutes мин" else "Нет данных о выходах или периоде",
-                    Modifier.testTag("$tag-summary"), style = MaterialTheme.typography.bodyMedium)
+                Text(when {
+                    revoked && size >= 0 -> "Выходов - $size"
+                    size >= 0 && minutes > 0 -> "Выходов - $size · Период - $minutes мин"
+                    else -> "Нет данных о выходах или периоде"
+                }, Modifier.testTag("$tag-summary"), style = MaterialTheme.typography.bodyMedium)
                 Text(when (result) {
                     "waiting" -> "Ожидает обновления"
                     "ok" -> "Подписка обновлена"
@@ -778,33 +847,103 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                 }, Modifier.testTag("$tag-result"), style = MaterialTheme.typography.bodyMedium,
                     color = if (result in setOf("failed", "denied", "changed", "expired", "exhausted"))
                         MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                if (revoked) Text("Обновления остановлены. Чтобы возобновить их, импортируйте файл маршрутов с новым источником.",
+                    Modifier.testTag("$tag-revoked").semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
                 Text(when {
-                    updated == 0L -> "Обновлений ещё не было"
-                    updated > 0L -> "Последнее обновление " +
-                        subscriptionTime.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(updated))
+                    stamp == 0L || stamp == 0 -> "Обновлений ещё не было"
+                    successLabel != null -> "Последнее обновление $successLabel"
                     else -> "Время обновления неизвестно"
                 }, Modifier.testTag("$tag-time"), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (attempted != updated) attempted?.displaySubscriptionTime(zone)?.let { time ->
+                    Text("Последняя попытка $time", Modifier.testTag("$tag-attempt"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!revoked) {
+                    subscriptionInstant(source.opt("effectiveUntilSeconds"), seconds = true)
+                        ?.displaySubscriptionTime(zone)?.let { time ->
+                            Text("Дата окончания - $time", Modifier.testTag("$tag-expiry"),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    if (result != "exhausted" && source.opt("quotaBlocked") == true) {
+                        Text("Лимит трафика исчерпан", Modifier.testTag("$tag-quota"),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (!writable && showVpnAddresses && source.has("vpnAddresses")) {
+                    Text(when (source.opt("vpnAddresses")) {
+                        "current" -> "Адреса совпадают с настройками работающего VPN."
+                        "pending" -> "Сейчас в VPN настроены другие адреса. Изменения вступят в силу при переподключении."
+                        else -> "Не удалось сверить адреса с работающим VPN."
+                    }, Modifier.testTag("$tag-vpn").semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium)
+                }
                 Column(Modifier.fillMaxWidth().selectableGroup()) {
                     for (option in listOf("panel", "direct")) {
                         val selected = mode == option
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-$option")
-                            .selectable(selected = selected, enabled = writable, role = Role.RadioButton, onClick = {
-                                if (writable && !selected) save(Bundle().apply {
+                            .selectable(selected = selected, enabled = editable, role = Role.RadioButton, onClick = {
+                                if (editable && !selected) save(Bundle().apply {
                                     putString("digest", digest)
                                     putInt("index", index)
                                     putString("mode", option)
                                 })
                             }).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = selected, onClick = null, enabled = writable)
+                            RadioButton(selected = selected, onClick = null, enabled = editable)
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(if (option == "panel") "Через панель" else "Напрямую с устройства",
                                     style = MaterialTheme.typography.labelLarge)
-                                Text(if (option == "panel") "Телефон получает сохранённую копию с панели."
-                                    else "Телефон сам отправляет запрос провайдеру подписки.",
+                                if (!revoked) Text(if (option == "panel") "Телефон получает сохранённую копию с панели."
+                                    else "Телефон отправляет запрос провайдеру подписки напрямую.",
                                     style = MaterialTheme.typography.bodySmall)
                             }
+                        }
+                    }
+                }
+                if (!revoked && mode == "direct") Text("Чтобы прекратить прямые запросы, выберите «Через панель».",
+                    Modifier.testTag("$tag-return"), style = MaterialTheme.typography.bodySmall)
+                if (!revoked) {
+                    val pending = subscriptionInstant(source.opt("unconfirmedAtMs"))
+                    val manual = source.opt("manualRefresh")
+                    val directAllowed = if (mode == "direct") subscriptionInstant(source.opt("directAllowedAtMs")) else null
+                    if (manual != "early") directAllowed?.plusMillis(59_999L)?.displaySubscriptionTime(zone)?.let { time ->
+                        Text("Следующий прямой запрос возможен с $time.",
+                            Modifier.testTag("$tag-direct-after"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (manual != "running") pending?.displaySubscriptionTime(zone)?.let { time ->
+                        Text("Для запроса от $time пока нет подтверждённого результата.",
+                            Modifier.testTag("$tag-unconfirmed"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    val feedback = when (manual) {
+                        "running" -> "Проверяем адреса…"
+                        "early" -> {
+                            val latest = listOfNotNull(attempted, pending).maxOrNull()
+                            val next = if (minutes in 60..10080) latest?.plusSeconds(minutes * 60L) else null
+                            val after = listOfNotNull(next, directAllowed).maxOrNull()?.plusMillis(999L)
+                                ?.atZone(zone)?.takeIf { it.year in 1..9999 }
+                                ?.format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss", Locale.ROOT))
+                            if (after == null) "Интервал обновления ещё не прошёл. Новый запрос не отправлен."
+                            else "Интервал обновления ещё не прошёл. Следующий запрос возможен с $after."
+                        }
+                        "deferred" -> "Не удалось начать обновление. Проверьте сеть и повторите позже."
+                        "failed" -> "Результат не подтверждён. Нажмите «Обновить статус»."
+                        "recorded" -> "Ручная проверка завершена."
+                        else -> null
+                    }
+                    if (feedback != null) Text(feedback, Modifier.testTag("$tag-refresh-status")
+                        .semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+                    if (request != null) {
+                        OutlinedButton(onClick = {
+                            if (manual != "running") request(Bundle().apply {
+                                putString("digest", digest)
+                                putInt("index", index)
+                                putString("mode", if (mode == "panel") "panel" else "direct")
+                            })
+                        }, enabled = manual != "running", shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-refresh")) {
+                            Text("Обновить адреса")
                         }
                     }
                 }
@@ -934,6 +1073,8 @@ internal fun LocalRouteGroups(groups: JSONArray, enabled: Boolean, choose: (Int,
                     val udp = group.optInt("udp", -1)
                     fun member(at: Int) = (members.opt(at) as? String) ?: "не определён"
                     if (i > 0) HorizontalDivider()
+                    Text("Группа №${index + 1}", Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(group.optString("name"), style = MaterialTheme.typography.titleMediumEmphasized)
                     if (manual) Text("Выбран маршрут · ${member(current)}")
                     else Text("Автоматический выбор\nTCP · ${member(current)}\nUDP · ${member(udp)}")

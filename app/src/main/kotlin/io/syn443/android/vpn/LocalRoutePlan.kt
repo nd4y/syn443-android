@@ -52,6 +52,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     class PackageMismatch : IllegalArgumentException("package_mismatch")
 
     private val options = input.getJSONObject("local_routes")
+    private val peerService = if (options.has("peer_service")) options.text("peer_service", 21) else null
     private val ingress = options.getJSONObject("tun")
     val tun = LocalTun.read(ingress, options.flag("metered"))
     val homeMode = options.text("home_mode")
@@ -68,13 +69,14 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     private val home = linkedSetOf<String>()
     private val networks = linkedMapOf<String, String>()
     private var mesh: String? = null
-    val overlayTags: Set<String> get() = setOfNotNull(mesh)
     val hasApplications: Boolean get() = applications.isNotEmpty()
     val hasHome: Boolean get() = home.isNotEmpty()
+    val overlayTags: Set<String> = validate()
     fun containsPackage(name: String) = applications.values.any { name in it }
     fun matches(ssid: String?) = ssid != null && ssid in home
 
     companion object {
+        private const val DIRECT_ICE_TIMEOUT = "direct_ice_timeout_seconds"
         private val hex = Regex("[0-9a-f]{64}")
         private val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")
         private val name = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -92,7 +94,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         }
 
         fun parse(raw: String): LocalRoutePlan = try {
-            LocalRoutePlan(raw, LocalRouteDocument.decode(raw)).apply { validate() }
+            LocalRoutePlan(raw, LocalRouteDocument.decode(raw))
         } catch (_: Exception) {
             // Parser and platform exceptions may contain a private name, URL or credential.
             throw IllegalArgumentException(LocalRouteDocument.INVALID)
@@ -110,9 +112,10 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         }
     }
 
-    private fun validate() {
+    private fun validate(): Set<String> {
         input.fields("local_routes", "outbounds", "endpoints", "route", "dns")
-        options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof", "block_inbound", "subscriptions")
+        options.fields("version", "source_sha256", "tun", "metered", "applications", "home_mode", "proof",
+            "block_inbound", "subscriptions", "peer_service")
         options.number("version", 1..1)
         require(isLocal(raw))
         require(hex.matches(options.text("source_sha256")) && options.flag("block_inbound"))
@@ -128,6 +131,10 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                 require(mesh == null)
                 mesh = node.text("tag")
             } else LocalProxyOptions.validate(node)
+        }
+        if (peerService != null) {
+            require(mesh != null)
+            checkPeerService(peerService)
         }
         if (input.has("endpoints")) {
             val endpoints = input.array("endpoints", 1, 0)
@@ -169,14 +176,31 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         else require(nbRules.isEmpty())
         LocalOrderedDns.validate(dns, branches, ruleSets, home)
         // Validate both transports, every group member and DNS bootstrap, even if the device is offline.
-        TransportPaths.validateLocalRoutes(project(false))
+        val wifi = TransportPaths.validateLocalRoutes(project(false))
         if (mesh != null) TransportPaths.validateLocalRoutes(project(true))
+        // Both network projections share the same group membership.
+        return wifi.overlayTags
+    }
+
+    // Syntax only. Only a live NetBird roster can confirm the peer assignment.
+    private fun checkPeerService(value: String) {
+        fun decimal(part: String, range: IntRange): Int {
+            val number = requireNotNull(part.toIntOrNull())
+            require(number in range && part == number.toString())
+            return number
+        }
+        val address = value.substringBefore(':').split('.')
+        require(address.size == 4)
+        val ip = address.map { decimal(it, 0..255) }
+        require(ip[0] in 1..223 && ip[0] != 127 && !(ip[0] == 169 && ip[1] == 254))
+        decimal(value.substringAfter(':', ""), 1..65535)
     }
 
     private fun checkMesh(node: JSONObject, nbRules: List<JSONObject>) {
         node.fields("type", "tag", "management_url", "hostname", "setup_key", "connection_mode", "routing_rules",
-            "local_registration")
+            "local_registration", DIRECT_ICE_TIMEOUT)
         require(node.text("connection_mode") == "routing" && name.matches(node.text("hostname")))
+        if (node.has(DIRECT_ICE_TIMEOUT)) node.number(DIRECT_ICE_TIMEOUT, 2..30)
         https(node.text("management_url", 2048), origin = true)
         if (node.has("local_registration")) {
             require(node.flag("local_registration") && !node.has("setup_key"))
@@ -274,7 +298,11 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                 node.remove("routing_rules")
                 node.remove("local_registration")
                 node.put("connection_mode", if (cellular) "vless" else "direct")
-                if (cellular) node.put("detour", networks.getValue("cellular"))
+                if (cellular) {
+                    // Only the direct lease has an ICE window. Keep the original value for the return to Wi-Fi.
+                    node.remove(DIRECT_ICE_TIMEOUT)
+                    node.put("detour", networks.getValue("cellular"))
+                }
             }
         }
         return config
@@ -291,6 +319,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             val scope = namespace(node)
             node.put("local_namespace", scope)
             node.put("state_directory", File(root, scope).absolutePath)
+            peerService?.let { node.put("local_peer_service", it) }
         }
         val servers = config.getJSONObject("dns").getJSONArray("servers")
         for (i in 0 until servers.length()) {
@@ -332,6 +361,14 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     /** Project only positions in the original document. Never copy a rule, UID or label to a counter. */
     fun activity(origins: IntArray, wire: String): JSONArray? =
         LocalRouteActivity.decode(wire, origins, rules, branches, route.optString("final", outputs.getJSONObject(0).getString("tag")))
+
+    // Defaults can change live, and a mode edit need not change any server.
+    // Compare the reviewed source binding, not the digest of the entire file.
+    fun compareServers(index: Int, active: LocalRoutePlan): String {
+        val source = subscriptions.getOrNull(index) ?: return "unknown"
+        if (active.subscriptions.getOrNull(index)?.id != source.id) return "unknown"
+        return if (source.sameServers(outputs, active.outputs)) "current" else "pending"
+    }
 
     fun withAddresses(addresses: Map<Int, Map<String, String>>): LocalRoutePlan {
         if (addresses.isEmpty()) return this
@@ -392,6 +429,27 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     }
 
     /** Group names stay in the local UI. No policy, address, SSID or key bytes go to reports. */
+    /** Local presentation only. Join validated reply ordinals to this plan, never to native strings. */
+    fun activityLabels(flows: JSONArray): JSONObject {
+        val tags = branches.keys.toList()
+        val labels = JSONObject()
+        for (i in 0 until flows.length()) {
+            val flow = flows.getJSONObject(i)
+            for (field in listOf("tcpReply", "udpReply")) {
+                val path = flow.optJSONArray(field) ?: continue
+                for (j in 0 until path.length()) {
+                    val index = path.getInt(j)
+                    val tag = tags[index]
+                    if (tag.none { it == '\u061c' || it in '\u200e'..'\u200f' ||
+                            it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069' }) {
+                        labels.put(index.toString(), tag)
+                    }
+                }
+            }
+        }
+        return labels
+    }
+
     fun describe(snapshot: JSONArray? = null): JSONObject {
         val groups = JSONArray()
         for (i in 0 until outputs.length()) {
@@ -414,6 +472,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             .put("tlsAvailable", proof != null).put("hasHome", hasHome)
             .put("routes", rules.length()).put("dnsRules", dns.getJSONArray("rules").length())
             .put("applications", applications.values.flatten().distinct().size)
+            .apply { if (peerService != null) put("peerService", true) }
     }
 
     override fun toString() = "LocalRoutePlan([redacted])"

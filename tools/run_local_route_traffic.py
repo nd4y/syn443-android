@@ -18,6 +18,7 @@ RECEIVED = "cache/local-route-traffic-received"
 FAILURES = frozenset({
     b"unsupported", b"package_failed", b"document_failed", b"import_failed",
     b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed", b"local_permission_failed",
+    b"traffic_reply_failed", b"traffic_selection_failed", b"traffic_seed_failed", b"traffic_addresses_failed",
 })
 STATUS = b"INSTRUMENTATION_STATUS: localRoutePhase="
 RESULT = b"INSTRUMENTATION_RESULT: localRoutePhase="
@@ -152,11 +153,11 @@ def exchange(server):
 
 def datagram_receipt(client, nonce, deadline):
     raw = b"".join(output(client, deadline, 512)).rstrip(b"\r\n")
-    if raw == b"Result: Bundle[{result=" + nonce + b"_ok}]":
+    if raw == b"Result: Bundle[{result=" + nonce + b"_v6_blocked_ok}]":
         return
     failed = re.fullmatch(
         rb"Result: Bundle\[\{result=invalid_datagram_(argument|(?:timeout_)?(?:uid|permission|before|"
-        rb"(?:dns_)?udp_(?:connect|send|read|reply)|dns_tcp_(?:connect|write|read|reply)|after))\}\]", raw)
+        rb"ipv6_(?:before|after)|(?:dns_)?udp_(?:connect|send|read|reply)|dns_tcp_(?:connect|write|read|reply)|after))\}\]", raw)
     if failed:
         raise FixtureError("datagram UID rejected " + failed[1].decode("ascii"))
     raise FixtureError("datagram receipt mismatch")
@@ -225,8 +226,12 @@ def datagrams(primary, fallback):
 def instrument(port, step, fallback=None):
     # Keep one instrumented UID alive to read private counters before and
     # after the exchange. Starting another instrumentation can stop the VPN.
-    expected = [STATUS + b"traffic_ready", STATUS + b"traffic_armed",
-                RESULT + b"traffic_ok", b"INSTRUMENTATION_CODE: -1"]
+    ready, armed = STATUS + b"traffic_ready", STATUS + b"traffic_armed"
+    expected = [ready]
+    if fallback is not None:
+        expected.extend((STATUS + b"traffic_switched", STATUS + b"traffic_addresses"))
+    expected += [armed, STATUS + (b"traffic_udp_reply_counted" if fallback is not None else b"traffic_tcp_reply_counted"),
+                 RESULT + b"traffic_ok", b"INSTRUMENTATION_CODE: -1"]
     position = 0
 
     def accept(line):
@@ -249,8 +254,10 @@ def instrument(port, step, fallback=None):
             if line.startswith(RESULT) and line[len(RESULT):] in FAILURES:
                 raise FixtureError("instrumentation rejected " + line[len(RESULT):].decode("ascii"))
             raise FixtureError("unexpected instrumentation receipt")
-        if position < 2:
-            step(position)
+        if line == ready:
+            step(0)
+        elif line == armed:
+            step(1)
         position += 1
 
     check_target()
@@ -349,8 +356,15 @@ def run(datagram=False):
                 with stage("VPN shutdown"):
                     await_condition(vpn_stopped, timeout=30)
     if datagram:
+        print("Local active selector switch and stale selection refusal passed", flush=True)
+        print("Local TUN distinguished current and pending addresses for two subscriptions", flush=True)
+        print("Local TUN counted one UDP session with a confirmed response path", flush=True)
+        print("Local TUN test UID UDP reply through the selected group member passed", flush=True)
+        print("Local TUN test UID blocked IPv6 route before and after IPv4 UDP delivery", flush=True)
         print("Local TUN test UID UDP, ordered DNS A/UDP and AAAA/TCP and shutdown passed", flush=True)
     else:
+        print("Local TUN counted one TCP session with a confirmed response path", flush=True)
+        print("Local TUN test UID TCP reply through the observed direct exit passed", flush=True)
         print("Local TUN rule, test UID TCP delivery and VPN shutdown passed", flush=True)
 
 

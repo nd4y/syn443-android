@@ -12,9 +12,18 @@ import java.util.Collections
  * conservative: cancellation/unknown replies never make them safe to replace. */
 internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorStore,
     private val boot:()->Int,private val elapsed:()->Long,private val promotionStoreFactory:(()->AdminEditorStore)?=null) {
-    enum class Kind { OPEN, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
+    enum class Kind { OPEN, OPEN_INITIAL, OPEN_RESTORE, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
     class Command(val kind:Kind,val device:String="",val binding:String="",val localRevision:Long=0,
-        pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="") {
+        pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="",
+        val initialDraft: AdminInitialDraft? = null) {
+        init {
+            require((kind == Kind.OPEN_INITIAL) == (initialDraft != null))
+            if (initialDraft != null || kind == Kind.OPEN_RESTORE) {
+                require(AdminWire.id.matches(device) && editorDigest(binding) && localRevision == 0L)
+                require(pages.isEmpty() && reviewBinding.isEmpty() && reviewDeadline == 0L &&
+                    comparisonBinding.isEmpty() && operationBinding.isEmpty())
+            }
+        }
         val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
         override fun toString()="AdminEditorCommand([redacted])"
     }
@@ -87,6 +96,132 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private class PreparedDiff(val diff:AdminLayerDiff,val proposalHash:String,val current:AdminLayerInventory,val saved:Long)
     private var comparisonCache:ComparisonCache?=null
     private var preparedDiff:PreparedDiff?=null
+    // A list is valid for one foreground selection. Its binding is independent
+    // of draft IDs, which may be reused by an administrator on another screen.
+    private class InitialChoices(val inventory: AdminLayerInventory, val session: AdminLayerOwnership,
+        val drafts: List<AdminInitialDraft>, val binding: String = Identity.random())
+    private var initialChoices: InitialChoices? = null
+    private var initialAssignment = false
+    private var otherDraftTarget = ""
+
+    // The device ID and exact proposal are already in the encrypted record.
+    // Bind the owner and the save instant across process death as well.
+    private fun initialBinding(current: AdminLayerInventory, savedAtMs: Long): String =
+        Identity.hash(("syn443.admin-editor.initial.v1\u0000" + current.device + "\u0000" +
+            ownerOf(current) + "\u0000" + savedAtMs).toByteArray(Charsets.UTF_8))
+
+    private fun otherDraft(device: String) {
+        clearRam()
+        otherDraftTarget = device
+        phase = AdminEditorPhase.CONFLICT
+        error = "OTHER_DRAFT_OPEN"
+    }
+
+    private fun ownerOf(inventory: AdminLayerInventory) = JSONObject(inventory.wireJson()).getString("owner")
+
+    private fun listInitial(inventory: AdminLayerInventory, access: Access) {
+        val list = remote(AdminLayerControl.listDrafts("device", inventory.device, Identity.random()), access)
+            as? AdminLayerDraftList ?: fail("INVALID_REPLY")
+        if (list.targetKind != "device" || list.targetId != inventory.device) fail("INVALID_REPLY")
+        val rows = list.drafts.map { AdminInitialDraft(it.id, it.revision, it.savedAtMs) }
+        initialChoices = if (rows.isEmpty()) null else InitialChoices(inventory, admitted(access), rows)
+        phase = AdminEditorPhase.INVENTORY
+    }
+
+    private fun initialDiff(inventory: AdminLayerInventory, draft: AdminLayerDraft,
+        expectedId: String, revision: Long, access: Access): AdminLayerDiff {
+        if (inventory.revision != 0L || inventory.currentRevision != 0L || draft.id != expectedId ||
+            draft.revision != revision || draft.proposal.approvalUntilMs <= admitted(access).time.upperMs)
+            fail("INITIAL_DRAFT_CHANGED")
+        return try {
+            AdminLayerInitial.diff(inventory, draft.proposal, expectedId, revision)
+        } catch (_: AdminException) {
+            fail("INITIAL_DRAFT_UNSUPPORTED")
+        }
+    }
+
+    private fun getInitial(id: String, device: String, access: Access): AdminLayerDraft =
+        remote(AdminLayerControl.getDraft(id, "device", device, Identity.random()), access)
+            as? AdminLayerDraft ?: fail("INVALID_REPLY")
+
+    private fun openInitial(command: Command, access: Access) {
+        val listing = initialChoices ?: fail("INITIAL_DRAFT_CHANGED")
+        initialChoices = null
+        val row = checkNotNull(command.initialDraft)
+        if (phase != AdminEditorPhase.INVENTORY || record != null || head !== listing.inventory ||
+            command.device != listing.inventory.device || command.binding != listing.binding ||
+            listing.drafts.none { it.id == row.id && it.revision == row.revision && it.savedAtMs == row.savedAtMs })
+            fail("INITIAL_DRAFT_CHANGED")
+        if (!listing.session.sameLocalSession(admitted(access))) fail("REAUTHENTICATE")
+        val draft = getInitial(row.id, command.device, access)
+        if (draft.savedAtMs != row.savedAtMs) fail("INITIAL_DRAFT_CHANGED")
+        val current = currentInventory(command.device, access)
+        if (ownerOf(current) != ownerOf(listing.inventory)) fail("INITIAL_DRAFT_CHANGED")
+        initialDiff(current, draft, row.id, row.revision, access)
+        val owned = admitted(access)
+        if (!listing.session.sameLocalSession(owned)) fail("REAUTHENTICATE")
+        val owner = AdminEditorOwner(owned.serviceHash, owned.actor, current.device, row.id)
+        val bytes = draft.proposal.wireJson().toByteArray(Charsets.UTF_8)
+        try {
+            // create checks the encrypted slot under lock. Never displace a
+            // different draft or a pending operation, even after a late read.
+            record = store.create(owner, bytes, initialBinding(current, draft.savedAtMs))
+        } finally {
+            bytes.fill(0)
+        }
+        initialAssignment = true
+        head = current
+        base = current
+        savedRevision = row.revision
+        dirty = false
+        localValidation = null
+        phase = AdminEditorPhase.EDITING
+    }
+
+    // Re-read both objects before preview and again at confirmation. A changed
+    // head has no revision-zero history to fetch or rebase onto.
+    private fun checkInitialCopy(current: AdminLayerInventory, draft: AdminLayerDraft,
+        candidate: AdminLayerProposal, access: Access): PreparedDiff {
+        val r = checkNotNull(record)
+        if (current.device != r.owner.deviceId || current.revision != 0L ||
+            r.initialBinding != initialBinding(current, draft.savedAtMs) ||
+            draft.proposal.wireJson() != text() || candidate.wireJson() != text()) fail("INITIAL_DRAFT_CHANGED")
+        val diff = initialDiff(current, draft, r.owner.draftId, candidate.draftRevision, access)
+        sameStoredRecord(r, access)
+        base = current
+        savedRevision = draft.revision
+        dirty = false
+        return PreparedDiff(diff, proposalHash(), current, draft.revision)
+    }
+
+    private fun verifyInitial(access: Access, candidate: AdminLayerProposal): PreparedDiff {
+        val r = checkNotNull(record)
+        val owned = admitted(access)
+        sameStoredRecord(r, access)
+        val current = currentInventory(r.owner.deviceId, access)
+        head = current
+        if (current.revision != 0L) fail("INITIAL_DRAFT_CHANGED")
+        val draft = getInitial(r.owner.draftId, current.device, access)
+        val result = checkInitialCopy(current, draft, candidate, access)
+        if (!owned.sameLocalSession(admitted(access))) fail("REAUTHENTICATE")
+        return result
+    }
+
+    private fun verifyDeviceRecipient(checked: AdminLayerPreview, current: AdminLayerInventory) {
+        val recipients = JSONObject(checked.wireJson()).getJSONObject("preview").getJSONArray("recipients")
+        if (recipients.length() != 1) fail("INVALID_REPLY")
+        val row = recipients.getJSONObject(0)
+        if (row.getString("device") != current.device || row.getString("owner") != ownerOf(current) ||
+            row.getLong("baseRevision") != current.revision || row.getString("baseHash") != current.hash) fail("INVALID_REPLY")
+    }
+
+    private fun recoverInitial(current: AdminLayerInventory, saved: AdminLayerDraft?, candidate: AdminLayerProposal, access: Access) {
+        localValidation = null
+        if (current.revision != 0L || saved == null || dirty || savedRevision != candidate.draftRevision)
+            fail("INITIAL_DRAFT_CHANGED")
+        checkInitialCopy(current, saved, candidate, access)
+        phase = AdminEditorPhase.EDITING
+    }
     private fun worker() {
         if(Looper.myLooper()==Looper.getMainLooper() || Thread.currentThread().name.startsWith("Binder:"))
             throw AdminEditorStorageException(AdminEditorStorageFailure.WRONG_THREAD)
@@ -95,7 +230,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
     private fun clearComparison() {comparisonCache=null;preparedDiff=null}
     private fun clearOutcome() {operationOutcome="";sealBinding=""}
-    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;promotionReview=null;promotionSeal=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
+    private fun clearRam() {initialChoices=null;initialAssignment=false;otherDraftTarget="";record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;promotionReview=null;promotionSeal=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
     private fun admitted(access:Access):AdminLayerOwnership {
         access.check();val owned=access.ownership();access.check()
         val now=elapsed()
@@ -111,7 +246,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 fail("REAUTHENTICATE")
             }
         }
-        if(ownedSessionUntil>=0 && ownedSessionUntil!=owned.sessionUntilElapsedMs){clearReview();clearComparison();clearOutcome();activeOperation=null}
+        if(ownedSessionUntil>=0 && ownedSessionUntil!=owned.sessionUntilElapsedMs){initialChoices=null;clearReview();clearComparison();clearOutcome();activeOperation=null}
         ownedSessionUntil=owned.sessionUntilElapsedMs
         ownedService=owned.serviceHash;ownedActor=owned.actor;ownedOrigin=owned.apiOrigin;ownedBoot=owned.bootCount;lastElapsed=now
         return owned
@@ -340,35 +475,119 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
 
     private fun canPreparePromotion(proposal: AdminLayerProposal?): Boolean =
-        proposal != null && phase == AdminEditorPhase.EDITING && !dirty && record?.pending == null &&
+        !initialAssignment && proposal != null && phase == AdminEditorPhase.EDITING && !dirty && record?.pending == null &&
             savedRevision == proposal.draftRevision && AdminLayerControl.promotionSource(proposal) != null
     private fun capturedBase(proposal:AdminLayerProposal,access:Access):AdminLayerInventory {
         val r=checkNotNull(record);val bundle=scope(proposal,r)
         val revision=bundle.getLong("baseRevision");val hash=bundle.getString("baseHash")
         base?.let {if(it.device==r.owner.deviceId && it.revision==revision && it.hash==hash)return it}
         val current=head?.takeIf {it.device==r.owner.deviceId} ?:currentInventory(r.owner.deviceId,access).also {head=it}
+        if (revision == 0L && current.revision != 0L) fail("INITIAL_DRAFT_CHANGED")
         val captured=if(current.revision==revision && current.hash==hash)current else
             remote(AdminLayerControl.history(r.owner.deviceId,revision,hash,Identity.random()),access) as? AdminLayerInventory ?:fail("INVALID_REPLY")
         base=captured
         return captured
     }
-    private fun loadSavedRevision(access:Access) {
+    private fun loadSavedRevision(access:Access):AdminLayerDraft? {
         val r=checkNotNull(record)
         // The server reads LIMIT65 and rejects >64. A successful complete list
         // establishes absence; ACCESS_DENIED from getDraft alone never does.
         val list=remote(AdminLayerControl.listDrafts("device",r.owner.deviceId,Identity.random()),access) as? AdminLayerDraftList ?:fail("INVALID_REPLY")
         val row=list.drafts.singleOrNull {it.id==r.owner.draftId}
-        if(row==null){savedRevision=0;dirty=true;return}
+        if(row==null){savedRevision=0;dirty=true;return null}
         val saved=remote(AdminLayerControl.getDraft(row.id,"device",r.owner.deviceId,Identity.random()),access) as? AdminLayerDraft ?:fail("INVALID_REPLY")
-        if(saved.revision!=row.revision)fail("CONFLICT")
+        if(saved.revision!=row.revision || initialAssignment && saved.savedAtMs!=row.savedAtMs)fail("CONFLICT")
         savedRevision=saved.revision;dirty=text()!=saved.proposal.wireJson()
+        return saved
     }
+    // Preparing a restore never displaces a local edit, a pending request, or
+    // an uncertain operation. The only write here is an encrypted local create.
+    private fun openRestore(command: Command, access: Access) {
+        clearRam()
+        val starting = admitted(access)
+        fun authorize(): AdminLayerOwnership = admitted(access).also {
+            if (!starting.sameLocalSession(it)) fail("REAUTHENTICATE")
+        }
+        try {
+            val existing = store.recoverOwned(starting.serviceHash, starting.actor)
+            if (existing != null) {
+                if (existing.owner.deviceId != command.device) otherDraft(command.device)
+                else fail("RESTORE_IN_USE")
+                return
+            }
+        } catch (e: AdminEditorStorageException) {
+            // A prior, closed slot may have a different owner. Only create()
+            // can distinguish a tombstone without reading that owner's data.
+            if (e.reason != AdminEditorStorageFailure.OWNER_MISMATCH) throw e
+        }
+        fun checkVisible(current: AdminLayerInventory) {
+            val owner = ownerOf(current)
+            if (!editorDigest(owner) || current.device != command.device || current.historical ||
+                current.revision < 2 || current.revision != current.currentRevision ||
+                current.approvalUntilMs <= authorize().time.upperMs ||
+                AdminRestoreBinding.of(owner, AdminPublicationRef(current.device, current.revision, current.hash)) != command.binding)
+                fail("RESTORE_CHANGED")
+        }
+        authorize()
+        val before = currentInventory(command.device, access)
+        checkVisible(before)
+        val history = remote(AdminLayerControl.restoreHead(before.device, before.revision, before.hash, Identity.random()),
+            access) as? AdminLayerInventory ?: fail("INVALID_REPLY")
+        authorize()
+        if (history.device != before.device || ownerOf(history) != ownerOf(before) ||
+            history.revision != before.revision || history.currentRevision != before.revision || history.hash != before.hash)
+            fail("RESTORE_CHANGED")
+        val previous = history.previous ?: fail("INVALID_REPLY")
+        val prior = remote(AdminLayerControl.history(previous.device, previous.revision, previous.hash, Identity.random()),
+            access) as? AdminLayerInventory ?: fail("INVALID_REPLY")
+        authorize()
+        // Reading the immutable pair does not establish that it is still the
+        // latest pair. Read current authority again before local projection.
+        val current = currentInventory(command.device, access)
+        checkVisible(current)
+        val draftId = "mobile-" + Identity.random()
+        val upper = authorize().time.upperMs
+        val proposal = try {
+            AdminLayerRestore.device(current, history, prior, draftId, upper)
+        } catch (error: AdminException) {
+            when (error.reason) {
+                AdminFailure.CONFLICT -> fail("RESTORE_CHANGED")
+                AdminFailure.INVALID_REPLY -> fail("RESTORE_UNSUPPORTED")
+                else -> throw error
+            }
+        }
+        val bytes = proposal.wireJson().toByteArray(Charsets.UTF_8)
+        try {
+            val owner = AdminEditorOwner(starting.serviceHash, starting.actor, command.device, draftId)
+            if (authorize().time.upperMs >= current.approvalUntilMs) fail("RESTORE_CHANGED")
+            record = try {
+                store.create(owner, bytes)
+            } catch (e: AdminEditorStorageException) {
+                if (e.reason == AdminEditorStorageFailure.ALREADY_EXISTS) fail("RESTORE_IN_USE")
+                throw e
+            }
+            authorize()
+        } finally {
+            bytes.fill(0)
+        }
+        head = current
+        base = current
+        savedRevision = 0
+        dirty = true
+        phase = AdminEditorPhase.EDITING
+    }
+
     private fun open(command:Command,access:Access) {
         require(command.device.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         clearReview();clearComparison();activeOperation=null;publishedRevision=0
         val owned=admitted(access)
+        if (command.binding.isNotEmpty() && AdminWire.id.matches(command.device) && record?.owner?.let { it.deviceId != command.device } == true) {
+            otherDraft(command.device)
+            return
+        }
         val expected=if(command.binding.isNotEmpty())selected(command) else null
         record=null;base=null;head=null;savedRevision=null;dirty=true
+        initialChoices=null;initialAssignment=false;otherDraftTarget=""
         val recovered=try {store.recoverOwned(owned.serviceHash,owned.actor,owned.legacyServiceHash)}catch(e:AdminEditorStorageException) {
             // A foreign owner is opaque. Only explicit create below may ask the
             // Store to consume a closed tombstone; active records remain intact.
@@ -379,13 +598,22 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         if(recovered?.owner!=localValidation?.owner)localValidation=null
         if(expected!=null && recovered!=expected)fail("CONFLICT")
         if(recovered!=null) {
+            if (recovered.owner.deviceId != command.device) {
+                otherDraft(command.device)
+                return
+            }
             record=recovered;base=null;head=null;savedRevision=null;dirty=true
+            initialAssignment=recovered.initialBinding.isNotEmpty()
+            if(initialAssignment)localValidation=null
             if(recovered.pending!=null){localValidation=null;phase=AdminEditorPhase.UNCERTAIN;return}
-            if(recovered.owner.deviceId!=command.device){localValidation=null;phase=AdminEditorPhase.CONFLICT;error="OTHER_DRAFT_OPEN";return}
             try {
                 head=currentInventory(command.device,access)
-                loadSavedRevision(access)
+                val saved=loadSavedRevision(access)
                 val candidate=try {proposal()}catch(_:Failure){phase=AdminEditorPhase.LOCAL_DIRTY;error="INVALID_PROPOSAL";return}
+                if(initialAssignment) {
+                    recoverInitial(checkNotNull(head),saved,candidate,access)
+                    return
+                }
                 val captured=capturedBase(candidate,access)
                 val revalidated=admitted(access)
                 localValidation=if(owned.sameLocalSession(revalidated))LocalDraftValidation(recovered.owner,revalidated) else null
@@ -410,7 +638,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         }
         record=null;base=null;head=currentInventory(command.device,access);savedRevision=null
         val current=checkNotNull(head)
-        if(current.revision==0L){phase=AdminEditorPhase.INVENTORY;return}
+        if(current.revision==0L){listInitial(current,access);return}
         val draftId="mobile-"+Identity.random()
         val candidate=AdminLayerControl.newDeviceDraft(current,draftId,current.approvalUntilMs)
         val owner=AdminEditorOwner(owned.serviceHash,owned.actor,command.device,draftId)
@@ -477,8 +705,15 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun readCurrentAfterAcknowledgement(access:Access) {
         clearReview();clearComparison();activeOperation=null;sealBinding="";dirty=true;savedRevision=null;base=null;head=null
         val r=checkNotNull(record)
-        head=currentInventory(r.owner.deviceId,access);loadSavedRevision(access)
-        val candidate=proposal();val original=capturedBase(candidate,access)
+        head=currentInventory(r.owner.deviceId,access)
+        val saved=loadSavedRevision(access)
+        val candidate=proposal()
+        if(initialAssignment) {
+            recoverInitial(checkNotNull(head),saved,candidate,access)
+            error="REVIEW_REQUIRED"
+            return
+        }
+        val original=capturedBase(candidate,access)
         phase=if(head?.let {it.revision!=original.revision || it.hash!=original.hash}==true)AdminEditorPhase.CONFLICT else AdminEditorPhase.LOCAL_DIRTY
         error=if(phase==AdminEditorPhase.CONFLICT)"CONFIGURATION_CONFLICT" else "REVIEW_REQUIRED"
     }
@@ -516,7 +751,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                     job.state in setOf(AdminOperationJobState.QUEUED,AdminOperationJobState.RUNNING)->{phase=AdminEditorPhase.UNCERTAIN;error="BUSY"}
                     else->{val historical=AdminOperationReconcile.historicalJob(request,reply,owned.time) ?:fail("INVALID_REPLY")
                         admitted(access);sameStoredRecord(captured,access);result(historical,access)
-                        if(phase!=AdminEditorPhase.PUBLISHED){dirty=true;savedRevision=null}
+                        if(!initialAssignment && phase!=AdminEditorPhase.PUBLISHED){dirty=true;savedRevision=null}
                     }
                 }
             }
@@ -531,19 +766,21 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 "ready"->{
                     val checked=reply.preview ?:fail("INVALID_REPLY")
                     resolve(text(),access)
-                    if(checked.replayOnly){clearReview();clearComparison();phase=AdminEditorPhase.LOCAL_DIRTY;error="REVIEW_REQUIRED"}
+                    if (checked.replayOnly && initialAssignment) readCurrentAfterAcknowledgement(access)
+                    else if(checked.replayOnly){clearReview();clearComparison();phase=AdminEditorPhase.LOCAL_DIRTY;error="REVIEW_REQUIRED"}
                     else {
+                        val prepared = preparedDiff
+                        if (prepared == null || prepared.proposalHash != proposalHash()) fail("REVIEW_REQUIRED")
+                        verifyDeviceRecipient(checked, prepared.current)
                         val deadline=access.reviewDeadline(checked);val owned=admitted(access)
                         if(deadline<=elapsed() || deadline>owned.sessionUntilElapsedMs)fail("REVIEW_EXPIRED")
                         preview=checked;reviewDeadline=deadline;reviewBoot=boot();reviewDocument=documentBinding()
                         reviewBinding=Identity.hash(("syn443.admin-editor.review.v1\u0000"+checked.previewId+"\u0000"+Identity.hash(checked.ticket.toByteArray(Charsets.UTF_8))+"\u0000"+reviewDocument+"\u0000"+reviewBoot+"\u0000"+deadline).toByteArray(Charsets.UTF_8))
                         val recipientsJson=JSONObject(checked.wireJson()).getJSONObject("preview").getJSONArray("recipients")
                         recipients=(0 until recipientsJson.length()).map {recipientsJson.getJSONObject(it).getString("device")}
-                        diffs=overrideSummary();phase=AdminEditorPhase.REVIEW
-                        val prepared=preparedDiff
-                        if(prepared!=null && prepared.proposalHash==proposalHash())
-                            comparisonCache=cache(null,prepared.diff,prepared.current,prepared.saved,owned,true,reviewBinding,deadline)
-                        else comparisonCache=null
+                        diffs=if(initialAssignment)listOf("Первое назначение. Проверьте все параметры нового плана.") else overrideSummary()
+                        phase=AdminEditorPhase.REVIEW
+                        comparisonCache=cache(null,prepared.diff,prepared.current,prepared.saved,owned,true,reviewBinding,deadline)
                         preparedDiff=null
                     }
                 }
@@ -554,6 +791,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 "rejected","expired","cancelled"->{
                     resolve(text(),access);clearReview();clearComparison()
                     phase=if(reply.error=="configuration_conflict")AdminEditorPhase.CONFLICT else AdminEditorPhase.LOCAL_DIRTY
+                    if (initialAssignment && head == null && reply.error !in setOf("configuration_conflict","configuration_denied")) {
+                        readCurrentAfterAcknowledgement(access)
+                    }
                     error=when(reply.error) {
                         "configuration_conflict"->"CONFIGURATION_CONFLICT"
                         "configuration_denied"->"ACCESS_DENIED"
@@ -561,6 +801,10 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         "deadline_or_retry_limit"->"REVIEW_EXPIRED"
                         ""->"REVIEW_REQUIRED"
                         else->"INVALID_REPLY"
+                    }
+                    if (initialAssignment && error == "ACCESS_DENIED") {
+                        clearRam()
+                        phase=AdminEditorPhase.UNAVAILABLE
                     }
                 }
                 else->fail("INVALID_REPLY")
@@ -611,10 +855,12 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun comparisonSelected(command:ComparisonCommand):AdminEditorRecord=selected(Command(Kind.COMPARE,command.device,command.documentBinding,command.localRevision))
     private fun freshComparison(command:ComparisonCommand,access:Access):ComparisonCache {
         val r=comparisonSelected(command);if(r.pending!=null)fail("PENDING")
+        if(initialAssignment)fail("COMPARISON_READ_ONLY")
         sameStoredRecord(r,access);clearReview();clearComparison()
         val candidate=proposal();val bundle=scope(candidate,r)
         val current=currentInventory(r.owner.deviceId,access)
         val revision=bundle.getLong("baseRevision");val hash=bundle.getString("baseHash")
+        if (revision == 0L) fail("INITIAL_DRAFT_CHANGED")
         val captured=if(current.revision==revision && current.hash==hash)current else
             remote(AdminLayerControl.history(r.owner.deviceId,revision,hash,Identity.random()),access) as? AdminLayerInventory ?:fail("INVALID_REPLY")
         loadSavedRevision(access);val saved=checkNotNull(savedRevision)
@@ -737,8 +983,16 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         val wasOffline=localRecoveryOnly()
         try {
             admitted(access)
-            if(command.kind==Kind.OPEN)open(command,access) else {
+            if (AdminWire.id.matches(command.device) && record?.owner?.let { it.deviceId != command.device } == true &&
+                command.kind != Kind.OPEN) {
+                otherDraft(command.device)
+                return model()
+            }
+            if (command.kind == Kind.OPEN_RESTORE) openRestore(command, access)
+            else if (command.kind == Kind.OPEN_INITIAL) openInitial(command, access)
+            else if(command.kind==Kind.OPEN)open(command,access) else {
                 val r=selected(command)
+                if(initialAssignment && command.kind in setOf(Kind.SAVE_LOCAL,Kind.SAVE_DRAFT,Kind.REBASE,Kind.COMPARE)) fail("LIMITED")
                 if(wasOffline && command.kind!=Kind.SAVE_LOCAL) {
                     error="OFFLINE_ONLY"
                     admitted(access)
@@ -747,7 +1001,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 if(command.kind !in setOf(Kind.POLL,Kind.RETRY_EXACT,Kind.CHECK_OUTCOME,Kind.SEAL_PENDING) && r.pending!=null)fail("PENDING")
                 if(command.kind !in setOf(Kind.CHECK_OUTCOME,Kind.SEAL_PENDING))clearOutcome()
                 when(command.kind) {
-                    Kind.OPEN->Unit
+                    Kind.OPEN, Kind.OPEN_INITIAL, Kind.OPEN_RESTORE->Unit
                     Kind.SAVE_LOCAL->{
                         require(command.pages.size<=64 && command.pages.all {it.length<=8192 && editorUnicode(it)})
                         val raw=command.pages.joinToString("");val bytes=raw.toByteArray(Charsets.UTF_8)
@@ -757,9 +1011,16 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                     }
                     Kind.SAVE_DRAFT->{clearReview();clearComparison();val candidate=prepared(access,true);val version=mutationVersion(access);val request=AdminLayerControl.saveDraft(checkNotNull(savedRevision),candidate,Identity.random(),version);pending(request,access);result(remote(request,access),access)}
                     Kind.PREVIEW->{
-                        clearReview();clearComparison();val candidate=prepared(access,false)
-                        val captured=capturedBase(candidate,access)
-                        preparedDiff=PreparedDiff(AdminLayerComparison.diffPreparedDeviceDraft(captured,candidate),proposalHash(),captured,checkNotNull(savedRevision))
+                        clearReview();clearComparison()
+                        val candidate=if(initialAssignment)proposal() else prepared(access,false)
+                        preparedDiff=if(initialAssignment) {
+                            if (phase !in setOf(AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.REVIEW) ||
+                                publishedRevision != 0L) fail("INITIAL_DRAFT_CHANGED")
+                            verifyInitial(access,candidate)
+                        } else {
+                            val captured=capturedBase(candidate,access)
+                            PreparedDiff(AdminLayerComparison.diffPreparedDeviceDraft(captured,candidate),proposalHash(),captured,checkNotNull(savedRevision))
+                        }
                         val version=mutationVersion(access)
                         val request=AdminLayerControl.preview(candidate,ownedActor,ownedOrigin,Identity.random(),version);pending(request,access);result(remote(request,access),access)
                     }
@@ -767,14 +1028,31 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         val checked=preview ?:fail("REVIEW_EXPIRED");admitted(access)
                         if(phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline || reviewDocument!=documentBinding() ||
                             boot()!=reviewBoot || elapsed()>=reviewDeadline || elapsed()<lastElapsed)fail("REVIEW_EXPIRED")
-                        val version=mutationVersion(access);val owned=admitted(access)
+                        val version=mutationVersion(access)
+                        val reviewed = currentComparison(access)
+                        if (!reviewed.readOnly || reviewed.review != command.reviewBinding ||
+                            reviewed.reviewDeadline != command.reviewDeadline || recipients != listOf(r.owner.deviceId))
+                            fail("REVIEW_REQUIRED")
+                        verifyDeviceRecipient(checked, reviewed.current)
+                        if (initialAssignment) verifyDeviceRecipient(checked, verifyInitial(access, proposal()).current)
+                        val owned=admitted(access)
                         if(preview!==checked || phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline ||
                             reviewDocument!=documentBinding() || boot()!=reviewBoot || elapsed()>=reviewDeadline || elapsed()<lastElapsed)fail("REVIEW_EXPIRED")
                         val request=AdminLayerControl.publish(checked,owned.actor,owned.apiOrigin,Identity.random(),owned.time,version)
                         clearReview();pending(request,access);result(remote(request,access),access)
                     }
                     Kind.POLL->{val operation=restore(access);if(operation.action !in setOf(AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH))fail("NO_JOB");result(remote(AdminLayerControl.poll(operation,Identity.random()),access),access)}
-                    Kind.RETRY_EXACT->{val operation=restore(access);clearReview();result(remote(operation,access),access)}
+                    Kind.RETRY_EXACT->{
+                        val operation=restore(access)
+                        clearReview()
+                        if (initialAssignment) {
+                            if (operation.action !in setOf(AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH)) fail("INVALID_REPLY")
+                            // If publication already changed the head, reconcile the
+                            // existing job. Never issue another write to find out.
+                            verifyInitial(access,proposal())
+                        }
+                        result(remote(operation,access),access)
+                    }
                     Kind.CHECK_OUTCOME->checkOutcome(command,false,access)
                     Kind.SEAL_PENDING->checkOutcome(command,true,access)
                     Kind.COMPARE->fail("COMPARISON_REQUIRED")
@@ -791,8 +1069,24 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 is AdminEditorStorageException->when(e.reason){AdminEditorStorageFailure.STALE->"CONFLICT";AdminEditorStorageFailure.OWNER_MISMATCH->"ACCESS_DENIED";else->"STORAGE_"+e.reason.name}
                 else->"INVALID_PROPOSAL"
             }
+            if (command.kind == Kind.OPEN_RESTORE) {
+                // A failed attempt cannot expose another draft or offer its commands.
+                clearRam()
+                val reason = if (code == "CONFLICT") "RESTORE_CHANGED" else code
+                phase = when (reason) {
+                    "RESTORE_CHANGED", "RESTORE_IN_USE" -> AdminEditorPhase.CONFLICT
+                    "REAUTHENTICATE", "SESSION_EXPIRED", "CANCELLED" -> AdminEditorPhase.NEEDS_REAUTH
+                    else -> AdminEditorPhase.UNAVAILABLE
+                }
+                error = reason
+                return AdminEditorModel(device = command.device, phase = phase, readOnly = true, error = reason)
+            }
             error=code
-            if(code=="ACCESS_DENIED")localValidation=null
+            if (initialAssignment && record?.pending == null) clearComparison()
+            if(code=="ACCESS_DENIED") {
+                localValidation=null
+                if(initialAssignment || initialChoices!=null)clearRam()
+            }
             if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")){activeOperation=null;localValidation=null;clearComparison();clearOutcome()}
             if(e is AdminEditorStorageException && e.reason==AdminEditorStorageFailure.OWNER_MISMATCH)clearRam()
             if(command.kind==Kind.OPEN && wasOffline)clearRam()
@@ -800,7 +1094,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")->AdminEditorPhase.NEEDS_REAUTH
                 record?.pending!=null->AdminEditorPhase.UNCERTAIN
                 wasOffline && command.kind!=Kind.OPEN && record!=null->AdminEditorPhase.LOCAL_OFFLINE
-                code in setOf("CONFLICT","CONFIGURATION_CONFLICT","COMPARISON_STALE")->AdminEditorPhase.CONFLICT
+                code in setOf("CONFLICT","CONFIGURATION_CONFLICT","COMPARISON_STALE","INITIAL_DRAFT_CHANGED")->AdminEditorPhase.CONFLICT
                 code in setOf("INVALID_PROPOSAL","INVALID_CONFIGURATION","REVIEW_EXPIRED","REVIEW_REQUIRED")->AdminEditorPhase.LOCAL_DIRTY
                 code in setOf("LIMITED","NO_JOB","REBASE_REQUIRED","COMPARISON_REQUIRED","COMPARISON_READ_ONLY")->AdminEditorPhase.LIMITED
                 else->AdminEditorPhase.UNAVAILABLE
@@ -823,7 +1117,11 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         require(pages.size<=64);return pages
     }
     private fun model(showBody:Boolean=true):AdminEditorModel {
+        if (otherDraftTarget.isNotEmpty() && error == "OTHER_DRAFT_OPEN")
+            return AdminEditorModel(device=otherDraftTarget,phase=AdminEditorPhase.CONFLICT,readOnly=true,error=error)
         val current=record
+        val choices = initialChoices?.takeIf { showBody && current == null && phase == AdminEditorPhase.INVENTORY &&
+            head === it.inventory }
         val body=if(showBody && current!=null)text() else ""
         val currentProposal = if (body.isEmpty()) null else runCatching { AdminLayerControl.proposal(body) }.getOrNull()
         val privateRevision = currentProposal?.draftRevision ?: 0L
@@ -834,7 +1132,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         return AdminEditorModel(device=current?.owner?.deviceId ?:head?.device ?:"",privateDraftRevision=privateRevision,
             desiredHeadRevision=maxOf(publishedRevision,head?.revision ?:base?.currentRevision ?:0),localRevision=current?.revision ?:0,phase=phase,
             readOnly=phase in setOf(AdminEditorPhase.PUBLISHED,AdminEditorPhase.LIMITED,AdminEditorPhase.UNAVAILABLE),
-            unassigned=head?.revision==0L,documentBinding=documentBinding(),pages=if(current!=null && showBody)pages(body) else emptyList(),parents=parents,
+            unassigned=head?.revision==0L && publishedRevision==0L,documentBinding=choices?.binding ?: documentBinding(),
+            pages=if(current!=null && showBody)pages(body) else emptyList(),parents=parents,
+            initialDrafts=choices?.drafts.orEmpty(),initialAssignment=initialAssignment && showBody && current!=null,
             reviewBinding=reviewBinding,reviewDeadlineElapsed=reviewDeadline,recipients=recipients,diffSummaries=diffs,error=error,
             comparisonBinding=if(showBody)comparisonCache?.binding?:"" else "",
             operationBinding=if(showBody)operationBinding() else "",operationOutcome=if(showBody)operationOutcome else "",

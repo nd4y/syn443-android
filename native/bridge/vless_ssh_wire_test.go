@@ -16,6 +16,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,6 +263,34 @@ func sshWire(t *testing.T, destination string) (*wireFixture, string) {
 
 func sshForwardWire(t *testing.T, destination string, config *ssh.ServerConfig) (*wireFixture, string) {
 	t.Helper()
+	return observedSSHForwardWire(t, destination, config, nil)
+}
+
+type sshForwardObservation struct {
+	denyMatched bool
+	signed      atomic.Int32
+	channels    atomic.Int32
+	matched     atomic.Int32
+	rejected    atomic.Int32
+	dials       atomic.Int32
+}
+
+// A TCP accept alone cannot show that the client got as far as host authentication.
+type observedSSHHostSigner struct {
+	ssh.Signer
+	signed *atomic.Int32
+}
+
+func (s observedSSHHostSigner) Sign(random io.Reader, data []byte) (*ssh.Signature, error) {
+	signature, err := s.Signer.Sign(random, data)
+	if err == nil {
+		s.signed.Add(1)
+	}
+	return signature, err
+}
+
+func observedSSHForwardWire(t *testing.T, destination string, config *ssh.ServerConfig, observation *sshForwardObservation) (*wireFixture, string) {
+	t.Helper()
 	_, private, e := ed25519.GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -269,6 +298,9 @@ func sshForwardWire(t *testing.T, destination string, config *ssh.ServerConfig) 
 	signer, e := ssh.NewSignerFromKey(private)
 	if e != nil {
 		t.Fatal(e)
+	}
+	if observation != nil {
+		signer = observedSSHHostSigner{Signer: signer, signed: &observation.signed}
 	}
 	config.AddHostKey(signer)
 	fixture := listenWire(t, func(c net.Conn) {
@@ -281,6 +313,9 @@ func sshForwardWire(t *testing.T, destination string, config *ssh.ServerConfig) 
 		var workers sync.WaitGroup
 		defer workers.Wait()
 		for request := range channels {
+			if observation != nil {
+				observation.channels.Add(1)
+			}
 			if request.ChannelType() != "direct-tcpip" {
 				t.Error("SSH client requested a non-forwarding channel")
 				_ = request.Reject(ssh.UnknownChannelType, "unsupported")
@@ -295,6 +330,16 @@ func sshForwardWire(t *testing.T, destination string, config *ssh.ServerConfig) 
 			if ssh.Unmarshal(request.ExtraData(), &payload) != nil || net.JoinHostPort(payload.Host, strconv.Itoa(int(payload.Port))) != destination {
 				_ = request.Reject(ssh.Prohibited, "destination denied")
 				continue
+			}
+			if observation != nil {
+				observation.matched.Add(1)
+				if observation.denyMatched {
+					if request.Reject(ssh.Prohibited, "destination denied") == nil {
+						observation.rejected.Add(1)
+					}
+					continue
+				}
+				observation.dials.Add(1)
 			}
 			upstream, e := net.DialTimeout("tcp", destination, time.Second)
 			if e != nil {

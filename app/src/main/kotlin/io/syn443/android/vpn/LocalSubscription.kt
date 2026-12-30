@@ -115,6 +115,11 @@ internal class LocalSubscription private constructor(
         SubscriptionProjection.cached(bytes, expected)
     } else SubscriptionProjection.direct(bytes, expected)
 
+    /** Compare every approved slot. Only the result may leave the controller. */
+    fun sameServers(next: JSONArray, active: JSONArray): Boolean = slots.values.all { index ->
+        next.getJSONObject(index).text("server") == active.getJSONObject(index).text("server")
+    }
+
     /** No new exit, selector, DNS or routing option can be supplied by a response. */
     fun apply(outputs: JSONArray, addresses: Map<String, String>) {
         require(addresses.keys == slots.keys)

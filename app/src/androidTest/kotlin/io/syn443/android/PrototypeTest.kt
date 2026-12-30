@@ -8,11 +8,12 @@ import android.os.Build
 import android.view.ContextThemeWrapper
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import org.junit.Assert.assertEquals
@@ -23,9 +24,40 @@ import org.junit.Test
 class PrototypeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    private fun awaitHomeContents() {
+        // A cold activity shows the disclosure before either asynchronous
+        // reply. Both the account and VPN content can move its touch bounds.
+        val account = hasTestTag("auth-setup") or hasTestTag("auth-start") or hasTestTag("auth-title")
+        val vpn = hasTestTag("vpn-intent") and (hasText("VPN выключен") or hasText("VPN включён"))
+        val home = compose.activity
+        compose.waitUntil(8_000) {
+            compose.runOnIdle { home.hasWindowFocus() } &&
+                compose.onAllNodes(account).fetchSemanticsNodes().size == 1 &&
+                compose.onAllNodes(vpn).fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithTag("vpn-details").assertIsEnabled().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Свёрнуто"))
+    }
+
     @Test fun resourceSnapshotIsExplicitAndVisible() {
+        awaitHomeContents()
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("vpn-details")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
+        val heading = compose.onNodeWithTag("routes-title")
+        compose.waitUntil(8_000) { heading.isDisplayed() }
+        heading.assertIsDisplayed()
+        // The local profile loads above the resource action. Wait for the
+        // actual picker or a current policy on an enrolled test installation.
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithTag("local-routes-receive").fetchSemanticsNodes().size == 1 ||
+                compose.onAllNodesWithTag("policy-status").fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithTag("resource-status").assertDoesNotExist()
+        compose.onNodeWithTag("resource-sample").assertDoesNotExist()
+        compose.onNodeWithTag("resource-refresh").assertIsEnabled().assertHasClickAction()
+        compose.onNodeWithTag("resource-refresh").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("resource-refresh").performScrollTo().performClick()
         try {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }
@@ -34,6 +66,20 @@ class PrototypeTest {
             throw failure
         }
         compose.onNodeWithTag("resource-status").assertTextContains("без фонового сбора", substring = true)
+        compose.onNodeWithTag("resource-refresh").assertIsEnabled()
+        fun sample() = compose.onNodeWithTag("resource-sample").performScrollTo().assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        val measured = sample()
+        assertTrue("Missing process readings", measured.contains("Контроллер:") && measured.contains("Движок:"))
+
+        compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("resource-refresh").assertDoesNotExist()
+        compose.onNodeWithTag("resource-status").assertDoesNotExist()
+        compose.onNodeWithTag("resource-sample").assertDoesNotExist()
+        compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("resource-refresh").assertIsEnabled()
+        compose.onNodeWithTag("resource-status").assertTextContains("без фонового сбора", substring = true)
+        assertTrue("Reopening diagnostics lost the measured snapshot", sample() == measured)
     }
 
     private fun resourceTimeoutCheckpoint(): String {
@@ -142,15 +188,45 @@ class PrototypeTest {
     }
 
     @Test fun explicitStopRejectsLateCompletion() {
-        compose.onNodeWithTag("developer-tools").performScrollTo().performClick()
-        compose.onNodeWithTag("start").performScrollTo().performClick()
-        compose.onNodeWithTag("stop").performScrollTo().performClick()
-        compose.onNodeWithTag("apply").performScrollTo().performClick()
+        // The account section above this toggle can move while Home loads.
+        // HomeDestinationRoundTripTest covers opening it by touch and returning.
+        val tools = compose.onNodeWithTag("developer-tools")
+        tools.performScrollTo()
+        tools.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        tools.performSemanticsAction(SemanticsActions.OnClick) { open -> assertTrue(open()) }
+        tools.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
+        compose.onNodeWithTag("prototype").assertTextContains("тестовые данные", substring = true)
+        compose.onNodeWithTag("state").assertTextEquals("Остановлено")
+        compose.onNodeWithTag("outcome").assertTextEquals("Проверка ещё не запускалась")
+
+        // These are the synthetic routing model's buttons, never the real VPN.
+        // A missing job also yields rejection, so prove the pending job existed.
+        val start = compose.onNodeWithTag("start")
+        start.performScrollTo()
+        start.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        start.performTouchInput { click() }
+        compose.onNodeWithTag("state").assertTextEquals("Модель запущена")
+        compose.onNodeWithTag("outcome").assertTextEquals("Результат ожидает применения")
+
+        val stop = compose.onNodeWithTag("stop")
+        stop.performScrollTo()
+        stop.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        stop.performTouchInput { click() }
+        compose.onNodeWithTag("state").assertTextEquals("Остановлено")
+        compose.onNodeWithTag("outcome").assertTextEquals("Остановлено пользователем")
+
+        val apply = compose.onNodeWithTag("apply")
+        apply.performScrollTo()
+        apply.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        apply.performTouchInput { click() }
         compose.onNodeWithTag("state").assertTextEquals("Остановлено")
         compose.onNodeWithTag("outcome").assertTextEquals("Устаревший результат отклонён")
     }
 
     @Test fun homeShowsVpnBeforeAccountAndKeepsToolsCollapsed() {
+        // Check the initial ordering and perform a single physical tap after
+        // both local snapshots have settled, as in the measurement scenario.
+        awaitHomeContents()
         val action = compose.onNode(hasTestTag("vpn-connect") or hasTestTag("vpn-disconnect"))
         val top = action.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top
         val account = compose.onNodeWithTag("manual-enrollment").fetchSemanticsNode().boundsInWindow.top
@@ -158,12 +234,15 @@ class PrototypeTest {
         compose.onNodeWithTag("routes-title").assertDoesNotExist()
         compose.onNodeWithTag("prototype").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
+        compose.onNodeWithTag("vpn-details")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))
         val heading = compose.onNodeWithTag("routes-title")
         compose.waitUntil(8_000) { heading.isDisplayed() }
         heading.assertIsDisplayed()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
         heading.assertDoesNotExist()
         compose.activityRule.scenario.recreate()
+        awaitHomeContents()
         heading.assertDoesNotExist()
     }
 }

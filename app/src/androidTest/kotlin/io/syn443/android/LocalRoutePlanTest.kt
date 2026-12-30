@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.net.InetAddresses
 import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.openRouteRecord
@@ -8,6 +9,7 @@ import io.syn443.android.vpn.LocalGroupCommit
 import io.syn443.android.vpn.LocalRouteReadback
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalSelectorState
+import io.syn443.android.vpn.NetBirdWifiRoutes
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Rule
@@ -21,6 +23,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -209,6 +212,7 @@ class LocalRoutePlanTest {
     }
 
     @Test fun preservesOrderAndBothPaths() {
+        val timeout = "direct_ice_timeout_seconds"
         val source = document()
         val p = LocalRoutePlan.parse(source.toString())
         assertEquals(local(1), p.tun.address)
@@ -224,12 +228,103 @@ class LocalRoutePlanTest {
             assertEquals(if (mobile) "vless" else "direct", mesh.getString("connection_mode"))
             assertEquals(if (mobile) "pool" else "", mesh.optString("detour"))
             assertFalse(mesh.has("routing_rules"))
+            assertFalse(mesh.has(timeout)) // Omission leaves the SDK default in effect.
             assertTrue(mesh.getString("state_directory").startsWith(root.path + "/netbird/"))
             assertFalse(value.getJSONObject("experimental").has("clash_api"))
             assertFalse(value.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).has("detour"))
         }
         assertFalse(p.describe().toString().contains("example.invalid"))
         assertEquals(source.toString(), p.raw)
+
+        val namespace = p.view().mesh().getString("local_namespace")
+        val receipt = proof(namespace, false)
+        val spent = source.mesh().getString("setup_key")
+        var saved = LocalMeshMaterial.prepare(p, null).confirmed(receipt.toString())
+        for (seconds in listOf(2, 8, 30)) {
+            // Neither the old setup key nor a different one may replace an enrolled identity.
+            val offered = if (seconds == 2) spent else UUID(3, seconds.toLong()).toString()
+            val updated = document().also { it.mesh().put(timeout, seconds).put("setup_key", offered) }
+            val plan = LocalRoutePlan.parse(updated.toString())
+            val stored = LocalMeshMaterial.prepare(plan, saved).encoded()
+            assertFalse(stored.contains(spent) || stored.contains(offered))
+            saved = LocalMeshMaterial.fromStorage(stored)
+            assertTrue(saved.enrolled)
+            val restored = LocalRoutePlan.parse(saved.document)
+            for (mobile in listOf(false, true, false)) {
+                val config = restored.view(cellular = mobile)
+                saved.attach(config)
+                val mesh = config.mesh()
+                if (mobile) assertFalse(mesh.has(timeout)) else assertEquals(seconds, mesh.get(timeout))
+                assertEquals(if (mobile) "vless" else "direct", mesh.getString("connection_mode"))
+                assertEquals(if (mobile) "pool" else "", mesh.optString("detour"))
+                assertEquals(namespace, mesh.getString("local_namespace"))
+                assertFalse(mesh.has("setup_key"))
+                assertTrue(mesh.opt("local_identity_evidence") == receipt.getString("identityEvidence"))
+            }
+        }
+
+        // Test the original JSON tokens before JSONObject can coerce 8.0 to an integer.
+        val template = document().also { it.mesh().put(timeout, "ice-value") }.toString()
+        for (invalid in listOf("0", "1", "31", "8.0", "8e0", "2.5", "\"8\"", "true", "null", "[]", "{}")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalRoutePlan.parse(template.replace("\"ice-value\"", invalid))
+            }
+        }
+    }
+
+    private fun meshSelectorDocument() = document().also {
+        it.getJSONArray("outbounds").getJSONObject(6).put("outbounds", array("lan", "mesh")).put("default", "mesh")
+    }
+
+    private fun JSONObject.appendPrefix(prefix: String, outbound: String) {
+        getJSONObject("route").getJSONArray("rules")
+            .put(JSONObject().put("ip_cidr", array(prefix)).put("outbound", outbound))
+    }
+
+    private fun wifiSubnet(host: String) =
+        NetBirdWifiRoutes.onLink(listOf(InetAddresses.parseNumericAddress(host) to 25))
+
+    @Test fun importedMeshSelectorWarnsAcrossManualSelections() {
+        val source = meshSelectorDocument()
+        source.appendPrefix("192.0.2.0/24", "pick")
+        val original = LocalRoutePlan.parse(source.toString())
+        // A manual selection changes the default, but the other branch remains available.
+        for ((plan, selected) in listOf(original to "mesh", original.select(6, 0) to "lan")) {
+            assertEquals(setOf("mesh", "pick"), plan.overlayTags)
+            val rendered = plan.view()
+            assertEquals(selected, rendered.getJSONArray("outbounds").getJSONObject(6).getString("default"))
+            assertEquals(source.getJSONObject("route").toString(), rendered.getJSONObject("route").toString())
+            val routes = checkNotNull(NetBirdWifiRoutes.configured(rendered, plan.overlayTags))
+            assertTrue(routes.overlaps(wifiSubnet("192.0.2.9")))
+            assertFalse(routes.overlaps(wifiSubnet("198.51.100.9")))
+        }
+    }
+
+    @Test fun nestedMeshSelectorPreservesFirstMatchForLaterMesh() {
+        val source = meshSelectorDocument()
+        source.getJSONArray("outbounds").put(node("selector", "outer")
+            .put("outbounds", array("lan", "pick")).put("default", "pick"))
+        source.appendPrefix("192.0.2.0/25", "lan")
+        source.appendPrefix("192.0.2.0/24", "outer")
+        source.appendPrefix("192.0.2.0/24", "mesh")
+        val plan = LocalRoutePlan.parse(source.toString())
+        assertEquals(setOf("mesh", "pick", "outer"), plan.overlayTags)
+        val routes = checkNotNull(NetBirdWifiRoutes.configured(plan.view(), plan.overlayTags))
+        assertFalse(routes.overlaps(wifiSubnet("192.0.2.9")))
+        assertTrue(routes.overlaps(wifiSubnet("192.0.2.129")))
+    }
+
+    @Test fun nonMeshSelectorOnlyShieldsItsDeclaredPrefix() {
+        val source = document()
+        source.appendPrefix("192.0.2.0/25", "pick")
+        val before = LocalRoutePlan.parse(source.toString())
+        assertEquals(setOf("mesh"), before.overlayTags)
+        assertNull(NetBirdWifiRoutes.configured(before.view(), before.overlayTags))
+        source.appendPrefix("192.0.2.0/24", "mesh")
+        val after = LocalRoutePlan.parse(source.toString())
+        val routes = checkNotNull(NetBirdWifiRoutes.configured(after.view(), after.overlayTags))
+        assertFalse(routes.overlaps(wifiSubnet("192.0.2.9")))
+        assertTrue(routes.overlaps(wifiSubnet("192.0.2.129")))
     }
 
     @Test fun remoteRuleSetCacheTracksEachUrlButSurvivesExitAddressRotation() {
@@ -275,6 +370,71 @@ class LocalRoutePlanTest {
         .put("localNamespace", namespace)
         .put("identityEvidence", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + seed).toByte() }))
         .put("keyless", keyless)
+
+    @Test fun localPeerServiceRendersOnlyOnNetBirdAcrossBothPaths() {
+        val source = document()
+        val base = LocalRoutePlan.parse(source.toString())
+        val baseline = base.describe()
+        assertFalse(baseline.has("peerService"))
+        baseline.remove("digest")
+        val receipt = proof(base.view().mesh().getString("local_namespace"), false)
+        val enrolled = LocalMeshMaterial.prepare(base, null).confirmed(receipt.toString())
+        for (service in listOf("1.0.2.1:1", "223.255.255.255:65535", "192.0.2.0:8443", "192.0.2.255:443")) {
+            source.getJSONObject("local_routes").put("peer_service", service)
+            val plan = LocalRoutePlan.parse(source.toString())
+            assertFalse(JSONObject(plan.raw).mesh().has("local_peer_service"))
+            val description = plan.describe()
+            assertTrue(description.remove("peerService") == true)
+            description.remove("digest")
+            assertTrue(description.toString() == baseline.toString())
+            assertFalse(plan.toString().contains(service.substringBefore(':')))
+            for (mobile in listOf(false, true)) {
+                val config = plan.view(cellular = mobile)
+                assertEquals(if (mobile) "vless" else "direct", config.mesh().getString("connection_mode"))
+                assertTrue(config.mesh().remove("local_peer_service") == service)
+                // No changes to routes, DNS, other outbounds or the peer's identity directory.
+                assertTrue(config.toString() == base.view(cellular = mobile).toString())
+            }
+            val saved = LocalMeshMaterial.prepare(plan, enrolled)
+            assertTrue(saved.enrolled)
+            val keyless = LocalRoutePlan.parse(saved.document).view(cellular = true)
+            saved.attach(keyless)
+            assertFalse(keyless.mesh().has("setup_key"))
+            assertTrue(keyless.mesh().opt("local_peer_service") == service)
+            assertTrue(keyless.mesh().opt("local_identity_evidence") == receipt.opt("identityEvidence"))
+        }
+    }
+
+    @Test fun localPeerServiceRejectsMalformedTargetsAndWrongOwners() {
+        fun reject(source: JSONObject) {
+            val error = assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(source.toString()) }
+            assertEquals("invalid_local_route_document", error.message)
+            assertEquals(null, error.cause)
+        }
+        val service = "192.0.2.10:8443"
+        val source = document()
+        val options = source.getJSONObject("local_routes")
+        val invalid = listOf(JSONObject.NULL, false, 443, JSONObject(), array(service),
+            "", " ", " $service", "$service ", "$service\n", "$service:1", "tcp://$service", "peer.example.invalid:443",
+            "[2001:db8::1]:443", "[::ffff:192.0.2.1]:443", "192.0.2.1", "192.0.2.1:", "192.0.2.1:0",
+            "192.0.2.1:65536", "192.0.2.1:0443", "192.0.2.1:+443", "192.0.2.1:-1", "192.0.2.1:４４３",
+            "192.0.2.1:99999999999", "192.0.2:443", "192.0.2.1.1:443", "192..2.1:443", "192.0.02.1:443",
+            "192.0.2.256:443", "+192.0.2.1:443", "192.0.2.1/32:443", "127.0.0.1:443", "224.0.0.1:443",
+            "0.0.0.0:443", listOf(0, 0, 0, 1).joinToString(".") + ":443",
+            listOf(169, 254, 0, 1).joinToString(".") + ":443", List(4) { 255 }.joinToString(".") + ":443")
+        for (value in invalid) {
+            options.put("peer_service", value)
+            reject(source)
+        }
+        reject(withoutMesh().apply { getJSONObject("local_routes").put("peer_service", service) })
+        reject(document().apply { getJSONObject("local_routes").put("local_peer_service", service) })
+        for (field in listOf("peer_service", "local_peer_service")) {
+            reject(document().apply { mesh().put(field, service) })
+        }
+        options.put("peer_service", service)
+        source.getJSONArray("outbounds").put(JSONObject(source.mesh().toString()).put("tag", "second"))
+        reject(source)
+    }
 
     @Test fun localMeshErasesEnrollmentAndPreservesSelectionsThroughKeylessRecovery() {
         val imported = plan().also { it.requireExternalRegistration() }

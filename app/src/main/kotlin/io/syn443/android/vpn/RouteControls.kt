@@ -142,6 +142,18 @@ import org.json.JSONObject
                     else -> "Путь и узел выхода не подтверждены"
                 }, Modifier.testTag("route-${i+1}-path"))
             }
+            if (measured != null && row.opt("type") == "syn443-adaptive") {
+                val count = when (val value = row.opt("tcpAnswered")) {
+                    is Int -> value.toLong()
+                    is Long -> value
+                    else -> 0L
+                }
+                if (count in 1L..Int.MAX_VALUE.toLong()) {
+                    val amount = if (count == Int.MAX_VALUE.toLong()) "не менее $count" else count.toString()
+                    Text("Сеансы TCP с ответом по выбранному пути · $amount",
+                        Modifier.testTag("route-${i+1}-tcp-answered"))
+                }
+            }
             val reason=row.optString("reason")
             if(reason !in setOf("ok","not_checked")){
                 val cause=RouteFailureCause.fromWire(reason,row.optString("cause"))

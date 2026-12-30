@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -42,17 +43,84 @@ def unlocked(activity, windows):
     return seen
 
 
-def focused_window():
-    """The window ID stays local. Only fixed categories may reach the report."""
+def _preinstall_read(deadline, stage, *args, limit=3, missing=None):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AssertionError('Pre-install launcher not ready: deadline')
     try:
-        activity = adb('shell', 'dumpsys', 'activity', 'activities', timeout=3)
+        raw = adb(*args, timeout=min(remaining, limit))
+    except subprocess.CalledProcessError as error:
+        # Only the exact shell ENOENT for this fresh path can mean no root.
+        if (missing is not None and error.returncode == 1 and isinstance(error.output, bytes)
+                and error.output.rstrip(b'\r\n') == b'cat: ' + missing + b': No such file or directory'):
+            return None
+        raise AssertionError('Pre-install launcher: ' + stage + '_failed') from None
+    except subprocess.TimeoutExpired:
+        raise AssertionError('Pre-install launcher: ' + stage + '_timeout') from None
+    except OSError:
+        raise AssertionError('Pre-install launcher: ' + stage + '_transport') from None
+    if len(raw) > 1_048_576:
+        raise AssertionError('Pre-install launcher: ' + stage + '_oversized')
+    return raw
+
+
+def preinstall_tree(deadline):
+    """One fresh observation. Only the launcher loop owns the readiness budget."""
+    if _preinstall_read(deadline, 'hardware', 'shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish'):
+        raise AssertionError('Expected disposable emulator')
+    path = '/data/local/tmp/syn443-launcher-' + secrets.token_hex(8) + '.xml'
+    # Reserve cleanup time even if the hierarchy call times out.
+    _preinstall_read(deadline - 2, 'clear', 'shell', 'rm', '-f', path)
+    try:
+        report = _preinstall_read(deadline - 2, 'dump', 'shell', 'uiautomator', 'dump', path, limit=15)
+        raw = _preinstall_read(deadline - 2, 'read', 'shell', 'cat', path, missing=path.encode('ascii'))
+    finally:
+        _preinstall_read(deadline, 'cleanup', 'shell', 'rm', '-f', path, limit=2)
+    # Some cold images return exit status zero with no file before an idle
+    # accessibility root exists. Never treat a claimed write as an empty sample.
+    status = report.strip()
+    pending = {
+        b'ERROR: null root node returned by UiTestAutomationBridge.': 'null_root',
+        b'ERROR: null root node returned by UiAutomation.': 'null_root',
+        b'ERROR: could not get idle state.': 'not_idle',
+    }.get(status)
+    if raw is None:
+        if status and pending is None:
+            raise AssertionError('Pre-install launcher: unexpected_missing_file')
+        return None, pending or 'missing_file'
+    if pending is not None or status.startswith(b'ERROR:'):
+        raise AssertionError('Pre-install launcher: contradictory_dump')
+    try:
+        root = ET.fromstring(raw)
+    except (ET.ParseError, ValueError, LookupError):
+        raise AssertionError('Pre-install launcher: invalid_xml') from None
+    if root.tag != 'hierarchy':
+        raise AssertionError('Pre-install launcher: invalid_xml')
+    return root, None
+
+
+def focused_window(*, preinstall_deadline=None):
+    """The window ID stays local. Only fixed categories may reach the report."""
+    def read(*args):
+        if preinstall_deadline is not None:
+            return _preinstall_read(preinstall_deadline, 'focus', *args)
+        return adb(*args, timeout=3)
+
+    try:
+        activity = read('shell', 'dumpsys', 'activity', 'activities')
         # Older images can expose the lock state only in the full window dump.
         section = ('displays',) if b'mKeyguardShowing' in activity else ()
-        windows = adb('shell', 'dumpsys', 'window', *section, timeout=3)
+        windows = read('shell', 'dumpsys', 'window', *section)
     except (OSError, subprocess.SubprocessError):
         return 'unavailable', None
     if max(len(activity), len(windows)) > 1_048_576:
         return 'unavailable', None
+    # During boot a crash dialog can own focus even when uiautomator has no
+    # root. Check every focus line before filtering Keyguard or ambiguous data.
+    if preinstall_deadline is not None and re.search(
+            rb'(?m)^[ \t]*mCurrentFocus=[^\r\n]* (?:Application Not Responding|Application Error|Application Crash):',
+            windows):
+        raise AssertionError('The disposable emulator displayed an application crash or ANR before APK installation')
     if not unlocked(activity, windows):
         return 'keyguard', None
     focus = re.findall(rb'(?m)^[ \t]*mCurrentFocus=([^\r\n]*)', windows)
@@ -75,9 +143,10 @@ def focused_window():
     return 'foreign', None
 
 
-def display_size():
-    sizes = re.findall(rb'(?m)^(?:Physical|Override) size: ([1-9]\d{0,4})x([1-9]\d{0,4})\r?$',
-                       adb('shell', 'wm', 'size', timeout=3))
+def display_size(*, preinstall_deadline=None):
+    raw = (adb('shell', 'wm', 'size', timeout=3) if preinstall_deadline is None else
+           _preinstall_read(preinstall_deadline, 'size', 'shell', 'wm', 'size'))
+    sizes = re.findall(rb'(?m)^(?:Physical|Override) size: ([1-9]\d{0,4})x([1-9]\d{0,4})\r?$', raw)
     if not 1 <= len(sizes) <= 2:
         raise AssertionError('Unknown camera fixture display')
     return tuple(map(int, sizes[-1]))
@@ -236,6 +305,67 @@ def short_press(target):
     adb('shell', 'input', 'touchscreen', 'swipe', x, y, x, y, '100', timeout=3)
 
 
+def denial_observation(root, nodes, size):
+    target = camera_deny_target(nodes)
+    layout = camera_layout(nodes, target, size) if target is not None else None
+    focus, window = focused_window()
+    if target is None:
+        return None, None, 'no_target', focus
+    if layout is None or root.get('rotation', '0') != '0':
+        return None, None, 'unsafe_layout', focus
+    if focus != 'permission' or window is None or window[0] != target.get('package'):
+        return None, None, 'wrong_window', focus
+    return target, (window, layout), 'ready', focus
+
+
+def denial_change(previous, current):
+    if previous is None:
+        return 'first'
+    if previous[0] != current[0]:
+        return 'window_changed'
+    if previous[1] != current[1]:
+        return 'layout_changed'
+    return 'same_ready'
+
+
+def last_press_observation(pressed, deadline):
+    """One read-only sample, never a new input target or a permission receipt."""
+    # The ordinary tree() retries for up to 25 s. Reserve time instead for one
+    # fresh dump, cleanup, the two focus reads and another permission poll.
+    if deadline - time.monotonic() < 18:
+        return 'no_budget'
+    try:
+        if adb('shell', 'getprop', 'ro.hardware', timeout=1).strip() not in (b'ranchu', b'goldfish'):
+            return 'unavailable'
+        try:
+            size = display_size()
+        except AssertionError:
+            return 'unavailable'
+        if deadline - time.monotonic() < 14:
+            return 'no_budget'
+        path = '/data/local/tmp/syn443-denial-' + secrets.token_hex(8) + '.xml'
+        try:
+            adb('shell', 'uiautomator', 'dump', path, timeout=5)
+            raw = adb('shell', 'cat', path, timeout=1)
+        finally:
+            adb('shell', 'rm', '-f', path, timeout=1)
+        if len(raw) > 1_048_576:
+            return 'unavailable'
+        root = ET.fromstring(raw)
+        if root.tag != 'hierarchy':
+            return 'unavailable'
+        if deadline - time.monotonic() < 7:
+            return 'no_budget'
+        _, current, category, focus = denial_observation(root, list(root.iter('node')), size)
+        if focus == 'unavailable':
+            return 'unavailable'
+        if current is None:
+            return category
+        return denial_change(pressed, current)
+    except (OSError, subprocess.SubprocessError, ET.ParseError, ValueError, LookupError):
+        return 'unavailable'
+
+
 def deny_camera():
     started = time.monotonic()
     deadline = started + 45
@@ -243,6 +373,10 @@ def deny_camera():
     attempts = 0
     last_tap = -2.0
     press_ms = []
+    dispatch_ms = []
+    pressed = None
+    changes = []
+    after_last = None
     checks_after_tap = 0
     observed = set()
     # The deadline closes the input window. A final press still needs one
@@ -261,26 +395,19 @@ def deny_camera():
             break
         # A delayed PackageManager decision must win over a retry. Never
         # retain a snapshot from the quiet period as the basis for a press.
-        if attempts >= 3 or time.monotonic() - last_tap < 2:
+        if time.monotonic() - last_tap < 2:
+            time.sleep(.3)
+            continue
+        if attempts >= 3:
+            if after_last is None:
+                after_last = last_press_observation(pressed, deadline)
             time.sleep(.3)
             continue
         size = display_size()
         root = tree()
         nodes = list(root.iter('node'))
         fail_on_error_dialog(nodes, 'deny permission')
-        target = camera_deny_target(nodes)
-        layout = camera_layout(nodes, target, size) if target is not None else None
-        focus, window = focused_window()
-        observation = None
-        category = 'no_target'
-        if target is not None:
-            if layout is None or root.get('rotation', '0') != '0':
-                category = 'unsafe_layout'
-            elif focus != 'permission' or window[0] != target.get('package'):
-                category = 'wrong_window'
-            else:
-                category = 'ready'
-                observation = window, layout
+        target, observation, category, focus = denial_observation(root, nodes, size)
         observed.add((visible_owner(nodes), category, focus))
         now = time.monotonic()
         if now >= deadline:
@@ -293,6 +420,9 @@ def deny_camera():
             attempts += 1
             press_ms.append(int((now - started) * 1000))
             last_tap = time.monotonic()
+            dispatch_ms.append(int((last_tap - now) * 1000))
+            changes.append(denial_change(pressed, observation))
+            pressed = observation
             checks_after_tap = 0
             stable = None
         else:
@@ -300,7 +430,8 @@ def deny_camera():
         time.sleep(.3)
     raise AssertionError(
         f'Camera denial was not acknowledged; taps={attempts}, press_ms={press_ms}, '
-        f'pm_reads_after_last_tap={checks_after_tap}, observations={sorted(observed)[:8]}'
+        f'pm_reads_after_last_tap={checks_after_tap}, observations={sorted(observed)[:8]}, '
+        f'dispatch_ms={dispatch_ms}, changes={changes}, after_last={after_last or "not_sampled"}'
     )
 
 
@@ -403,10 +534,62 @@ def find_node(predicate, stage, reveal=False, recover_initial_focus=False):
     raise AssertionError(f'Camera permission stage {stage} lacked a unique visible control; observed {sorted(observed)[:8]}')
 
 
-def main():
+def await_preinstall_launcher(deadline):
+    """Observe launcher responsiveness before the first install, with no app or test provider."""
+    previous = None
+    reason = 'deadline'
+    while time.monotonic() < deadline:
+        before = focused_window(preinstall_deadline=deadline)
+        root, pending = preinstall_tree(deadline)
+        if root is not None:
+            # Inspect every hierarchy, including unknown focus and interrupted transitions.
+            fail_on_error_dialog(list(root.iter('node')), 'before APK installation')
+            size = display_size(preinstall_deadline=deadline)
+        after = focused_window(preinstall_deadline=deadline)
+        if time.monotonic() >= deadline:
+            break
+
+        category, window = after
+        roots = root.findall('node') if root is not None else []
+        current = None
+        if root is None:
+            if reason != pending:
+                print('Pre-install launcher pending: ' + pending, flush=True)
+            reason = pending
+        elif before != after:
+            reason = 'focus_changed'
+        elif category != 'launcher' or window is None:
+            reason = 'launcher_unconfirmed'
+        elif (len(roots) != 1 or roots[0].get('package') != window[0] or
+              not visible_bounds(roots[0], size)):
+            reason = 'root_unconfirmed'
+        elif not any(node.get('package') == window[0] and node.get('enabled') == 'true' and
+                     visible_bounds(node, size) for node in roots[0].iter('node') if node is not roots[0]):
+            reason = 'content_unconfirmed'
+        else:
+            # Widgets can be hosted by another package. Require the launcher's
+            # own visible content twice, bound to the exact same unlocked window.
+            current = (window, size)
+            if previous == current:
+                return
+            reason = 'awaiting_stability'
+        previous = current
+        time.sleep(min(.5, max(0, deadline - time.monotonic())))
+    raise AssertionError('Pre-install launcher not ready: ' + reason)
+
+
+def main(*, before_install=False):
+    if not __debug__:
+        raise AssertionError('Disposable emulator checks require enabled assertions')
     assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
     assert adb('emu', 'avd', 'name').splitlines() == [b'syn443-ci', b'OK']
     assert adb('shell', 'getprop', 'ro.hardware').strip() in (b'ranchu', b'goldfish')
+    if before_install:
+        assert adb('shell', 'id', '-u', timeout=3).strip() == b'2000', 'Expected ordinary emulator shell'
+        await_preinstall_launcher(time.monotonic() + 60)
+        print('Pre-install launcher ready', flush=True)
+        return
+
     def require_denied():
         report = adb('shell', 'am', 'instrument', '-w', '-e', 'observeCameraPermission', 'true',
                      PACKAGE + '.test/io.syn443.android.EnrollmentDriver')
@@ -443,4 +626,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] not in ([], ['--before-install']):
+        raise SystemExit('Unknown camera check phase')
+    main(before_install=bool(sys.argv[1:]))

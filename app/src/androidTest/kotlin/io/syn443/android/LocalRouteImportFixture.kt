@@ -9,6 +9,8 @@ import android.os.SystemClock
 import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalRouteTransfer
+import io.syn443.android.vpn.LocalSubscriptionRefresh.Observation
+import io.syn443.android.vpn.StateStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -47,12 +49,21 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 state(committed)
                 failure = "schedule_missing"
                 val ids = fixture.awaitRestored()
+                failure = "schedule_modes_failed"
+                earlyManual(committed, active = false)
+                check(fixture.awaitRestored() == ids)
+                val history = ids.toMutableSet()
+                val returned = switchSubscriptionModes(committed) {
+                    val current = fixture.awaitRestored()
+                    check(current[0] == ids[0] && history.add(current[1]))
+                }
+                check(history.size == 4)
                 failure = "schedule_replace_failed"
-                install(replacement, stored(replacement), committed)
+                install(replacement, stored(replacement), returned)
                 failure = "schedule_retire_failed"
-                fixture.awaitRetired(ids)
+                fixture.awaitRetired(history)
                 state(stored(replacement))
-                "schedule_ok"
+                "schedule_modes_ok"
             }
         } else if (phase == "import") {
             failure = "initial_failed"
@@ -130,23 +141,79 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
 
         failure = "document_failed"
         val plan = trafficPlan(uid, port, fallbackPort)
+        var seededAt = 0L
+        var rotatedAt = 0L
+        // The datagram trial starts on a fresh install. Seed the encrypted
+        // journal before scheduling, with both next downloads at least 59 min
+        // away. These unreachable VLESS entries are never used for test traffic.
+        if (datagram) {
+            failure = "traffic_seed_failed"
+            LocalScheduleFixture(target).beforeFirstControllerRead {
+                val store = StateStore.get(target)
+                check(!store.hasStoredConfig() && store.localRoutesWritable())
+                check(store.saveLocalRoutes(plan, "none", 0L).digest == plan.digest)
+                val then = System.currentTimeMillis() - 10_000L
+                seededAt = then
+                seedAddress(plan, 0, 1, then)
+                seedAddress(plan, 1, 8, then)
+                check(store.subscriptionSchedule(checkNotNull(store.subscriptionTarget()), then)
+                    .map { it.delayMs } == listOf(60 * 60_000L, 1440 * 60_000L))
+            }
+        }
         failure = "import_failed"
         LocalRouteTransfer().use { transfer ->
             val reviewed = preview(transfer, plan)
             check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
-            check(confirmed.opt("active") == false && !confirmed.has("activity"))
+            check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
+            if (datagram) {
+                for (i in 0..1) {
+                    check(!reviewed.getJSONArray("subscriptions").getJSONObject(i).has("vpnAddresses"))
+                    val saved = confirmed.getJSONArray("subscriptions").getJSONObject(i)
+                    check(saved.opt("result") == "ok" && !saved.has("vpnAddresses"))
+                    check(seededAt > 0L && saved.getLong("updatedAt") == seededAt)
+                }
+            }
         }
 
+        fun rotate(digest: String) = checkNotNull(target.contentResolver.call(
+            Uri.parse("content://io.syn443.address.fixture"), "rotate", digest, null)).getBoolean("ok")
+        if (datagram) check(!rotate(plan.digest)) // Not running yet.
+
         data class Counts(val tcp: Int = 0, val udp: Int = 0)
+        var rotated = false
         val appRule = if (datagram) 2 else 1
-        fun decisions(starting: Boolean = false): Counts? {
-            val state = call("state", Bundle())
+        val selected = if (datagram) plan.select(0, 1) else plan
+        fun decisions(expected: LocalRoutePlan, starting: Boolean = false,
+                      state: JSONObject = call("state", Bundle())): Counts? {
             if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
-            check(state.opt("ok") == true && state.opt("digest") == plan.digest)
+            check(state.opt("ok") == true && state.opt("digest") == expected.digest)
             if (state.opt("active") != true) return null
-            check(state.getJSONArray("groups").length() == 0)
+            val groups = state.getJSONArray("groups")
+            if (datagram) {
+                check(groups.length() == 1)
+                val choice = groups.getJSONObject(0)
+                check(choice.opt("index") == 0 && choice.opt("manual") == true)
+                val member = if (expected.digest == plan.digest) 0 else 1
+                check(choice.opt("selected") == member && choice.opt("udp") == member)
+                failure = "traffic_addresses_failed"
+                val rows = state.getJSONArray("subscriptions")
+                check(rows.length() == 2)
+                if (rotated && rotatedAt == 0L) {
+                    rotatedAt = rows.getJSONObject(0).getLong("updatedAt")
+                    check(rotatedAt > seededAt)
+                }
+                for (index in 0..1) {
+                    val row = rows.getJSONObject(index)
+                    check(row.opt("index") == index && row.opt("result") == "ok")
+                    val expectedState = if (index == 1 && rotated) "pending" else "current"
+                    check(row.opt("vpnAddresses") == expectedState)
+                    check(row.getLong("updatedAt") == if (rotated) rotatedAt else seededAt)
+                    check(!row.has("addresses") && !row.has("server") && !row.has("id"))
+                }
+                failure = if (starting) "traffic_selection_failed" else "traffic_match_failed"
+            } else check(groups.length() == 0)
             val flows = state.getJSONArray("activity")
             var counts = Counts()
             for (i in 0 until flows.length()) {
@@ -155,8 +222,24 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 // Hijacked DNS must never appear as an outbound TUN flow.
                 if (datagram) check(rule == appRule)
                 if (rule == appRule) {
-                    check(row.opt("match") == "app" && row.opt("outbound") == 0 && row.opt("kind") == "direct")
+                    check(row.opt("match") == "app" && row.opt("outbound") == 0)
+                    check(row.opt("kind") == if (datagram) "selector" else "direct")
                     counts = Counts(row.getInt("tcp"), row.getInt("udp"))
+                    val field = if (datagram) "udpReply" else "tcpReply"
+                    val answered = if (datagram) "udpAnswered" else "tcpAnswered"
+                    if (starting) {
+                        check(!row.has(field) && !row.has(answered))
+                    } else {
+                        failure = "traffic_reply_failed"
+                        check(row.opt(answered) == 1)
+                        val path = row.getJSONArray(field)
+                        check(path.length() == 1 && path.opt(0) == if (datagram) 2 else 0)
+                        val labels = state.getJSONObject("activityLabels")
+                        check(labels.opt(path.getInt(0).toString()) == if (datagram) "selected" else "application")
+                        check(!row.has("activityLabels") && !row.has("tag"))
+                        if (datagram) check(!row.has("tcpReply") && !row.has("tcpAnswered") && labels.length() == 1)
+                        failure = "traffic_match_failed"
+                    }
                 }
             }
             return counts
@@ -164,12 +247,38 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         failure = "traffic_start_failed"
         progress("traffic_ready")
         val start = SystemClock.elapsedRealtime() + 55_000L
-        var baseline = decisions(starting = true)
+        var baseline = decisions(plan, starting = true)
         while (baseline == null && SystemClock.elapsedRealtime() < start) {
             SystemClock.sleep(250L)
-            baseline = decisions(starting = true)
+            baseline = decisions(plan, starting = true)
         }
         val before = checkNotNull(baseline)
+        check(if (datagram) before.udp == 0 else before.tcp == 0)
+        if (datagram) {
+            failure = "traffic_selection_failed"
+            check(selected.digest != plan.digest)
+            fun select(member: Int) = call("select", Bundle().apply {
+                putString("digest", plan.digest)
+                putInt("index", 0)
+                putInt("member", member)
+            })
+            // Switch the live group before the other UID may send its first packet.
+            // A stale request to return to the first exit must leave both protocols alone.
+            check(decisions(selected, starting = true, state = select(1)) == before)
+            rejected(select(0), "stale")
+            check(decisions(selected, starting = true) == before)
+            progress("traffic_switched")
+            // Revalidate one source unchanged, rotate the other. The selector
+            // was just changed, but the launch plan must remain the same.
+            failure = "traffic_addresses_failed"
+            earlyManual(selected, active = true)
+            check(!rotate(selected.digest)) // Live selector state is not the installed base.
+            check(decisions(selected, starting = true) == before)
+            check(rotate(plan.digest))
+            rotated = true
+            check(decisions(selected, starting = true) == before)
+            progress("traffic_addresses")
+        }
         failure = "traffic_delivery_failed"
         progress("traffic_armed")
         // The datagram receipt follows the UDP probe and both DNS exchanges.
@@ -177,12 +286,72 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         while (!received.exists() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100L)
         check(received.isFile && received.length() == 0L && received.delete())
         failure = "traffic_match_failed"
-        val after = checkNotNull(decisions())
+        val after = checkNotNull(decisions(selected))
         if (datagram) check(after == before.copy(udp = before.udp + 1))
         else check(after.tcp == before.tcp + 1)
+        progress(if (datagram) "traffic_udp_reply_counted" else "traffic_tcp_reply_counted")
         "traffic_ok"
     } catch (_: Throwable) {
         failure
+    }
+
+    /** Real same-UID Binder calls without ever making an external request.
+     * Both synthetic sources have been read within their respective periods. */
+    private fun earlyManual(plan: LocalRoutePlan, active: Boolean) {
+        val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
+        check(status.getBoolean("ok"))
+        val generation = JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+        val baseline = call("state", Bundle())
+        val before = baseline.getJSONArray("subscriptions")
+        val slot = if (active) 1 else 0
+        fun request(index: Int = slot, epoch: Long = generation, mode: String = "panel",
+                    digest: String = plan.digest) = call("refresh-subscription", Bundle().apply {
+            putString("digest", digest)
+            putInt("index", index)
+            putString("mode", mode)
+            putLong("generation", epoch)
+        })
+        rejected(request(epoch = generation + 1), "stale")
+        rejected(request(mode = "direct"), "stale")
+        rejected(request(digest = "stale"), "stale")
+        rejected(request(index = before.length()), "stale")
+        if (!active) rejected(request(index = 2), "subscription_revoked")
+        var state = request()
+        val limit = SystemClock.elapsedRealtime() + 5_000L
+        while (true) {
+            check(state.opt("ok") == true && state.opt("active") == active && state.opt("digest") == plan.digest)
+            val rows = state.getJSONArray("subscriptions")
+            check(rows.length() == before.length())
+            var pending = false
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val old = before.getJSONObject(i)
+                for (field in listOf("result", "mode", "updatedAt", "attemptedAtMs", "vpnAddresses")) {
+                    check(old.opt(field) == row.opt(field))
+                }
+                check(!row.has("unconfirmedAtMs"))
+                if (i != slot) check(!row.has("manualRefresh"))
+                else when (row.opt("manualRefresh")) {
+                    "running" -> pending = true
+                    "early" -> Unit
+                    else -> error("manual refresh receipt")
+                }
+            }
+            if (!pending) break
+            check(SystemClock.elapsedRealtime() < limit)
+            SystemClock.sleep(50L)
+            state = call("state", Bundle())
+        }
+        check(state.opt("scheduleEditsApplied") == baseline.opt("scheduleEditsApplied"))
+    }
+
+    private fun seedAddress(plan: LocalRoutePlan, index: Int, value: Int, now: Long) {
+        val store = StateStore.get(target)
+        val request = checkNotNull(store.subscriptionTarget(index))
+        check(request.plan.digest == plan.digest && store.ownsSubscription(request))
+        val key = plan.subscriptions[index].expected.single()
+        val patch = mapOf(key to List(4) { value }.joinToString("."))
+        store.storeSubscription(request, index, Observation("ok", now, patch = patch, evidenceTimeMs = now))
     }
 
     private fun trafficPlan(uid: Int, port: Int, fallbackPort: Int?): LocalRoutePlan {
@@ -202,7 +371,17 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         }
         val root = LocalRoutePlanTest().document()
         root.remove("endpoints")
-        root.put("outbounds", array(direct("application"), direct("unmatched")))
+        if (fallbackPort == null) {
+            root.put("outbounds", array(direct("application"), direct("unmatched")))
+        } else {
+            // Different rule target, member offset and physical exit ordinal.
+            val pick = JSONObject().put("tag", "application").put("type", "selector")
+                .put("outbounds", array("unmatched", "selected")).put("default", "unmatched")
+            val exits = root.getJSONArray("outbounds")
+            root.put("outbounds", array(pick, direct("unmatched"), direct("selected"),
+                exits.getJSONObject(2), exits.getJSONObject(3)))
+            root.getJSONObject("local_routes").put("subscriptions", LocalScheduleFixture(target).sources(listOf(3, 4)))
+        }
         val rules = JSONArray()
         if (fallbackPort != null) rules.put(JSONObject().put("action", "hijack-dns").put("port", array(53)))
         rules.put(reject(others))
@@ -296,6 +475,50 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         state(expected)
     }
 
+    // Cross the real controller boundary while the VPN is off. Keep the
+    // revoked source terminal. Only the daily source may be rescheduled.
+    // The HTTP fixture separately exercises both network paths.
+    private fun switchSubscriptionModes(original: LocalRoutePlan, verifyJobs: () -> Unit): LocalRoutePlan {
+        fun completed(expected: LocalRoutePlan): Long {
+            val result = call("state", Bundle())
+            description(result, expected)
+            return result.getLong("scheduleEditsApplied")
+        }
+        fun awaitEdit(expected: LocalRoutePlan, previous: Long) {
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            while (true) {
+                val count = completed(expected)
+                if (count == previous + 1) break
+                check(count == previous && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(100)
+            }
+            verifyJobs()
+        }
+        val baseline = completed(original)
+        check(original.subscriptions.size == 3 && original.subscriptions.all { it.isPanel })
+        fun request(plan: LocalRoutePlan, mode: String, slot: Int = 1) = call("subscription", Bundle().apply {
+            putString("digest", plan.digest)
+            putInt("index", slot)
+            putString("mode", mode)
+        })
+        rejected(request(original, "direct", slot = 2), "subscription_revoked")
+        check(completed(original) == baseline)
+        val direct = original.subscription(1, "direct")
+        check(direct.digest != original.digest && !direct.subscriptions[1].isPanel)
+        description(request(original, "direct"), direct)
+        awaitEdit(direct, baseline)
+        state(direct)
+        rejected(request(original, "panel"), "stale")
+        state(direct)
+        val returned = direct.subscription(1, "panel")
+        check(returned.digest != direct.digest && returned.subscriptions.all { it.isPanel })
+        check(returned.subscriptions.map { it.id } == original.subscriptions.map { it.id })
+        description(request(direct, "panel"), returned)
+        awaitEdit(returned, baseline + 1)
+        state(returned)
+        return returned
+    }
+
     private fun home(current: LocalRoutePlan, mode: String): LocalRoutePlan {
         val expected = current.home(mode)
         check(expected.homeMode == mode && expected.digest != current.digest)
@@ -330,6 +553,10 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             if (!preview) {
                 fields += "meshEnrolled"
                 check(value.opt("meshEnrolled") == false)
+                if (plan.subscriptions.isNotEmpty()) {
+                    fields += "scheduleEditsApplied"
+                    check(value.getLong("scheduleEditsApplied") >= 0)
+                }
             }
             check(value.opt("digest") == plan.digest && value.opt("homeMode") == plan.homeMode)
             check(value.opt("hasHome") == true && value.opt("tlsAvailable") == true)
@@ -339,8 +566,18 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             plan.subscriptions.forEachIndexed { index, expected ->
                 val row = subscriptions.getJSONObject(index)
                 check(row.opt("index") == index && row.opt("minutes") == expected.minutes)
-                check(row.opt("mode") == "panel" && row.opt("size") == 1)
-                check(row.opt("result") == "failed" && row.getLong("updatedAt") == 0L)
+                if (index != 1) check(expected.isPanel)
+                check(row.opt("mode") == expected.mode && row.opt("size") == 1)
+                val result = when {
+                    index == 2 -> "denied"
+                    expected.isPanel -> "failed"
+                    else -> "waiting"
+                }
+                if (!expected.isPanel) {
+                    check(!row.has("attemptedAtMs"))
+                    check(row.getLong("directAllowedAtMs") > System.currentTimeMillis())
+                } else check(!row.has("directAllowedAtMs"))
+                check(row.opt("result") == result && row.getLong("updatedAt") == 0L)
             }
             val groups = value.getJSONArray("groups")
             check(groups.length() == 2)

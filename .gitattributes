@@ -3,3 +3,4 @@
 *.png binary
 # Unified diff context uses a leading space before the original Go tab.
 native/patches/sing-box.patch whitespace=-space-before-tab
+native/patches/netbird.patch whitespace=-space-before-tab

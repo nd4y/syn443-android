@@ -84,6 +84,16 @@ class OverlayAssignmentsTest {
         assertThrows(IllegalArgumentException::class.java) { OverlayAssignments.isManagedNetBird("netbird", emptySet()) }
         val operator = setOf("type", "management_url", "setup_key")
         OverlayAssignments.validateFieldNames(operator)
+        for (field in listOf("local_namespace", "local_identity_evidence", "local_peer_service",
+            "peer_service", "local_registration")) {
+            for (name in setOf(field, field.uppercase())) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    OverlayAssignments.validateFieldNames(operator + name)
+                }
+                val item = JsonObject(outbound() + (name to JsonPrimitive("not-from-a-device")))
+                assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(item))) }
+            }
+        }
         assertThrows(IllegalArgumentException::class.java) { OverlayAssignments.isManagedNetBird("netbird", operator) }
     }
 

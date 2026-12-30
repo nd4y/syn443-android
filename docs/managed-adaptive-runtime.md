@@ -112,17 +112,14 @@ An independently confirmed outage can use a freshly verified replacement immedia
 `probeMs` excludes adapter construction time. These are local coordinator bounds,
 not a claim that all SDK/telemetry/diagnostic work already shares one governor.
 
-Actual mode classification currently supplies Wi-Fi or ordinary cellular; home
-identity and restricted-cellular detection remain separate work. Availability of
-this TCP primitive does not claim all four application modes or physical LTE
-acceptance. No LTE device test is authorized in this stage.
+The controller derives ordinary Wi-Fi and cellular modes from the physical
+transport. A current home proof or a cellular classification can specialize
+the mode before a bounded, policy-authorized local override is applied.
+A mode change invalidates evidence from the previous network context.
 
-Actions must exercise45 required native roots in ordinary/race suites, the public
-candidate graph case, eight new codec JVM cases, three new signed policy cases
-and16 new Android config/controller cases. Android matrices require259 actual
-outcomes each on API29/35/37; all prior lifecycle/privacy/coverage gates remain.
-Exact-source CI, signed-policy deployment and real Xperia TUN/chain/recovery
-acceptance remain distinct release gates. All fixtures are synthetic.
+[Actions acceptance](TESTING.md), signed policy delivery, actual TUN traffic
+and recovery on physical devices require distinct evidence. Hosted fixtures
+use synthetic profiles.
 
 ## Lease renewal and bounded search continuity
 
@@ -273,3 +270,27 @@ Unknown or mixed session types keep the latency thresholds. Session
 counts estimate setup work. They do not measure battery usage.
 
 When a healthy route and a candidate use the same ordered exit profiles, each extra upstream proxy adds a session to establish. The coordinator uses this structural estimate to prefer the shorter path after three consecutive confirmations within a full window of five successful checks, even if its application probe took longer. A lower latency alone cannot promote a longer prefix to that same healthy exit. Comparable paths with unknown relative setup cost keep the existing latency thresholds. Confirmed path degradation and recovery take priority. The device still requires a live native receipt from the authorized path to switch.
+
+## Answers on the current managed TCP path
+
+Expanded route details can display the number of TCP sessions that received
+a response after the current choice took effect. This applies when the TUN
+routes directly to the managed group. Nested static wrappers are excluded.
+The outer connection manager binds the winning socket after dial success.
+The first positive write back towards TUN counts once. Handshakes inside
+the chain, probes, DNS clients and later writes cannot increment the count.
+A draining connection remains usable but cannot credit a different choice.
+
+Each selector retains a saturating 32-bit positive count and the last
+first-response time on the Android boot clock. A fresh selection resets
+both, even for an identical path. The existing private heartbeat includes
+at most 16 observations. If necessary it drops the whole optional array to
+preserve the 32 KiB limit and the original selection receipt.
+
+The controller compares the scope, group, ordered hops and exact selection
+token with the acknowledged choice. Only a fresh successful route with a
+matching observation at most 60 seconds old can show a count. No new
+probe or timer is involved. The number describes the current selection
+period. It cannot confer readiness, verify a public exit IP or identify
+a destination. The UI requests it locally when details are expanded.
+It is excluded from external control responses.

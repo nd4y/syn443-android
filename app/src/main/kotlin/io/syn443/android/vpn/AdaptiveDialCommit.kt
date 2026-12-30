@@ -38,3 +38,59 @@ internal class AdaptiveDialCommit private constructor(
         }
     }
 }
+
+/** UI-only evidence bound to an existing acknowledged dial. */
+internal class AdaptiveTcpReply private constructor(
+    private val dial: AdaptiveDialCommit,
+    private val answered: Int,
+    private val completed: Long,
+    private val received: Long,
+) {
+    override fun toString() = "AdaptiveTcpReply([redacted])"
+
+    fun matches(selected: AdaptiveDialCommit?) = selected != null && dial.matches(selected)
+
+    fun count(path: JSONArray?, measured: Long, now: Long): Int? =
+        answered.takeIf { measured <= completed && received <= now && now - completed <= TTL_MS && dial.sameHops(path) }
+
+    companion object {
+        private const val TTL_MS = 60_000L
+
+        private fun integer(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+
+        fun read(report: JSONObject, tags: Map<String, String>, selected: Map<String, AdaptiveDialCommit>,
+                 now: Long): Map<String, AdaptiveTcpReply> {
+            val values = report.optJSONArray("tcpReplies") ?: return emptyMap()
+            if (values.length() !in 1..16 || selected.isEmpty()) return emptyMap()
+            val seen = HashSet<String>()
+            val result = mutableMapOf<String, AdaptiveTcpReply>()
+            for (i in 0 until values.length()) {
+                val value = values.optJSONObject(i) ?: return emptyMap()
+                if (value.length() != 3) return emptyMap()
+                val dial = value.optJSONObject("dial") ?: return emptyMap()
+                val group = dial.opt("group") as? String ?: return emptyMap()
+                val tag = tags[group] ?: return emptyMap()
+                if (!seen.add(group)) return emptyMap()
+                val answered = integer(value.opt("answered")) ?: return emptyMap()
+                val completed = integer(value.opt("completedBootMs")) ?: return emptyMap()
+                if (answered !in 1L..Int.MAX_VALUE.toLong()) return emptyMap()
+                val current = selected[tag] ?: continue
+                if (!current.witnessedBy(dial) || completed !in 1L..now || now - completed > TTL_MS) continue
+                // The latest command can be a probe of a reserve. Only a selection
+                // acknowledgement for this group also names the active hops.
+                if (report.opt("group") == group) {
+                    if (report.opt("groupSelected") != true) continue
+                    if (report.opt("code") == "selected" &&
+                        (integer(report.opt("selectionToken")) != integer(dial.opt("selectionToken")) ||
+                            !current.sameHops(report.optJSONArray("hops")))) continue
+                }
+                result[tag] = AdaptiveTcpReply(current, answered.toInt(), completed, now)
+            }
+            return result
+        }
+    }
+}

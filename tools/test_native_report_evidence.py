@@ -2,7 +2,11 @@ import json
 from pathlib import Path
 import unittest
 
-from check_native_report_evidence import MODULE, BRIDGE, MODULE_ROOTS, BRIDGE_ROOTS, report_sources, source_bindings, verify
+from check_native_report_evidence import (
+    MODULE, BRIDGE, MODULE_ROOTS, BRIDGE_ROOTS, ROSTER_ROOT, report_sources, source_bindings, verify,
+)
+
+ROSTER_TESTS = tuple(f'{ROSTER_ROOT}/{case}' for case in ('target-retained', 'target-removed', 'oversized-tail'))
 
 
 class NativeReportEvidenceTest(unittest.TestCase):
@@ -15,7 +19,11 @@ class NativeReportEvidenceTest(unittest.TestCase):
         for package, roots in ((MODULE, MODULE_ROOTS), (BRIDGE, BRIDGE_ROOTS)):
             rows.append({'Action': 'start', 'Package': package})
             for name in sorted(roots):
-                rows.extend({'Action': action, 'Package': package, 'Test': name} for action in ('run', 'pass'))
+                rows.append({'Action': 'run', 'Package': package, 'Test': name})
+                if name == ROSTER_ROOT:
+                    for case in ROSTER_TESTS:
+                        rows.extend({'Action': action, 'Package': package, 'Test': case} for action in ('run', 'pass'))
+                rows.append({'Action': 'pass', 'Package': package, 'Test': name})
             rows.append({'Action': 'pass', 'Package': package})
         return rows
 
@@ -23,10 +31,76 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 17, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 36, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
+
+    def test_roster_limit_binds_literal_table_to_subtests(self):
+        module, bridge = self.sources()
+        prefix, name, body = module.partition('func ' + ROSTER_ROOT + '(')
+        self.assertTrue(name)
+        for old, new in (('"oversized-tail"', '"target-retained"'),
+                         ('"target-removed"', '"changed" /* "target-removed" */'),
+                         ('t.Run(kind,', 't.Run("kind",')):
+            with self.subTest(replacement=new), self.assertRaises(AssertionError):
+                source_bindings(prefix + name + body.replace(old, new, 1), bridge)
+
+    def test_roster_limit_requires_each_leaf_once_before_root_passes(self):
+        for case in ROSTER_TESTS:
+            for change in ('missing', 'duplicate', 'missing-pass', 'fail', 'skip', 'error'):
+                rows = self.rows()
+                index = next(i for i, row in enumerate(rows) if row.get('Test') == case)
+                if change == 'missing':
+                    del rows[index:index + 2]
+                elif change == 'duplicate':
+                    rows[index:index] = rows[index:index + 2]
+                elif change == 'missing-pass':
+                    del rows[index + 1]
+                else:
+                    rows[index + 1]['Action'] = change
+                with self.subTest(case=case, change=change), self.assertRaises(AssertionError):
+                    self.verify(rows)
+
+    def test_roster_limit_rejects_foreign_or_substituted_leaves(self):
+        for change in ('foreign', 'substitute', 'extra', 'nested', 'late'):
+            rows = self.rows()
+            index = next(i for i, row in enumerate(rows) if row.get('Test') == ROSTER_TESTS[-1])
+            pair = rows[index:index + 2]
+            if change == 'foreign':
+                for row in pair:
+                    row['Package'] = BRIDGE
+            elif change == 'late':
+                rows[index:index + 3] = [rows[index + 2], *pair]
+            elif change == 'substitute':
+                for row in pair:
+                    row['Test'] = ROSTER_ROOT + '/replacement'
+            else:
+                suffix = '#01' if change == 'extra' else '/nested'
+                rows[index + 2:index + 2] = [dict(row, Test=row['Test'] + suffix) for row in pair]
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.verify(rows)
+
+    def test_missing_local_service_owner_or_late_result_is_not_a_pass(self):
+        for name in ('TestLocalServiceRequiresUniqueCurrentPeer', 'TestLocalServiceRetiresLateDialWithJob'):
+            with self.subTest(name=name):
+                with self.assertRaises(AssertionError):
+                    self.verify([r for r in self.rows() if r.get('Test') != name])
+
+    def test_interrupted_setup_and_dispatch_storage_are_mandatory(self):
+        for name in ('TestInterruptedSetupRecoversSamePeer', 'TestInterruptedSetupDistinguishesDenialAndStorage',
+                     'TestRegistrationAttemptLifecycle', 'TestRegistrationAttemptCompatibility',
+                     'TestRegistrationAttemptRejectsDamagedRecord', 'TestRegistrationAttemptRechecksIdentity'):
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                self.verify([r for r in self.rows() if r.get('Test') != name])
+
+    def test_completed_start_and_lost_callback_must_be_exercised(self):
+        for name in ('TestManagedRestartBeforeControllerProofSkipsSetup',
+                     'TestManagedStopDuringSuccessfulStartKeepsKeylessRecovery'):
+            with self.subTest(name=name):
+                rows = [r for r in self.rows() if r.get('Test') != name]
+                with self.assertRaises(AssertionError):
+                    self.verify(rows)
 
     def test_missing_failed_skipped_duplicate_and_foreign_outcomes_are_rejected(self):
         for action in ('fail', 'skip'):

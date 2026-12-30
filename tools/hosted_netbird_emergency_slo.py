@@ -7,9 +7,11 @@ from pathlib import Path
 
 from recovery_slo import ROOT, unique_fields, write
 
+PACKAGE = "io.syn443/netbird-hosted"
 TEST = "TestHostedNetBirdEmergencyRelay"
 CASES = (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
-         TEST + "/closed_vless_no_direct_fallback", TEST)
+         TEST + "/managed_peer_dns", TEST + "/closed_vless_no_direct_fallback",
+         TEST + "/managed_identity_restart_without_key", TEST)
 SETUP_TIMEOUT_REASONS = {
     "local management did not return a server key over TLS",
     "second SDK peer did not publish both userspace listeners",
@@ -18,6 +20,38 @@ REASONS = SETUP_TIMEOUT_REASONS | {
     "management, signal and the same relayed SDK peer were not observed",
     "first nonce lacks relay and VLESS ingress evidence",
     "successful endpoint probes lack corroborating relay and VLESS ingress evidence",
+    "previous NetBird SDK shutdown was not confirmed",
+    "stopped managed owner retained a live registration",
+    "closed VLESS entrance did not drain",
+    "missing restored managed outbound",
+    "managed peer did not reconnect over P2P without VLESS",
+    "managed peer identity changed across transport restart",
+    "managed restart did not prove one fresh delivery with VLESS closed",
+    "missing or unbound managed registration",
+    "managed registration read timed out",
+    "invalid managed identity evidence",
+    "second SDK peer did not supply a valid DNS name",
+    "managed DNS peer identity did not match",
+    "managed DNS transport unavailable",
+    "physical DNS control failed",
+    "SDK peer DNS A mismatch",
+    "SDK peer DNS AAAA mismatch",
+    "routed peer DNS A mismatch",
+    "routed peer DNS AAAA mismatch",
+    "unexpected physical DNS exchange",
+    "closed VLESS peer DNS check failed",
+    "routed peer DNS reply did not reach the assigned listener",
+}
+RESTART_STAGES = {
+    "owner-stopped", "entrance-drained", "outbound-ready", "identity-confirmed",
+    "sdk-Configured", "sdk-Starting", "sdk-Started", "sdk-Recovering", "sdk-NeedsAction",
+    "sdk-unknown", "status-unavailable", "selected-route", "management-connected", "signal-connected",
+    "relay-connected", "target-observed", "target-not-connected", "transport-p2p", "transport-relayed",
+    "startup-tls", "startup-dns", "startup-timeout", "startup-transport", "startup-management",
+    "startup-authorization", "startup-other", "reason-identity_unavailable", "reason-identity_metadata_unavailable",
+    "reason-retry_checkpoint_invalid", "reason-capability_invalid", "reason-retry_scheduled",
+    "reason-overlay_unavailable", "reason-enrollment_rejected", "reason-enrollment_required",
+    "reason-state_unavailable", "reason-cleanup_unconfirmed",
 }
 DESTINATION = ROOT / "public-evidence/netbird-emergency/emergency-slo.json"
 TARGET_MS = 30_000
@@ -28,6 +62,7 @@ MARKER = re.compile(r"overlay_wire_test\.go:\d+: " + PREFIX + r" (start|(measure
 
 def summarize(lines, exit_code):
     results, phases, reasons = Counter(), [], set()
+    terminal = []
     invalid, timed_out, setup_timed_out = False, False, False
     for line in lines:
         try:
@@ -41,16 +76,22 @@ def summarize(lines, exit_code):
         case, action = record.get("Test"), record.get("Action")
         if case in CASES and action in ("pass", "fail", "skip"):
             results[case, action] += 1
+            terminal.append((record.get("Package"), case))
         output = record.get("Output", "")
         if not isinstance(output, str):
             continue
         observed = {reason for reason in REASONS if reason in output}
         reasons.update(observed)
+        if case == CASES[-2] and action == "output" and record.get("Package") == PACKAGE:
+            stage = re.fullmatch(r"overlay_wire_test\.go:\d+: managed restart: ([a-zA-Z0-9_-]+)", output.strip())
+            if stage and stage[1] in RESTART_STAGES:
+                reasons.add("managed restart: " + stage[1])
         if case == TEST and action == "output" and observed & SETUP_TIMEOUT_REASONS:
             setup_timed_out = True
         timed_out |= output.startswith("panic: test timed out after ")
         if PREFIX in output:
-            marker = MARKER.fullmatch(output.strip()) if case == TEST and action == "output" else None
+            marker = (MARKER.fullmatch(output.strip()) if case == TEST and action == "output"
+                      and record.get("Package") == PACKAGE else None)
             if not marker or len(phases) >= 2:
                 invalid = True
             elif marker[1] == "start":
@@ -68,7 +109,9 @@ def summarize(lines, exit_code):
         outcome, elapsed = ("timeout" if timed_out else "interrupted"), None
     else:
         outcome, elapsed = ("setup_timeout" if timed_out or setup_timed_out else "not_started"), None
-    fixture_passed = exit_code == 0 and results == Counter({(case, "pass"): 1 for case in CASES})
+    # Require the peer DNS check before cutting VLESS and proving recovery.
+    fixture_passed = (exit_code == 0 and terminal == [(PACKAGE, case) for case in CASES]
+                      and results == Counter({(case, "pass"): 1 for case in CASES}))
     return report(outcome, elapsed, fixture_passed), results, reasons
 
 

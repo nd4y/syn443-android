@@ -357,6 +357,87 @@ class InterruptedPhaseTest(unittest.TestCase):
                                      + '.'.join(self.phase[1]) + '; previous_result=failed; previous_failure=' + category
                                      + ('; previous_frames=' + trace if trace else ''))
 
+    def test_compose_measure_requires_a_direct_known_layout_frame(self):
+        prefix = self.status(0, 1)
+        stop = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
+        header = 'INSTRUMENTATION_STATUS: stack=java.lang.IllegalArgumentException: private\n'
+        helper = '\tat androidx.compose.ui.internal.InlineClassHelperKt.throwIllegalArgumentException(Private.kt:36)\n'
+        delegate = '\tat androidx.compose.ui.node.MeasureAndLayoutDelegate.measureAndLayout(Private.kt:923)\n'
+        view = '\tat androidx.compose.ui.platform.AndroidComposeView.measureAndLayout(Private.kt:999)\n'
+        draw = '\tat androidx.compose.ui.platform.AndroidComposeView.dispatchDraw(Private.kt:345)\n'
+        self.enterContext(mock.patch('run_packaged_instrumentation.source_inventory', return_value=set(self.phase)))
+        for stack, expected in (
+                (header + delegate + view + draw, 'compose_measure; previous_frames=measure_delegate,measure_view,dispatch_draw'),
+                (header + helper + delegate + view + draw, 'compose_measure; previous_frames=measure_delegate,measure_view,dispatch_draw'),
+                (header + helper + helper + delegate, 'unknown'),
+                (header + helper + draw + delegate, 'unknown'),
+                (header + helper.replace('Kt.', 'KtExtra.') + delegate, 'unknown'),
+                (header + helper + 'Caused by: private failure\n' + delegate, 'unknown'),
+                (header.replace('IllegalArgumentException', 'RuntimeException') + helper + delegate, 'unknown'),
+                (header + view + 'Caused by: private failure\n' + delegate, 'compose_measure; previous_frames=measure_view'),
+                (header + delegate.replace('LayoutDelegate.', 'LayoutDelegateOther.'), 'unknown'),
+                (header + view.replace('measureAndLayout', 'measureAndLayoutExtra'), 'unknown'),
+                (header + draw + delegate, 'unknown'),
+                (header + 'Caused by: private failure\n' + delegate, 'unknown'),
+                (header + '\tSuppressed: private failure\n' + view, 'unknown'),
+                (header + delegate + header + delegate, 'unknown'),
+                (header.replace('IllegalArgumentException', 'RuntimeException') + delegate, 'unknown')):
+            with self.subTest(expected=expected), redirect_stdout(io.StringIO()) as log:
+                raw = prefix + stack + self.status(0, -2)
+                with self.assertRaises(InstrumentationInterrupted) as crash:
+                    parse_run(raw + stop, expected=set(self.phase))
+                deadline = deadline_failure(raw.encode(), expected=set(self.phase))
+                for reason, error in (('process_crashed', crash.exception), ('deadline', deadline)):
+                    self.assertEqual(str(error), f'Android instrumentation {reason}; completed=1/3; previous='
+                                     + '.'.join(self.phase[0]) + '; previous_result=failed; previous_failure=' + expected)
+                self.assertEqual(log.getvalue(), '')
+
+    def test_interruption_reports_only_verified_last_owner_checkpoint(self):
+        account = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
+        picker = ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner')
+        expected = {account, picker}
+        inventory = self.enterContext(mock.patch('run_packaged_instrumentation.source_inventory', return_value=expected))
+        stop = 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
+        tag = 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: SYN443_OWNER_STAGE '
+        first = tag + 'REPLACEMENT argument measure\n'
+        second = tag + 'CURRENT_PICK assertion app\n'
+
+        def status(identity, code):
+            return event(identity[1], 1 if identity == account else 2, code).replace('io.syn443.android.ExampleTest', identity[0])
+
+        start = status(account, 1)
+        failed = start + first + 'Caused by: private details\n' + status(account, -2)
+        active = failed + status(picker, 1)
+        for raw, owner in (
+                (failed, 'REPLACEMENT,argument,measure'),
+                (start + tag + 'RECREATE layout_thread app\n' + status(account, -2), 'RECREATE,layout_thread,app'),
+                (start + tag + 'NEW_GRANT layout_thread app\n' + status(account, -2), 'NEW_GRANT,layout_thread,app'),
+                (start + tag + 'NEW_GRANT layout_thread measure\n' + status(account, -2), None),
+                (start + tag + 'START layout_thread app\n' + status(account, -2), None),
+                (active + tag + 'CURRENT_PICK layout_thread app\n' + status(picker, -2), None),
+                (active + second, 'REPLACEMENT,argument,measure'),
+                (active + second + status(picker, -2), 'CURRENT_PICK,assertion,app'),
+                (active + status(picker, -2), None),
+                (active + first + status(picker, -2), None),
+                (start + first + first + status(account, -2), None),
+                (start + first.replace('measure', 'private') + status(account, -2), None),
+                (start + first.replace('stack=', 'stream=') + status(account, -2), None),
+                (start + first, None),
+                *((active + second + status(picker, code), None) for code in (0, -1, -3, -4))):
+            with self.subTest(owner=owner), redirect_stdout(io.StringIO()) as log:
+                with self.assertRaises(InstrumentationInterrupted) as crash:
+                    parse_run(raw + stop, expected=expected)
+                deadline = deadline_failure(raw.encode(), expected=expected)
+                for error in (crash.exception, deadline):
+                    self.assertNotIn('private', str(error))
+                    self.assertEqual(str(error).split('; previous_owner=')[1:], [owner] if owner else [])
+                self.assertEqual(log.getvalue(), '')
+        inventory.return_value = {picker}
+        for scope in (None, expected):
+            with self.assertRaises(InstrumentationInterrupted) as crash:
+                parse_run(failed + stop, expected=scope)
+            self.assertNotIn('previous_owner=', str(crash.exception))
+
     def test_interruption_limits_compose_labels_to_the_first_eight_direct_frames(self):
         prefix = self.status(0, 1) + 'INSTRUMENTATION_STATUS: stack=java.lang.ArrayIndexOutOfBoundsException: private\n'
         stop = self.status(0, -2) + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.'
@@ -869,11 +950,73 @@ class PackagedInstrumentationTest(unittest.TestCase):
             parse_run(START + PASS + pending + 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: private\n' + marker + '\n' + failure + END)
         self.assertNotIn('Resource UI checkpoint:', output.getvalue())
 
+    def test_home_disclosure_waits_for_both_receipts_and_reveals_without_scrolling_to_the_heading(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')
+        home = source.split('@Test fun homeShowsVpnBeforeAccountAndKeepsToolsCollapsed() {', 1)[1].split('    @Test', 1)[0]
+        before, opened, closed = home.split('onNodeWithTag("vpn-details").performScrollTo().performClick()')
+        self.assertIn('awaitHomeContents()', before.split('val action', 1)[0])
+        self.assertIn('top < account', before)
+        self.assertIn('StateDescription, "Раскрыто"', opened)
+        self.assertIn('compose.waitUntil(8_000) { heading.isDisplayed() }', opened)
+        self.assertIn('heading.assertIsDisplayed()', opened)
+        self.assertNotIn('performScrollTo', opened)
+        self.assertNotIn('performSemanticsAction', home)
+        self.assertNotIn('Thread.sleep', home)
+        first, second = closed.split('compose.activityRule.scenario.recreate()')
+        self.assertIn('heading.assertDoesNotExist()', first)
+        self.assertIn('awaitHomeContents()', second.split('heading.assertDoesNotExist()', 1)[0])
+        self.assertEqual(1, second.count('heading.assertDoesNotExist()'))
+
+    def test_exit_history_waits_for_reveal_and_profile_before_one_physical_request(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt').read_text(encoding='utf-8')
+        opening = source.split('private fun openDiagnostics() {', 1)[1].split('    @Test', 1)[0]
+        before, opened = opening.split('toggle.performScrollTo().assertIsDisplayed().performClick()')
+        for marker in ('home.hasWindowFocus()', 'hasTestTag("auth-setup")', 'hasTestTag("vpn-intent")',
+                       'StateDescription, "Свёрнуто"'):
+            self.assertIn(marker, before)
+        for marker in ('StateDescription, "Раскрыто"', 'heading.isDisplayed()', 'heading.assertIsDisplayed()',
+                       'onAllNodesWithTag("local-routes-receive")', 'onAllNodesWithTag("policy-status")'):
+            self.assertIn(marker, opened)
+        self.assertNotIn('performScrollTo', opened)
+        body = source.split('fun engineExitHistoryHasVisibleOnDemandControls() {', 1)[1].split('    @Test', 1)[0]
+        start, result = body.split('refresh.performScrollTo().performClick()')
+        self.assertIn('openDiagnostics()', start)
+        self.assertIn('onNodeWithTag("exit-status").assertDoesNotExist()', start)
+        self.assertIn('assertIsDisplayed().assertIsEnabled().assertHasClickAction()', start)
+        self.assertIn('compose.waitUntil(10_000) { compose.onAllNodesWithTag("exit-status")', result)
+        self.assertIn('Эта версия Android не предоставляет историю завершений', result)
+        self.assertEqual(1, body.count('performClick()'))
+        for bypass in ('performSemanticsAction', 'Thread.sleep', 'contentResolver', 'repeat('):
+            self.assertNotIn(bypass, opening + body)
+
     def test_resource_fixture_keeps_one_request_and_ten_second_assertion_before_failure_only_observation(self):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')
         body = source.split('    @Test fun resourceSnapshotIsExplicitAndVisible() {', 1)[1].split('    private fun resourceTimeoutCheckpoint()', 1)[0]
-        self.assertEqual(1, body.count('onNodeWithTag("vpn-details").performScrollTo().performClick()'))
+        # First expand, collapse, reopen. Only one measurement is requested.
+        toggle = 'onNodeWithTag("vpn-details").performScrollTo().performClick()'
+        self.assertEqual(3, body.count(toggle))
+        self.assertIn('awaitHomeContents()', body.split(toggle)[0])
+        stable = source.split('private fun awaitHomeContents() {', 1)[1].split('    @Test', 1)[0]
+        for marker in ('home.hasWindowFocus()', 'hasTestTag("vpn-intent")', 'hasTestTag("auth-setup")',
+                       'hasTestTag("auth-start")', 'hasTestTag("auth-title")', 'StateDescription, "Свёрнуто"'):
+            self.assertIn(marker, stable)
+        for forbidden in ('performClick', 'performSemanticsAction', 'Thread.sleep', 'contentResolver'):
+            self.assertNotIn(forbidden, stable)
+        opened = body.split(toggle)[1]
+        trigger = 'onNodeWithTag("resource-refresh").performScrollTo().performClick()'
+        self.assertIn(trigger, opened)
+        before_click = opened.split(trigger, 1)[0]
+        self.assertIn('val heading = compose.onNodeWithTag("routes-title")', before_click)
+        self.assertIn('compose.waitUntil(8_000) { heading.isDisplayed() }', before_click)
+        self.assertIn('heading.assertIsDisplayed()', before_click)
+        self.assertIn('StateDescription, "Раскрыто"', before_click)
+        self.assertIn('onAllNodesWithTag("local-routes-receive").fetchSemanticsNodes().size == 1', before_click)
+        self.assertIn('onNodeWithTag("resource-refresh").performScrollTo().assertIsDisplayed()', before_click)
+        self.assertIn('onNodeWithTag("resource-refresh").assertIsEnabled().assertHasClickAction()', before_click)
+        self.assertIn('onNodeWithTag("resource-status").assertDoesNotExist()', body.split(toggle)[2])
         self.assertEqual(1, body.count('onNodeWithTag("resource-refresh").performScrollTo().performClick()'))
         original = 'compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }'
         self.assertEqual(1, body.count(original))
@@ -911,6 +1054,49 @@ class PackagedInstrumentationTest(unittest.TestCase):
             self.assertIn("Test source line: 81", displayed.getvalue())
             for private in ("private message", "lambda", "line: 72", "line: 90"):
                 self.assertNotIn(private, displayed.getvalue())
+
+    def test_owner_stage_requires_a_single_verified_matching_failed_case_with_fixed_labels(self):
+        account = ('io.syn443.android.AccountLifecycleTest', 'recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives')
+        picker = ('io.syn443.android.LocalRouteReceiverTest', 'pickerCancellationPreservesRecipientAndRetiredResultsStayWithTheirOwner')
+        tag = 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: SYN443_OWNER_STAGE '
+        paging = ('io.syn443.android.NetBirdPagingUiTest', 'peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests')
+        held = 'HELD_READ assertion app'
+        cancelled = 'CURRENT_PICK compose_timeout semantics'
+        for identity, caption, status, inventory, accepted in (
+            (account, held, -2, True, True), (picker, cancelled, -2, True, True),
+            (paging, 'CANCEL_QUEUE assertion app', -2, True, True),
+            (paging, 'PEERS_ACK compose_timeout semantics', -2, True, True),
+            (paging, 'CANCEL_QUEUE assertion app', 0, True, False),
+            (paging, held, -2, True, False), (picker, 'PEERS_ACK state slots', -2, True, False),
+            (paging, 'PAGES_OPEN layout_thread app', -2, True, False),
+            (account, 'RECREATE layout_thread app', -2, True, True),
+            (account, 'RECREATE layout_thread app', 0, True, False),
+            (account, 'RECREATE layout_thread private', -2, True, False),
+            (account, 'FIRST_GRANT layout_thread app', -2, True, False),
+            (picker, 'DISPOSE index slots', -2, True, True),
+            (picker, held, -2, True, False), (account, cancelled, -2, True, False),
+            (('io.syn443.android.ExampleTest', picker[1]), cancelled, -2, True, False),
+            ((picker[0], 'anotherCase'), cancelled, -2, True, False),
+            (account, held, -2, False, False), (account, held, 0, True, False),
+            (account, held, -1, True, False), (account, held, -3, True, False),
+            (account, 'HELD_READ private app', -2, True, False),
+            (account, 'HELD_READ assertion private', -2, True, False),
+            (account, held + ' private', -2, True, False),
+            (account, held + '\n' + tag + held, -2, True, False),
+            (account, held + '\nINSTRUMENTATION_STATUS: stack=private', -2, True, False),
+            (account, 'Q' * 180 + ' assertion other', -2, True, False),
+        ):
+            with self.subTest(identity=identity, caption=caption, status=status), redirect_stdout(io.StringIO()) as log:
+                stack = tag + caption + '\nCaused by: private failure details\n'
+                row = SECOND + stack + event('secondCase', 2, status)
+                row = row.replace('io.syn443.android.ExampleTest', identity[0]).replace('secondCase', identity[1])
+                expected = {('io.syn443.android.ExampleTest', 'firstCase'), identity} if inventory else None
+                result = parse_run(START + PASS + row + END, expected=expected)
+                labels = [line for line in log.getvalue().splitlines() if line.startswith('UI owner evidence:')]
+                self.assertEqual(labels, ['UI owner evidence: ' + caption] if accepted else [])
+                self.assertNotIn('private', log.getvalue())
+                if status:
+                    self.assertEqual(result[1][0].get('message'), 'AndroidJUnitRunner status ' + str(status))
 
     def test_completed_phase_pairs_compose_frames_only_with_the_verified_failed_case(self):
         stack = ('INSTRUMENTATION_STATUS: stack=java.lang.ArrayIndexOutOfBoundsException: hidden\n'

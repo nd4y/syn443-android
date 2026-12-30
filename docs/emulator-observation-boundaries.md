@@ -5,9 +5,21 @@ reported two distinct failures. API35 ChatUiTest's recreation case applied a
 TestMonotonicFrameClock frame on DefaultDispatcher-worker-3 and Android rejected
 view layout from that thread. The pinned Compose1.12.1 test sources document the
 legacy UnconfinedTestDispatcher default and recommend the same-version junit4.v2
-API with StandardTestDispatcher. Only this chat rule uses the v2 factory; actual
+API with StandardTestDispatcher. The initial change covered the chat rule. Actual
 Activity/title/status, five recreation and five background transitions remain.
 No application dispatcher, exception suppression or timing sleep is substituted.
+
+In a later [API 29 run](https://github.com/nd4y/syn443-android/actions/runs/52405717908/job/162126130714)
+the application process exited during account recreation. Android recorded
+reentrant measure and layout in dispatchDraw. The last failed result lacked a
+precise stage. A [separate API 35 run](https://github.com/nd4y/syn443-android/actions/runs/52400680156/job/162110560319)
+reported a slot writer failure during archive screen disposal. These traces
+do not establish a shared root cause. The account lifecycle, local route
+receiver and mobile destination tests now use the same v2 scheduler as chat.
+Three mandatory account replacement cycles explicitly check placement on the
+main looper. The original owner must be destroyed, its held read must finish
+after cancellation, and the fresh owner must observe revocation followed by
+an independent grant. A failed cycle terminates the test.
 
 API29's route driver observed Online/required_https_ok with route1working,
 route2failed/ssh_banner_mismatch, and route3stillchecking/not_checked. Independent

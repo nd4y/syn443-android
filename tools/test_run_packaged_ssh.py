@@ -1,0 +1,162 @@
+"""Only closed, paired Android and loopback receipts admit the packaged SSH result."""
+import base64
+from contextlib import contextmanager, redirect_stdout
+import io
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import run_packaged_ssh as fixture
+
+
+def pin(byte):
+    # Synthetic SSH wire shape. This is not a private key or an authentication input.
+    return base64.b64encode(fixture.KEY_PREFIX + byte * 32)
+
+
+FIRST = pin(b"1")
+OTHER = pin(b"2")
+READY = b"READY 12345 " + FIRST + b" " + OTHER + b"\n"
+RECEIPT = b"INSTRUMENTATION_RESULT: packagedSsh=passed-51823\nINSTRUMENTATION_CODE: -1"
+DONE = b"PASS 51823\n"
+OFF = dict(desiredOn=False, generation=0, engineStateKnown=True, engineActive=False)
+
+
+class PackagedSshTest(unittest.TestCase):
+    def test_only_required_api_uses_new_install_and_pinned_fixture(self):
+        fixture.source_pins()
+        ci = (fixture.ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("if: matrix.api == 35\n        run: python3 tools/run_packaged_ssh.py prepare", ci)
+        shell = (fixture.ROOT / "tools" / "run_emulator_tests.sh").read_text()
+        invocation = "  python3 tools/run_packaged_ssh.py run || result=1"
+        self.assertEqual(shell.count(invocation), 1)
+        self.assertIn('install_fresh_vpn_fixture\nif [ "$emulator_sdk" = 35 ]; then\n' +
+                      invocation + '\n  install_fresh_vpn_fixture\n', shell)
+        self.assertLess(shell.index(invocation), shell.index("python3 tools/run_ac27_conflict_fixture.py run"))
+
+    def test_exact_emulator_command_carries_only_port_and_public_keys(self):
+        self.assertEqual(fixture.launch_args(READY), ("shell", "am", "instrument", "-w",
+                         "-e", "packagedSshPort", "12345", "-e", "packagedSshHost", FIRST.decode(),
+                         "-e", "packagedSshOther", OTHER.decode(), fixture.DRIVER))
+        for bad in (READY.replace(FIRST, OTHER), READY.replace(OTHER, pin(b"\x00")),
+                    READY.replace(FIRST, b"A"*68), READY.replace(FIRST, b"A"*67 + b";"),
+                    READY.replace(OTHER, OTHER + b" "), READY.replace(b"12345", b"65536"),
+                    READY.replace(b"12345", b"0999"), READY.replace(b"12345", b"1023"),
+                    READY.replace(b"12345", b"80"), READY + READY, READY.strip(), READY + DONE):
+            with self.subTest(length=len(bad)), self.assertRaises(fixture.FixtureError):
+                fixture.launch_args(bad)
+
+    def test_completion_must_match_the_unique_channel(self):
+        stream = b"INSTRUMENTATION_RESULT: stream=\n"
+        for good in (RECEIPT, RECEIPT.replace(b"\n", b"\r\n"),
+                     stream + RECEIPT, RECEIPT.replace(b"\n", b"\n" + stream)):
+            fixture.verify_receipts(good, DONE)
+        for bad in (b"", RECEIPT + RECEIPT, RECEIPT + b"\n" + stream, RECEIPT + b"\nerror",
+                    stream + stream + RECEIPT, RECEIPT.replace(b"51823", b"51824"),
+                    RECEIPT.replace(b"passed", b"failed"), RECEIPT[:-2] + b"0",
+                    RECEIPT.replace(b"-1", b"1"), RECEIPT + b"\n" * 4097):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_receipts(bad, DONE)
+        for host in (b"", DONE.rstrip(), DONE + DONE, DONE + b"extra", READY, b"PASS 51824\n"):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_receipts(RECEIPT, host)
+        for port in (b"06553", b"1023", b"65536"):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_receipts(RECEIPT.replace(b"51823", port), DONE.replace(b"51823", port))
+
+    def test_device_failure_can_only_expose_a_known_stage(self):
+        for stage, message in ((b"setup", "device rejected at setup"),
+                               (b"invalid-outcome", "device rejected at invalid-outcome"),
+                               (b"valid-outbound", "device rejected at valid-outbound"),
+                               (b"valid-unknown", "missing device success"),
+                               (b"setup-extra", "missing device success"),
+                               (b"invalid-" + OTHER, "missing device success")):
+            reply = RECEIPT.replace(b"passed-51823", b"failed-" + stage).replace(b"-1", b"0")
+            with self.assertRaises(fixture.FixtureError) as error:
+                fixture.device_channel(reply)
+            self.assertEqual(str(error.exception), message)
+
+    def test_controller_must_be_fresh_and_idle_before_and_after(self):
+        with patch.object(fixture, "check_target") as check, patch.object(fixture, "pid", return_value="") as pid, \
+                patch.object(fixture, "adb", return_value=b"35") as adb, patch.object(fixture, "call") as call:
+            for current in (OFF, dict(OFF, phase="Off")):
+                call.return_value = current
+                fixture.fresh()
+            self.assertEqual(check.call_count, 2)
+            for key, value in (("engineStateKnown", False), ("engineActive", None),
+                               ("engineActive", True), ("desiredOn", True), ("generation", False),
+                               ("generation", 1), ("phase", "Starting"), ("phase", None)):
+                call.return_value = dict(OFF, **{key: value})
+                with self.assertRaises(fixture.FixtureError):
+                    fixture.fresh()
+            call.return_value = OFF
+            pid.return_value = "1000"
+            with self.assertRaises(fixture.FixtureError):
+                fixture.fresh()
+            pid.return_value = ""
+            adb.return_value = b"37"
+            with self.assertRaises(fixture.FixtureError):
+                fixture.fresh()
+
+    def test_rejects_modified_fixture_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(fixture.subprocess, "Popen") as start:
+            base = Path(directory)
+            binary = base / fixture.PROGRAM
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            binary.with_suffix(".sha256").write_text(fixture.binary_digest(binary), encoding="ascii")
+            binary.write_bytes(b"replaced")
+            with self.assertRaises(fixture.FixtureError), fixture.peer(base):
+                self.fail("unverified fixture started")
+            start.assert_not_called()
+
+    def test_peer_output_is_bounded_even_on_partial_startup(self):
+        def observe(data, startup, deadline=3):
+            read, write = os.pipe()
+            with os.fdopen(read, "rb", buffering=0) as source:
+                with os.fdopen(write, "wb", buffering=0) as sender:
+                    sender.write(data)
+                return fixture.read_reply(source, time.monotonic() + deadline, startup)
+        self.assertEqual(READY, observe(READY, True))
+        self.assertEqual(DONE, observe(DONE, False))
+        for body, startup in ((b"READY", True), (b"x"*193, True), (b"x"*17, False)):
+            with self.assertRaises(fixture.FixtureError):
+                observe(body, startup)
+        with self.assertRaises(fixture.FixtureError):
+            observe(READY, True, -1)
+
+    def test_result_requires_both_observers_and_clean_shutdown(self):
+        @contextmanager
+        def peer(_):
+            yield server
+
+        class Peer:
+            stdout = None
+            code = 0
+
+            def wait(self, *, timeout):
+                return self.code
+
+        server = Peer()
+        with patch.object(fixture, "fresh") as fresh, patch.object(fixture, "peer", peer), \
+                patch.object(fixture, "read_reply") as read, patch.object(fixture, "adb", return_value=RECEIPT) as adb:
+            for failure in ("none", "host", "device", "channel", "after"):
+                console = io.StringIO()
+                server.code = int(failure == "host")
+                read.side_effect = [READY, DONE if failure != "channel" else b"PASS 51824\n"]
+                adb.return_value = RECEIPT if failure != "device" else b""
+                fresh.side_effect = [None, fixture.FixtureError("denied") if failure == "after" else None]
+                with redirect_stdout(console):
+                    if failure == "none":
+                        fixture.run(None)
+                        self.assertEqual([fixture.MARKER], console.getvalue().splitlines())
+                        self.assertEqual(2, fresh.call_count)
+                    else:
+                        with self.assertRaises(fixture.FixtureError):
+                            fixture.run(None)
+                        self.assertFalse(console.getvalue())
+                self.assertEqual(1, adb.call_count)
+                adb.reset_mock()

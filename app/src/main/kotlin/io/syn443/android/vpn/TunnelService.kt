@@ -613,7 +613,12 @@ class TunnelService : VpnService() {
         val meteredMaintenance = activePolicy != null && probeContext?.network?.metered != false
         val measurement = activePolicy?.let { policies.failoverMeasurementBinding(it.envelope, policyState) }
         RouteSnapshot.request(scope,only,force || activation || confirmation,deferCoolingReserves,
-            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement)
+            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement,
+            assignment=policyState.ticket?.takeIf {
+                policyState.enrolled && !localRouteSession && pendingFailover?.scope != scope &&
+                    policyState.journal.active != null && policyState.journal.candidate == null &&
+                    policyState.journal.phase in setOf("committed", "degraded", "rolled_back")
+            })
             ?.let {request->runCatching {host?.checkRoutes(checkNotNull(token),request)}}
     }
     // Handler only. A worker can claim a dispatched start just before a
@@ -635,7 +640,8 @@ class TunnelService : VpnService() {
         val lease = appliedLeaseDeadline
         // The host calls current() over Binder. Keep this part free of disk
         // access and Binder calls. Recheck the durable intent on the handler.
-        fun current() = attached() && ownsReadyEngine(generation) && token == session &&
+        val owner = overlayOwner(session) ?: return false
+        fun current() = attached() && overlayOwner(session) === owner && owner.generation == generation &&
             runtime === host && epoch == expectedEpoch && physical == network &&
             pendingReadyNetwork == null && config == runningConfigHash &&
             lease == appliedLeaseDeadline && PeerStartGate.liveLease(lease, SystemClock.elapsedRealtime())
@@ -736,8 +742,9 @@ class TunnelService : VpnService() {
     internal fun localRouteStatus(plan: LocalRoutePlan): LocalRouteReadback? =
         withLocalRouteHost<LocalRouteReadback?>(null) { owner, session, _ ->
             val groups = org.json.JSONArray(owner.localGroups(session) ?: "[]")
-            val flows = localRoutes.activity(plan, owner.localActivity(session).orEmpty())
-            LocalRouteReadback(groups, flows)
+            localRoutes.readback(plan, groups, owner.localActivity(session).orEmpty()) { launched ->
+                store.subscriptionStatus(plan, running = true, active = launched)
+            }
         }
 
     internal fun commitLocalGroup(generation: Long, digest: String, index: Int, before: Int, member: Int): LocalRoutePlan? =
@@ -857,6 +864,38 @@ class TunnelService : VpnService() {
                 val session = token ?: return@assignedRead
                 val scope = RouteScope(boundGeneration, epoch, assignment.activation, session, runningConfigHash)
                 action(routes, scope, assignment, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    /** A selector result belongs to the applied network, not merely to a
+     * Network handle that Android can retain across a handover. This path
+     * only reads the enrolled authority and already completed measurements. */
+    internal fun runtimeRouteSelection(
+        generation: Long, networkEpoch: Long, physicalHandle: Long, envelope: String,
+    ): RuntimeRouteEvidence? {
+        val session = token ?: return null
+        val owner = overlayOwner(session) ?: return null
+        val runtime = host ?: return null
+        val hash = runningConfigHash
+        fun current() = !localRouteSession && owner.generation == generation && owner.epoch == networkEpoch &&
+            host === runtime && overlayOwner(session) === owner && network?.networkHandle == physicalHandle &&
+            runningConfigHash == hash
+        if (!current() || physicalHandle <= 0 || envelope.isEmpty() || hash.isEmpty()) return null
+        val login = LoginController.get(this)
+        return login.assignedRead { intent ->
+            if (intent.phase != io.syn443.identity.LoginPhase.POLICY_CACHED) return@assignedRead null
+            val assigned = login.assignedRuntime
+            val view = assigned.read(intent)
+            val journal = view.state.journal
+            if (journal.active != envelope || journal.candidate != null ||
+                journal.phase !in setOf("committed", "degraded", "rolled_back")) return@assignedRead null
+            val active = assigned.allowed(intent, envelope) ?: return@assignedRead null
+            if (active.envelope != envelope || active.payload.operation != "configure" ||
+                active.payload.contentHash != hash || !current()) return@assignedRead null
+            val scope = RouteScope(generation, networkEpoch, journal.activationGeneration, session, hash)
+            RouteSnapshot.runtimeRouteSelection(scope, assigned.ticket(intent))?.takeIf {
+                assigned.read(intent) === view && current()
             }
         }
     }
@@ -991,6 +1030,27 @@ class TunnelService : VpnService() {
         var sentByTimer = false
     }
     @Volatile private var pendingReadyNetwork: ReadyNetworkUpdate? = null
+    // Written only by the controller handler. A receipt belongs to one
+    // applied path, including when a later session reuses the same numbers.
+    @Volatile private var overlayNetwork: NetworkApplyTiming.Owner? = null
+
+    private fun openOverlayReads() {
+        val session = token ?: return
+        if (ownsReadyEngine(boundGeneration) && network != null && pendingReadyNetwork == null)
+            overlayNetwork = NetworkApplyTiming.Owner(session, boundGeneration, epoch)
+    }
+
+    private fun overlayOwner(session: String): NetworkApplyTiming.Owner? = overlayNetwork?.takeIf {
+        it.session == session && session == token && ownsReadyEngine(it.generation) &&
+            it.epoch == epoch && network != null && pendingReadyNetwork == null &&
+            PeerStartGate.liveLease(appliedLeaseDeadline, SystemClock.elapsedRealtime())
+    }
+
+    internal fun ownsOverlayNetwork(generation: Long, expectedEpoch: Long): Boolean {
+        val current = overlayOwner(token ?: return false) ?: return false
+        return current.generation == generation && current.epoch == expectedEpoch
+    }
+
     private var deliveredReadyNetworkEpoch = -1L
     private val physicalPathContinuity=PhysicalPathContinuity()
 
@@ -1118,7 +1178,9 @@ class TunnelService : VpnService() {
         if (intent?.action == "fault-crash" && io.syn443.android.BuildConfig.DEBUG) terminateOwned()
         if (intent?.action == "fault-owner" && io.syn443.android.BuildConfig.DEBUG) retire(true)
         if (intent?.action == "fault-hang" && io.syn443.android.BuildConfig.DEBUG && verifiedPid()) Process.sendSignal(hostPid, 19)
-        if (intent?.action == "netbird-view" && ready) {
+        if (intent?.action == "netbird-view" &&
+            ownsOverlayNetwork(intent.getLongExtra("viewGeneration", -1L), intent.getLongExtra("viewEpoch", -1L)) &&
+            Recovery.current(startIntent, boundGeneration)) {
             val request = intent.getStringExtra("viewRequest")
             if (OverlayViewRequest.parse(request) != null) token?.let { session ->
                 // A page request racing host death must not crash the controller
@@ -1221,6 +1283,8 @@ class TunnelService : VpnService() {
         // Keep the existing serialized epoch boundary on the private
         // controller. Neither a frozen Binder nor a stale reply may authorize
         // publishing a new path. Only immutable owner references cross threads.
+        val hadOverlayPath = overlayNetwork != null
+        overlayNetwork = null
         invalidatePeerStarts()
         val fencePeer = peerStartDispatched
         val invalidate = adaptiveRoutes != null
@@ -1345,6 +1409,9 @@ class TunnelService : VpnService() {
                 else -> "network_capabilities_changed"
             })
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
+                // A capabilities-only change can keep an already applied
+                // path. An in-flight reset still needs its acknowledgement.
+                if (hadOverlayPath && !keepInFlight) openOverlayReads()
                 checkRoutes()
                 val wake = cellularWakeAt
                 val steadyWake = steadyCellularWakeAt
@@ -1580,6 +1647,8 @@ class TunnelService : VpnService() {
         if (!networkApplyBarrier.accept(reported, networkApplyOwner(SystemClock.elapsedRealtime()),
                 SystemClock.uptimeMillis())) return
         clearReadyNetworkUpdate()
+        OverlaySnapshot.clear()
+        openOverlayReads()
         finalTcpRecheck.pathApplied(reported)
         runCatching { recordTiming() }
         if (update.fixture) store.updateCurrent(update.generation) {
@@ -1870,16 +1939,19 @@ class TunnelService : VpnService() {
             return "$name ${iface.index} ${iface.mtu} ${iface.isUp} true false ${iface.isPointToPoint} ${iface.supportsMulticast()}|$addresses"
         }
         override fun overlayState(session: String, raw: String) {
-            val observedEpoch = epoch
+            // An old SDK can still answer heartbeats during link loss and
+            // interface lookup retries. A callback received in that gap
+            // cannot be promoted just because its handler ran after the ACK.
+            if (Binder.getCallingUid() != Process.myUid()) return
+            val owner = overlayOwner(session) ?: return
             handler.post {
-                if (observedEpoch == epoch && session == token && !retiring &&
-                    Recovery.current(store.checkpoint(), boundGeneration))
-                    runCatching {
-                        OverlaySnapshot.update(raw, boundGeneration, observedEpoch)
-                        if (!peerStarts.isInitialized() && OverlaySnapshot.acceptsPeerStart(boundGeneration, observedEpoch)) {
-                            peerStarts.value // Warm the durable budget before the first user request.
-                        }
+                if (owner !== overlayOwner(session) || !Recovery.current(store.checkpoint(), owner.generation)) return@post
+                runCatching {
+                    OverlaySnapshot.update(raw, owner.generation, owner.epoch)
+                    if (!peerStarts.isInitialized() && OverlaySnapshot.acceptsPeerStart(owner.generation, owner.epoch)) {
+                        peerStarts.value // Warm the durable budget before the first user request.
                     }
+                }
             }
         }
         override fun overlayIdentity(session:String,raw:String) {
@@ -2101,6 +2173,7 @@ class TunnelService : VpnService() {
                         }
                         ReadyConfig.publish(startingConfig)
                         if (epoch != startNetworkEpoch && network != null) queueReadyNetworkUpdate() else {
+                            openOverlayReads()
                             finalTcpRecheck.started(session, boundGeneration, startNetworkEpoch, epoch, network != null)
                             checkRoutes()
                             probe()
@@ -2275,6 +2348,7 @@ class TunnelService : VpnService() {
         }
     }.getOrDefault(false)
     private fun retire(heavy: Boolean, swap: RestrictedReplacement? = null) {
+        overlayNetwork = null
         cancelRestrictedCheck()
         discardReplacement()
         replacement = swap
@@ -3035,6 +3109,8 @@ class TunnelService : VpnService() {
         }
     }
     override fun onDestroy() {
+        overlayNetwork = null
+        OverlaySnapshot.clear()
         localRoutes.close()
         discardReplacement()
         cancelRestrictedCheck()

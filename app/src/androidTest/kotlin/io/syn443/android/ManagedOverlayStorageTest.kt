@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.Context
+import android.system.Os
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -41,6 +42,107 @@ class ManagedOverlayStorageTest {
                 else if(file.exists())check(file.delete())
             }
             if(root.exists())remove(root)
+        }
+    }
+    private fun Fixture.rejectMarker() {
+        for(error in listOf(
+            assertThrows(LoginStorageException::class.java){storage.startedEvidence(namespace)},
+            assertThrows(LoginStorageException::class.java){storage.recoveryEvidence(namespace)}
+        )) {
+            assertEquals(LoginStorageFailure.CORRUPT,error.reason)
+            assertNull(error.cause)
+        }
+    }
+    @Test fun startedMarkerRequiresExactPrivateInitializedOwner() {
+        Fixture().use{f->
+            assertNull(f.storage.startedEvidence(f.namespace))
+            assertNull(f.storage.recoveryEvidence(f.namespace))
+            assertFalse(f.directory.exists())
+            f.populate()
+            val manifest=File(f.directory,"syn443-managed-identity.json")
+            val marker=File(f.directory,"syn443-managed-start-v1")
+            Os.chmod(manifest.path,384)
+            assertNull(f.storage.startedEvidence(f.namespace))
+            assertNull(f.storage.recoveryEvidence(f.namespace))
+            val attempt=File(f.directory,"syn443-registration-attempt-v1")
+            val valid="attempt-v1:${f.evidence}"
+            for(invalid in listOf("",f.evidence,valid.dropLast(1),valid+"\n",valid+"=",valid.replace("v1:","v2:"),
+                "attempt-v1:"+Identity.random(),"attempt-v1:"+"A".repeat(42)+"B")) {
+                attempt.writeText(invalid);Os.chmod(attempt.path,384)
+                f.rejectMarker()
+            }
+            attempt.writeText(valid)
+            for(mode in listOf(256,448,416)) { // 0400, 0700, 0640
+                Os.chmod(attempt.path,mode)
+                f.rejectMarker()
+            }
+            assertFalse(f.storage.retire(f.namespace,null){true})
+            assertTrue(File(f.directory,"config.json").isFile)
+            Os.chmod(attempt.path,384)
+            assertNull(f.storage.startedEvidence(f.namespace))
+            assertEquals(f.evidence,ManagedOverlayStorage(context,f.area).recoveryEvidence(f.namespace))
+            check(attempt.delete())
+            for(invalid in listOf("",f.evidence.dropLast(1),f.evidence+"\n",f.evidence+"=",Identity.random(),
+                "A".repeat(42)+"B","A".repeat(42)+"!")) {
+                marker.writeText(invalid);Os.chmod(marker.path,384)
+                f.rejectMarker()
+            }
+            marker.writeText(f.evidence)
+            Os.chmod(marker.path,416) // owner read/write plus group read
+            f.rejectMarker()
+            Os.chmod(marker.path,384)
+            Os.chmod(manifest.path,416)
+            f.rejectMarker()
+            Os.chmod(manifest.path,384)
+            assertEquals(f.evidence,ManagedOverlayStorage(context,f.area).startedEvidence(f.namespace))
+            assertEquals(f.evidence,f.storage.recoveryEvidence(f.namespace))
+            attempt.writeText("attempt-v1:"+Identity.random());Os.chmod(attempt.path,384)
+            f.rejectMarker()
+            attempt.writeText(valid)
+            assertEquals(f.evidence,f.storage.startedEvidence(f.namespace))
+            assertEquals(f.evidence,f.storage.recoveryEvidence(f.namespace))
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val error=assertThrows(LoginStorageException::class.java){f.storage.startedEvidence(f.namespace)}
+                assertEquals(LoginStorageFailure.WRONG_THREAD,error.reason)
+                val attemptError=assertThrows(LoginStorageException::class.java){f.storage.recoveryEvidence(f.namespace)}
+                assertEquals(LoginStorageFailure.WRONG_THREAD,attemptError.reason)
+            }
+            assertTrue(f.storage.retire(f.namespace,f.evidence){true})
+            assertFalse(f.directory.exists())
+        }
+    }
+    @Test fun startedMarkerRejectsLinksAndForeignManifestBeforeRetirement() {
+        Fixture().use{f->
+            f.populate()
+            val marker=File(f.directory,"syn443-managed-start-v1")
+            val manifest=File(f.directory,"syn443-managed-identity.json")
+            val valid=manifest.readText()
+            val attempt=File(f.directory,"syn443-registration-attempt-v1")
+            attempt.writeText("attempt-v1:${f.evidence}");Os.chmod(attempt.path,384)
+            marker.writeText(f.evidence);Os.chmod(marker.path,384);Os.chmod(manifest.path,384)
+            for(bad in listOf(valid.replace(f.namespace,"managed-netbird/"+Identity.random()),
+                valid.replace(f.evidence,Identity.random()),valid.replace("true","false").replace(f.evidence,""),
+                valid.replace("\"schemaVersion\":1","\"schemaVersion\":2"),valid+"\n")) {
+                manifest.writeText(bad);f.rejectMarker()
+            }
+            assertFalse(f.storage.retire(f.namespace,f.evidence){true})
+            assertTrue(marker.isFile)
+            check(manifest.delete());f.rejectMarker()
+            manifest.writeText(valid);Os.chmod(manifest.path,384)
+            for(file in listOf(attempt,marker,manifest,f.directory)) {
+                val target=File(f.root,"moved")
+                check(file.renameTo(target))
+                try {
+                    Files.createSymbolicLink(file.toPath(),target.toPath())
+                    f.rejectMarker()
+                    assertFalse(f.storage.retire(f.namespace,f.evidence){true})
+                    assertTrue(target.exists())
+                }finally {
+                    if(Files.isSymbolicLink(file.toPath()))check(file.delete())
+                    check(target.renameTo(file))
+                }
+            }
+            assertEquals(f.evidence,f.storage.startedEvidence(f.namespace))
         }
     }
     @Test fun ownedNamespaceRetiresUnderLockAndLeavesEverySiblingAndOperatorFileUntouched() {
@@ -94,8 +196,18 @@ class ManagedOverlayStorageTest {
     @Test fun interruptedDeletionKeepsOwnershipUntilTheSameRetirementCompletes() {
         Fixture().use{f->
             f.populate();var checks=0
+            val manifest=File(f.directory,"syn443-managed-identity.json")
+            val start=File(f.directory,"syn443-managed-start-v1")
+            val attempt=File(f.directory,"syn443-registration-attempt-v1")
+            start.writeText(f.evidence);attempt.writeText("attempt-v1:${f.evidence}")
+            for(file in listOf(manifest,start,attempt))Os.chmod(file.path,384)
             assertFalse(f.storage.retire(f.namespace,f.evidence){++checks<4})
-            assertTrue(File(f.directory,"syn443-managed-identity.json").isFile)
+            assertTrue(manifest.isFile && start.isFile && attempt.isFile)
+            assertFalse(f.storage.retire(f.namespace,f.evidence){start.exists()})
+            assertNull(f.storage.startedEvidence(f.namespace))
+            assertEquals(f.evidence,f.storage.recoveryEvidence(f.namespace))
+            assertFalse(f.storage.retire(f.namespace,f.evidence){manifest.exists()})
+            assertTrue(checkNotNull(f.directory.list()).isEmpty())
             assertTrue(f.storage.retire(f.namespace,f.evidence){true});assertFalse(f.directory.exists())
             check(f.directory.mkdirs());File(f.directory,"identity.lock").writeText("");File(f.directory,"syn443-retry.json").writeText("{}")
             assertTrue(f.storage.retire(f.namespace,null){true})

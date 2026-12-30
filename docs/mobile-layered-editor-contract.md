@@ -74,6 +74,30 @@ retains the authoritative raw layer array, current base revision/hash and mode;
 the requested approval cannot exceed the captured inventory approval. It does not
 create the first configuration of an unassigned device.
 
+The separate initial-assignment path lists up to 64 operator-owned drafts for
+one unassigned device. A fresh list binding and the selected ID, revision and
+save time admit one explicit read. Opening, previewing and publishing require
+the server's normal permissions and freshness checks. Unsupported forms remain
+available in the full panel.
+
+`AdminLayerInitial.diff` projects a single saved template at revision 1 and
+priority 0 with empty permissions, four required root assignments (schema,
+graph, network and activation) and optional adaptive settings. The device
+bundle starts at revision 0 with an empty base hash. The read-only comparison
+projects from an empty managed document. Approval and mode are separate rows.
+The publisher still validates the plan and all dependencies.
+
+A first assignment keeps the exact server proposal and a digest over the
+device, owner and save instant in the encrypted slot's version 2 payload.
+Ordinary drafts and closed markers keep the version 1 format. Initial copies
+accept only preview and publication as pending actions. Every preview,
+confirmation or exact retry checks local ownership, inventory and the saved
+copy again. A mismatch retains any pending operation for reconciliation.
+The ticket must cover one recipient with the same device, owner and empty base.
+Restored preview results require another explicit preview. The editor never
+fetches revision-zero history, rebases a first proposal or overwrites the
+operator's server draft.
+
 `prepareDeviceDraft(baseInventory, candidate, expectedDraftId,
 expectedSavedDraftRevision)` is the bounded full-text editor preparation path.
 It requires one device/bundle, matching draft ID, captured target/base revision
@@ -273,5 +297,5 @@ lifetime. The richer accepted CP57 Go fixture adds41 actual projections,11
 chosen rebase projections and2 leaf-bound summaries; its exact source/artifact
 receipt is recorded in the comparison document. These names and counts are
 mandatory source gates, not a claim that they have run or passed. Live native
-OIDC/ACL/MFA, initial assignment and a definitive negative operation receipt for
+OIDC/ACL/MFA, physical first assignment and a definitive negative receipt for
 unknown HTTP outcomes remain separate gates.

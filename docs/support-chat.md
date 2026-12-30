@@ -35,9 +35,16 @@ keeps its original small bounds. No credentials cross Binder.
 
 `contracts/v1/chat-openapi.json` is shared with the control plane. JVM tests cover
 exact request proof binding and bounded replies. Android instrumentation adds
-encrypted persistence/account fences, 25 MiB chunk integrity, local quotas/key
+encrypted persistence/account fences, chunk integrity across a 25 MiB file, local quotas/key
 retirement, photo orientation/GPS removal, invalid media and the visible UI.
 These tests are mandatory in the emulator evidence gate.
+
+Android reads each attachment once. It hashes the same bytes it encrypts
+into SQL blocks of at most 256 KiB. An import checks the size against the
+open file, requires EOF at the expected boundary and commits metadata and
+all blocks in one transaction. Cancellation or an observed size mismatch
+rolls back the entire import. Concurrent same-size writes can alter the
+input during a read. The digest covers exactly the stored bytes.
 
 Android keeps the encrypted draft and file chunks until the send response
 identifies the same conversation, client message, text and uploaded files.

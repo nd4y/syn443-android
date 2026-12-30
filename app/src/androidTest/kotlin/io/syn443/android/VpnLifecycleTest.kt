@@ -13,9 +13,15 @@ import android.net.wifi.WifiManager
 import androidx.core.net.toUri
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process as AndroidProcess
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -1399,11 +1405,48 @@ class VpnLifecycleTest {
         }
     }
 
+    private fun overlayPageAdmission(applied: Boolean) {
+        // Only dispatch is under test. The loopback fixture has no NetBird
+        // peers and requesting a cached page never launches a diagnostic.
+        val command = """{"kind":"overlay-view","section":"peers","page":0,"request":"same-window"}"""
+        val shown = status()
+        fun request(owner: Bundle?) =
+            checkNotNull(context.contentResolver.call(uri, "netbird-view", command, owner))
+        val generation = shown.getLong("generation")
+        val epoch = shown.getLong("networkEpoch")
+        fun owner(g: Long, e: Long) = Bundle().apply {
+            putLong("generation", g)
+            putLong("networkEpoch", e)
+        }
+        if (applied) {
+            // Same-UID UI calls must identify the actual displayed owner. A
+            // previously shown page cannot be forwarded on a replacement link.
+            for (stale in listOf(null, Bundle(), owner(generation + 1, epoch), owner(generation, epoch + 1))) {
+                val denied = request(stale)
+                assertFalse(denied.getBoolean("ok"))
+                assertEquals("command_rejected", denied.getString("error"))
+            }
+        }
+        val response = request(owner(generation, epoch))
+        assertEquals(applied, response.getBoolean("ok"))
+        if (applied) {
+            val receipt = JSONObject(checkNotNull(response.getString("json")))
+            assertTrue(receipt.getBoolean("pending"))
+            assertEquals("same-window", receipt.getString("request"))
+        } else {
+            assertEquals("command_rejected", response.getString("error"))
+            val snapshot = status().getJSONObject("netbird")
+            for (field in listOf("snapshotAgeMs", "peer_state", "diagnostics", "mode"))
+                assertFalse(field, snapshot.has(field))
+        }
+    }
+
     private fun reconnectWithReadyNetworkLookupFault(): JSONObject {
         val previousEpoch = status().getLong("networkEpoch")
         try {
             shell("svc wifi disable")
             await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
+            overlayPageAdmission(false)
         } finally {
             enableFixtureWiFi()
         }
@@ -1413,6 +1456,7 @@ class VpnLifecycleTest {
             selectedEpoch > previousEpoch && current.optLong("testReadyNetworkBlockedEpoch", -1) == selectedEpoch &&
                 current.optString("phase") == "Recovering"
         }
+        overlayPageAdmission(false)
         return status()
     }
 
@@ -1484,6 +1528,7 @@ class VpnLifecycleTest {
                 await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
                 assertEquals(owner, pid())
                 assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+                overlayPageAdmission(true)
             } finally {
                 try { call("test-native-start", "release") } finally { call("operator-read-access", "revoke") }
             }
@@ -1571,9 +1616,154 @@ class VpnLifecycleTest {
         return checkNotNull(confirmed)
     }
 
+    // The provider has its own socket deadline. Also bound the command's
+    // output pipe, including a writer that never closes after a valid line.
+    private fun readXhttpReceipt(pipe: ParcelFileDescriptor, nonce: String, deadline: Long, dns: Boolean = false): String {
+        val poll = arrayOf(StructPollfd().apply {
+            fd = pipe.fileDescriptor
+            events = OsConstants.POLLIN.toShort()
+        })
+        val bytes = ByteArray(512)
+        var used = 0
+        while (true) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0 || Os.poll(poll, remaining.toInt()) == 0 ||
+                SystemClock.elapsedRealtime() >= deadline) return "deadline"
+            val flags = poll[0].revents.toInt()
+            if (flags and (OsConstants.POLLERR or OsConstants.POLLNVAL) != 0) return "read_error"
+            // POLLIN and POLLHUP can arrive together. Drain all buffered
+            // bytes before accepting EOF, even after an apparent success.
+            if (flags and OsConstants.POLLIN == 0) {
+                if (flags and OsConstants.POLLHUP == 0) return "read_error"
+                break
+            }
+            if (used == bytes.size) return "oversize"
+            val count = Os.read(pipe.fileDescriptor, bytes, used, bytes.size - used)
+            if (count == 0) break
+            if (count < 0) return "read_error"
+            used += count
+        }
+        if (SystemClock.elapsedRealtime() >= deadline) return "deadline"
+        val output = String(bytes, 0, used, Charsets.US_ASCII)
+        val line = if (output.endsWith("\r\n")) output.dropLast(2) else output.removeSuffix("\n")
+        if (dns) {
+            if (line == "Result: Bundle[{result=${nonce}_aaaa_ok}]") return "ok"
+            if (line == "Result: Bundle[{result=${nonce}_aaaa_timeout}]") return "dns_timeout"
+        } else if (line == "Result: Bundle[{result=${nonce}_v6_ok}]") return "ok"
+        val failure = Regex("""Result: Bundle\[\{result=(invalid_(?:uid|before|connect|write|read|reply|eof|after|dns_aaaa|timeout(?:_(?:before|connect|write|read|eof|after))?))\}\]""")
+        return failure.matchEntire(line)?.groupValues?.get(1) ?: "malformed"
+    }
+
+    private fun xhttpProbe(nonce: String, dns: Boolean = false): String {
+        require(nonce.matches(if (dns) Regex("[a-f0-9]{16}") else Regex("[a-f0-9]{32}")))
+        val method = if (dns) "xhttp-dns6" else "signed-probe-v6"
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        val pipe = try {
+            instrumentation.uiAutomation.executeShellCommand(
+                "content call --uri content://io.syn443.android.test.traffic --method $method --arg $nonce")
+        } catch (_: Exception) {
+            return "command"
+        }
+        return try {
+            pipe.use { readXhttpReceipt(it, nonce, deadline, dns) }
+        } catch (_: Exception) {
+            "read_error"
+        }
+    }
+
+    private fun verifyXhttpReader() {
+        val token = "0".repeat(32)
+        val valid = "Result: Bundle[{result=${token}_v6_ok}]"
+        fun receipt(text: String, keepOpen: Boolean = false, dns: Boolean = false): String {
+            val (reader, writer) = ParcelFileDescriptor.createPipe()
+            reader.use {
+                writer.use {
+                    val bytes = text.toByteArray(Charsets.US_ASCII)
+                    assertEquals(bytes.size, Os.write(writer.fileDescriptor, bytes, 0, bytes.size))
+                    if (keepOpen) return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 40)
+                }
+                return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 2_000, dns)
+            }
+        }
+        assertEquals("ok", receipt("$valid\r\n"))
+        assertEquals("deadline", receipt("$valid\n", keepOpen = true))
+        assertEquals("oversize", receipt(valid.padEnd(513)))
+        assertEquals("malformed", receipt(valid.padEnd(512)))
+        assertEquals("malformed", receipt("$valid\n$valid\n"))
+        assertEquals("malformed", receipt(valid.replace(token, "1".repeat(32))))
+        assertEquals("malformed", receipt("Result: Bundle[{result=invalid_other}]"))
+        val dns = valid.replace("_v6_ok", "_aaaa_ok")
+        assertEquals("ok", receipt(dns, dns = true))
+        assertEquals("dns_timeout", receipt(dns.replace("_ok", "_timeout"), dns = true))
+        assertEquals("malformed", receipt(valid, dns = true))
+        assertEquals("malformed", receipt(dns))
+        assertEquals("invalid_timeout_read", receipt("Result: Bundle[{result=invalid_timeout_read}]\n"))
+    }
+
+    @Test fun packagedXhttpCarriesSecondUidIpv6ThroughTun() {
+        verifyXhttpReader()
+        @Suppress("DEPRECATION")
+        val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
+        assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != AndroidProcess.myUid())
+        assertEquals(context.applicationInfo.uid, AndroidProcess.myUid())
+        PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce, dns, stage ->
+            call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
+            connect()
+            awaitOwnedDefaultRoutes()
+            val owner = checkNotNull(pid())
+            val generation = status().getLong("generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val tunnel = checkNotNull(connectivity.activeNetwork)
+            val ready = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+            val epoch = awaitHandoverBaseline(owner, generation, ready)
+            fun sameSession() {
+                val current = status()
+                assertEquals(owner, pid())
+                assertEquals(generation, current.getLong("generation"))
+                assertEquals(epoch, current.getLong("networkEpoch"))
+                assertEquals(tunnel, connectivity.activeNetwork)
+                assertTrue(ownsDefaultRoutes())
+            }
+            // Bracket the single probe with the same destination and port from
+            // our own UID. Only these controls may hit the HTTP CONNECT proxy.
+            fun control(expected: Int) {
+                assertEquals("HTTP/1.1 204 No Content", requestFixture("2001:db8::443"))
+                assertEquals(expected, ipv6ApplicationRequests.get())
+                sameSession()
+            }
+            assertEquals(0, ipv6ApplicationRequests.get())
+            control(1)
+            // The provider requires a VPN IPv6 source, exact response and EOF.
+            // Neither its shell output nor its challenge belongs in a failure.
+            val result = xhttpProbe(nonce)
+            assertTrue("XHTTP IPv6 receipt=$result stream=${stage()}", result == "ok")
+            assertEquals(1, ipv6ApplicationRequests.get())
+            sameSession()
+            fun question(token: String, expected: String) {
+                val outcome = xhttpProbe(token, dns = true)
+                assertTrue("XHTTP DNS receipt=$outcome stream=${dns.stage()}", outcome == expected)
+                sameSession()
+            }
+            question(dns.before, "ok")
+            question(dns.allowed, "ok")
+            question(dns.rejected, "dns_timeout")
+            dns.finishRejection()
+            question(dns.after, "ok")
+            control(2)
+            // Keep the fallback listener alive through service teardown.
+            call("disconnect")
+            await { stoppedForFixture() }
+        }
+    }
+
     @Test fun secondUidAccountsConcurrentTcpUdpAcrossBothSwitches() {
+        @Suppress("DEPRECATION")
+        val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
+        val appUid = AndroidProcess.myUid()
+        assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != appUid)
+        assertTrue(appUid == context.applicationInfo.uid)
         SecondUidSwitchFixture().use { fixture ->
-            val config = fixture.config(server.localPort)
+            val config = fixture.config(server.localPort, testUid, appUid)
             call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
             connect()
             awaitOwnedDefaultRoutes()
@@ -1585,12 +1775,17 @@ class VpnLifecycleTest {
             for (leg in 0..2) {
                 val token = fixture.token(leg)
                 val method = if (leg < 2) "switchCut" else "switchRecovered"
-                val expected = if (leg < 2) "cut" else "recovered"
+                val expected = if (leg < 2) "cut" else "recovered_udp6"
                 val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
                     .toString(Charsets.UTF_8)
-                fixture.verify(leg)
+                val failure = Regex("""\bresult=invalid_(uid|before|switch|udp6_(?:source|first|deny|last)|after)\b""")
+                    .find(output)?.groupValues?.get(1)
                 val receipt = Regex("""\bresult=""" + token + "_" + expected + """\b""")
-                assertTrue("Unexpected second UID result on leg $leg", receipt.containsMatchIn(output))
+                assertTrue(
+                    "Unexpected second UID result on leg $leg at ${failure ?: "receipt"}",
+                    failure == null && receipt.findAll(output).count() == 1,
+                )
+                fixture.verify(leg)
                 assertEquals(owner, pid())
                 assertEquals(tunnel, connectivity.activeNetwork)
                 val observed = status()

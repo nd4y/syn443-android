@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netbirdio/netbird/client/embed"
@@ -51,6 +52,9 @@ type Outbound struct {
 	directNetworkChanged      bool
 	directNotifierRunning     bool
 	startDone                 chan struct{}
+	startRecordFailed         atomic.Bool
+	setupAdmitted             atomic.Bool // This owner durably admitted its first setup RPC.
+	recoveringSetup           atomic.Bool
 	startCancel               context.CancelFunc
 	releaseIdentity           func()
 	releaseProcess            func()
@@ -235,11 +239,22 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 		LogLevel:       "warn",
 		LogOutput:      logWriter{logger: o.logger, secret: o.options.SetupKey, startup: &o.startup},
 	}
-	if local != nil && local.manifest.Registered {
-		// The prior Start completed even if Android died before it could
-		// replace its encrypted grant with the registration receipt.
+	issued := (local != nil && local.attempted) || (ownedIdentity != nil && ownedIdentity.attempted)
+	started := (local != nil && local.manifest.Registered) || (ownedIdentity != nil && ownedIdentity.started)
+	o.recoveringSetup.Store(issued && !started)
+	if issued || started {
+		// A stale grant can outlive either the first RPC or the completed
+		// Start. Authenticate the existing keys even if the controller still
+		// has that grant. Only a live owner can confirm registration.
 		opts.SetupKey = ""
 		opts.LogOutput = logWriter{logger: o.logger, startup: &o.startup}
+	} else if opts.SetupKey != "" {
+		switch {
+		case local != nil:
+			opts.BeforeSetupRequest = o.recordSetup(ctx, local.markAttempt)
+		case ownedIdentity != nil:
+			opts.BeforeSetupRequest = o.recordSetup(ctx, ownedIdentity.markAttempt)
+		}
 	}
 	if o.options.ConnectionMode == "direct" {
 		opts.UnderlayDialer = nil
@@ -276,11 +291,24 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 		u.Close()
 		return fmt.Errorf("start netbird (%s): %w", o.options.ConnectionMode, err)
 	}
+	if o.startRecordFailed.Load() {
+		u.Close()
+		if local != nil {
+			return errLocalIdentity
+		}
+		return errManagedIdentity
+	}
 	// Close waits for startDone before releasing the process and directory
 	// locks. Persist the outcome of an authenticated Start even if Stop raced.
 	if local != nil && local.seal(true) != nil {
+		o.startRecordFailed.Store(true)
 		u.Close()
 		return errLocalIdentity
+	}
+	if ownedIdentity != nil && ownedIdentity.completeStart() != nil {
+		o.startRecordFailed.Store(true)
+		u.Close()
+		return errManagedIdentity
 	}
 	o.mu.Lock()
 	if o.closed {
@@ -298,6 +326,31 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 	o.mu.Unlock()
 	o.logger.Info("NetBird client started: ", o.options.ConnectionMode)
 	return nil
+}
+
+// The SDK calls this on its authentication path only after preparing the
+// registration RPC. Stop drains Start before releasing either identity lock.
+func (o *Outbound) recordSetup(ctx context.Context, mark func() error) func() error {
+	var once sync.Once
+	return func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		allowed := false
+		once.Do(func() {
+			if mark() != nil {
+				o.startRecordFailed.Store(true)
+				return
+			}
+			// Cancellation after this point cannot prove the request was unsent.
+			o.setupAdmitted.Store(true)
+			allowed = true
+		})
+		if !allowed {
+			return errors.New("setup requires identity recovery")
+		}
+		return ctx.Err()
+	}
 }
 
 func (o *Outbound) getClient() (peerClient, error) {

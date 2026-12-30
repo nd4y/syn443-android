@@ -533,3 +533,24 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''^contracts/lock[.]json$''']
 regexes = ['''^\s*"control-openapi[.]json": "4a1dc914f2f0ee503f8ec9ca300824048a70793cfad9f6a12d5867f241df13ee",?\s*$''']
+
+[[rules.allowlists]]
+description = "Verified SHA-256 of the public control-openapi.json scoped user directory contract"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^contracts/lock[.]json$''']
+regexes = ['''^\s*"control-openapi[.]json": "79ee2300c2b5c37687b3fc3d0e286c0aa76a4e6be17b749720bf3d55fa431ad0",?\s*$''']
+
+[[rules.allowlists]]
+description = "Verified SHA-256 of the public control-openapi.json device revocation receipt contract"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^contracts/lock[.]json$''']
+regexes = ['''^\s*"control-openapi[.]json": "996406cf487465f9245ef7d218f807403633c8522131afe5822482273ede5d56",?\s*$''']
+
+[[rules.allowlists]]
+description = "Verified SHA-256 of the public control-openapi.json invitation recipient contract"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^contracts/lock[.]json$''']
+regexes = ['''^\s*"control-openapi[.]json": "51fc672a492c428e5c1af996a92f9a3ddcc8af8611cd08362623117d32181fcd",?\s*$''']

@@ -238,18 +238,19 @@ index 0000000..1a40c3b
 +	return response.Pack()
 +}
 diff --git a/client/embed/embed.go b/client/embed/embed.go
-index 208e718..0690f69 100644
+index 208e718..fdd3b4c 100644
 --- a/client/embed/embed.go
 +++ b/client/embed/embed.go
-@@ -24,6 +24,7 @@ import (
+@@ -24,6 +24,8 @@
  	"github.com/netbirdio/netbird/client/mdm"
  	nbssh "github.com/netbirdio/netbird/client/ssh"
  	"github.com/netbirdio/netbird/client/system"
 +	"github.com/netbirdio/netbird/client/underlay"
++	mgm "github.com/netbirdio/netbird/shared/management/client"
  	"github.com/netbirdio/netbird/shared/management/domain"
  	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
  	"github.com/netbirdio/netbird/util/capture"
-@@ -56,11 +57,22 @@ type Client struct {
+@@ -56,11 +58,26 @@
  	recorder   *peer.Status
  	// inMemoryState is set when no StatePath was given in netstack mode,
  	// where the client changes nothing on the host that needs restoring.
@@ -259,8 +260,9 @@ index 208e718..0690f69 100644
 +	directResolver  func(context.Context, string) ([]net.IPAddr, error)
 +	directICESeconds int
 +	releaseUnderlay func()
++	beforeSetupRequest func() error
  }
- 
+
  // Options configures a new Client.
  type Options struct {
 +	// UnderlayDialer forces all control and relay traffic through this TCP dialer.
@@ -270,21 +272,24 @@ index 208e718..0690f69 100644
 +	// DirectResolver explicitly enables physical networking with Android socket protection.
 +	DirectResolver func(context.Context, string) ([]net.IPAddr, error)
 +	DirectICESeconds int
++	// BeforeSetupRequest must persist the attempted enrollment before the
++	// first authenticated setup request. Never called for an ordinary login.
++	BeforeSetupRequest func() error
  	// DeviceName is this peer's name in the network
  	DeviceName string
  	// SetupKey is used for authentication
-@@ -156,7 +168,7 @@ func (opts *Options) validateCredentials() error {
+@@ -156,7 +173,7 @@
  		credentialsProvided++
  	}
- 
+
 -	if credentialsProvided == 0 {
 +	if credentialsProvided == 0 && opts.ConfigPath == "" {
  		return fmt.Errorf("one of SetupKey, JWTToken, or PrivateKey must be provided")
  	}
  	if credentialsProvided > 1 {
-@@ -167,7 +179,12 @@ func (opts *Options) validateCredentials() error {
+@@ -167,7 +184,12 @@
  }
- 
+
  // New creates a new netbird embedded client.
 +// Construction changes process-global netstack and state configuration. Callers
 +// must serialize New and the complete Start/Stop lifecycle across all clients.
@@ -295,7 +300,7 @@ index 208e718..0690f69 100644
  	if err := opts.validateCredentials(); err != nil {
  		return nil, err
  	}
-@@ -241,6 +258,16 @@ func New(opts Options) (*Client, error) {
+@@ -241,6 +263,16 @@
  	// MDM policy explicitly so a forced ManagementURL / PSK / other
  	// managed key takes effect on this embedded engine instance.
  	config.ApplyMDMPolicy(mdm.NewLoader(nil).Load())
@@ -309,12 +314,12 @@ index 208e718..0690f69 100644
 +		config.RemoteJobsAllowed = &disabled
 +		config.ServerSSHAllowed = &disabled
 +	}
- 
+
  	if opts.PrivateKey != "" {
  		config.PrivateKey = opts.PrivateKey
-@@ -263,11 +290,14 @@ func New(opts Options) (*Client, error) {
+@@ -263,11 +295,15 @@
  	}
- 
+
  	return &Client{
 -		deviceName: opts.DeviceName,
 -		setupKey:   opts.SetupKey,
@@ -325,6 +330,7 @@ index 208e718..0690f69 100644
 +		underlayDialer: opts.UnderlayDialer,
 +		directResolver: opts.DirectResolver,
 +		directICESeconds: opts.DirectICESeconds,
++		beforeSetupRequest: opts.BeforeSetupRequest,
 +		setupKey:       opts.SetupKey,
 +		jwtToken:       opts.JWTToken,
 +		config:         config,
@@ -332,8 +338,8 @@ index 208e718..0690f69 100644
  		// Without a path the default would be the installed agent's state
  		// file, which this client must neither read nor overwrite.
  		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
-@@ -276,13 +306,38 @@ func New(opts Options) (*Client, error) {
- 
+@@ -276,13 +312,38 @@
+
  // Start begins client operation and blocks until the engine has been started successfully or a startup error occurs.
  // Pass a context with a deadline to limit the time spent waiting for the engine to start.
 -func (c *Client) Start(startCtx context.Context) error {
@@ -343,7 +349,7 @@ index 208e718..0690f69 100644
  	if c.connect != nil {
  		return ErrClientAlreadyStarted
  	}
- 
+
 +	if err := startCtx.Err(); err != nil {
 +		return err
 +	}
@@ -372,28 +378,31 @@ index 208e718..0690f69 100644
  	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
  	defer func() {
  		if c.connect == nil {
-@@ -293,13 +348,17 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -293,13 +354,20 @@
  	// nolint:staticcheck
  	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, c.deviceName)
- 
+
 -	authClient, err := auth.NewAuth(ctx, c.config.PrivateKey, c.config.ManagementURL, c.config)
 +	authCtx, authCancel := context.WithCancel(ctx)
 +	defer authCancel()
 +	stopAuth := context.AfterFunc(startCtx, authCancel)
 +	defer stopAuth()
++	if c.beforeSetupRequest != nil && c.setupKey != "" {
++		authCtx = mgm.WithSetupRequestGuard(authCtx, c.beforeSetupRequest)
++	}
 +	authClient, err := auth.NewAuth(authCtx, c.config.PrivateKey, c.config.ManagementURL, c.config)
  	if err != nil {
  		return fmt.Errorf("create auth client: %w", err)
  	}
  	defer authClient.Close()
- 
+
 -	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
 +	if err, _ := authClient.Login(authCtx, c.setupKey, c.jwtToken); err != nil {
  		return fmt.Errorf("login: %w", err)
  	}
  	var connectOpts []internal.ConnectClientOption
-@@ -359,8 +418,14 @@ func (c *Client) Stop(ctx context.Context) error {
- 
+@@ -359,8 +427,14 @@
+
  	done := make(chan error, 1)
  	connect := c.connect
 +	release := c.releaseUnderlay
@@ -406,7 +415,7 @@ index 208e718..0690f69 100644
 +		}
 +		done <- err
  	}()
- 
+
  	select {
 diff --git a/client/firewall/uspfilter/filter.go b/client/firewall/uspfilter/filter.go
 index 0c73400..45909d6 100644
@@ -1221,7 +1230,7 @@ index 0000000..c5ac0a0
 +	return embeddedDiscover{physicalDiscover.fn}
 +}
 diff --git a/client/internal/stdnet/stdnet.go b/client/internal/stdnet/stdnet.go
-index 32f0306..82769e7 100644
+index 32f0306..56bb78a 100644
 --- a/client/internal/stdnet/stdnet.go
 +++ b/client/internal/stdnet/stdnet.go
 @@ -18,6 +18,7 @@ import (
@@ -1243,7 +1252,24 @@ index 32f0306..82769e7 100644
  		n.iFaceDiscover = pionDiscover{}
  	} else {
  		n.iFaceDiscover = newMobileIFaceDiscover(iFaceDiscover)
-@@ -109,7 +112,22 @@ func (n *Net) resolveAddr(network, address string) (netip.AddrPort, error) {
+@@ -68,9 +71,15 @@ func NewNet(ctx context.Context, disallowList []string, detector *WGDetector) *Net {
+ 	if ctx == nil {
+ 		ctx = context.Background()
+ 	}
+-	return &Net{
++	n := &Net{
+ 		iFaceDiscover:   pionDiscover{},
+ 		interfaceFilter: InterfaceFilter(disallowList, detector),
+ 		ctx:             ctx,
+ 	}
++	// Non-Android ICE uses this factory even in embedded netstack mode.
++	// An explicit physical link selection also applies to that caller.
++	if discover := physicalInterfaceDiscoverer(); underlay.DirectEnabled() && discover != nil {
++		n.iFaceDiscover = newMobileIFaceDiscover(discover)
++	}
++	return n
+ }
+@@ -109,7 +118,22 @@ func (n *Net) resolveAddr(network, address string) (netip.AddrPort, error) {
  	ctx, cancel := context.WithTimeout(n.ctx, dnsResolveTimeout)
  	defer cancel()
  
@@ -1919,6 +1945,81 @@ index fc07db8..a212382 100644
  	conn, err := grpc.NewClient(target, opts...)
  	if err != nil {
  		return nil, fmt.Errorf("creating new grpc client: %w", err)
+diff --git a/shared/management/client/grpc.go b/shared/management/client/grpc.go
+index 6aa9855..dee46c5 100644
+--- a/shared/management/client/grpc.go
++++ b/shared/management/client/grpc.go
+@@ -138,6 +138,11 @@
+ 	}
+
+ 	var extraOpts []grpc.DialOption
++	if ctx.Value(setupGuardKey{}) != nil {
++		// The guarded authentication channel cannot opt into a service
++		// configuration that automatically replays a processed request.
++		extraOpts = append(extraOpts, grpc.WithDisableRetry())
++	}
+ 	if maxSize := MaxRecvMsgSize(); maxSize > 0 {
+ 		extraOpts = append(extraOpts, grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxSize)))
+ 		log.Infof("management gRPC max receive message size set to %d bytes", maxSize)
+@@ -582,6 +587,19 @@
+ 	return true
+ }
+
++type setupGuardKey struct{}
++
++// WithSetupRequestGuard shares one authorization across Auth reconnects.
++// The admission callback never receives the key or the login payload.
++func WithSetupRequestGuard(ctx context.Context, before func() error) context.Context {
++	var once sync.Once
++	return context.WithValue(ctx, setupGuardKey{}, func() bool {
++		allowed := false
++		once.Do(func() { allowed = before != nil && before() == nil })
++		return allowed
++	})
++}
++
+ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error) {
+ 	if !c.ready() {
+ 		return nil, errors.New(errMsgNoMgmtConnection)
+@@ -598,9 +616,26 @@
+ 		return nil, err
+ 	}
+
++	guard, _ := c.ctx.Value(setupGuardKey{}).(func() bool)
++	guarded := guard != nil && req.SetupKey != "" && req.JwtToken == ""
+ 	var resp *proto.EncryptedMessage
+ 	operation := func() error {
+-		mgmCtx, cancel := context.WithTimeout(context.Background(), ConnectTimeout)
++		parent := context.Background()
++		if guarded {
++			// Server key discovery and request preparation may still retry.
++			// Once admission succeeds only a keyless login can recover.
++			parent = c.ctx
++			if err := parent.Err(); err != nil {
++				return backoff.Permanent(err)
++			}
++			if !guard() {
++				return backoff.Permanent(gstatus.Error(codes.InvalidArgument, "setup requires identity recovery"))
++			}
++			if err := parent.Err(); err != nil {
++				return backoff.Permanent(err)
++			}
++		}
++		mgmCtx, cancel := context.WithTimeout(parent, ConnectTimeout)
+ 		defer cancel()
+
+ 		var err error
+@@ -609,8 +644,8 @@
+ 			Body:     loginReq,
+ 		})
+ 		if err != nil {
+-			// retry only on context canceled
+-			if s, ok := gstatus.FromError(err); ok && s.Code() == codes.Canceled {
++			// Only unguarded logins may replay a canceled RPC.
++			if s, ok := gstatus.FromError(err); !guarded && ok && s.Code() == codes.Canceled {
+ 				return err
+ 			}
+ 			return backoff.Permanent(err)
 diff --git a/shared/relay/client/client.go b/shared/relay/client/client.go
 index 9bb061f..019db3a 100644
 --- a/shared/relay/client/client.go

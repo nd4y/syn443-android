@@ -24,9 +24,16 @@ failed; that failure is distinct from the native protocol result.
 | VLESS/XHTTP/h2 | `stream-one` with h2-only ALPN and actual SOCKS entry counter |
 | VLESS/XHTTP/h3 | `stream-one` with h3-only ALPN/QUIC and actual target payload |
 | VLESS/XHTTP packet-up | h2 and packet-up transport, actual payload |
+| Local XHTTP import fixture | Additional h2 stream-one and packet-up [uplink, echo and denial checks](xhttp-wire-matrix.md#imported-xhttp-options) with synthetic import options |
 | SOCKS5 UDP | Actual UDP ASSOCIATE control channel, datagram envelope, UDP relay and independent echo target counter |
 | SOCKS5 UDP over HTTP entry | Unsupported packet path must fail without physical UDP escape |
 | SSH | Actual SSH password/key handshake, pinned generated host key, direct-tcpip channel and target payload; wrong key/password/refused endpoint cannot reach target |
+
+A separate [packaged SSH check](TESTING.md#packaged-vless-and-ssh)
+runs on the API 35 emulator. The Android runtime must reach a pinned SSH
+server through a VLESS entry, receive data on one forwarding channel and
+reject the other pin before authentication. The runner and device verify
+the outcome independently. Direct connections fail this check.
 
 The Android importer and managed activation require `host_key` for every SSH
 outbound. A previously saved SSH profile without a pin must be updated with an

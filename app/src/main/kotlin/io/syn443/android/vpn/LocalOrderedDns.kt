@@ -11,6 +11,7 @@ import io.syn443.android.vpn.LocalRouteDocument.text
 import io.syn443.android.vpn.LocalRouteDocument.texts
 import java.net.Inet6Address
 import java.net.URI
+import java.util.BitSet
 import org.json.JSONObject
 
 /** Source-level checks before the two network projections. TransportPaths checks
@@ -39,6 +40,7 @@ internal object LocalOrderedDns {
         val servers = dns.array("servers", 64)
         val tags = mutableSetOf<String>()
         val transports = mutableSetOf<String>()
+        val netBirdTags = mutableSetOf<String>()
         val bootstrap = mutableMapOf<String, String>()
         for (index in 0 until servers.length()) {
             val server = servers.getJSONObject(index)
@@ -98,6 +100,7 @@ internal object LocalOrderedDns {
                 "netbird" -> {
                     server.fields("type", "tag", "outbound")
                     outbound(server, "outbound", "netbird", outbounds)
+                    netBirdTags.add(tag)
                 }
                 else -> error("unsupported_dns_server")
             }
@@ -116,12 +119,14 @@ internal object LocalOrderedDns {
         }
 
         val rules = dns.array("rules", 256)
+        val order = if (netBirdTags.isEmpty()) null else NetBirdDnsOrder()
         val unconditional = mutableSetOf<Pair<String, Set<String>>>()
         val conditional = mutableSetOf<Pair<Pair<String, Set<String>>, Set<String>>>()
         for (index in 0 until rules.length()) {
             val rule = rules.getJSONObject(index)
             rule.fields("server", "strategy", "domain", "domain_suffix", "outbound", "rule_set", "network_type", "wifi_ssid")
-            require(rule.text("server") in tags)
+            val server = rule.text("server")
+            require(server in tags)
             if (rule.has("strategy")) require(rule.text("strategy") == "ipv4_only")
             val kind = matchers.single(rule::has)
             val values = when (kind) {
@@ -139,15 +144,19 @@ internal object LocalOrderedDns {
             // every later variant, including a network-specific exception.
             val predicate = kind to values.toSet()
             require(predicate !in unconditional)
-            if (rule.has("network_type") || rule.has("wifi_ssid")) {
+            val scope = if (rule.has("network_type") || rule.has("wifi_ssid")) {
                 require(kind == "domain" || kind == "domain_suffix")
                 require(rule.texts("network_type", 1).single() == "wifi")
                 val ssids = rule.texts("wifi_ssid", 64, 32).toSet()
                 require(homeSsids.containsAll(ssids) && conditional.add(predicate to ssids))
+                ssids
             } else {
                 unconditional.add(predicate)
+                null
             }
+            order?.add(server in netBirdTags, kind, values, scope)
         }
+        order?.validate()
     }
 
     private fun outbound(
@@ -175,5 +184,85 @@ internal object LocalOrderedDns {
         require(value.all { it.code in 33..126 } && value.split('/').none { it == "." || it == ".." })
         val parsed = URI(value)
         require(parsed.rawPath == value && parsed.rawQuery == null && parsed.rawFragment == null)
+    }
+}
+
+/** Check first-match ownership without changing the source order. Each explicit
+ * name contributes two cases: its apex and its otherwise unlisted children.
+ * A listed child will be checked separately with all inherited suffixes. */
+private class NetBirdDnsOrder {
+    private class Name {
+        val apex = BitSet()
+        val children = BitSet()
+    }
+
+    private val names = mutableMapOf<String, Name>()
+    private val privateRules = BitSet()
+    private val possibleInterceptions = BitSet()
+    private val networks = mutableMapOf<String, Int>()
+    private val allNetworks = BitSet()
+    private val scopes = mutableListOf<BitSet>()
+
+    fun add(netBird: Boolean, kind: String, values: List<String>, ssids: Set<String>?) {
+        val index = scopes.size
+        scopes.add(if (ssids == null) allNetworks else BitSet().apply {
+            for (ssid in ssids) set(networks.getOrPut(ssid) { networks.size + 1 })
+        })
+        if (kind == "outbound" || kind == "rule_set") {
+            // Neither matcher proves a name is protected, but either may intercept it.
+            if (!netBird) possibleInterceptions.set(index)
+            return
+        }
+        if (netBird) privateRules.set(index)
+        for (value in values) {
+            // sing-box lowercases the query, not the configured matcher.
+            val raw = value.removePrefix(".")
+            val key = raw.lowercase()
+            if (netBird) require(raw == key)
+            val name = names.getOrPut(key) { Name() }
+            if (!value.startsWith('.')) name.apex.set(index)
+            if (kind == "domain_suffix") name.children.set(index)
+        }
+    }
+
+    fun validate() {
+        if (privateRules.isEmpty) return
+        // Bit zero covers mobile, unknown SSIDs and networks without Wi-Fi exceptions.
+        allNetworks.set(0, networks.size + 1)
+        for ((key, name) in names) {
+            val inherited = BitSet()
+            inherited.or(possibleInterceptions)
+            // Walk only label boundaries of this validated name (at most 253 bytes).
+            var dot = key.indexOf('.')
+            while (dot >= 0) {
+                names[key.substring(dot + 1)]?.let { inherited.or(it.children) }
+                dot = key.indexOf('.', dot + 1)
+            }
+            checkMatches(inherited, name.apex)
+            checkMatches(inherited, name.children)
+        }
+    }
+
+    private fun checkMatches(inherited: BitSet, local: BitSet) {
+        val matches = BitSet()
+        matches.or(inherited)
+        matches.or(local)
+        if (!matches.intersects(privateRules)) return
+        // In reverse order each earlier match replaces the first possible answer
+        // only on its own SSIDs. At most 256 rules, regardless of list lengths.
+        val declared = BitSet()
+        val intercepted = BitSet()
+        var index = matches.previousSetBit(matches.length() - 1)
+        while (index >= 0) {
+            val scope = scopes[index]
+            if (privateRules[index]) {
+                declared.or(scope)
+                intercepted.andNot(scope)
+            } else {
+                intercepted.or(scope)
+            }
+            index = matches.previousSetBit(index - 1)
+        }
+        require(!intercepted.intersects(declared))
     }
 }

@@ -14,6 +14,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Base64
 import androidx.core.os.BundleCompat
+import io.syn443.android.admin.AdminReadAction
+import io.syn443.android.admin.editorDigest
 import io.syn443.android.chat.ChatIpc
 import io.syn443.android.chat.ChatLimits
 import io.syn443.recovery.Recovery
@@ -34,6 +36,120 @@ internal fun reconcileForegroundVpn(
         if (current(state())) onRestricted(generation)
     }
     return true
+}
+
+/** Freeze the displayed owner before a tap. The controller reads its own
+ * current owner independently and never retargets a page to a newer network. */
+internal class NetBirdCommandOwner private constructor(val generation: Long, val epoch: Long) {
+    companion object {
+        fun read(status: JSONObject): NetBirdCommandOwner? {
+            if (status.opt("desiredOn") != true) return null
+            val generation = status.vpnIntentGeneration() ?: return null
+            val epoch = when (val value = status.opt("networkEpoch")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> return null
+            }
+            return if (epoch >= 0) NetBirdCommandOwner(generation, epoch) else null
+        }
+    }
+
+    fun viewExtras() = Bundle().apply {
+        putLong("generation", generation)
+        putLong("networkEpoch", epoch)
+    }
+
+    fun acceptsView(extras: Bundle?, shell: Boolean): Boolean {
+        // Only the already authenticated debug shell has no displayed frame.
+        if (shell) return extras == null || extras.isEmpty
+        return extras != null && extras.keySet() == setOf("generation", "networkEpoch") &&
+            extras.getLong("generation", -1L) == generation && extras.getLong("networkEpoch", -1L) == epoch
+    }
+}
+
+/** Decode the private, same-UID read before entering the controller's single-flight queue.
+ * A missing or ill-typed field must not silently turn a filtered request into discovery. */
+@Suppress("DEPRECATION")
+internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
+    val generation=input.get("generation") as? Long ?: return false
+    val kind=input.get("action") as? String ?: return false
+    val target=input.get("target") as? String ?: return false
+    val action=AdminReadAction.entries.singleOrNull { it.wire==kind } ?: return false
+    val fields=mutableSetOf("generation","action","target")
+    val prefix=if(input.containsKey("prefix")) {
+        fields+="prefix"
+        (input.get("prefix") as? String)?.takeIf { it.isNotEmpty() } ?: return false
+    } else ""
+    val owner=if(action==AdminReadAction.OWNER_DEVICES) {
+        fields+="owner"
+        input.get("owner") as? String ?: return false
+    } else ""
+    var revision=0L
+    var hash=""
+    if(action==AdminReadAction.PUBLICATION) {
+        fields+=setOf("publicationRevision","publicationHash")
+        revision=input.get("publicationRevision") as? Long ?: return false
+        hash=input.get("publicationHash") as? String ?: return false
+    }
+    val windowId=if(action==AdminReadAction.DIAGNOSTIC_RESULT) {
+        fields+="windowId"
+        input.get("windowId") as? String ?: return false
+    } else ""
+    return generation>=0 && input.keySet()==fields && readStart(id,generation,kind,target,prefix,revision,hash,owner,windowId)
+}
+
+/** The review capability stays separate from the public, read-only status document. */
+@Suppress("DEPRECATION")
+internal fun AdminController.revocationIpc(method: String, id: String?, input: Bundle): Boolean {
+    val generation = (input.get("generation") as? Long)?.takeIf { it >= 0 } ?: return false
+    if (method == "admin-revocation-discard" && id != null) return false
+    if (method != "admin-revocation-discard" && (id == null || !id.matches(Regex("[a-f0-9]{32}")))) return false
+    val handle = if (method == "admin-revocation-review") "" else
+        (input.get("reviewHandle") as? String)?.takeIf(::editorDigest) ?: return false
+    val fields = input.keySet()
+    return when (method) {
+        "admin-revocation-review" -> fields == setOf("generation", "device") &&
+            readStart(checkNotNull(id), generation, AdminReadAction.REVOCATION.wire,
+                input.get("device") as? String ?: return false, prepareRevocation = true)
+        "admin-revocation-receive" -> fields == setOf("generation", "reviewHandle") &&
+            receiveRevocation(checkNotNull(id), generation, handle)
+        "admin-revocation-discard" -> fields == setOf("generation", "reviewHandle") &&
+            discardRevocation(generation, handle)
+        "admin-revocation-apply" -> fields == setOf("generation", "device", "reviewHandle", "confirmDevice") &&
+            applyRevocationStart(checkNotNull(id), generation, input.get("device") as? String ?: return false,
+                handle, input.get("confirmDevice") as? String ?: return false)
+        else -> false
+    }
+}
+
+/** Decode only the editor envelope. The provider checks the caller and operation ID
+ * first, and the controller independently enforces session ownership on admission. */
+@Suppress("DEPRECATION")
+internal fun decodeAdminEditorRequest(input: Bundle): Pair<Long, AdminEditorCoordinator.Command> {
+    fun text(key: String, limit: Int) = requireNotNull(input.get(key) as? String).also { require(it.length <= limit) }
+    fun number(key: String) = requireNotNull(input.get(key) as? Long).also { require(it >= 0L) }
+    val fields = setOf("generation", "kind", "device", "binding", "localRevision", "pages",
+        "reviewBinding", "reviewDeadline", "comparisonBinding")
+    val generation = number("generation")
+    val kind = AdminEditorCoordinator.Kind.valueOf(requireNotNull(input.get("kind") as? String))
+    val initial = if (kind == AdminEditorCoordinator.Kind.OPEN_INITIAL) {
+        require(input.keySet() == fields + setOf("operationBinding", "draftId", "draftRevision", "draftSavedAtMs"))
+        io.syn443.android.admin.AdminInitialDraft(
+            text("draftId", 64), number("draftRevision"), number("draftSavedAtMs"))
+    } else {
+        require(input.keySet() == fields || input.keySet() == fields + "operationBinding")
+        null
+    }
+    val pages = requireNotNull(input.get("pages") as? ArrayList<*>)
+    require(pages.size <= 64)
+    val chunks = pages.map { requireNotNull(it as? String).also { page -> require(page.length <= 8192) } }
+    require(chunks.sumOf { it.length } <= 262_144)
+    return generation to AdminEditorCoordinator.Command(
+        kind = kind, device = text("device", 64), binding = text("binding", 128),
+        localRevision = number("localRevision"), pages = chunks, reviewBinding = text("reviewBinding", 128),
+        reviewDeadline = number("reviewDeadline"), comparisonBinding = text("comparisonBinding", 43),
+        operationBinding = if (input.containsKey("operationBinding")) text("operationBinding", 43) else "",
+        initialDraft = initial)
 }
 
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
@@ -144,6 +260,16 @@ class ControlProvider : ContentProvider() {
                     require(caller == Process.myUid())
                     initializeUnlocked()
                     return localRoutes.call(arg, extras)
+                }
+                "auth-telemetry-route" -> {
+                    require(caller == Process.myUid() && extras == null)
+                    val input = requireNotNull(arg)
+                    require(input.length in 50..69 && input.matches(Regex("(0|[1-9][0-9]{0,18}):(true|false):[A-Za-z0-9_-]{43}")))
+                    val generation = input.substringBefore(':').toLong()
+                    val enabled = input.substringAfter(':').substringBefore(':').toBooleanStrict()
+                    initializeUnlocked()
+                    val changed = LoginController.get(context).chooseRuntimeSelection(generation, enabled, input.substringAfterLast(':'))
+                    return Bundle().apply { putBoolean("ok", changed) }
                 }
                 "auth-netbird-availability" -> {
                     require(caller == Process.myUid() && extras == null)
@@ -341,22 +467,7 @@ class ControlProvider : ContentProvider() {
                 "admin-editor-start" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
-                    val input=requireNotNull(extras)
-                    val fields=setOf("generation","kind","device","binding","localRevision","pages","reviewBinding","reviewDeadline","comparisonBinding")
-                    require(input.keySet()==fields || input.keySet()==fields+"operationBinding")
-                    val generation=input.getLong("generation",-1).also {require(it>=0)}
-                    val kind=AdminEditorCoordinator.Kind.valueOf(requireNotNull(input.getString("kind")))
-                    val device=requireNotNull(input.getString("device")).also {require(it.length<=64)}
-                    val binding=requireNotNull(input.getString("binding")).also {require(it.length<=128)}
-                    val local=input.getLong("localRevision",-1).also {require(it>=0)}
-                    val pages=requireNotNull(input.getStringArrayList("pages")).also {
-                        require(it.size<=64 && it.all {page->page.length<=8192} && it.sumOf {page->page.length}<=262_144)
-                    }
-                    val review=requireNotNull(input.getString("reviewBinding")).also {require(it.length<=128)}
-                    val deadline=input.getLong("reviewDeadline",-1).also {require(it>=0)}
-                    val comparison=requireNotNull(input.getString("comparisonBinding")).also {require(it.length<=43)}
-                    val operation=input.getString("operationBinding","").also {require(it.length<=43)}
-                    val command=AdminEditorCoordinator.Command(kind,device,binding,local,pages,review,deadline,comparison,operation)
+                    val (generation,command)=decodeAdminEditorRequest(requireNotNull(extras))
                     return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).editorStart(id,generation,command))}
                 }
                 "admin-comparison-start" -> {
@@ -416,22 +527,24 @@ class ControlProvider : ContentProvider() {
                         putBoolean("admitted",AdminController.get(context).promotionDraftStart(id,generation,command))
                     }
                 }
+                "admin-revocation-review", "admin-revocation-receive", "admin-revocation-discard", "admin-revocation-apply" -> {
+                    require(caller == Process.myUid())
+                    val admitted = AdminController.get(context).revocationIpc(method, arg, requireNotNull(extras))
+                    return Bundle().apply { putBoolean("ok", true); putBoolean("admitted", admitted) }
+                }
                 "admin-read-start", "admin-read-result", "admin-read-cancel" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
-                    val input=requireNotNull(extras);val generation=input.getLong("generation",-1).also {require(it>=0)}
+                    val input=requireNotNull(extras)
+                    if(method!="admin-read-start")require(input.keySet()==setOf("generation"))
                     val admin=AdminController.get(context)
                     return Bundle().apply {
                         putBoolean("ok",true)
                         when(method) {
-                            "admin-read-start" -> putBoolean("admitted",admin.readStart(id,generation,
-                                requireNotNull(input.getString("action")),requireNotNull(input.getString("target")),
-                                if(input.containsKey("prefix"))requireNotNull(input.getString("prefix")) else "",
-                                if(input.containsKey("publicationRevision"))requireNotNull(input.get("publicationRevision") as? Long) else 0L,
-                                if(input.containsKey("publicationHash"))requireNotNull(input.getString("publicationHash")) else ""))
-                            "admin-read-cancel" -> putBoolean("admitted",admin.readCancel(id,generation))
+                            "admin-read-start" -> putBoolean("admitted",admin.startAdminRead(id,input))
+                            "admin-read-cancel" -> putBoolean("admitted",admin.readCancel(id,input.getLong("generation",-1).also {require(it>=0)}))
                             else -> {
-                                val result=admin.readResult(id,generation)
+                                val result=admin.readResult(id,input.getLong("generation",-1).also {require(it>=0)})
                                 putString("json",org.json.JSONObject().put("state",result.state).put("reason",result.reason).toString())
                                 if(result.state=="done")putByteArray("body",result.bodyBytes())
                             }
@@ -828,11 +941,9 @@ class ControlProvider : ContentProvider() {
                 }
                 "netbird-diagnose" -> {
                     require(extras == null || extras.isEmpty)
-                    val state = store.read()
-                    val intent = store.checkpoint(state)
-                    val epoch = state.optLong("networkEpoch", -1)
-                    require(intent.desiredOn && PeerStartGate.acceptsOwner(arg, caller == 2000, intent.generation, epoch))
-                    require(LifecycleAccess.requestPeerStart(intent.generation, epoch, requestedAt))
+                    val owner = requireNotNull(NetBirdCommandOwner.read(store.read()))
+                    require(PeerStartGate.acceptsOwner(arg, caller == 2000, owner.generation, owner.epoch))
+                    require(LifecycleAccess.requestPeerStart(owner.generation, owner.epoch, requestedAt))
                     return Bundle().apply {
                         putBoolean("ok", true)
                         putString("json", org.json.JSONObject().put("pending", true).toString())
@@ -849,10 +960,13 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "netbird-view" -> {
-                    val checkpoint = store.checkpoint()
-                    require(checkpoint.desiredOn && LifecycleAccess.ownsReadyEngine(checkpoint.generation))
+                    val owner = requireNotNull(NetBirdCommandOwner.read(store.read()))
+                    require(owner.acceptsView(extras, caller == 2000))
+                    require(LifecycleAccess.ownsOverlayNetwork(owner.generation, owner.epoch))
                     val view = requireNotNull(OverlayViewRequest.parse(arg))
-                    context.startService(Intent(context, TunnelService::class.java).setAction(method).putExtra("viewRequest", arg))
+                    context.startService(Intent(context, TunnelService::class.java).setAction(method)
+                        .putExtra("viewRequest", arg).putExtra("viewGeneration", owner.generation)
+                        .putExtra("viewEpoch", owner.epoch))
                     return Bundle().apply {
                         putBoolean("ok", true)
                         putString("json", org.json.JSONObject().put("pending", true).put("section", view.section)
@@ -1035,7 +1149,9 @@ class ControlProvider : ContentProvider() {
                     retryHistory = showHistory && extras?.getBoolean("retryRouteFailureHistory") == true)
                 result.put("netbird", overlay).put("policy", policy)
                     .put("routeHealth", RouteSnapshot.view(result, includeManual = ownStatus,
-                        includeIngressDependencies = ownStatus, includeStability = ownStatus)).put("osPolicy", os)
+                        includeIngressDependencies = ownStatus, includeStability = ownStatus,
+                        includeTcpReplies = ownStatus && extras?.getBoolean("includeRouteReplies") == true))
+                    .put("osPolicy", os)
                 result.put("internetChecks",PolicyChecks.internetView(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))
                 result.put("policyChecks",PolicyChecks.view(result.optLong("generation"),result.optLong("networkEpoch"),

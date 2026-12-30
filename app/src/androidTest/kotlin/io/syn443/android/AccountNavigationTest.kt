@@ -29,7 +29,8 @@ class AccountNavigationTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun cachedPolicyShowsUpdateFailureOnlyWhileOfflineAccessIsAuthorized() {
-        fun snapshot(reason: String, authorized: Boolean) = JSONObject()
+        fun snapshot(reason: String, authorized: Boolean, panel: Boolean = false) = JSONObject()
+            .put("controlPanelAvailable", panel)
             .put("phase", "POLICY_CACHED").put("reason", reason).put("generation", 7)
             // A renewal is already in progress when the permit expires. The fixture
             // never starts a real foreground poll or touches the account provider.
@@ -41,7 +42,9 @@ class AccountNavigationTest {
         compose.setContent {
             Syn443Theme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    LoginControls(vpnStopped = false) { Bundle().apply { putString("json", account.get()) } }
+                    LoginControls(vpnStopped = false, navigation = { panel ->
+                        HomeNavigation(panel) { error("unrequested navigation") }
+                    }) { Bundle().apply { putString("json", account.get()) } }
                 }
             }
         }
@@ -57,6 +60,22 @@ class AccountNavigationTest {
             compose.onNodeWithTag("auth-reauth").assertDoesNotExist()
         }
         awaitPhase(verified)
+        val links = listOf("auth-admin-panel", "menu-admin-panel")
+        links.forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
+        // The separate signed service portal is not the personal discovery grant.
+        for (grant in listOf(true, false)) {
+            account.set(snapshot("", true, panel = grant))
+            compose.waitUntil(5_000) {
+                links.all { tag ->
+                    compose.onAllNodesWithTag(tag).fetchSemanticsNodes().size == if (grant) 1 else 0
+                }
+            }
+            if (grant) links.forEach {
+                compose.onNodeWithTag(it).performScrollTo().assertIsDisplayed().assertIsEnabled()
+                    .assertTextEquals("Администрирование")
+            }
+            compose.onNodeWithTag("auth-service-panel").assertDoesNotExist()
+        }
         for (reason in listOf("TRANSPORT", "UNAVAILABLE")) {
             account.set(snapshot(reason, true))
             awaitPhase(cached)
@@ -86,6 +105,8 @@ class AccountNavigationTest {
                             mounted++
                             onDispose { disposed++ }
                         }
+                    }, navigation = { panel ->
+                        HomeNavigation(panel) { error("unrequested navigation") }
                     }) {
                         Bundle().apply {
                             putString("json", JSONObject().put("phase", "SIGNED_OUT")
@@ -101,6 +122,7 @@ class AccountNavigationTest {
         }
         compose.onNodeWithTag("auth-start").assertIsNotEnabled()
         val panel = compose.onNodeWithTag("auth-service-panel").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("menu-admin-panel").assertDoesNotExist()
         val device = compose.onNodeWithTag("auth-start")
         assertTrue(panel.fetchSemanticsNode().boundsInWindow.top < device.fetchSemanticsNode().boundsInWindow.top)
         portal.set(false)
@@ -109,6 +131,7 @@ class AccountNavigationTest {
         }
         device.assertIsNotEnabled()
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
+        compose.onNodeWithTag("menu-admin-panel").assertDoesNotExist()
         for (granted in listOf(true, false, true, false)) {
             portal.set(granted)
             compose.waitUntil(10_000) {
@@ -129,6 +152,7 @@ class AccountNavigationTest {
         fun signedOut(panel: Boolean) = JSONObject().put("phase", "SIGNED_OUT").put("generation", 0)
             .put("configured", true).put("profilePanel", panel).put("busy", false).toString()
         val account = AtomicReference(signedOut(true))
+        val routeChoices = mutableListOf<Pair<Long, Boolean>>()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val delivered = CountDownLatch(1)
@@ -166,6 +190,10 @@ class AccountNavigationTest {
                                 mounted++
                                 onDispose { disposed++ }
                             }
+                        }, chooseRouteSelection = { generation, enabled ->
+                            routeChoices += generation to enabled
+                            account.set(JSONObject(account.get()).put("telemetryRouteEnabled", enabled).toString())
+                            true
                         }) {
                             if (entered.count != 0L) {
                                 entered.countDown()
@@ -212,7 +240,61 @@ class AccountNavigationTest {
         compose.onNodeWithText(unavailable).assertDoesNotExist()
         retry.assertDoesNotExist()
 
+        fun telemetry(generation: Long, enabled: Boolean, supported: Boolean?) {
+            val state = JSONObject(account.get()).put("generation", generation)
+                .put("telemetryAvailable", true).put("telemetryEnabled", enabled)
+                .put("telemetryRouteTicket", "t".repeat(43))
+            if (supported == null) state.remove("telemetryRouteAvailable")
+            else state.put("telemetryRouteAvailable", supported)
+            account.set(state.toString())
+        }
+        fun awaitAction(tag: String, text: String) {
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag(tag) and hasText(text) and isEnabled()).fetchSemanticsNodes().size == 1
+            }
+        }
+        val technical = "auth-technical-telemetry"
+        val option = "auth-telemetry-route"
+        val confirm = "auth-telemetry-route-confirm"
+        val setup = "Настроить сведения о маршруте"
+        val revoke = "Отключить сведения о маршруте"
+        telemetry(7, false, true)
+        awaitAction(technical, "Разрешить телеметрию")
+        compose.onNodeWithTag(option).assertDoesNotExist()
+        telemetry(7, true, null) // Existing consent on a server with no route capability.
+        awaitAction(technical, "Отключить телеметрию")
+        compose.onNodeWithTag(option).assertDoesNotExist()
+        telemetry(7, true, true)
+        awaitAction(option, setup)
+        fun review() {
+            compose.onNodeWithTag(option).performScrollTo().assertIsEnabled().performClick()
+            compose.onNodeWithTag("auth-telemetry-route-details")
+                .assertTextContains("номер группы, номер выбранного выхода и время замера", substring = true)
+                .assertTextContains("Адреса и названия не передаются", substring = true)
+            compose.onNodeWithTag(confirm).assertIsEnabled()
+        }
+        review()
+        compose.onNodeWithTag("auth-telemetry-route-cancel").performClick()
+        compose.onNodeWithTag(confirm).assertDoesNotExist()
+        review()
+        account.set(JSONObject(account.get()).put("telemetryRouteTicket", "n".repeat(43)).toString())
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(confirm).fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { assertTrue(routeChoices.isEmpty()) }
+        review()
+        telemetry(8, true, true)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(confirm).fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { assertTrue(routeChoices.isEmpty()) }
+        review()
+        compose.onNodeWithTag(confirm).performClick()
+        awaitAction(option, revoke)
+        compose.runOnIdle { assertEquals(listOf(8L to true), routeChoices) }
+        compose.onNodeWithTag(option).performScrollTo().performClick()
+        awaitAction(option, setup)
+        compose.onNodeWithTag(confirm).assertDoesNotExist()
+        compose.onNodeWithTag(technical).assertTextEquals("Отключить телеметрию")
+
         compose.runOnIdle {
+            assertEquals(listOf(8L to true, 8L to false), routeChoices)
             assertEquals(1, mounted)
             assertEquals(0, disposed)
             show.value = false

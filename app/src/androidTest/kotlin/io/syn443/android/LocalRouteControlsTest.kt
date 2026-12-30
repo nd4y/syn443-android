@@ -404,6 +404,33 @@ class LocalRouteControlsTest {
         }
     }
 
+    @Test fun peerServicePreviewRequiresAnExplicitBooleanAndNeverShowsItsEndpoint() {
+        fun preview() = JSONObject().put("digest", "a".repeat(64))
+        val review = mutableStateOf(preview())
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog("", review.value, installed = false, enabled = true, busy = false,
+                    cancel = {}, choose = { fail("unexpected file selection") },
+                    confirm = { fail("unexpected install") })
+            }
+        }
+        val notice = ui.onNodeWithTag("local-peer-service-preview")
+        notice.assertDoesNotExist()
+        for (invalid in listOf(false, "true", 1, JSONObject.NULL, "example.invalid:8443")) {
+            ui.runOnIdle { review.value = preview().put("peerService", invalid) }
+            notice.assertDoesNotExist()
+        }
+        ui.runOnIdle { review.value = preview().put("peerService", true).put("endpoint", "example.invalid:8443") }
+        notice.performScrollTo().assertIsDisplayed()
+            .assertTextContains("При ручной проверке пиров NetBird", substring = true)
+            .assertTextContains("одну попытку TCP-подключения", substring = true)
+        ui.onNodeWithText("example.invalid", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("8443", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("local-routes-install").assertIsNotEnabled()
+        ui.runOnIdle { review.value = preview() }
+        notice.assertDoesNotExist()
+    }
+
     @Test fun showsPublicRecipientAndRequiresReviewedDigest() {
         val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
         val review = mutableStateOf<JSONObject?>(null)
@@ -555,7 +582,7 @@ class LocalRouteControlsTest {
         ui.runOnIdle {
             assertEquals(1, requests)
             snapshot.value = JSONArray().apply {
-                for (i in -1..31) put(JSONObject().put("rule", i).put("outbound", 5)
+                for (i in -1..31) put(JSONObject().put("rule", i).put("outbound", if (i < 0) 5 else 4)
                     .put("kind", if (i < 0) "urltest" else "direct")
                     .put("match", if (i < 0) "default" else "app")
                     .put("tcp", 100 + i).put("udp", i + 1))
@@ -568,9 +595,10 @@ class LocalRouteControlsTest {
         ui.onNodeWithText("не подтверждают доставку", substring = true).assertExists()
         list.performScrollToNode(hasTestTag("local-activity-row--1"))
         ui.onNodeWithText("По умолчанию").assertExists()
-        ui.onNodeWithText("Выход №6 · автовыбор").assertExists()
+        ui.onNodeWithText("Группа №6 · автовыбор").assertExists()
         list.performScrollToNode(hasTestTag("local-activity-row-31"))
         ui.onNodeWithText("Правило №32 · приложение").assertExists()
+        ui.onNode(hasText("Выход №5 · напрямую") and hasAnyAncestor(hasTestTag("local-activity-row-31"))).assertExists()
         ui.onNodeWithText("TCP 131 · UDP 32").assertExists()
         ui.runOnIdle {
             snapshot.value = JSONArray().apply {
@@ -588,17 +616,158 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag("local-activity-open").assertDoesNotExist()
     }
 
+    @Test fun localActivityReplyPathsFollowLatestSnapshotAndClearOnRefresh() {
+        fun row(tcp: JSONArray? = null, udp: JSONArray? = null) = JSONArray().put(
+            JSONObject().put("rule", 2).put("match", "app").put("kind", "urltest")
+                .put("outbound", 5).put("tcp", 7).put("udp", 4).apply {
+                    if (tcp != null) put("tcpReply", tcp)
+                    if (udp != null) put("udpReply", udp)
+                })
+        fun answered(tcp: Int?, decisions: Int = 7) = row(JSONArray().put(0).put(62), JSONArray().put(3)).apply {
+            getJSONObject(0).apply {
+                put("tcp", decisions)
+                if (tcp != null) put("tcpAnswered", tcp)
+                put("udpAnswered", 4)
+            }
+        }
+        val snapshots = listOf(
+            JSONArray(),
+            row(JSONArray().put(0).put(2).put(8).put(17).put(62), JSONArray().put(3)),
+            row(udp = JSONArray().put(7).put(12)),
+            row(),
+            answered(1),
+            answered(2),
+            answered(null),
+            answered(536_870_911, Int.MAX_VALUE),
+            row(),
+        )
+        val step = mutableStateOf(0)
+        val names = JSONObject().put("0", "Вход").put("3", "Прямой").put("7", "Другой").put("62", "Выход")
+        ui.setContent { Syn443Theme { LocalActivityButton(snapshots[step.value], names) { step.value++ } } }
+        ui.onNodeWithTag("local-activity-open").performClick()
+        val list = ui.onNodeWithTag("local-activity-list")
+        val refresh = ui.onNodeWithTag("local-activity-refresh")
+        val note = "local-activity-reply-note"
+        val tcp = "local-activity-reply-tcp-2"
+        val udp = "local-activity-reply-udp-2"
+        val tcpAnswered = "local-activity-answered-tcp-2"
+        val udpAnswered = "local-activity-answered-udp-2"
+        fun show(tag: String): SemanticsNodeInteraction {
+            list.performScrollToNode(hasTestTag(tag))
+            return ui.onNodeWithTag(tag)
+        }
+        show("local-activity-empty").assertExists()
+        ui.onNodeWithTag(note).assertDoesNotExist()
+        refresh.performClick()
+        show(note).assertTextContains("первому непустому ответу сеанса", substring = true)
+            .assertTextContains("Путь мог измениться", substring = true)
+            .assertTextContains("внешний IP", substring = true)
+            .assertTextContains("HTTPS", substring = true)
+        show(tcp).assertTextEquals("Путь TCP · №1 → №3 → №9 → №18 → №63")
+            .assertContentDescriptionEquals("Последний путь TCP по ответу, узел 1, затем узел 3, затем узел 9, затем узел 18, затем узел 63")
+        show(udp).assertTextEquals("Путь UDP · №4")
+        ui.onNodeWithTag(tcpAnswered).assertDoesNotExist()
+        ui.onNodeWithTag(udpAnswered).assertDoesNotExist()
+        ui.onNodeWithText("Группа №6 · автовыбор").assertExists()
+        ui.onNodeWithText("Выход №6 · автовыбор").assertDoesNotExist()
+        ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
+        val toggle = "local-activity-labels"
+        ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        show(toggle).performClick()
+        show(tcp)
+        ui.onNodeWithText("№1 · Вход").assertExists()
+        ui.onNodeWithText("№63 · Выход").assertExists()
+        ui.onNodeWithText("№4 · Прямой").assertExists()
+        ui.onNodeWithText("№8 · Другой").assertDoesNotExist()
+        ui.onNodeWithTag("local-activity-close").performClick()
+        ui.onNodeWithTag("local-activity-open").performClick()
+        show(tcp)
+        ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        show(toggle).performClick()
+        // Same rule, choice and decision counts. Only the reply evidence changed.
+        refresh.performClick()
+        show(udp).assertTextEquals("Путь UDP · №8 → №13")
+        ui.onNodeWithText("№8 · Другой").assertExists()
+        ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        show(toggle).performClick()
+        show(udp)
+        ui.onNodeWithText("№8 · Другой").assertDoesNotExist()
+        ui.onNodeWithTag(tcp).assertDoesNotExist()
+        refresh.performClick()
+        show("local-activity-row-2").assertExists()
+        ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
+        ui.onNodeWithTag(tcp).assertDoesNotExist()
+        ui.onNodeWithTag(udp).assertDoesNotExist()
+        list.performScrollToIndex(0)
+        ui.onNodeWithTag(note).assertDoesNotExist()
+        ui.onNodeWithText("Записей - 1 · TCP 7 · UDP 4").assertExists()
+
+        // A second session can answer through the very same chain while the
+        // number of decisions and the independent UDP evidence stay unchanged.
+        for (n in 1..2) {
+            refresh.performClick()
+            show(note).assertTextContains("по всем однозначно установленным путям правила", substring = true)
+            show(tcp).assertTextEquals("Путь TCP · №1 → №63")
+                .assertContentDescriptionEquals("Последний путь TCP по ответу, узел 1, затем узел 63")
+            show(tcpAnswered).assertTextEquals("Сеансы TCP с ответом · $n")
+                .assertContentDescriptionEquals("Сеансы TCP с подтверждённым путём ответа по этому правилу, $n")
+            show(udpAnswered).assertTextEquals("Сеансы UDP с ответом · 4")
+            ui.onNodeWithText("TCP 7 · UDP 4").assertExists()
+            ui.onNodeWithText("№1 · Вход").assertDoesNotExist()
+        }
+        refresh.performClick()
+        show(tcp).assertTextEquals("Путь TCP · №1 → №63")
+        ui.onNodeWithTag(tcpAnswered).assertDoesNotExist()
+        show(udpAnswered).assertTextEquals("Сеансы UDP с ответом · 4")
+        refresh.performClick()
+        show(tcpAnswered).assertTextEquals("Сеансы TCP с ответом · 536870911+")
+            .assertContentDescriptionEquals("Сеансы TCP с подтверждённым путём ответа по этому правилу, не менее 536870911")
+        refresh.performClick()
+        show("local-activity-row-2").assertExists()
+        ui.onNodeWithTag(tcpAnswered).assertDoesNotExist()
+        ui.onNodeWithTag(udpAnswered).assertDoesNotExist()
+        ui.onNodeWithTag(tcp).assertDoesNotExist()
+        ui.onNodeWithTag(udp).assertDoesNotExist()
+    }
+
     @Test fun distinguishesManualGroupsAndAutomaticSelections() {
         fun group(index: Int, manual: Boolean) = JSONObject().put("index", index).put("manual", manual)
-            .put("name", "Проверка $index").put("selected", if (manual) 0 else -1).put("udp", 1)
-            .put("members", JSONArray().put("Первый 🌐").put("Второй"))
+            .put("name", "Проверка $index").put("selected", if (manual) 0 else -1).put("udp", if (manual) 0 else 1)
+            .put("members", if (manual) JSONArray().put("Второй").put("Первый 🌐") else JSONArray().put("Первый 🌐").put("Второй"))
         val groups = JSONArray().put(group(3, false)).put(group(7, true))
+        // Two groups at nonconsecutive document positions share the same UDP exit.
+        val flows = JSONArray().apply {
+            for (i in 0..1) {
+                val g = groups.getJSONObject(i)
+                put(JSONObject().put("rule", i).put("match", "app").put("outbound", g.getInt("index"))
+                    .put("kind", if (g.getBoolean("manual")) "selector" else "urltest")
+                    .put("tcp", 0).put("udp", 1).put("udpReply", JSONArray().put(1)))
+            }
+        }
         val enabled = mutableStateOf(false)
         val selections = mutableListOf<Pair<Int, Int>>()
         ui.setContent {
-            Syn443Theme { LocalRouteGroups(groups, enabled.value) { index, member -> selections.add(index to member) } }
+            Syn443Theme {
+                Column {
+                    LocalRouteGroups(groups, enabled.value) { index, member -> selections.add(index to member) }
+                    LocalActivityButton(flows) {}
+                }
+            }
         }
+        ui.onNodeWithTag("local-activity-open").performClick()
+        for ((i, title) in listOf("Группа №4 · автовыбор", "Группа №8 · ручной выбор").withIndex()) {
+            val row = hasTestTag("local-activity-row-$i")
+            ui.onNodeWithTag("local-activity-list").performScrollToNode(row)
+            ui.onNode(hasText(title) and hasAnyAncestor(row)).assertExists()
+            ui.onNodeWithTag("local-activity-reply-udp-$i").assertTextEquals("Путь UDP · №2")
+        }
+        ui.onNodeWithTag("local-activity-close").performClick()
         ui.onNodeWithTag("local-routes-groups").performClick()
+        for (index in listOf(3, 7)) {
+            ui.onNodeWithText("Группа №${index + 1}").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Проверка $index").assertExists()
+        }
+        ui.onNodeWithText("Выбран маршрут · Второй").assertExists()
         ui.onNodeWithText("TCP · не определён", substring = true).assertExists()
         ui.onNodeWithText("UDP · Второй", substring = true).assertExists()
         ui.onNodeWithTag("local-routes-group-3").performScrollTo().performClick()

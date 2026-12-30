@@ -98,11 +98,12 @@ class AuthProtocolTest {
 
     @Test fun runtimeObservationBindsTheExactRetryBodyAndRequiresAnEmptyAcknowledgment() {
         val f=Fixture();val current=f.current();val report=RuntimeObservation.Report(1,17,75,"online",4,true,true,"wifi",now)
+        var expected=report
         var response=json(204,text="")
         f.handler={method,url,headers,raw,_,limit->
             assertEquals("POST",method);assertEquals(b.apiOrigin+RuntimeObservation.PATH,url);assertEquals(1024,limit)
             assertEquals("DPoP "+current.session.accessToken,headers["Authorization"])
-            val body=checkNotNull(raw);assertArrayEquals(report.body(),body)
+            val body=checkNotNull(raw);assertArrayEquals(expected.body(),body)
             val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
             assertEquals(Identity.hash(body),proof.getValue("req_hash").jsonPrimitive.content)
             response
@@ -112,6 +113,33 @@ class AuthProtocolTest {
         error(AuthFailure.INVALID_REPLY){f.client.reportRuntime(report,current,IdentityScope())}
         response=json(200,text="")
         error(AuthFailure.INVALID_REPLY){f.client.reportRuntime(report,current,IdentityScope())}
+
+        val selection=RuntimeObservation.Selection(2,0,now-1)
+        val extended=report.copy(version=2,sequence=18,selectedRoute=selection)
+        var signed=0;var sent=0
+        val tracked=object:ProofKey by key {
+            override fun sign(input:ByteArray):ByteArray {signed++;return key.sign(input)}
+        }
+        val client=AuthProtocol(b,tracked,IdentityExchange {m,u,h,body,scope,max->
+            sent++;f.handler(m,u,h,body,scope,max)
+        },{f.boot},{f.elapsed})
+        error(AuthFailure.INVALID_REPLY){client.reportRuntime(extended,current,IdentityScope())}
+        error(AuthFailure.INVALID_REPLY){client.reportRuntime(extended,current,IdentityScope(),allowSelection=false)}
+        error(AuthFailure.INVALID_REPLY){client.reportRuntime(extended.copy(version=1),current,IdentityScope(),allowSelection=true)}
+        error(AuthFailure.INVALID_REPLY){client.reportRuntime(extended.copy(selectedRoute=null),current,IdentityScope(),allowSelection=true)}
+        assertEquals(0,signed);assertEquals(0,sent)
+        response=json(204,text="")
+        assertEquals(AuthProtocol.RuntimeResult.ACKNOWLEDGED,client.reportRuntime(report,current,IdentityScope(),allowSelection=true))
+        expected=extended
+        repeat(2) {
+            assertEquals(AuthProtocol.RuntimeResult.ACKNOWLEDGED,client.reportRuntime(extended,current,IdentityScope(),allowSelection=true))
+        }
+        response=json(409)
+        assertEquals(AuthProtocol.RuntimeResult.CONFLICT,client.reportRuntime(extended,current,IdentityScope(),allowSelection=true))
+        response=json(404)
+        assertEquals(AuthProtocol.RuntimeResult.UNSUPPORTED,client.reportRuntime(extended,current,IdentityScope(),allowSelection=true))
+        // Neither rejection may rewrite a reserved sequence as a v1 fallback.
+        assertEquals(5,signed);assertEquals(5,sent)
     }
     @Test fun optionalRuntimeFailuresDoNotReplaceAuthorityAndReauthenticationIsStillRequired() {
         val f=Fixture();val current=f.current();val report=RuntimeObservation.Report(1,17,75,"starting",0,false,false,"wifi",now)
@@ -2121,6 +2149,38 @@ class AuthProtocolTest {
         val valid=signed()
         f.handler={m,u,h,body,_,max->assertEquals("GET",m);assertEquals(b.apiOrigin+"/v1/device/policy",u);assertNull(body);assertEquals(524_288,max);assertTrue(h.containsKey("DPoP"));json(text=valid).copy(headers=mapOf("content-type" to listOf("application/jose"),"date" to listOf(date())))}
         val result=f.client.policy(f.current(),IdentityScope());assertEquals(valid,result.envelope);assertFalse(result.toString().contains(valid))
+        assertFalse(result.technicalTelemetry);assertFalse(result.runtimeSelection)
+        assertFalse(PolicyReply(valid,result.time,technicalTelemetry=true).runtimeSelection)
+        val baseline=f.handler
+        val telemetry="x-syn443-telemetry"
+        val capability="x-syn443-runtime-observation"
+        val enabled=mapOf(telemetry to listOf("1"),capability to listOf("2"))
+        fun pull(extra:Map<String,List<String>>,envelope:String=valid):PolicyReply {
+            f.handler={m,u,h,body,scope,max->
+                val normal=baseline(m,u,h,body,scope,max)
+                normal.copy(headers=normal.headers+extra,body=envelope.toByteArray())
+            }
+            return f.client.policy(f.current(),IdentityScope())
+        }
+        val accepted=pull(enabled)
+        assertTrue(accepted.technicalTelemetry);assertTrue(accepted.runtimeSelection)
+        assertEquals(valid,accepted.envelope)
+        assertTrue(pull(mapOf(telemetry to listOf("1"),"X-SYN443-Runtime-Observation" to listOf("2"))).runtimeSelection)
+        for(extra in listOf(enabled-capability,enabled+(capability to emptyList<String>()),
+            enabled+(capability to listOf("2","2")),enabled+("X-SYN443-Runtime-Observation" to listOf("2"))) +
+            listOf("","1","3","02","2, 2","2 ","+2").map {enabled+(capability to listOf(it))}) {
+            val ordinary=pull(extra)
+            assertTrue(ordinary.technicalTelemetry);assertFalse(ordinary.runtimeSelection)
+            assertEquals(valid,ordinary.envelope)
+        }
+        for(extra in listOf(enabled-telemetry,enabled+(telemetry to listOf("0")),
+            enabled+(telemetry to listOf("1","1")),enabled+("X-SYN443-Telemetry" to listOf("1")))) {
+            val ordinary=pull(extra)
+            assertFalse(ordinary.technicalTelemetry);assertFalse(ordinary.runtimeSelection)
+            assertEquals(valid,ordinary.envelope)
+        }
+        error(AuthFailure.INVALID_REPLY){pull(enabled,signed(device=Identity.random()))}
+        f.handler=baseline
         val mutableRoots=b.roots.toMutableMap()
         val isolated=AuthProtocol(b.copy(roots=mutableRoots),key,IdentityExchange {m,u,h,body,scope,max->f.handler(m,u,h,body,scope,max)},{f.boot},{f.elapsed})
         mutableRoots.clear();assertEquals(valid,isolated.policy(f.current(),IdentityScope()).envelope)

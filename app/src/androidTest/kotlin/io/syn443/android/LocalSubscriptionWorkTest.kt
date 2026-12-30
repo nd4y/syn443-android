@@ -9,7 +9,10 @@ import androidx.work.WorkInfo
 import androidx.work.multiprocess.RemoteListenableWorker
 import androidx.work.multiprocess.RemoteWorkerService
 import io.syn443.android.vpn.BootReceiver
+import io.syn443.android.vpn.LocalManualRefresh
+import io.syn443.android.vpn.LocalSubscription
 import io.syn443.android.vpn.LocalSubscriptionCommands
+import io.syn443.android.vpn.LocalSubscriptionGate
 import io.syn443.android.vpn.LocalSubscriptionTiming
 import io.syn443.android.vpn.LocalSubscriptionWork
 import io.syn443.android.vpn.hasRouteRecord
@@ -20,7 +23,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -134,12 +141,17 @@ class LocalSubscriptionWorkTest {
 
         fun apply(failFirst: Boolean, changeOwner: Boolean): List<LocalSubscriptionWork.Operation> {
             val sent = mutableListOf<LocalSubscriptionWork.Operation>()
-            var stale: Boolean? = null
+            var observed: LocalSubscriptionWork.Outcome? = null
             work.applyChanges(changes, { !changeOwner || sent.isEmpty() }, { operation, complete ->
                 sent += operation
                 complete(!failFirst || sent.size > 1)
-            }) { stale = it }
-            assertEquals(changeOwner, stale)
+            }) { observed = it }
+            val expected = when {
+                changeOwner -> LocalSubscriptionWork.Outcome.STALE
+                failFirst -> LocalSubscriptionWork.Outcome.FAILED
+                else -> LocalSubscriptionWork.Outcome.APPLIED
+            }
+            assertEquals(expected, observed)
             return sent
         }
         val success = apply(failFirst = false, changeOwner = false)
@@ -202,6 +214,167 @@ class LocalSubscriptionWorkTest {
         }
     }
 
+    @Test fun delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots(): Unit = runBlocking {
+        withTimeout(5_000L) {
+            val gate = LocalSubscriptionGate()
+            for (slot in listOf(-1, 16)) {
+                val error = runCatching { gate.withSlot(slot) { fail("invalid slot entered") } }.exceptionOrNull()
+                assertTrue(error is IllegalArgumentException)
+            }
+            val active = mutableSetOf<Int>()
+            val order = mutableListOf<Int>()
+            val release = CompletableDeferred<Unit>()
+            fun hold(slot: Int, entered: CompletableDeferred<Unit>) = async(start = CoroutineStart.UNDISPATCHED) {
+                gate.withSlot(slot) {
+                    assertTrue(active.add(slot))
+                    assertTrue(active.size <= 2)
+                    order += slot
+                    entered.complete(Unit)
+                    try {
+                        release.await()
+                        slot
+                    } finally {
+                        active.remove(slot)
+                    }
+                }
+            }
+
+            val firstEntered = CompletableDeferred<Unit>()
+            val first = hold(0, firstEntered)
+            firstEntered.await()
+            // Both duplicate reads are parked before the independent source arrives.
+            val cancelledDuplicate = hold(0, CompletableDeferred())
+            val duplicateEntered = CompletableDeferred<Unit>()
+            val duplicate = hold(0, duplicateEntered)
+            val siblingEntered = CompletableDeferred<Unit>()
+            val sibling = hold(15, siblingEntered)
+            siblingEntered.await()
+            val cancelledWaiter = hold(8, CompletableDeferred())
+            val nextEntered = CompletableDeferred<Unit>()
+            val next = hold(7, nextEntered)
+            assertEquals(listOf(0, 15), order)
+            assertFalse(duplicateEntered.isCompleted)
+            assertFalse(nextEntered.isCompleted)
+
+            // Cancellation at each of the two queues must leave both gates usable.
+            cancelledDuplicate.cancelAndJoin()
+            cancelledWaiter.cancelAndJoin()
+            sibling.cancelAndJoin()
+            nextEntered.await()
+            assertEquals(setOf(0, 7), active)
+            assertFalse(duplicateEntered.isCompleted)
+            first.cancelAndJoin()
+            duplicateEntered.await()
+            assertEquals(listOf(0, 15, 7, 0), order)
+            assertEquals(setOf(0, 7), active)
+
+            // Keep slot 7 occupied, so even one leaked permit prevents the next read.
+            duplicate.cancelAndJoin()
+            val failure = IllegalStateException("fixture")
+            assertSame(failure, runCatching { gate.withSlot<Unit>(0) { throw failure } }.exceptionOrNull())
+            for (slot in listOf(0, 8, 15)) assertEquals(slot, gate.withSlot(slot) { slot })
+            assertEquals(setOf(7), active)
+            release.complete(Unit)
+            assertEquals(7, next.await())
+            assertTrue(active.isEmpty())
+            for (slot in 0..15) assertEquals(slot, gate.withSlot(slot) { slot })
+        }
+    }
+
+    @Test fun manualReadNeverQueuesBehindPeriodicWorkOrChangesAnotherSlot(): Unit = runBlocking {
+        withTimeout(5_000L) {
+            val gate = LocalSubscriptionGate()
+            val release = CompletableDeferred<Unit>()
+            fun periodic(slot: Int) = async(start = CoroutineStart.UNDISPATCHED) {
+                gate.withSlot(slot) { release.await() }
+            }
+            suspend fun refusedImmediately(slot: Int) {
+                val attempt = async(start = CoroutineStart.UNDISPATCHED) {
+                    gate.trySlot(slot) { error("busy slot entered") }
+                }
+                assertTrue(attempt.isCompleted)
+                assertEquals(false, attempt.await())
+            }
+            val periodicA = periodic(0)
+            refusedImmediately(0) // The other permit is still free.
+            val periodicB = periodic(1)
+            refusedImmediately(2) // Both permits are occupied, but slot 2 is free.
+            periodicA.cancelAndJoin()
+            assertEquals(true, gate.trySlot(2) { true })
+            periodicB.cancelAndJoin()
+
+            var elapsed = 1_000L
+            val manual = LocalManualRefresh { elapsed }
+            fun request(slot: Int = 0, mode: String = LocalSubscription.PANEL, generation: Long = 7L,
+                        digest: String = "a".repeat(64), original: String = "b".repeat(64)) =
+                LocalManualRefresh.Request(slot, mode, generation, digest, original)
+            fun status(r: LocalManualRefresh.Request) =
+                manual.status(r.slot, r.mode, r.generation, r.digest, r.original)
+            val a = request()
+            val b = request(1, LocalSubscription.DIRECT)
+            val calls = mutableListOf<Int>()
+            val retired = mutableListOf<Int>()
+            fun hold(r: LocalManualRefresh.Request, entered: CompletableDeferred<Unit>) = launch {
+                assertTrue(manual.start(this, r, { retired += r.slot }) {
+                    calls += r.slot
+                    gate.trySlot(r.slot) {
+                        entered.complete(Unit)
+                        release.await()
+                        true
+                    }
+                })
+            }
+            val enteredA = CompletableDeferred<Unit>()
+            val first = hold(a, enteredA)
+            enteredA.await()
+            assertTrue(manual.start(this, request(), { retired += 0 }) { calls += 0; true })
+            for (foreign in listOf(request(generation = 8L), request(digest = "c".repeat(64)),
+                    request(original = "d".repeat(64)), request(mode = LocalSubscription.DIRECT))) {
+                assertNull(status(foreign))
+                assertFalse(manual.start(this, foreign, { retired += 0 }) { calls += 0; true })
+            }
+            val enteredB = CompletableDeferred<Unit>()
+            val second = hold(b, enteredB)
+            enteredB.await()
+            assertEquals(listOf(0, 1), calls)
+            elapsed += 60_001L
+            assertEquals("running", status(a))
+            assertEquals("running", status(b))
+            refusedImmediately(2)
+            first.cancelAndJoin()
+            assertEquals("failed", status(a))
+            assertEquals("running", status(b))
+
+            suspend fun complete(expected: String, result: suspend (() -> Unit) -> Boolean?) {
+                coroutineScope {
+                    assertTrue(manual.start(this, a, { retired += a.slot }) { early ->
+                        gate.trySlot(a.slot) { result(early) }
+                    })
+                }
+                assertEquals(expected, status(a))
+                assertEquals("running", status(b))
+            }
+            complete("early") { early -> early(); false }
+            complete("deferred") { false }
+            complete("recorded") { true }
+            complete("failed") { error("synthetic read failure") }
+            assertTrue(retired.isEmpty())
+            complete("recorded") { null }
+            assertEquals(listOf(0), retired)
+            elapsed += 60_000L
+            assertEquals("recorded", status(a))
+            elapsed++
+            assertNull(status(a))
+            assertEquals("running", status(b))
+            release.complete(Unit)
+            second.join()
+            assertEquals("recorded", status(b))
+            assertNull(status(a))
+            assertEquals(listOf(0), retired)
+            assertEquals(listOf(0, 1), calls)
+        }
+    }
+
     @Test fun recoveryCannotSupersedeRestartOrCancellation() {
         val commands = LocalSubscriptionCommands()
         val events = mutableListOf<String>()
@@ -232,15 +405,15 @@ class LocalSubscriptionWorkTest {
         var retired = 0
         val retire: (() -> Unit) -> Unit = { done -> retired++; done() }
         suspend fun run(controller: Boolean, unlocked: Boolean, reply: Boolean?) =
-            commands.execute(controller, { unlocked }, { refreshes++; reply }, retire)
+            commands.execute(controller, { unlocked }, { refreshes++; reply }, retire = retire)
         assertEquals(ListenableWorker.Result.failure(), run(false, true, true))
         assertEquals(ListenableWorker.Result.retry(), run(true, false, true))
         assertEquals(0, refreshes)
         assertEquals(ListenableWorker.Result.success(), run(true, true, true))
         assertEquals(ListenableWorker.Result.retry(), run(true, true, false))
-        assertEquals(ListenableWorker.Result.retry(), commands.execute(true, { true }, { error("offline") }, retire))
+        assertEquals(ListenableWorker.Result.retry(), commands.execute(true, { true }, { error("offline") }, retire = retire))
         val stopped = runCatching {
-            commands.execute(true, { true }, { throw CancellationException() }, retire)
+            commands.execute(true, { true }, { throw CancellationException() }, retire = retire)
         }.exceptionOrNull()
         assertTrue(stopped is CancellationException)
         assertEquals(0, retired)
@@ -272,6 +445,49 @@ class LocalSubscriptionWorkTest {
         assertEquals(listOf("schedule", "first"), events)
         finish()
         assertEquals(listOf("schedule", "first", "second"), events)
+
+        // The schedule already read the device journal and waits on Binder.
+        // A later refusal must be observed without using the stale callback.
+        events.clear()
+        val late = CompletableDeferred<Boolean?>()
+        val refusal = async(start = CoroutineStart.UNDISPATCHED) {
+            commands.execute(true, { true }, { late.await() }, refreshCurrent = {
+                commands.request { hints, done ->
+                    assertTrue(hints.edited.isEmpty())
+                    events += "reread"
+                    done()
+                }
+            }) { error("obsolete retirement") }
+        }
+        commands.request(changedSlot = 1) { hints, done ->
+            assertEquals(setOf(1), hints.edited)
+            events += "binder"
+            finish = done
+        }
+        late.complete(null)
+        assertEquals(ListenableWorker.Result.success(), refusal.await())
+        assertEquals(listOf("binder"), events)
+        finish()
+        assertEquals(listOf("binder", "reread"), events)
+
+        // A pending edit will do that fresh read itself. Keep both hints.
+        val another = CompletableDeferred<Boolean?>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            commands.execute(true, { true }, { another.await() }, refreshCurrent = {
+                error("unnecessary second reconciliation")
+            }) { error("queued schedule must win") }
+        }
+        commands.submit { done -> finish = done }
+        commands.request(changedSlot = 0) { _, _ -> error("superseded pass") }
+        commands.request(changedSlot = 1) { hints, done ->
+            assertEquals(setOf(0, 1), hints.edited)
+            events += "both"
+            done()
+        }
+        another.complete(null)
+        assertEquals(ListenableWorker.Result.success(), pending.await())
+        finish()
+        assertEquals(listOf("binder", "reread", "both"), events)
     }
 
     @Test fun serializesRemoteCompletionAndKeepsLatestIntent() = runBlocking {

@@ -88,6 +88,7 @@ type connectionReport struct {
 	MetadataUnknown bool           `json:"metadata_unknown"`
 }
 type diagnosticReport struct {
+	PeerService     string         `json:"peer_service,omitempty"`
 	HasMore         bool           `json:"has_more"`
 	JobID           string         `json:"job_id,omitempty"`
 	Stale           bool           `json:"stale"`
@@ -467,6 +468,7 @@ func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 			r.State = "unavailable"
 		}
 		r.JobID = jobID
+		r.PeerService = o.reportLocalService()
 		r.Started = reportTime(o.job.Started)
 		r.Finished = reportTime(o.job.Finished)
 		return r
@@ -493,7 +495,7 @@ func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 	if state == "completed" && (coverage.Total == 0 || coverage.Checked != coverage.Total || coverage.Planned != coverage.Total || coverage.Omitted != 0) {
 		state = "partial"
 	}
-	result := diagnosticReport{HasMore: state == "partial" && !o.job.Stale && o.job.nextAfter != "", JobID: jobID, Stale: o.job.Stale, State: state, Started: reportTime(o.job.Started), Finished: reportTime(o.job.Finished), Results: make([]ProbeResult, 0, view.Shown), View: view, Coverage: coverage}
+	result := diagnosticReport{PeerService: o.reportLocalService(), HasMore: state == "partial" && !o.job.Stale && o.job.nextAfter != "", JobID: jobID, Stale: o.job.Stale, State: state, Started: reportTime(o.job.Started), Finished: reportTime(o.job.Finished), Results: make([]ProbeResult, 0, view.Shown), View: view, Coverage: coverage}
 	for i := view.Page * ReportPageSize; i < view.Page*ReportPageSize+view.Shown; i++ {
 		r := o.job.Results[i]
 		r.IP, r.IPValid = reportIP(r.IP)
@@ -608,7 +610,7 @@ func reportObjectKeys(path string, peer bool, seen map[string]bool) bool {
 			optional = []string{"tcp_path", "label_limit"}
 		} else {
 			required = []string{"has_more", "stale", "state", "started", "finished", "results", "view", "coverage", "metadata_unknown"}
-			optional = []string{"job_id"}
+			optional = []string{"job_id", "peer_service"}
 		}
 	case "view":
 		required = []string{"start", "page", "page_size", "total", "retained", "shown", "omitted", "pages", "request"}
@@ -674,6 +676,9 @@ func validConnectionReport(r connectionReport) bool {
 	return true
 }
 func validDiagnosticReport(r diagnosticReport) bool {
+	if !validServiceReport(r) {
+		return false
+	}
 	if r.HasMore && (r.Stale || r.State != "partial" || r.MetadataUnknown || r.Coverage.Unprobed <= 0) {
 		return false
 	}

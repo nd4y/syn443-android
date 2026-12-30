@@ -72,24 +72,34 @@ publish another owner's cache or import its page request.
 
 ## Read-only local selection
 
-The private UI/ADB view command is closed JSON, at most1024 UTF-8 bytes:
+The private UI/ADB view command is closed JSON, limited to 1024 UTF-8 bytes.
 
 ```json
 {"kind":"overlay-view","section":"peers","page":1,"request":"example-view-1"}
 ```
 
-Only sections `peers` and `diagnostics`, pages0..63 and request IDs matching
+Only sections `peers` and `diagnostics`, pages 0 through 63 and request IDs matching
 `[A-Za-z0-9_-]{1,64}` are allowed. Duplicate, missing, unknown, mistyped and trailing fields are
 rejected before any state change. The command only selects a view of existing
 state. It cannot start probes, call the SDK, reconnect, change a route or policy,
 or create a new overlay owner. Existing sampling supplies the correlated page.
 
-Host dispatch is session fenced and bounded. The UI waits only for its own
-request echo, disables overlapping requests and expires the wait after8seconds
-without retrying. An unavailable response never changes VPN intent. Missing or
-malformed booleans, counts and modes display unknown, rather than false, zero
-or an assumed VLESS connection. Legacy reports retain their explicit facts but
-cannot claim full coverage without coverage metadata.
+The host admits one outstanding page request per section. The peer list and
+the diagnostic results can advance independently on the same worker. Each tap
+selects a page once. The host can read the existing bounded cache up to four
+times over 5.5 seconds and publish a matching receipt before the next heartbeat.
+It abandons this follow-up after seven seconds or on a change of network or
+runtime. A request on the new network immediately replaces the old
+callback for that section. Even a callback that was already reading the
+cache cannot release the new request. Ordinary sampling continues at
+its existing cadence.
+
+The UI waits eight seconds for its own request ID, then enables a manual retry.
+A late receipt clears the warning only while it still matches the last request
+for that section. A changed intent generation, profile or physical network
+retires the wait. If the roster shrinks, the response may contain a lower page
+number. A missing response leaves the VPN unchanged. Legacy reports retain
+explicit facts and display unknown values for missing or malformed fields.
 
 ## Acceptance boundary
 

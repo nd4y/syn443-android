@@ -44,6 +44,26 @@ Its signature alone proves no behavior: the actual Go case must pass in both
 existing streams. This fixture-only correction does not change the production
 route probe implementation or its existing close-on-cancellation behavior.
 
+## Imported XHTTP options
+
+The separate transport gate in `tools/check_native_diagnostic_evidence.py`
+requires `TestLocalXHTTPImportedOptions` and four leaf outcomes in both
+the ordinary and race streams. This extends the matrix without changing
+the 31 results required by the source-bound protocol check above.
+
+The client uses synthetic string ranges for XMUX as in
+`LocalProxyOptionsTest.validatesXhttpStringRangesAndBounds`. A loopback
+observer negotiates h2 on both TLS connections and forwards unmodified
+HTTP/2 bytes. It retains only whether the expected uplink was seen.
+The stream-one case requires POST. Packet-up requires GET with the
+configured authority, the initial sequence in the query, a session header
+and padding in a query within a header. Nonempty DATA must follow on the
+same HTTP/2 stream, including when the identity is refused.
+Each mode must deliver the expected echo once. With a different VLESS
+UUID the same uplink must be visible and the target must receive no
+connections, including during client shutdown. These cases do not measure
+pool reuse, traffic on a carrier network or a provider deployment.
+
 ## Nested gRPC close
 
 The pinned sing-box patch wraps an outer HTTP/2 stream error in `net.OpError`.

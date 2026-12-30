@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.chat.SupportActivity
+import io.syn443.android.vpn.AdminPanelShortcut
 import io.syn443.android.update.UpdateActivity
 import io.syn443.android.update.UpdateScreen
 import org.junit.Assert.*
@@ -73,10 +74,13 @@ class ExpressiveNavigationTest {
     @Test fun compactHomeLinksTargetDistinctActivitiesAndNeverStartIncidentOrPairing() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val opened = mutableListOf<Intent>()
+        val allowed = mutableStateOf(false)
+        var panels = 0
         compose.setContent {
             CompactViewport {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    HomeNavigation { opened.add(it.intent(context)) }
+                    val admin = if (allowed.value) AdminPanelShortcut(true) { panels++ } else null
+                    HomeNavigation(admin) { opened.add(it.intent(context)) }
                 }
             }
         }
@@ -85,6 +89,8 @@ class ExpressiveNavigationTest {
             "support-chat" to SupportActivity::class.java,
             "application-update" to UpdateActivity::class.java,
         )
+        val menu = compose.onNodeWithTag("menu-admin-panel")
+        menu.assertDoesNotExist()
         for ((tag, activity) in targets) {
             val link = compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().assertHasClickAction()
             val bounds = link.getUnclippedBoundsInRoot()
@@ -100,6 +106,14 @@ class ExpressiveNavigationTest {
                 opened.clear()
             }
         }
+        compose.runOnIdle { allowed.value = true }
+        val link = menu.performScrollTo().assertIsDisplayed().assertHasClickAction().assertTextEquals("Администрирование")
+        val bounds = link.getUnclippedBoundsInRoot()
+        assertTrue(bounds.bottom - bounds.top >= 48.dp && bounds.right - bounds.left >= 48.dp)
+        link.performClick()
+        compose.runOnIdle { assertEquals(1, panels); assertTrue(opened.isEmpty()); allowed.value = false }
+        menu.assertDoesNotExist()
+        compose.onNodeWithTag("application-update").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun scannerPreviewAndBackRemainReachableWhileInstructionsWrap() {

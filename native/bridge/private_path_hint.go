@@ -36,9 +36,11 @@ type privatePathHintSlot struct {
 	emitted         bool
 	disabled        bool
 	pending         privatePathRecheckHint
+	replies         privateReplyCount
 }
 
 func (h *privatePathHintSlot) clearLocked() {
+	h.replies = privateReplyCount{}
 	h.failures, h.count, h.emitted, h.pending = [3]int64{}, 0, false, privatePathRecheckHint{}
 }
 

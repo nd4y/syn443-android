@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -57,16 +59,19 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	})
 	writeHostedPrivate(t, filepath.Join(root, "peer.key"), []byte(secondKey))
 	hostedNetBirdChild(t, ctx, root, "peer")
-	var endpoints [2]netip.AddrPort
+	var ready hostedPeerReady
 	hostedUntil(t, ctx, "second SDK peer did not publish both userspace listeners", func() bool {
 		raw, err := os.ReadFile(filepath.Join(root, "peer.ready"))
-		if err != nil || len(raw) > 256 || json.Unmarshal(raw, &endpoints) != nil {
+		if err != nil || len(raw) > 256 || json.Unmarshal(raw, &ready) != nil {
 			return false
 		}
+		endpoints := ready.Endpoints
 		return endpoints[0].Addr().Is4() && endpoints[0].Addr() == endpoints[1].Addr() &&
 			!endpoints[0].Addr().IsLoopback() && endpoints[0].Port() != 0 && endpoints[1].Port() != 0 &&
 			endpoints[0].Port() != endpoints[1].Port()
 	})
+	endpoints := ready.Endpoints
+	peerDNS := newHostedPeerDNS(t, ready.Name)
 
 	entry, _ := vlessWire(t, "tls")
 	// Observe real encrypted bytes at the loopback entrance to the registered
@@ -77,6 +82,9 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	}
 	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(vlessPort)))
 	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+	owner := sha256.Sum256([]byte("syn443-hosted-managed-peer-a"))
+	namespace := "managed-netbird/" + base64.RawURLEncoding.EncodeToString(owner[:])
+	directory := filepath.Join(root, namespace)
 	t.Log("SYN443_HOSTED_EMERGENCY start")
 	started := time.Now()
 	outcome := "failed"
@@ -91,11 +99,13 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		}
 		t.Logf("SYN443_HOSTED_EMERGENCY %s %d", outcome, (measured+time.Millisecond-1)/time.Millisecond)
 	}()
-	box := wireBox(t, entry, map[string]any{
+	overlay := map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
 		"management_url": hostedServerURL, "setup_key": firstKey,
-		"hostname": "hosted-peer-a", "state_directory": filepath.Join(root, "peer-a"),
-	})
+		"hostname": "hosted-peer-a", "state_directory": directory, "managed_namespace": namespace,
+	}
+	box, boxCtx := wireNetworkBoxWithResolver(t, nil, []map[string]any{entry, overlay},
+		peerDNS.network(), dnsProtector{exchange: peerDNS.physical})
 	mesh, ok := box.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("registered NetBird outbound missing")
@@ -143,6 +153,23 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	if !hostedRelayPeer(endpoints[0].Addr()) || ingress.forwarded.Load() <= before {
 		t.Fatal("successful endpoint probes lack corroborating relay and VLESS ingress evidence")
 	}
+	t.Run("managed_peer_dns", func(t *testing.T) {
+		resolved := peerDNS.verify(t, ctx, boxCtx, endpoints[0].Addr())
+		// Use the routed answer for an independent exchange on the second
+		// listener. A matching record alone does not demonstrate delivery.
+		target := netip.AddrPortFrom(resolved, endpoints[1].Port())
+		start := ingress.forwarded.Load()
+		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 1 ||
+			!hostedProbe(ctx, mesh, target, 2) || hostedDeliveryCount(root, 2) != 2 ||
+			hostedDeliveryCount(root, 1) != 1 || ingress.forwarded.Load() <= start ||
+			!hostedPeerAssignment(resolved, "vless", "exit", true, peerDNS.name) {
+			t.Fatal("routed peer DNS reply did not reach the assigned listener")
+		}
+	})
+	// Capture live registration before cutting the control transport. The
+	// emergency timing interval already ended with the first verified echo.
+	evidence := hostedManagedEvidence(t, ctx, namespace)
+	requireHostedSetupAttempt(t, directory, evidence)
 	t.Run("closed_vless_no_direct_fallback", func(t *testing.T) {
 		ingress.close()
 		if !hostedManagementLive(ctx, ca) {
@@ -151,7 +178,108 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if hostedProbe(ctx, mesh, endpoints[0], 1) || hostedDeliveryCount(root, 1) != 1 {
 			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
 		}
+		peerDNS.verifyAfterCut(t, ctx, boxCtx, endpoints[0].Addr())
 	})
+	if t.Failed() {
+		return
+	}
+	t.Run("managed_identity_restart_without_key", func(t *testing.T) {
+		// Record only closed milestones. Raw SDK reports remain in the
+		// isolated fixture, even if a keyless restart never becomes ready.
+		seen := make(map[string]bool)
+		stage := func(value string) {
+			if !seen[value] {
+				seen[value] = true
+				t.Log("managed restart:", value)
+			}
+		}
+		requireStoppedOverlay(t, box.Close)
+		stage("owner-stopped")
+		if netbird.ManagedRegistrationProof() != "{}" {
+			t.Fatal("stopped managed owner retained a live registration")
+		}
+		hostedUntil(t, ctx, "closed VLESS entrance did not drain", func() bool {
+			ingress.mu.Lock()
+			defer ingress.mu.Unlock()
+			return ingress.closed && len(ingress.active) == 0
+		})
+		drained := ingress.forwarded.Load()
+		stage("entrance-drained")
+
+		// The only interface is loopback. Direct here means the SDK can
+		// reach the local control and relay services without a VLESS hop.
+		// The bridge resolves numeric literals itself. Deny all DNS queries.
+		previousResolver := netbird.PhysicalResolver
+		t.Cleanup(func() { netbird.PhysicalResolver = previousResolver })
+		installOverlayPlatform(dnsProtector{exchange: func([]byte) ([]byte, error) {
+			return nil, net.ErrClosed
+		}})
+		restored := wireBox(t, map[string]any{
+			"type": "netbird", "tag": "mesh", "connection_mode": "direct",
+			"management_url": hostedServerURL, "hostname": "hosted-peer-a",
+			"state_directory": directory, "managed_namespace": namespace, "recover_existing": true,
+		})
+		direct, ok := restored.Outbound().Outbound("mesh")
+		if !ok {
+			t.Fatal("missing restored managed outbound")
+		}
+		stage("outbound-ready")
+		ready := func() bool {
+			observeCycleSender(stage, endpoints[0].Addr(), "direct", "")
+			var status struct {
+				Reason string `json:"reason"`
+			}
+			if json.Unmarshal([]byte(netbird.DeferredStatus()), &status) == nil {
+				switch status.Reason {
+				case "identity_unavailable", "retry_checkpoint_invalid", "capability_invalid":
+					stage("reason-" + status.Reason)
+				}
+			}
+			// A relay service can remain connected while the peer uses P2P.
+			// Require this specific peer to use the preferred path before
+			// and after the echo. The VLESS phase above still requires relay.
+			return hostedPeerTransport(endpoints[0].Addr(), "direct", "", false)
+		}
+		hostedUntil(t, ctx, "managed peer did not reconnect over P2P without VLESS", ready)
+		requireHostedSetupAttempt(t, directory, evidence)
+		if hostedManagedEvidence(t, ctx, namespace) != evidence {
+			t.Fatal("managed peer identity changed across transport restart")
+		}
+		stage("identity-confirmed")
+		// No retry: a late delivery from the denied probe or a duplicate
+		// during recovery must not count as a successful restart.
+		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 ||
+			!hostedProbe(ctx, direct, endpoints[0], 1) ||
+			hostedDeliveryCount(root, 1) != 2 || hostedDeliveryCount(root, 2) != 2 ||
+			!ready() || ingress.forwarded.Load() != drained {
+			t.Fatal("managed restart did not prove one fresh delivery with VLESS closed")
+		}
+	})
+}
+
+// Read the SDK recorder on a disposable worker, as the controller does.
+// Only compare the receipt in memory. Never print it, even on failure.
+func hostedManagedEvidence(t *testing.T, parent context.Context, namespace string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	result := make(chan string, 1)
+	go func() { result <- netbird.ManagedRegistrationProof() }()
+	var proof map[string]string
+	select {
+	case raw := <-result:
+		if json.Unmarshal([]byte(raw), &proof) != nil || len(proof) != 2 || proof["namespace"] != namespace {
+			t.Fatal("missing or unbound managed registration")
+		}
+	case <-ctx.Done():
+		t.Fatal("managed registration read timed out")
+	}
+	evidence := proof["identityEvidence"]
+	digest, err := base64.RawURLEncoding.DecodeString(evidence)
+	if err != nil || len(digest) != sha256.Size || base64.RawURLEncoding.EncodeToString(digest) != evidence {
+		t.Fatal("invalid managed identity evidence")
+	}
+	return evidence
 }
 
 // Each embedded SDK is owned by a distinct process because its underlay and
@@ -247,7 +375,7 @@ func runHostedReceiver(t *testing.T) {
 	if err != nil || !overlayAddress.Is4() || overlayAddress.IsLoopback() {
 		t.Fatal("second SDK peer did not report a valid overlay IPv4 address")
 	}
-	var endpoints [2]string
+	var ready hostedPeerReady
 	for index, address := range []string{":18101", ":18102"} {
 		listener, err := peer.ListenTCP(address)
 		if err != nil {
@@ -262,14 +390,27 @@ func runHostedReceiver(t *testing.T) {
 		if err != nil || listeningPort == 0 {
 			t.Fatal("second SDK listener did not report a valid port")
 		}
-		endpoints[index] = netip.AddrPortFrom(overlayAddress, uint16(listeningPort)).String()
+		ready.Endpoints[index] = netip.AddrPortFrom(overlayAddress, uint16(listeningPort))
 		go hostedEcho(listener, byte(index+1))
 	}
-	ready, err := json.Marshal(endpoints)
+	// Publish only an assignment from the receiver's own SDK recorder.
+	// The sender independently checks the matching live peer in its roster.
+	ready.Name = hostedDNSName(status.LocalPeerState.FQDN)
+	if ready.Name == "" {
+		waitHosted(ctx, func() bool {
+			current, err := peer.Status()
+			if err != nil || current.LocalPeerState.IP != status.LocalPeerState.IP {
+				return false
+			}
+			ready.Name = hostedDNSName(current.LocalPeerState.FQDN)
+			return ready.Name != ""
+		})
+	}
+	raw, err := json.Marshal(ready)
 	if err != nil {
 		t.Fatal("cannot encode deterministic test endpoints")
 	}
-	writeHostedPrivate(t, "peer.ready", ready)
+	writeHostedPrivate(t, "peer.ready", raw)
 	// The parent owns cancellation for both child processes.
 	<-time.After(105 * time.Second)
 }
@@ -373,22 +514,37 @@ func hostedRelayPeer(address netip.Addr) bool {
 }
 
 func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) bool {
+	return hostedPeerAssignment(address, mode, proxy, relayed, "")
+}
+
+func hostedPeerAssignment(address netip.Addr, mode, proxy string, relayed bool, name string) bool {
+	return hostedPeerOnPath(address, mode, proxy, relayed, name, "", time.Time{})
+}
+
+func hostedPeerOnPath(address netip.Addr, mode, proxy string, relayed bool, name, group string, after time.Time) bool {
 	var status struct {
 		Phase     string `json:"phase"`
 		PeerState struct {
-			Mode          string `json:"mode"`
-			Management    bool   `json:"management_connected"`
-			Signal        bool   `json:"signal_connected"`
-			SelectedProxy string `json:"selected_proxy"`
+			Mode          string    `json:"mode"`
+			Management    bool      `json:"management_connected"`
+			Signal        bool      `json:"signal_connected"`
+			SelectedProxy string    `json:"selected_proxy"`
+			ProxyGroup    string    `json:"proxy_group"`
+			Sampled       time.Time `json:"sampled_at"`
+			Active        bool      `json:"active"`
+			Tag           string    `json:"tag"`
 			TCPPath       *struct {
 				State string `json:"state"`
 				Count int    `json:"count"`
 				Proxy string `json:"proxy"`
 			} `json:"tcp_path"`
 			Peers []struct {
-				IP      string `json:"ip"`
-				State   string `json:"state"`
-				Relayed bool   `json:"relayed"`
+				IP            string `json:"ip"`
+				IPValid       bool   `json:"ip_valid"`
+				FQDN          string `json:"fqdn"`
+				FQDNTruncated *bool  `json:"fqdn_truncated"`
+				State         string `json:"state"`
+				Relayed       *bool  `json:"relayed"`
 			} `json:"peers"`
 		} `json:"peer_state"`
 	}
@@ -399,19 +555,23 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 	if status.Phase != "Started" || peerState.Mode != mode || peerState.SelectedProxy != proxy || !peerState.Management || !peerState.Signal {
 		return false
 	}
+	if group != "" && (!peerState.Active || peerState.Tag != "mesh" || peerState.ProxyGroup != group || !peerState.Sampled.After(after)) {
+		return false
+	}
 	// A group selection alone cannot certify an open TCP underlay.
 	if mode == "vless" {
 		path := peerState.TCPPath
 		if path == nil || path.State != "single" || path.Count < 1 || path.Proxy != proxy {
 			return false
 		}
-	} else if peerState.TCPPath != nil {
+	} else if peerState.TCPPath != nil || peerState.ProxyGroup != "" {
 		return false
 	}
 	for _, peer := range peerState.Peers {
 		ip, _, _ := strings.Cut(peer.IP, "/")
-		if ip == address.String() && peer.State == "connected" && peer.Relayed == relayed {
-			return true
+		if ip == address.String() && peer.State == "connected" && peer.Relayed != nil && *peer.Relayed == relayed {
+			return name == "" || len(peerState.Peers) == 1 && peer.IPValid && peer.FQDNTruncated != nil &&
+				!*peer.FQDNTruncated && hostedDNSName(peer.FQDN) == name
 		}
 	}
 	return false
@@ -420,6 +580,7 @@ func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) b
 type hostedIngress struct {
 	listener  net.Listener
 	forwarded atomic.Int64
+	nextProbe *atomic.Int64 // protected by mu, consumed by a single loopback URLTest dial
 	mu        sync.Mutex
 	closed    bool
 	active    map[net.Conn]struct{}
@@ -450,12 +611,16 @@ func (i *hostedIngress) serve(target string) {
 			return
 		}
 		i.active[client] = struct{}{}
+		counter := &i.forwarded
+		if i.nextProbe != nil {
+			counter, i.nextProbe = i.nextProbe, nil
+		}
 		i.mu.Unlock()
-		go i.forward(client, target)
+		go i.forward(client, target, counter)
 	}
 }
 
-func (i *hostedIngress) forward(client net.Conn, target string) {
+func (i *hostedIngress) forward(client net.Conn, target string, counter *atomic.Int64) {
 	defer func() {
 		_ = client.Close()
 		i.mu.Lock()
@@ -473,7 +638,7 @@ func (i *hostedIngress) forward(client net.Conn, target string) {
 		_ = client.Close()
 		close(done)
 	}()
-	_, _ = io.Copy(hostedCountWriter{backend, &i.forwarded}, client)
+	_, _ = io.Copy(hostedCountWriter{backend, counter}, client)
 	_ = backend.Close()
 	<-done
 }

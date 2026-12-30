@@ -98,6 +98,195 @@ class CameraPermissionTest(unittest.TestCase):
                 self.assertNotIn('private-', call.args[0])
                 self.assertNotIn('private.example', call.args[0])
 
+    @staticmethod
+    def launcher_tree(owner='com.android.launcher3'):
+        root = ET.Element('hierarchy')
+        frame = ET.SubElement(root, 'node', package=owner, bounds='[0,0][100,200]')
+        ET.SubElement(frame, 'node', package=owner, enabled='true', bounds='[0,0][100,180]')
+        ET.SubElement(frame, 'node', package='private.widget', enabled='true', bounds='[0,180][100,200]')
+        return root
+
+    def test_preinstall_launcher_is_read_only_on_legacy_and_current_window_formats(self):
+        for sdk, owner, component in (
+                (29, 'com.android.launcher3', '.Launcher'),
+                (35, 'com.android.launcher3', '.uioverrides.QuickstepLauncher'),
+                (37, 'com.google.android.apps.nexuslauncher', '.NexusLauncherActivity')):
+            unlocked = b'mKeyguardShowing=false mAodShowing=false\n'
+            window = f'mCurrentFocus=Window{{abc u0 {owner}/{component}}}\n'.encode('ascii')
+            window_command = ('shell', 'dumpsys', 'window')
+            if sdk != 29:
+                window_command += ('displays',)
+            reads = {
+                ('emu', 'avd', 'name'): b'syn443-ci\nOK\n',
+                ('shell', 'getprop', 'ro.hardware'): b'ranchu',
+                ('shell', 'id', '-u'): b'2000\n',
+                ('shell', 'dumpsys', 'activity', 'activities'): b'' if sdk == 29 else unlocked,
+                window_command: unlocked + window if sdk == 29 else window,
+                ('shell', 'wm', 'size'): b'Physical size: 100x200\n',
+            }
+            with self.subTest(sdk=sdk), patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
+                    patch.object(camera, 'adb', side_effect=lambda *args, **kwargs: reads[args]), \
+                    patch.object(camera, 'preinstall_tree', side_effect=lambda deadline: (self.launcher_tree(owner), None)) as snapshots, \
+                    patch('builtins.print') as emit:
+                camera.main(before_install=True)
+                self.assertEqual(2, snapshots.call_count)
+                emit.assert_called_once_with('Pre-install launcher ready', flush=True)
+
+    def test_preinstall_stability_requires_matching_window_and_visible_launcher_content(self):
+        ready = 'launcher', ('com.android.launcher3', 'com.android.launcher3.Launcher', b'1')
+        moved = 'launcher', (*ready[1][:2], b'2')
+        valid = self.launcher_tree()
+        mixed = self.launcher_tree()
+        mixed.append(self.launcher_tree('private.overlay')[0])
+        hidden = self.launcher_tree()
+        hidden[0][0].set('visible-to-user', 'false')
+        for first, last, snapshot in (
+                (ready, moved, valid), (moved, moved, valid),
+                (('keyguard', None), ('keyguard', None), valid),
+                (('foreign', None), ('foreign', None), valid),
+                (ready, ready, ET.Element('hierarchy')), (ready, ready, mixed),
+                (ready, ready, self.launcher_tree('private.launcher')), (ready, ready, hidden)):
+            with patch.object(camera, 'focused_window', side_effect=[ready, ready, first, last] + [ready] * 4), \
+                    patch.object(camera, 'display_size', return_value=(100, 200)), \
+                    patch.object(camera, 'preinstall_tree', side_effect=[(v, None) for v in (valid, snapshot, valid, valid)]) as trees:
+                camera.await_preinstall_launcher(self.now + 3)
+                self.assertEqual(4, trees.call_count)
+
+    def test_preinstall_rejects_wrong_environment_and_never_accepts_a_late_sample(self):
+        with patch.dict(os.environ, GITHUB_ACTIONS='false'), patch.object(camera, 'adb') as adb, \
+                self.assertRaises(AssertionError):
+            camera.main(before_install=True)
+        adb.assert_not_called()
+        for replies in ([b'other\nOK\n'], [b'syn443-ci\nOK\n', b'other'], [b'syn443-ci\nOK\n', b'goldfish', b'0']):
+            with patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
+                    patch.object(camera, 'adb', side_effect=replies), patch.object(camera, 'preinstall_tree') as trees, \
+                    self.assertRaises(AssertionError):
+                camera.main(before_install=True)
+            trees.assert_not_called()
+        ready = 'launcher', ('com.android.launcher3', 'com.android.launcher3.Launcher', b'1')
+        def delayed_tree(deadline):
+            self.advance(.5)
+            return self.launcher_tree(), None
+        with patch.object(camera, 'focused_window', return_value=ready), \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
+                patch.object(camera, 'preinstall_tree', side_effect=delayed_tree) as trees, \
+                self.assertRaisesRegex(AssertionError, 'Pre-install launcher not ready'):
+            camera.await_preinstall_launcher(self.now + 1.5)
+        self.assertEqual(2, trees.call_count)
+
+    def test_preinstall_stops_immediately_on_an_error_in_an_unknown_window(self):
+        root = ET.Element('hierarchy')
+        ET.SubElement(root, 'node', {'package': 'android', 'resource-id': 'android:id/aerr_close',
+                                    'text': 'private-dialog-content'})
+        with patch.object(camera, 'focused_window', return_value=('unknown', None)), \
+                patch.object(camera, 'preinstall_tree', return_value=(root, None)) as trees, \
+                patch.object(camera, 'anr_owner_diagnostic', return_value={'category': 'unknown'}), \
+                patch.object(camera, 'observe_recent_crash_events', return_value=[]), \
+                patch('builtins.print') as emit, self.assertRaisesRegex(AssertionError, 'application crash or ANR'):
+            camera.await_preinstall_launcher(self.now + 60)
+        trees.assert_called_once_with(self.now + 60)
+        self.assertIn('before APK installation', emit.call_args.args[0])
+        self.assertNotIn('private-dialog-content', emit.call_args.args[0])
+
+    def test_preinstall_boot_gaps_require_two_new_fresh_hierarchies(self):
+        ready = 'launcher', ('com.android.launcher3', 'com.android.launcher3.Launcher', b'1')
+        root = ET.tostring(self.launcher_tree())
+        reports = (b'ERROR: null root node returned by UiTestAutomationBridge.\r\n',
+                   b'ERROR: could not get idle state.\n', b'', None, b'', None, None)
+        calls, replies, keys = [], [], []
+        for i, report in enumerate(reports):
+            key = f'{i:016x}'
+            keys.append(key)
+            path = '/data/local/tmp/syn443-launcher-' + key + '.xml'
+            clean = ('shell', 'rm', '-f', path)
+            calls.extend([('shell', 'getprop', 'ro.hardware'), clean, ('shell', 'uiautomator', 'dump', path),
+                          ('shell', 'cat', path), clean])
+            unavailable = subprocess.CalledProcessError(
+                1, ['adb'], output=f'cat: {path}: No such file or directory\r\n'.encode('ascii'))
+            replies.extend([b'ranchu', b'', report or b'', root if report is None else unavailable, b''])
+        with patch.object(camera, 'focused_window', return_value=ready) as focus, \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
+                patch.object(camera.secrets, 'token_hex', side_effect=keys), \
+                patch.object(camera, 'adb', side_effect=replies) as adb, patch('builtins.print') as emit:
+            camera.await_preinstall_launcher(self.now + 60)
+        self.assertEqual([call.args for call in adb.call_args_list], calls)
+        self.assertEqual(focus.call_count, 2 * len(reports))
+        self.assertEqual([call.args[0] for call in emit.call_args_list],
+                         ['Pre-install launcher pending: ' + reason
+                          for reason in ('null_root', 'not_idle', 'missing_file', 'missing_file')])
+
+    def test_preinstall_never_reuses_xml_or_treats_adb_failures_as_boot(self):
+        key = 'b' * 16
+        path = '/data/local/tmp/syn443-launcher-' + key + '.xml'
+        missing = f'cat: {path}: No such file or directory'.encode('ascii')
+        idle = b'ERROR: could not get idle state.'
+        def failed(message, code=1):
+            return subprocess.CalledProcessError(code, ['adb'], output=message)
+        for replies, reason in (
+                ([b'', failed(b'cat: private-value: No such file or directory')], 'read_failed'),
+                ([idle, failed(b'Permission denied')], 'read_failed'),
+                ([idle, failed(missing, 2)], 'read_failed'),
+                ([b'private-value', failed(missing)], 'unexpected_missing_file'),
+                ([idle, ET.tostring(self.launcher_tree())], 'contradictory_dump'),
+                ([b'', b'<hierarchy>'], 'invalid_xml'), ([b'', b'<old/>'], 'invalid_xml'),
+                ([b'', b'x' * 1_048_577], 'read_oversized'),
+                ([failed(b'private-value')], 'dump_failed'),
+                ([subprocess.TimeoutExpired('private-value', 1)], 'dump_timeout'),
+                ([OSError('private-value')], 'dump_transport')):
+            with self.subTest(reason=reason), patch.object(camera.secrets, 'token_hex', return_value=key), \
+                    patch.object(camera, 'adb', side_effect=[b'goldfish', b'', *replies, b'']) as adb, \
+                    patch.object(camera, 'focused_window', return_value=('unknown', None)), \
+                    self.assertRaisesRegex(AssertionError, reason) as failure:
+                camera.await_preinstall_launcher(self.now + 60)
+            self.assertNotIn('private-value', str(failure.exception))
+            self.assertEqual(adb.call_args.args, ('shell', 'rm', '-f', path))
+            self.assertEqual(adb.call_count, 3 + len(replies))
+
+    def test_preinstall_system_error_is_fatal_even_without_an_xml_root(self):
+        unlocked = b'mKeyguardShowing=false\n'
+        ready = b'mCurrentFocus=Window{abc u0 com.android.launcher3/.Launcher}\n'
+        for title in (b'Application Not Responding', b'Application Error', b'Application Crash'):
+            window = b'mCurrentFocus=Window{bed u0 ' + title + b': private-value}\n'
+            for before in (True, False):
+                replies = ([b'mKeyguardShowing=true\n', window] if before else
+                           [unlocked, ready, unlocked, ready + window])
+                with self.subTest(title=title, before=before), \
+                        patch.object(camera, 'adb', side_effect=replies), \
+                        patch.object(camera, 'preinstall_tree', return_value=(None, 'not_idle')) as trees, \
+                        patch('builtins.print') as emit, \
+                        self.assertRaisesRegex(AssertionError, 'application crash or ANR') as failure:
+                    camera.await_preinstall_launcher(self.now + 60)
+                self.assertEqual(trees.call_count, 0 if before else 1)
+                self.assertNotIn('private-value', str(failure.exception))
+                emit.assert_not_called()
+
+    def test_preinstall_missing_root_never_renews_the_deadline(self):
+        with patch.object(camera, 'focused_window', return_value=('unknown', None)), \
+                patch.object(camera, 'preinstall_tree', return_value=(None, 'null_root')), \
+                patch('builtins.print') as emit, self.assertRaisesRegex(AssertionError, 'not ready: null_root'):
+            camera.await_preinstall_launcher(self.now + 60)
+        self.assertEqual(self.now, 60)
+        emit.assert_called_once_with('Pre-install launcher pending: null_root', flush=True)
+        with patch.object(camera, 'adb', return_value=b'ranchu') as adb:
+            self.assertEqual(camera._preinstall_read(self.now + .25, 'hardware', 'shell', 'getprop', 'ro.hardware'),
+                             b'ranchu')
+            adb.assert_called_once_with('shell', 'getprop', 'ro.hardware', timeout=.25)
+            with self.assertRaisesRegex(AssertionError, 'not ready: deadline'):
+                camera._preinstall_read(self.now, 'hardware', 'shell', 'getprop', 'ro.hardware')
+            self.assertEqual(adb.call_count, 1)
+
+    def test_launcher_check_runs_once_before_installs_and_real_denial_still_follows(self):
+        lines = (camera.ROOT / 'tools/run_emulator_tests.sh').read_text(encoding='utf-8').splitlines()
+        wait = 'timeout 90s python3 tools/run_invitation_camera_permission.py --before-install'
+        denial = 'python3 tools/run_invitation_camera_permission.py'
+        self.assertEqual(1, lines.count(wait))
+        self.assertEqual(1, lines.count(denial))
+        self.assertLess(lines.index('adb -e shell wm dismiss-keyguard'), lines.index(wait))
+        installs = [i for i, line in enumerate(lines) if line.startswith('adb -e install -r ')]
+        self.assertLess(lines.index(wait), installs[0])
+        self.assertLess(installs[1], lines.index(denial))
+        self.assertLess(lines.index(denial), installs[2])
+
     def test_preexisting_system_error_fails_before_enrollment_launch(self):
         root = ET.Element('hierarchy')
         ET.SubElement(root, 'node', {'package': 'android', 'resource-id': 'android:id/aerr_wait'})
@@ -383,15 +572,27 @@ class CameraPermissionTest(unittest.TestCase):
         root = self.prompt()
         window = ('permission', (root[0].get('package'), 'grant', b'1'))
         taps = []
-        with patch.object(camera, 'tree', return_value=root) as tree, \
+        sampled = []
+
+        def observe(pressed, deadline):
+            sampled.append(self.now)
+            self.assertEqual(window[1], pressed[0])
+            self.assertEqual(45, deadline)
+            return 'same_ready'
+
+        with patch.object(camera, 'last_press_observation', side_effect=observe), \
+                patch.object(camera, 'tree', return_value=root) as tree, \
                 patch.object(camera, 'focused_window', return_value=window) as focus, \
                 patch.object(camera, 'display_size', return_value=(1080, 1920)) as sizes, \
                 patch.object(camera, 'installed_camera_state', return_value=(False, False)) as state, \
                 patch.object(camera, 'tap', side_effect=lambda _: taps.append(('tap', self.now))), \
                 patch.object(camera, 'short_press', side_effect=lambda _: taps.append(('press', self.now))):
-            with self.assertRaisesRegex(AssertionError, 'taps=3'):
+            with self.assertRaisesRegex(AssertionError, 'taps=3') as failure:
                 camera.deny_camera()
+            self.assertIn("changes=['first', 'same_ready', 'same_ready'], after_last=same_ready", str(failure.exception))
             self.assertEqual(['tap', 'press', 'tap'], [kind for kind, _ in taps])
+            self.assertEqual(1, len(sampled))
+            self.assertGreaterEqual(sampled[0] - taps[-1][1], 2)
             self.assertEqual((6, 6, 6), (sizes.call_count, tree.call_count, focus.call_count))
             times = [t for _, t in taps]
             self.assertTrue(all(2 <= later - earlier for earlier, later in zip(times, times[1:])))
@@ -406,6 +607,72 @@ class CameraPermissionTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     camera.deny_camera()
             self.assertFalse(taps)
+
+    def test_denial_changes_track_each_confirmed_press_without_window_or_layout_data(self):
+        root = self.prompt()
+        moved = self.prompt()
+        moved[1].set('bounds', '[11,120][81,160]')
+        package = root[0].get('package')
+        first = ('permission', (package, 'grant', b'abc123'))
+        second = ('permission', (package, 'grant', b'def456'))
+        with patch.object(camera, 'tree', side_effect=[root] * 4 + [moved] * 2), \
+                patch.object(camera, 'focused_window', side_effect=[first] * 2 + [second] * 4), \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
+                patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
+                patch.object(camera, 'tap') as tap, patch.object(camera, 'short_press') as press, \
+                patch.object(camera, 'last_press_observation', return_value='unavailable') as sample, \
+                self.assertRaisesRegex(AssertionError, 'taps=3') as failure:
+            camera.deny_camera()
+        self.assertEqual([root[1], moved[1]], [call.args[0] for call in tap.call_args_list])
+        press.assert_called_once_with(root[1])
+        sample.assert_called_once()
+        self.assertEqual(second[1], sample.call_args.args[0][0])
+        message = str(failure.exception)
+        self.assertIn("changes=['first', 'window_changed', 'layout_changed'], after_last=unavailable", message)
+        self.assertIn("dispatch_ms=[0, 0, 0]", message)
+        for private in (package, 'abc123', 'def456', moved[1].get('bounds'), root[0].get('text')):
+            self.assertNotIn(private, message)
+
+    def test_final_camera_snapshot_has_no_input_or_decision_authority_and_cleans_up(self):
+        root = self.prompt()
+        package = root[0].get('package')
+        window = package, 'grant', b'abc123'
+        pressed = window, camera.camera_layout(list(root), root[1], (100, 200))
+        self.assertEqual('no_budget', camera.last_press_observation(pressed, 17))
+        camera.adb.assert_not_called()
+        moved = self.prompt()
+        moved[2].set('bounds', '[11,70][81,110]')
+        unsafe = self.prompt()
+        unsafe.set('rotation', '1')
+        ready = ('permission', window)
+        xml = ET.tostring(root)
+        for data, focus, expected in (
+                (xml, ready, 'same_ready'),
+                (xml, ('permission', (package, 'grant', b'def456')), 'window_changed'),
+                (ET.tostring(moved), ready, 'layout_changed'),
+                (ET.tostring(unsafe), ready, 'unsafe_layout'),
+                (b'<hierarchy/>', ready, 'no_target'),
+                (xml, ('keyguard', None), 'wrong_window'),
+                (xml, ('unavailable', None), 'unavailable'),
+                (b'<private-window/>', ready, 'unavailable'),
+                (b'private-invalid-xml', ready, 'unavailable'),
+                (b'x' * 1_048_577, ready, 'unavailable'),
+                (subprocess.TimeoutExpired('private-error', 1), ready, 'unavailable')):
+            replies = [b'ranchu', b'Physical size: 100x200\n', b'', data, b'']
+            with self.subTest(expected=expected), patch.object(camera, 'adb', side_effect=replies) as adb, \
+                    patch.object(camera, 'focused_window', return_value=focus), \
+                    patch.object(camera, 'installed_camera_state') as state, patch('builtins.print') as report:
+                self.assertEqual(expected, camera.last_press_observation(pressed, 20))
+                state.assert_not_called()
+                report.assert_not_called()
+                calls = adb.call_args_list
+                path = calls[2].args[-1]
+                self.assertRegex(path, r'^/data/local/tmp/syn443-denial-[0-9a-f]{16}\.xml$')
+                self.assertEqual([('shell', 'getprop', 'ro.hardware'), ('shell', 'wm', 'size'),
+                                  ('shell', 'uiautomator', 'dump', path), ('shell', 'cat', path),
+                                  ('shell', 'rm', '-f', path)], [item.args for item in calls])
+                self.assertEqual([1, 3, 5, 1, 1], [item.kwargs['timeout'] for item in calls])
+        camera.tap.assert_not_called()
 
     def test_last_press_always_has_one_read_even_if_settling_crosses_input_deadline(self):
         root = self.prompt()

@@ -201,7 +201,10 @@ class BoundedHttp:AutoCloseable {
                     else if (scope.writeAdmitted) remaining()
                     output.write(request)
                     if(contentLength!=null) {
-                        if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
+                        if (uri.rawPath == DiagnosticCounterDelivery.PATH || uri.rawPath == RuntimeObservation.PATH) {
+                            remaining()
+                            route?.check()
+                        }
                         checkWriteAdmission()
                         if (archive) { route?.check(); remaining() }
                         if (archiveBody != null) archiveBody.write(output) else output.write(checkNotNull(safeBody))

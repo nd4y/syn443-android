@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import io.syn443.android.chat.SupportActivity
 import io.syn443.android.support.DiagnosticsActivity
 import io.syn443.android.update.UpdateActivity
+import io.syn443.android.vpn.AdminPanelShortcut
 import io.syn443.android.vpn.LoginControls
 import io.syn443.android.vpn.VpnControls
 import io.syn443.decision.Coordinator
@@ -60,18 +61,30 @@ internal enum class HomeDestination(
 }
 
 @Composable
-internal fun HomeNavigation(onOpen: (HomeDestination) -> Unit) {
+internal fun HomeNavigation(admin: AdminPanelShortcut? = null, onOpen: (HomeDestination) -> Unit) {
     Text("Приложение", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
         val destinations = HomeDestination.entries
+        val count = destinations.size + if (admin == null) 0 else 1
         destinations.forEachIndexed { index, destination ->
             SegmentedListItem(
                 onClick = { onOpen(destination) },
-                shapes = ListItemDefaults.segmentedShapes(index, destinations.size),
+                shapes = ListItemDefaults.segmentedShapes(index, count),
                 modifier = Modifier.fillMaxWidth().testTag(destination.tag),
                 trailingContent = { Icon(painterResource(R.drawable.ic_next), contentDescription = null) },
             ) {
                 Text(destination.title)
+            }
+        }
+        if (admin != null) {
+            SegmentedListItem(
+                onClick = admin.open,
+                enabled = admin.enabled,
+                shapes = ListItemDefaults.segmentedShapes(destinations.size, count),
+                modifier = Modifier.fillMaxWidth().testTag("menu-admin-panel"),
+                trailingContent = { Icon(painterResource(R.drawable.ic_next), contentDescription = null) },
+            ) {
+                Text("Администрирование")
             }
         }
     }
@@ -107,8 +120,9 @@ private fun Home(consentGeneration: Long) {
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth().testTag("support-diagnostics"),
                 ) { Text("Диагностический архив") }
+            }, navigation = { panel ->
+                HomeNavigation(panel) { context.startActivity(it.intent(context)) }
             })
-            HomeNavigation { context.startActivity(it.intent(context)) }
         }
         if (BuildConfig.DEBUG) {
             var demoOpen by rememberSaveable { mutableStateOf(false) }

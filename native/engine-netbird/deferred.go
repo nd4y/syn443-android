@@ -382,13 +382,25 @@ func (d *Deferred) run() {
 			d.set("NeedsAction", "identity_metadata_unavailable", retry)
 			return
 		}
-		if d.options.RecoverExisting && errors.Is(err, errManagedIdentity) || errors.Is(err, errLocalIdentity) {
+		// Stop has drained Start. Its result may have arrived after the
+		// startup deadline. Do not retry with a pending setup credential
+		// when the SDK succeeded but could not commit the start marker.
+		if peer.startRecordFailed.Load() || errors.Is(err, errManagedIdentity) || errors.Is(err, errLocalIdentity) {
 			d.set("NeedsAction", "identity_unavailable", retry)
 			return
 		}
 		switch status.Code(err) {
 		case codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition:
-			d.set("NeedsAction", "enrollment_rejected", retry)
+			// After a lost reply the SDK may surface the guard's rejection of
+			// its own retry. Back off and let a new owner try the sealed keys.
+			if peer.setupAdmitted.Load() {
+				break
+			}
+			reason := "enrollment_rejected"
+			if peer.recoveringSetup.Load() {
+				reason = "enrollment_unconfirmed"
+			}
+			d.set("NeedsAction", reason, retry)
 			return
 		}
 		retry.Attempt = min(30, retry.Attempt+1)
@@ -530,7 +542,7 @@ func DeferredStatus() string {
 	diagnostics := unknownDiagnostics(views.Diagnostics, false)
 	if diagnosticRaw != "" {
 		var owned diagnosticReport
-		if decodeReport(diagnosticRaw, &owned) && validDiagnosticReport(owned) {
+		if decodeReport(diagnosticRaw, &owned) && owned.validFor(current) {
 			diagnostics = owned
 		}
 	}

@@ -11,13 +11,18 @@ import kotlinx.serialization.json.*
 object OverlayAssignments {
     private val runtimeFields = setOf("setup_key", "state_directory", "managed_namespace", "credential_pending", "recover_existing")
     private val modelFields = setOf("providerType", "identityRef", "engineRef", "providerConfig")
+    // Only the device-local projector may materialize these fields. A signed
+    // policy or a legacy outbound must not activate a private manual check.
+    private val deviceProjection = setOf("local_namespace", "local_identity_evidence",
+        "local_peer_service", "peer_service", "local_registration")
     private val canonicalFields = runtimeFields + setOf("type", "managed", "management_url")
 
     /** Legacy imports may still carry the exact operator setup field.
      * Neither legacy nor managed JSON can set internal model properties. */
     fun validateFieldNames(fields: Set<String>) {
         require("type" in fields && fields.none { key ->
-            RestrictedNetBirdPolicy.isHoldField(key) || modelFields.any { key.equals(it, ignoreCase = true) } ||
+            deviceProjection.any { key.equals(it, ignoreCase = true) } ||
+                RestrictedNetBirdPolicy.isHoldField(key) || modelFields.any { key.equals(it, ignoreCase = true) } ||
                 canonicalFields.any { key != it && key.equals(it, ignoreCase = true) }
         })
     }

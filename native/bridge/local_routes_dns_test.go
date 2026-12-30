@@ -28,9 +28,11 @@ import (
 // No tun, system DNS, external sockets, subscriptions or stored peer identity.
 // The physical resolver also answers locally so a public fallback is observable.
 type localDNSPlatform struct {
-	state    string
+	state    atomic.Value // string
 	sockets  atomic.Int32
 	physical atomic.Int32
+	public   atomic.Int32
+	private  atomic.Int32
 }
 
 func (p *localDNSPlatform) Protect(int32) error {
@@ -39,7 +41,9 @@ func (p *localDNSPlatform) Protect(int32) error {
 }
 func (*localDNSPlatform) PhysicalInterfaces() (string, error)                { return "", nil }
 func (*localDNSPlatform) OwnerUid(int32, string, int32, string, int32) int32 { return -1 }
-func (p *localDNSPlatform) NetworkState(string, int32, bool) (string, error) { return p.state, nil }
+func (p *localDNSPlatform) NetworkState(string, int32, bool) (string, error) {
+	return p.state.Load().(string), nil
+}
 func (p *localDNSPlatform) ExchangeDNS(raw []byte) ([]byte, error) {
 	p.physical.Add(1)
 	request := new(mdns.Msg)
@@ -69,13 +73,21 @@ func localDNSAnswer(request *mdns.Msg, id byte) (*mdns.Msg, error) {
 
 type localDNSAnswerTransport struct {
 	dns.TransportAdapter
-	id byte
+	id       byte
+	platform *localDNSPlatform
 }
 
 func (*localDNSAnswerTransport) Start(adapter.StartStage) error { return nil }
 func (*localDNSAnswerTransport) Close() error                   { return nil }
 func (*localDNSAnswerTransport) Reset()                         {}
 func (d *localDNSAnswerTransport) Exchange(_ context.Context, request *mdns.Msg) (*mdns.Msg, error) {
+	// Count even a failed exchange, including AAAA, before decoding a reply.
+	d.platform.public.Add(1)
+	for _, question := range request.Question {
+		if mdns.IsSubDomain("private.example.invalid.", question.Name) {
+			d.platform.private.Add(1)
+		}
+	}
 	return localDNSAnswer(request, d.id)
 }
 
@@ -156,10 +168,14 @@ func localDNSRuntime(t *testing.T, state string, change func([]map[string]any)) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &localDNSPlatform{state: state}
+	p := &localDNSPlatform{}
+	p.state.Store(state)
 	allowed, physical := netbird.DiagnosticsAllowed, netbird.PhysicalResolver
 	t.Cleanup(func() {
 		netbird.DiagnosticsAllowed, netbird.PhysicalResolver = allowed, physical
+		if p.private.Load() != 0 {
+			t.Error("internal DNS question reached a public transport")
+		}
 		if p.sockets.Load() != 0 {
 			t.Error("DNS preflight or routing attempted an external socket")
 		}
@@ -210,7 +226,7 @@ func TestLocalRoutesMixedDNSRouting(t *testing.T) {
 			// replace external exchanges with distinct local answers by tag.
 			// DNS rules, tokenized SSIDs, rule sets and the real caches stay live.
 			dns.RegisterTransport[byte](registry, "fixture", func(_ context.Context, _ log.ContextLogger, tag string, id byte) (adapter.DNSTransport, error) {
-				return &localDNSAnswerTransport{dns.NewTransportAdapter("fixture", tag, nil), id}, nil
+				return &localDNSAnswerTransport{dns.NewTransportAdapter("fixture", tag, nil), id, p}, nil
 			})
 			for _, row := range []struct {
 				tag, kind, dependency string
@@ -238,11 +254,7 @@ func TestLocalRoutesMixedDNSRouting(t *testing.T) {
 				}
 			}
 			exchange := func(host, outbound string, kind uint16) (*mdns.Msg, error) {
-				queryCtx, cancel := context.WithTimeout(ctx, time.Second)
-				defer cancel()
-				queryCtx = adapter.WithContext(queryCtx, &adapter.InboundContext{Outbound: outbound})
-				q := new(mdns.Msg).SetQuestion(mdns.Fqdn(host), kind)
-				return r.dnsRouter.Exchange(queryCtx, q, adapter.DNSQueryOptions{})
+				return exchangeLocalDNS(r, host, outbound, kind, adapter.DNSQueryOptions{})
 			}
 			for _, query := range []struct {
 				name, outbound string
@@ -293,10 +305,65 @@ func TestLocalRoutesMixedDNSRouting(t *testing.T) {
 				reply == nil || len(reply.Answer) != 1 || p.physical.Load() != 1 {
 				t.Fatal("physical resolver unavailable")
 			}
-			if _, err := exchange("host.private.example.invalid", "", mdns.TypeA); err == nil || p.physical.Load() != 1 {
-				t.Fatal("inactive NetBird DNS did not fail closed")
+			if network.name != "home" {
+				checkLocalNetBirdDNS(t, r, p, network.exact)
+				return
 			}
+			t.Run("before_refresh", func(t *testing.T) {
+				checkLocalNetBirdDNS(t, r, p, network.exact)
+			})
+			p.state.Store("wifi\nDifferent fixture")
+			r.RefreshRouteIdentity()
+			t.Run("after_refresh", func(t *testing.T) {
+				checkLocalNetBirdDNS(t, r, p, 12)
+			})
 		})
+	}
+}
+
+func exchangeLocalDNS(r *Runtime, host, outbound string, kind uint16, options adapter.DNSQueryOptions) (*mdns.Msg, error) {
+	ctx, cancel := context.WithTimeout(r.routes.ctx, time.Second)
+	defer cancel()
+	ctx = adapter.WithContext(ctx, &adapter.InboundContext{Outbound: outbound})
+	q := new(mdns.Msg).SetQuestion(mdns.Fqdn(host), kind)
+	return r.dnsRouter.Exchange(ctx, q, options)
+}
+
+func checkLocalNetBirdDNS(t *testing.T, r *Runtime, p *localDNSPlatform, networkID byte) {
+	t.Helper()
+	// A repeated question must reach a transport even after an SSID change.
+	uncached := adapter.DNSQueryOptions{DisableCache: true}
+	for _, control := range []struct {
+		host, outbound string
+		want           byte
+	}{
+		{"network.example.invalid", "", networkID}, // wire at home, legacy-default away
+		{"default.example.invalid", "", 13},        // dns.final: plain
+		{"default.example.invalid", "primary", 11}, // outbound:any: legacy-direct
+	} {
+		before := p.public.Load()
+		reply, err := exchangeLocalDNS(r, control.host, control.outbound, mdns.TypeA, uncached)
+		if err != nil || reply == nil || len(reply.Answer) != 1 || p.public.Load() != before+1 {
+			t.Fatal("public DNS control did not reach exactly one transport", control.want)
+		}
+		record, ok := reply.Answer[0].(*mdns.A)
+		if !ok || !record.A.Equal(net.IPv4(192, 0, 2, control.want)) {
+			t.Fatal("wrong public DNS control transport", control.want)
+		}
+	}
+	before := p.public.Load()
+	for _, host := range []string{"private.example.invalid", "host.private.example.invalid"} {
+		for _, outbound := range []string{"", "primary"} {
+			for _, kind := range []uint16{mdns.TypeA, mdns.TypeAAAA} {
+				reply, err := exchangeLocalDNS(r, host, outbound, kind, uncached)
+				if reply != nil || err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					t.Fatal("inactive NetBird DNS did not fail closed", host, outbound, kind)
+				}
+				if p.public.Load() != before || p.private.Load() != 0 || p.physical.Load() != 1 {
+					t.Fatal("inactive NetBird DNS attempted fallback", host, outbound, kind)
+				}
+			}
+		}
 	}
 }
 

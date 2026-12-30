@@ -20,6 +20,12 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                      'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
                      'TestLocalActivityTracksTUNRuleIdentityAndDefault',
                      'TestLocalGroupsObserveURLTestButCannotOverrideIt',
+                     'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
+                     'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
+                     'TestLocalReplyExcludesNestedDialAndSharedCarrier',
+                     'TestLocalReplyBoundsAndConcurrentObservation',
+                     'TestLocalReplyTCPKeepsSelectedChainAcrossSwitch',
+                     'TestLocalReplyUDPKeepsSelectedVLESSAcrossSwitch',
                      'TestLocalRoutesMixedDNSRouting'):
             with self.subTest(case=case):
                 self.assertIn(case, names)
@@ -33,7 +39,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(204, verify(rows, names, package))
+        self.assertEqual(240, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -41,6 +47,60 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
         for stream in ('native-tests', 'native-race-tests'):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
+
+    def test_local_xhttp_import_requires_both_echoes_and_denials(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        root = 'TestLocalXHTTPImportedOptions'
+        required = {root, root + '/packet-up/valid', root + '/packet-up/wrong-uuid',
+                    root + '/stream-one/valid', root + '/stream-one/wrong-uuid'}
+        self.assertEqual(required, {name for name in names if name.startswith(root)})
+        for name in required:
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
+
+    def test_real_ipv6_destinations_require_separate_delivery_and_denial_proofs(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        ssh = 'TestRegisteredSSHIPv6Loopback'
+        resolver = 'TestRegisteredProxyDNSAAAAIPv6'
+        required = {ssh, resolver}
+        required.update(f'{ssh}/{case}' for case in ('valid', 'wrong-host', 'denied-destination'))
+        required.update(f'{resolver}/{path}/{case}' for path in ('https-connect', 'socks5-udp')
+                        for case in ('valid', 'wrong-password'))
+        self.assertEqual(required, {name for name in names if name.startswith((ssh, resolver))})
+        for name in sorted(required):
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
+
+    def test_dns_paths_require_each_network_and_each_entry_and_exit_outcome(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        chain = 'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP'
+        local = 'TestLocalRoutesMixedDNSRouting'
+        required = {chain, local, local + '/home/before_refresh', local + '/home/after_refresh'}
+        required.update(f'{local}/{network}' for network in ('home', 'other', 'mobile'))
+        required.update(f'{chain}/{transport}/{result}' for transport in ('udp', 'tcp')
+                        for result in ('valid', 'wrong-host', 'wrong-uuid'))
+        carrier = 'TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP'
+        required.add(carrier)
+        required.update(carrier + '/' + case for case in ('valid', 'wrong-carrier-uuid', 'wrong-exit-uuid'))
+        self.assertEqual(required, {name for name in names if name.startswith((chain, local, carrier))})
+        for name in sorted(required):
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
 
     def test_authenticated_hops_and_udp_require_distinct_bridge_outcomes(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
@@ -179,7 +239,16 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         self.assertIn('TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof', PATH_REQUIRED)
         self.assertIn('TestPrivateDNSWitnessFollowsOnlyDecisiveFailures', PATH_REQUIRED)
         self.assertIn('TestPrivateDNSRcodeRequiresTypedFailure', PATH_REQUIRED)
-        self.assertEqual(64, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
+        package = 'io.syn443/bridge'
+        self.assertEqual(66, verify(self.rows(PATH_REQUIRED, package=package), PATH_REQUIRED, package))
+        for name in ('TestPrivateTCPReplyRequiresWinningRoutedStream', 'TestPrivateTCPReplyRejectsUnboundAndRetiredChoices'):
+            self.assertIn(name, PATH_REQUIRED)
+            others = self.rows(PATH_REQUIRED - {name}, package=package)
+            passed = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), passed * 2, passed[::-1], passed[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, PATH_REQUIRED, package)
         for rows in [self.rows(PATH_REQUIRED), self.rows(sorted(PATH_REQUIRED)[:-1], package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='skip', package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='fail', package='io.syn443/bridge')]:

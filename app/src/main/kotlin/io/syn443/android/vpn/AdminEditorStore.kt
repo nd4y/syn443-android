@@ -50,14 +50,17 @@ internal class AdminEditorPending internal constructor(val action:String,val req
 }
 
 internal class AdminEditorRecord internal constructor(val revision:Long,val owner:AdminEditorOwner,
-    proposal:ByteArray,val pending:AdminEditorPending?=null,val closed:Boolean=false) {
-    val version:Int get()=1
+    proposal:ByteArray,val pending:AdminEditorPending?=null,val closed:Boolean=false,val initialBinding:String="") {
+    val version:Int get()=if(initialBinding.isEmpty())1 else 2
     private val ownedProposal=proposal.also {require(it.size<=AdminEditorStore.MAX_TEXT)}.copyOf()
     val proposal:ByteArray get()=ownedProposal.copyOf()
     override fun equals(other:Any?)=other is AdminEditorRecord && revision==other.revision && owner==other.owner &&
-        closed==other.closed && ownedProposal.contentEquals(other.ownedProposal) && pending==other.pending
-    override fun hashCode()=31*(31*(31*(31*revision.hashCode()+owner.hashCode())+closed.hashCode())+
-        ownedProposal.contentHashCode())+(pending?.hashCode() ?: 0)
+        closed==other.closed && initialBinding==other.initialBinding && ownedProposal.contentEquals(other.ownedProposal) && pending==other.pending
+    override fun hashCode():Int {
+        val original=31*(31*(31*(31*revision.hashCode()+owner.hashCode())+closed.hashCode())+
+            ownedProposal.contentHashCode())+(pending?.hashCode() ?: 0)
+        return if(initialBinding.isEmpty())original else 31*original+initialBinding.hashCode()
+    }
     override fun toString()="AdminEditorRecord([redacted])"
 }
 
@@ -85,7 +88,9 @@ internal class AdminEditorStore private constructor(context:Context,private val 
         internal const val MAX_FRAME=MAX_PLAIN+29
         private const val MAX_REVISION=9_007_199_254_740_991L
         private const val MAGIC=0x53414531
-        private val actions=setOf("layers.draft.put","layers.draft.discard","preview.request","publish")
+        private val initialActions=setOf("preview.request","publish")
+        private val actions=setOf("layers.draft.put","layers.draft.discard")+initialActions
+        private fun allowedActions(record:AdminEditorRecord)=if(record.initialBinding.isEmpty())actions else initialActions
         private val objectId=Regex("[A-Za-z0-9_-]{1,64}")
         private val requestId=Regex("[A-Za-z0-9_-]{24,128}")
         private val sha256=Regex("[a-f0-9]{64}")
@@ -120,10 +125,12 @@ internal class AdminEditorStore private constructor(context:Context,private val 
         }
         private fun valid(record:AdminEditorRecord) {
             require(record.revision in 1..MAX_REVISION);valid(record.owner)
+            val initial=record.initialBinding.isNotEmpty()
+            require(!initial || (!record.closed && hash43(record.initialBinding)))
             val proposal=record.proposal
-            try {utf8(proposal);if(record.closed)require(proposal.isEmpty() && record.pending==null)}finally {proposal.fill(0)}
+            try {utf8(proposal,if(initial)1 else 0);if(record.closed)require(proposal.isEmpty() && record.pending==null)}finally {proposal.fill(0)}
             record.pending?.let {pending ->
-                require(pending.action in actions && requestId.matches(pending.requestId))
+                require(pending.action in allowedActions(record) && requestId.matches(pending.requestId))
                 val body=pending.body;val replay=pending.replayContext
                 try {utf8(body,1);utf8(replay,1,MAX_REPLAY_CONTEXT)}finally {body.fill(0);replay.fill(0)}
             }
@@ -153,7 +160,7 @@ internal class AdminEditorStore private constructor(context:Context,private val 
         try {
             DataOutputStream(buffer).use {output ->
                 fun text(value:String) {val bytes=value.toByteArray(Charsets.US_ASCII);output.writeInt(bytes.size);output.write(bytes)}
-                output.writeInt(MAGIC);output.writeInt(1);output.writeLong(record.revision);output.writeByte(if(record.closed)1 else 0)
+                output.writeInt(MAGIC);output.writeInt(record.version);output.writeLong(record.revision);output.writeByte(if(record.closed)1 else 0)
                 text(record.owner.serviceHash);text(record.owner.actor);text(record.owner.deviceId);text(record.owner.draftId)
                 output.writeInt(proposal.size);output.write(proposal)
                 output.writeByte(if(record.pending==null)0 else 1)
@@ -161,6 +168,8 @@ internal class AdminEditorStore private constructor(context:Context,private val 
                     text(pending.action);text(pending.requestId);output.writeInt(checkNotNull(body).size);output.write(body)
                     output.writeInt(checkNotNull(replay).size);output.write(replay)
                 }
+                // Only the encrypted slot changes version. Ordinary records and closed tombstones stay v1.
+                if(record.initialBinding.isNotEmpty())text(record.initialBinding)
             }
             return buffer.toByteArray().also {require(it.size<=MAX_PLAIN)}
         }finally {proposal.fill(0);body?.fill(0);replay?.fill(0)}
@@ -179,7 +188,8 @@ internal class AdminEditorStore private constructor(context:Context,private val 
                     require(raw.all {it.toInt() in 0..127});raw.toString(Charsets.US_ASCII)
                 }finally {raw.fill(0)}
             }
-            require(input.readInt()==MAGIC && input.readInt()==1)
+            require(input.readInt()==MAGIC)
+            val version=input.readInt();require(version==1 || (version==2 && !promotion))
             val revision=input.readLong();val closed=input.readUnsignedByte();require(closed in 0..1)
             val owner=AdminEditorOwner(text(43,43),text(43,43),text(64),text(64))
             val proposal=bytes(MAX_TEXT);var body:ByteArray?=null;var replay:ByteArray?=null
@@ -189,8 +199,9 @@ internal class AdminEditorStore private constructor(context:Context,private val 
                     val action=text(32);val id=text(128,24);body=bytes(MAX_TEXT,1);replay=bytes(MAX_REPLAY_CONTEXT,1)
                     AdminEditorPending(action,id,checkNotNull(body),checkNotNull(replay))
                 }
+                val initialBinding=if(version==2)text(43,43) else ""
                 require(input.read()==-1)
-                return AdminEditorRecord(revision,owner,proposal,pending,closed==1).also(::valid)
+                return AdminEditorRecord(revision,owner,proposal,pending,closed==1,initialBinding).also(::valid)
             }finally {proposal.fill(0);body?.fill(0);replay?.fill(0)}
         }
     }
@@ -252,15 +263,18 @@ internal class AdminEditorStore private constructor(context:Context,private val 
         return record
     }
     /** Only explicit pristine creation or consumption of an authenticated closed tombstone is allowed. */
-    fun create(owner:AdminEditorOwner,proposal:ByteArray):AdminEditorRecord {
+    fun create(owner:AdminEditorOwner,proposal:ByteArray,initialBinding:String=""):AdminEditorRecord {
         worker();checked {require(proposal.size<=MAX_TEXT)};val owned=proposal.copyOf()
         try {
-            checked {valid(owner);utf8(owned)}
+            checked {
+                valid(owner);utf8(owned)
+                require(initialBinding.isEmpty() || (!promotion && owned.isNotEmpty() && hash43(initialBinding)))
+            }
             return synchronized(lock) {
                 val previous=readLocked()
                 if(previous!=null && !previous.closed)throw AdminEditorStorageException(AdminEditorStorageFailure.ALREADY_EXISTS)
                 if(previous?.revision==MAX_REVISION)throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)
-                val next=AdminEditorRecord((previous?.revision ?: 0)+1,owner,owned)
+                val next=AdminEditorRecord((previous?.revision ?: 0)+1,owner,owned,initialBinding=initialBinding)
                 writeLocked(next,previous==null)
             }
         }finally {owned.fill(0)}
@@ -325,14 +339,14 @@ internal class AdminEditorStore private constructor(context:Context,private val 
                 throw AdminEditorStorageException(AdminEditorStorageFailure.OWNER_MISMATCH)
             if(record.owner.serviceHash==serviceHash)return@synchronized if(record.closed)null else record
             // Only the caller's exact CURRENT verified discovery binding may
-            // identify an active v1 owner. Unknown past floors remain opaque.
+            // identify an active owner. Unknown past floors remain opaque.
             if(record.closed || legacyServiceHash.isEmpty() || record.owner.serviceHash!=legacyServiceHash)
                 throw AdminEditorStorageException(AdminEditorStorageFailure.OWNER_MISMATCH)
             if(record.revision==MAX_REVISION)throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)
             val proposal=record.proposal
             try {
                 val owner=record.owner.copy(serviceHash=serviceHash)
-                writeLocked(AdminEditorRecord(record.revision+1,owner,proposal,record.pending),false)
+                writeLocked(AdminEditorRecord(record.revision+1,owner,proposal,record.pending,initialBinding=record.initialBinding),false)
             }finally {proposal.fill(0)}
         }
     }
@@ -343,6 +357,7 @@ internal class AdminEditorStore private constructor(context:Context,private val 
             return synchronized(lock) {
                 val actual=current(expected)
                 if(actual.pending!=null)throw AdminEditorStorageException(AdminEditorStorageFailure.PENDING)
+                if(actual.initialBinding.isNotEmpty())throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)
                 writeLocked(AdminEditorRecord(actual.revision+1,actual.owner,owned),false)
             }
         }finally {owned.fill(0)}
@@ -352,12 +367,17 @@ internal class AdminEditorStore private constructor(context:Context,private val 
         worker();checked {require(body.size in 1..MAX_TEXT && replayContext.size in 1..MAX_REPLAY_CONTEXT)}
         val owned=body.copyOf();val replay=replayContext.copyOf()
         try {
-            checked {valid(expected);require(action in actions && requestId.matches(requestID));utf8(owned,1);utf8(replay,1,MAX_REPLAY_CONTEXT)}
+            checked {
+                valid(expected)
+                require(action in allowedActions(expected) && requestId.matches(requestID))
+                utf8(owned,1);utf8(replay,1,MAX_REPLAY_CONTEXT)
+            }
             return synchronized(lock) {
                 val actual=current(expected)
                 if(actual.pending!=null)throw AdminEditorStorageException(AdminEditorStorageFailure.PENDING)
                 val proposal=actual.proposal
-                try {writeLocked(AdminEditorRecord(actual.revision+1,actual.owner,proposal,AdminEditorPending(action,requestID,owned,replay)),false)}
+                try {writeLocked(AdminEditorRecord(actual.revision+1,actual.owner,proposal,
+                    AdminEditorPending(action,requestID,owned,replay),initialBinding=actual.initialBinding),false)}
                 finally {proposal.fill(0)}
             }
         }finally {owned.fill(0);replay.fill(0)}
@@ -372,7 +392,12 @@ internal class AdminEditorStore private constructor(context:Context,private val 
                 val pending=actual.pending ?: throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)
                 if(pending.requestId!=requestID || pending.bodySha256!=bodySha256)
                     throw AdminEditorStorageException(AdminEditorStorageFailure.STALE)
-                writeLocked(AdminEditorRecord(actual.revision+1,actual.owner,owned),false)
+                if(actual.initialBinding.isNotEmpty()) {
+                    val original=actual.proposal
+                    try {if(!owned.contentEquals(original))throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)}
+                    finally {original.fill(0)}
+                }
+                writeLocked(AdminEditorRecord(actual.revision+1,actual.owner,owned,initialBinding=actual.initialBinding),false)
             }
         }finally {owned.fill(0)}
     }

@@ -120,6 +120,9 @@ instrumentation_display="$screen_original"
 adb -e shell settings put global stay_on_while_plugged_in 7
 adb -e shell input keyevent KEYCODE_WAKEUP
 adb -e shell wm dismiss-keyguard
+# Boot completion alone does not establish a responsive launcher. No test
+# provider exists yet. Require two fresh, stable UI observations before install.
+timeout 90s python3 tools/run_invitation_camera_permission.py --before-install
 # Exercise real denial before any other app scenario can leave a system dialog
 # in the AVD. Use a fresh install again for passive capture and instrumentation.
 adb -e install -r app/build/outputs/apk/debug/app-debug.apk
@@ -149,9 +152,10 @@ adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 # Observe it from the app UID before the long instrumentation matrix starts.
 python3 tools/run_enrolled_vpn.py --prepare-wifi
 # API 37 observed 442 s across the login and two admin classes alone.
-# Separate the growing local route matrix after the ordinary runner reached
-# 1269/1303 at 1500 s on API 37. Preserve each prior invocation limit and
-# the whole Actions job deadline, with 120 s for wrapper overhead and cleanup.
+# Run the 48 admin UI cases next, before chat storage/media and local routes.
+# All six phases are mandatory. Their individual ceilings can sum to more
+# than this independent wall-clock limit, which includes wrapper overhead.
+# The separate Actions job deadline is unchanged.
 instrumentation_seconds=1200
 if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
 if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 360 + 600 + 600 + 120))s" \
@@ -187,6 +191,8 @@ python3 tools/run_local_route_import.py --schedule || local_failed=1
 if [ "$local_failed" != 0 ]; then exit 1; fi
 install_fresh_vpn_fixture
 if [ "$emulator_sdk" = 35 ]; then
+  python3 tools/run_packaged_ssh.py run || result=1
+  install_fresh_vpn_fixture
   # Each fixture must remove only its owned mappings and leave no state for the next.
   editor_fixture_reverses="$(adb -e reverse --list)"
   python3 tools/run_ac27_conflict_fixture.py run || result=1

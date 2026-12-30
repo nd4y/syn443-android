@@ -64,6 +64,7 @@ type privateAdaptiveOwnerReport struct {
 	WorkAgeMS            int64                    `json:"workAgeMs"`
 	SelectionToken       uint64                   `json:"selectionToken,omitempty"`
 	RecheckHints         []privatePathRecheckHint `json:"recheckHints"`
+	TCPReplies           []privateTCPReply        `json:"tcpReplies,omitempty"`
 	CheckPlan            *routeCheckPlanReport    `json:"checkPlan,omitempty"`
 	IngressFailure       *privateIngressFailure   `json:"ingressFailure,omitempty"`
 }
@@ -449,7 +450,9 @@ func (o *privateAdaptiveOwner) snapshot() string {
 	o.hub.pool.mu.Lock()
 	report.RecheckHints = []privatePathRecheckHint{}
 	if report.Ready {
-		report.RecheckHints = o.hub.pool.recheckHintsLocked(o.hub.pool.lease.clock())
+		now := o.hub.pool.lease.clock()
+		report.RecheckHints = o.hub.pool.recheckHintsLocked(now)
+		report.TCPReplies = o.hub.pool.tcpRepliesLocked(now)
 	}
 	if selector := o.hub.groups[report.Group]; selector != nil {
 		report.GroupSelected = selector.validLocked() && selector.active != nil
@@ -464,6 +467,11 @@ func (o *privateAdaptiveOwner) snapshot() string {
 		o.report.CheckPlan, report.CheckPlan = o.report.CheckPlan.unknown(), report.CheckPlan.unknown()
 	}
 	raw, err := json.Marshal(report)
+	if len(report.TCPReplies) > 0 && len(raw) > 32768 {
+		// Optional diagnostics can never crowd out the selection receipt.
+		report.TCPReplies = nil
+		raw, err = json.Marshal(report)
+	}
 	if err != nil || len(raw) > 32768 {
 		return `{"request":"","running":false,"ready":false,"code":"unavailable"}`
 	}
