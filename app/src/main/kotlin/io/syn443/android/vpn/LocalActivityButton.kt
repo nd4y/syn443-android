@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -12,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,8 +109,15 @@ internal fun LocalActivityButton(
             }
         },
         text = {
+            val list = rememberLazyListState()
+            val phase = period?.phase
+            // A retained rule key can keep the explanation above the viewport.
+            // Reveal it once when the mark is lost, never on a routine refresh.
+            if (phase == LocalActivityPeriod.Phase.RESET || phase == LocalActivityPeriod.Phase.EXPIRED) {
+                LaunchedEffect(phase) { list.scrollToItem(0) }
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("local-activity-list"),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                state = list, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (period != null) item { ActivityMark(period, start) }
                 item {
                     Text("Счётчики TCP и UDP показывают выбор выхода для новых соединений и сеансов. " +

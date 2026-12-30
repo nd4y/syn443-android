@@ -266,19 +266,25 @@ internal fun LocalRouteControls(
     wallMs: () -> Long = System::currentTimeMillis,
     observeClock: @Composable (() -> Unit) -> Unit = { onChange -> SubscriptionClockEvents(onChange) },
     subscriptionCall: (suspend (String, Bundle?) -> JSONObject)? = null,
+    inView: () -> Boolean = { true },
     legacyImport: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
     // Retire only the readback on handover. The SAF picker and transfer must
     // survive temporary loss of visibility while importing with VPN off.
-    var state by remember(current, generation, desiredOn, revision, networkEpoch, engineActive) {
+    var state by remember(current, inView, generation, desiredOn, revision, networkEpoch, engineActive) {
         mutableStateOf<JSONObject?>(null)
     }
     // Only numeric baselines can span a trip to another app. Names and
     // snapshots leave composition when the screen is no longer visible.
     val period = remember { LocalActivityPeriod() }
     val periodOwner = remember(uri, generation, desiredOn, revision, networkEpoch, engineActive) { Any() }
+    // STOP and START can share a frame. Retire a pending baseline even when
+    // cancellation wins the race with its reply and current never became false.
+    DisposableEffect(inView) {
+        onDispose { period.pause() }
+    }
     val periodDeadline = period.deadline
     LaunchedEffect(periodDeadline) {
         if (periodDeadline != null) {
@@ -296,11 +302,13 @@ internal fun LocalRouteControls(
     fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
     suspend fun subscription(action: String, extras: Bundle? = null): JSONObject =
         subscriptionCall?.invoke(action, extras) ?: withContext(Dispatchers.IO) { resolver.localRoutes(uri, action, extras) }
-    LaunchedEffect(current, periodOwner, refresh, busy) {
-        if (!current) {
+    LaunchedEffect(current, inView, periodOwner, refresh, busy) {
+        fun stillVisible(): Boolean {
+            if (current && inView()) return true
             period.pause()
-            return@LaunchedEffect
+            return false
         }
+        if (!stillVisible()) return@LaunchedEffect
         if (busy || !engineActive || !desiredOn) period.invalidate()
         if (busy) return@LaunchedEffect
         var waitingChecks = 0
@@ -309,6 +317,7 @@ internal fun LocalRouteControls(
             val ticket = period.ticket
             val reply = subscription("state")
             currentCoroutineContext().ensureActive()
+            if (!stillVisible()) return@LaunchedEffect
             if (period.phase == LocalActivityPeriod.Phase.REQUESTED && ticket !== period.ticket)
                 return@LaunchedEffect
             if (reply.opt("ok") == true && reply.opt("available") == true &&
@@ -340,7 +349,7 @@ internal fun LocalRouteControls(
                 val poll = if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L
                 delay(if (deadline == null) poll else (deadline - wallMs()).coerceIn(0L, poll))
             }
-        } while (true)
+        } while (stillVisible())
     }
     val snapshot = state
     if (current && remember(snapshot) { snapshot?.optJSONArray("subscriptions")?.nextSubscriptionDeadline(0L) } != null) {
@@ -440,7 +449,7 @@ internal fun LocalRouteControls(
                                 flows, snapshot.optJSONObject("activityLabels"),
                                 period.takeIf { LocalActivityPeriod.windowOf(snapshot) != null },
                                 start = {
-                                    if (state === snapshot && !busy) {
+                                    if (inView() && state === snapshot && !busy) {
                                         period.start(periodOwner, snapshot, SystemClock.elapsedRealtime())
                                         refresh++
                                     }

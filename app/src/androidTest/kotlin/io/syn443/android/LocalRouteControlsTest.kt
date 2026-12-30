@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -24,6 +25,7 @@ import io.syn443.android.vpn.LocalMeshPreview
 import io.syn443.android.vpn.LocalRecipientDocument
 import io.syn443.android.vpn.LocalRouteGroups
 import io.syn443.android.vpn.LocalActivityButton
+import io.syn443.android.vpn.LocalActivityPeriod
 import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalRoutePicker
@@ -702,10 +704,12 @@ class LocalRouteControlsTest {
 
     private class ActivityState(var window: String?) {
         val current = mutableStateOf(true)
+        val visit = mutableStateOf(Any())
         val digest = "d".repeat(64)
         var tcp = 7
         var udp = 3
         var otherTcp = 2
+        var includeTail = false
         var beforeReply: suspend () -> Unit = {}
 
         // Each read returns independent JSON, just like a new controller reply.
@@ -716,7 +720,13 @@ class LocalRouteControlsTest {
                     .put("outbound", 0).put("tcp", tcp).put("udp", udp))
                 .put(JSONObject().put("rule", 5).put("match", "ip").put("kind", "vless")
                     .put("outbound", 1).put("tcp", otherTcp).put("udp", 1)))
-            .apply { window?.let { put("activityWindow", it) } }
+            .apply {
+                window?.let { put("activityWindow", it) }
+                if (includeTail) for (rule in 6..25) {
+                    getJSONArray("activity").put(JSONObject().put("rule", rule).put("match", "app")
+                        .put("kind", "direct").put("outbound", 0).put("tcp", 1).put("udp", 0))
+                }
+            }
     }
 
     private fun activityPanel(window: String? = "0123456789abcdef".repeat(2)): ActivityState {
@@ -724,8 +734,10 @@ class LocalRouteControlsTest {
         ui.setContent {
             Syn443Theme {
                 Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    val visit = state.visit.value
                     LocalRouteControls(Uri.EMPTY, current = state.current.value, generation = 7L, desiredOn = true,
                         revision = state.digest, networkEpoch = 4L, engineActive = true,
+                        inView = remember(visit) { { state.visit.value === visit } },
                         subscriptionCall = { action, extras ->
                             assertEquals("state", action)
                             assertNull(extras)
@@ -746,6 +758,12 @@ class LocalRouteControlsTest {
     private fun activityItem(suffix: String): SemanticsNodeInteraction {
         activityNode("list").performScrollToNode(hasTestTag("local-activity-$suffix"))
         return activityNode(suffix).assertIsDisplayed()
+    }
+
+    private fun scrollToLastActivityRule() {
+        activityNode("list").performScrollToKey(25)
+        activityNode("row-25").assertIsDisplayed()
+        assertFalse(activityNode("delta-totals").isDisplayed())
     }
 
     private fun assertActivityIdsHidden(state: ActivityState, previousWindow: String? = null) {
@@ -805,6 +823,55 @@ class LocalRouteControlsTest {
         activityNode("delta-2").assertDoesNotExist()
     }
 
+    @Test fun localActivityMarkRejectsLateBaselineAcrossForegroundVisits() {
+        val state = activityPanel()
+        // Keep current true and all route identifiers unchanged across STOP/START.
+        // Exercise both the reply beating the next frame and cancellation beating the reply.
+        for (replyFirst in listOf(true, false)) {
+            val pending = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val reading = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val nextRead: suspend () -> Unit = { reading.complete(Unit); resume.await() }
+            val freshTcp = if (replyFirst) 11 else 15
+            try {
+                activityItem("mark").performSemanticsAction(SemanticsActions.OnClick) { click ->
+                    state.beforeReply = {
+                        pending.complete(Unit)
+                        release.await()
+                        // The old reply is returned in this same turn, before recomposition.
+                        state.beforeReply = nextRead
+                        state.visit.value = Any()
+                    }
+                    assertTrue(click())
+                }
+                ui.waitUntil(5_000L) { pending.isCompleted }
+                activityItem("mark-pending")
+                if (replyFirst) release.complete(Unit) else ui.runOnIdle {
+                    state.beforeReply = nextRead
+                    state.visit.value = Any()
+                }
+                ui.waitUntil(5_000L) { reading.isCompleted }
+                activityNode("open").assertDoesNotExist()
+                activityNode("list").assertDoesNotExist()
+                ui.runOnIdle {
+                    state.tcp = freshTcp
+                    state.beforeReply = {}
+                }
+            } finally {
+                release.complete(Unit)
+                resume.complete(Unit)
+            }
+            ui.waitUntil(5_000L) { ui.onAllNodesWithTag("local-activity-open").fetchSemanticsNodes().isNotEmpty() }
+            activityNode("open").performScrollTo().performClick()
+            activityNode("totals").assertTextEquals("Записей - 2 · TCP ${freshTcp + 2} · UDP 4")
+            activityNode("mark-reset").assertIsDisplayed()
+            activityNode("delta-totals").assertDoesNotExist()
+            activityNode("clear").assertDoesNotExist()
+            activityItem("mark").assertIsEnabled()
+        }
+    }
+
     @Test fun localActivityMarkResumesFromFreshStateAndResetsOnNewWindow() {
         val state = activityPanel()
         activityItem("mark").performClick()
@@ -818,6 +885,7 @@ class LocalRouteControlsTest {
         try {
             ui.runOnIdle {
                 state.beforeReply = { reading.complete(Unit); resume.await() }
+                state.visit.value = Any()
                 state.current.value = true
             }
             ui.waitUntil(5_000L) { reading.isCompleted }
@@ -832,6 +900,15 @@ class LocalRouteControlsTest {
         activityItem("delta-totals").assertTextContains("TCP +3 · UDP +5", substring = true)
         activityItem("delta-2").assertTextEquals("С отметки · TCP +3 · UDP +5")
         assertActivityIdsHidden(state)
+        ui.runOnIdle { state.includeTail = true }
+        activityNode("refresh").performClick()
+        activityNode("totals").assertTextEquals("Записей - 22 · TCP 32 · UDP 9")
+        scrollToLastActivityRule()
+        // A fresh read in the same window must not move the reader back to the mark.
+        ui.runOnIdle { state.tcp++ }
+        activityNode("refresh").performClick()
+        activityNode("totals").assertTextEquals("Записей - 22 · TCP 33 · UDP 9")
+        activityNode("row-25").assertIsDisplayed()
         // The generation, interface and digest match and both counters grew, but the engine window changed.
         val previousWindow = state.window
         activityNode("refresh").performSemanticsAction(SemanticsActions.OnClick) { click ->
@@ -840,8 +917,9 @@ class LocalRouteControlsTest {
             state.udp = 11
             assertTrue(click())
         }
-        activityNode("totals").assertTextEquals("Записей - 2 · TCP 20 · UDP 12")
-        activityItem("mark-reset")
+        activityNode("totals").assertTextEquals("Записей - 22 · TCP 40 · UDP 12")
+        activityNode("mark-reset").assertIsDisplayed()
+            .assertTextEquals("Счётчики изменились. Поставьте новую отметку.")
         assertActivityIdsHidden(state, previousWindow)
         activityItem("mark").assertIsEnabled()
         activityNode("clear").assertDoesNotExist()
@@ -849,6 +927,30 @@ class LocalRouteControlsTest {
         activityItem("row-2")
         activityNode("delta-2").assertDoesNotExist()
         assertActivityIdsHidden(state, previousWindow)
+    }
+
+    @Test fun localActivityExpiredMarkReturnsToExplanationFromLastRule() {
+        val snapshot = ActivityState("a".repeat(32)).apply { includeTail = true }.reply()
+        val period = LocalActivityPeriod()
+        val owner = Any()
+        period.start(owner, snapshot, 0L)
+        period.accept(period.ticket, owner, snapshot, 0L)
+        ui.setContent {
+            Syn443Theme {
+                LocalActivityButton(snapshot.getJSONArray("activity"), period = period) { fail("unexpected refresh") }
+            }
+        }
+        activityNode("open").performClick()
+        activityNode("delta-totals").assertIsDisplayed()
+        scrollToLastActivityRule()
+        ui.runOnIdle { period.expire(LocalActivityPeriod.LIFETIME - 1L) }
+        activityNode("row-25").assertIsDisplayed()
+        ui.runOnIdle { period.expire(LocalActivityPeriod.LIFETIME) }
+        activityNode("mark-expired").assertIsDisplayed()
+            .assertTextEquals("Срок отметки истёк. Поставьте новую отметку.")
+        activityNode("delta-totals").assertDoesNotExist()
+        activityNode("clear").assertDoesNotExist()
+        activityItem("mark").assertIsEnabled()
     }
 
     @Test fun localActivityIsRefreshableAndSeparatesSelectionFromDelivery() {
