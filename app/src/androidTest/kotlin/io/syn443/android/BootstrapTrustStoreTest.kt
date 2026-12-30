@@ -63,6 +63,175 @@ class BootstrapTrustStoreTest {
                 ?.forEach {check(it.delete())}
         }
     }
+
+    private fun AdminFixture.trialProfile()=descriptor.copy(controlPanelOrigin=descriptor.apiOrigin,
+        adminBootstrap=metadata.copy(apiOrigin=descriptor.apiOrigin))
+
+    private fun trialAnchorHash(anchor:TrustAnchor)=Identity.hash(Canonical.encode(buildJsonObject {
+        put("id",anchor.id)
+        put("spki",anchor.spki)
+        put("epoch",anchor.epoch)
+        put("lastTransition",anchor.lastTransition)
+    }).toByteArray(Charsets.UTF_8))
+
+    @Test fun localTrialBootstrapMatchesWitnessAndBothTimeBounds() {
+        assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val profile=f.trialProfile()
+            val raw=f.manifest(profile)
+            val device=store.acceptDefaultDescriptor(raw)
+            val before=f.trustBytes()
+            val lower=profile.notBefore*1000
+            val expires=profile.expires*1000
+            val snapshot=checkNotNull(store.localTrialBootstrap(device,lower,expires-1))
+            val payloadHash=Identity.hash(Base64.getUrlDecoder().decode(raw.split('.')[1]))
+            assertEquals(ServiceFloor(profile.serviceId,profile.revision,payloadHash),snapshot.floor)
+            assertEquals(f.anchor,snapshot.anchor)
+            assertEquals(trialAnchorHash(f.anchor),snapshot.anchorHash)
+            assertTrue(snapshot.descriptor==raw)
+            assertEquals("TrialBootstrap([redacted])",snapshot.toString())
+            // Independent Go VerifyDeviceBootstrapAuthority projection, including the empty CA.
+            val authority=Canonical.encode(buildJsonObject {
+                put("serviceId",profile.serviceId)
+                put("issuer",profile.issuer)
+                put("clientId",profile.clientId)
+                put("apiOrigin",profile.apiOrigin)
+                put("roots",buildJsonObject {profile.roots.forEach {(id,key)->put(id,key)}})
+                put("tlsCaDer","")
+                put("controlPanelOrigin",profile.controlPanelOrigin)
+            })
+            assertEquals(Identity.hash(authority.toByteArray(Charsets.UTF_8)),snapshot.serviceAuthority)
+            assertTrue(f.store().localTrialBootstrapCurrent(device,lower+1,expires-1,snapshot))
+            for((start,end) in listOf(lower-1 to lower,lower to expires,expires to expires,lower+1 to lower)) {
+                assertNull(store.localTrialBootstrap(device,start,end))
+                assertFalse(store.localTrialBootstrapCurrent(device,start,end,snapshot))
+            }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertThrows(IllegalStateException::class.java) {store.localTrialBootstrap(device,lower,lower)}
+            }
+            f.unchanged(before)
+        }}
+    }
+
+    @Test fun localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair() {
+        assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val raw=f.manifest(f.trialProfile())
+            val store=BootstrapTrustStore(f.context,f.namespace,testProfile=InstallationProfile(1,f.anchor,raw))
+            val now=f.now*1000
+            val device=Bootstrap(f.descriptor.serviceId,f.descriptor.issuer,f.descriptor.clientId,
+                f.descriptor.apiOrigin,f.descriptor.roots,controlPanelOrigin=f.descriptor.apiOrigin)
+            assertNull(store.localTrialBootstrap(device,now,now))
+            assertTrue(f.trustBytes().isEmpty())
+            assertEquals(device,store.defaultBootstrap())
+            val snapshot=checkNotNull(store.localTrialBootstrap(device,now,now))
+            fun reject() {
+                val before=f.trustBytes()
+                assertNull(store.localTrialBootstrap(device,now,now))
+                assertFalse(store.localTrialBootstrapCurrent(device,now,now,snapshot))
+                f.unchanged(before)
+            }
+            for(file in listOf(f.journal,f.caches().single())) {
+                val bytes=file.readBytes()
+                for(suffix in listOf(".bak",".new")) {
+                    val pending=File(file.path+suffix)
+                    pending.writeBytes(bytes)
+                    reject()
+                    check(pending.delete())
+                }
+                check(file.delete())
+                reject()
+                file.writeBytes(bytes.copyOf().also {it[it.lastIndex]=(it.last().toInt() xor 1).toByte()})
+                reject()
+                file.writeBytes(bytes)
+            }
+            assertTrue(store.localTrialBootstrapCurrent(device,now,now,snapshot))
+        }}
+    }
+
+    @Test fun localTrialBootstrapFencesReplacedFloorDescriptorAndRoot() {
+        assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val now=f.now*1000
+            val profile=f.trialProfile()
+            val device=store.acceptDefaultDescriptor(f.manifest(profile))
+            fun snapshot()=checkNotNull(f.store().localTrialBootstrap(device,now,now))
+            val first=snapshot()
+            assertTrue(store.refreshAdminDescriptor(f.manifest(profile),device))
+            val resigned=snapshot()
+            assertEquals(first.floor,resigned.floor)
+            assertFalse(first.descriptor==resigned.descriptor)
+            assertFalse(store.localTrialBootstrapCurrent(device,now,now,first))
+            val retained=f.caches().single()
+            val old=retained.readBytes()
+            assertTrue(store.refreshAdminDescriptor(f.manifest(profile.copy(revision=2)),device))
+            val updated=snapshot()
+            assertEquals(2L,updated.floor.revision)
+            assertEquals(resigned.serviceAuthority,updated.serviceAuthority)
+            assertFalse(store.localTrialBootstrapCurrent(device,now,now,resigned))
+            val fresh=retained.readBytes()
+            retained.writeBytes(old)
+            val mismatched=f.trustBytes()
+            assertNull(store.localTrialBootstrap(device,now,now))
+            f.unchanged(mismatched)
+            retained.writeBytes(fresh)
+
+            val next=pair()
+            val anchor=TrustAnchor("next",Base64.getEncoder().encodeToString(next.public.encoded),2)
+            val transition=RootTransition(1,"syn443-root-transition",f.anchor.id,anchor.id,anchor.spki,2,f.now,f.now,f.now+3600)
+            val body=Canonical.json.encodeToJsonElement(transition)
+            val rotation=RootRotation(signed(f.root,f.anchor.id,body,"syn443-root-transition+jws"),
+                signed(next,anchor.id,body,"syn443-root-transition+jws"))
+            val replacement=f.manifest(profile.copy(revision=3,rootEpoch=2),next,anchor.id)
+            val upgrade=InstallationProfile(2,anchor,replacement,InstallationUpgrade(f.anchor,rotation))
+            val pending=BootstrapTrustStore(f.context,f.namespace,testProfile=upgrade)
+            val before=f.trustBytes()
+            assertNull(pending.localTrialBootstrap(device,now,now))
+            f.unchanged(before)
+            assertTrue(store.localTrialBootstrapCurrent(device,now,now,updated))
+            store.rotate(Canonical.json.encodeToString(rotation))
+            assertNull(store.localTrialBootstrap(device,now,now))
+            assertFalse(store.localTrialBootstrapCurrent(device,now,now,updated))
+            assertEquals(device,store.acceptDefaultDescriptor(replacement))
+            val rotated=snapshot()
+            assertEquals(anchor,rotated.anchor.copy(lastTransition=""))
+            assertTrue(rotated.anchor.lastTransition.isNotEmpty())
+            assertEquals(trialAnchorHash(rotated.anchor),rotated.anchorHash)
+            assertNotEquals(trialAnchorHash(anchor),rotated.anchorHash)
+            assertEquals(updated.serviceAuthority,rotated.serviceAuthority)
+        }}
+    }
+
+    @Test fun localTrialBootstrapRequiresExactDeviceAndSharedServiceOrigin() {
+        assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val profile=f.trialProfile()
+            val now=f.now*1000
+            val device=store.acceptDefaultDescriptor(f.manifest(profile))
+            val snapshot=checkNotNull(store.localTrialBootstrap(device,now,now))
+            val before=f.trustBytes()
+            for(other in listOf(device.copy(serviceId="other"),device.copy(clientId="other"),
+                device.copy(issuer="https://other.example.invalid/realms/device"),
+                device.copy(roots=mapOf("other" to device.roots.values.single())),
+                device.copy(tlsCaDer="AA=="))) {
+                assertNull(store.localTrialBootstrap(other,now,now))
+                assertFalse(store.localTrialBootstrapCurrent(other,now,now,snapshot))
+            }
+            f.unchanged(before)
+            for(bad in listOf(profile.copy(revision=2,adminBootstrap=f.metadata),
+                profile.copy(revision=3,controlPanelOrigin="https://other.example.invalid"),
+                profile.copy(revision=4,adminBootstrap=null))) {
+                val expected=store.acceptDefaultDescriptor(f.manifest(bad))
+                val saved=f.trustBytes()
+                assertNull(store.localTrialBootstrap(expected,now,now))
+                f.unchanged(saved)
+            }
+        }}
+    }
+
     @Test fun reusableServicePinsAuthorityAndRechecksRootFloorAndLifetimeOnReopen() {
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         AdminFixture().use {f -> f.worker {

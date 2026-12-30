@@ -2005,6 +2005,15 @@ leave the group retired. The bridge separately runs
 `TestWireGuardEndpointUsesVerifiedURLTestDatagramPath` with a real
 WireGuard endpoint and a verified datagram selection.
 
+## Acquiring an existing local trial
+
+The identity job must report 20 named outcomes across the witness, delivery
+decoder and authenticated transport. The emulator must report four additional
+bootstrap checks. They cover separate request targets, body-bound proof
+renewal, session generation zero, expired or changed authority, cancellation
+during verification and erasure of candidate buffers. Tests use synthetic
+devices and test signing keys. No control-plane integration is enabled here.
+
 ## Recovery priority and trial admission
 
 On each emulator, require ten named tests for report admission, queued

@@ -408,6 +408,51 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 30, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
+    def test_trial_transport_requires_every_unique_witness_delivery_and_bootstrap_outcome(self):
+        name = 'TRIAL_TRANSPORT_REQUIRED'
+        groups = [
+            ('identity', 20, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ]
+        self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
+        root = Path(__file__).resolve().parent.parent
+        source = root / 'tools/check_test_evidence.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        required = ast.literal_eval(declaration.value)
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        unique, = [node for node in tree.body if isinstance(node, ast.Assert) and
+                   isinstance(node.msg, ast.Constant) and node.msg.value == 'Duplicate actual test outcomes']
+        gate = compile(ast.Module(body=[unique, guard], type_ignores=[]), str(source), 'exec')
+        owners = {
+            'identity': {'LocalTrialTransportTest': 11, 'LocalTrialWitnessTest': 4, 'LocalTrialDeliveryTest': 5},
+            'emulator': {'BootstrapTrustStoreTest': 4},
+        }
+        for mode, _, folder in groups:
+            expected = []
+            for owner, count in owners[mode].items():
+                text = (root / folder / (owner + '.kt')).read_text(encoding='utf-8')
+                methods = re.findall(r'@Test\s+fun\s+(\w+)', text)
+                if owner == 'BootstrapTrustStoreTest':
+                    methods = [method for method in methods if method.startswith('localTrialBootstrap')]
+                self.assertEqual(count, len(methods))
+                package, = re.findall(r'^package ([\w.]+)$', text, re.MULTILINE)
+                expected.extend((package + '.' + owner, method) for method in methods)
+            self.assertCountEqual(expected, required[mode])
+            context = {'mode': mode, name: required}
+            exec(gate, {**context, 'identities': expected})
+            for owner, method in expected:
+                with self.assertRaisesRegex(AssertionError, 'Duplicate actual test outcomes'):
+                    exec(gate, {**context, 'identities': expected + [(owner, method)]})
+                foreign = (set(expected) - {(owner, method)}) | {(owner, method + 'Foreign')}
+                with self.assertRaisesRegex(AssertionError, 'Missing trial transport outcomes'):
+                    exec(gate, {**context, 'identities': foreign})
+            bad = {**required, mode: expected[:-1] + [expected[0]]}
+            with self.assertRaisesRegex(AssertionError, 'Invalid trial transport inventory'):
+                exec(gate, {**context, name: bad, 'identities': expected})
+
     def test_native_handover_and_managed_client_require_exact_evidence(self):
         self.assert_named_outcome_gate('NATIVE_HANDOVER_REQUIRED', [
             ('emulator', 20, 'app/src/androidTest/kotlin/io/syn443/android'),

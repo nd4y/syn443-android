@@ -4615,9 +4615,17 @@
         "app/src/main/kotlin/io/syn443/android/vpn/EngineHostService.kt",
         "app/src/androidTest/kotlin/io/syn443/android/TrialServiceHostTest.kt#cancellationBeforeExchangeWaitsForFinalRetirement",
         "app/src/androidTest/kotlin/io/syn443/android/LocalTrialPreflightTest.kt#workerVerifiesSignedManifestBeforeConsent",
-        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveProbeStoreTest.kt#trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveProbeStoreTest.kt#trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt",
+        "contracts/v1/local-trial-bootstrap-witness-v2.json",
+        "contracts/v1/local-trial-delivery-device-openapi.json",
+        "core/identity/src/main/kotlin/io/syn443/identity/LocalTrialWitness.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/LocalTrialDelivery.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AuthProtocol.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialTransportTest.kt#localTrialProofsBindBothPostsAndNonceRetries",
+        "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialTransportTest.kt#localTrialCancellationDuringVerificationOrReviewCannotPublishResult",
+        "app/src/androidTest/kotlin/io/syn443/android/BootstrapTrustStoreTest.kt#localTrialBootstrapMatchesWitnessAndBothTimeBounds"
       ],
-      "implementationScope": "A worker adapter checks the scoped permit and exact candidate, records each handoff once with Android Keystore and requires a fresh health batch after restoration. The hosted scenarios use synthetic signatures, controlled clocks and isolated journals. A one-use native check exercises the anonymous service descriptor over a static candidate without changing the baseline. Its loopback cases cover cancellation and elapsed boot time during TLS. A private engine handle and the controller worker bind a service response to the original dispatch, lease, network and probe budget. Synthetic Binder tests require retirement, signature verification and explicit confirmation.",
+      "implementationScope": "A worker adapter checks the scoped permit and exact candidate, records each handoff once with Android Keystore and requires a fresh health batch after restoration. The hosted scenarios use synthetic signatures, controlled clocks and isolated journals. A one-use native check exercises the anonymous service descriptor over a static candidate without changing the baseline. Its loopback cases cover cancellation and elapsed boot time during TLS. A private engine handle and the controller worker bind a service response to the original dispatch, lease, network and probe budget. Synthetic Binder tests require retirement, signature verification and explicit confirmation. The identity client binds two device proofs to the original bootstrap, session and witness, validates a retained permit and clears the borrowed candidate.",
       "remainingScope": "Production delivery and foreground review still need to supply the independent intent and original runtime receipt. Candidate activation, an independent rollback timer, retained diagnostics and physical recovery from loss of panel access remain open."
     },
     {

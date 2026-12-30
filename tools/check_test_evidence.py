@@ -1937,6 +1937,42 @@ TRIAL_PREFLIGHT_REQUIRED = {
 if mode in TRIAL_PREFLIGHT_REQUIRED:
     assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
 
+TRIAL_TRANSPORT_REQUIRED = {
+    "identity": [
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialProofsBindBothPostsAndNonceRetries"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialWitnessRejectsForeignDeviceServiceAndKeyBeforeSend"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialReceiptRequiresClosedFreshNoStoreReply"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialSessionGenerationAcceptsZeroAndSafeMaximumOnly"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialDeliveryNeedsOriginalSessionAndLiveReceipt"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialDispatchRechecksOwnershipOnBothLegs"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialNonceCannotReplayModifiedBodyOrChallengeTwice"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialDeliveryRejectsWireAndCandidateSubstitution"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialDeliveryRequiresIndependentReviewAndRecoveryReserve"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialCancellationDuringVerificationOrReviewCannotPublishResult"),
+        ("io.syn443.identity.LocalTrialTransportTest", "localTrialReviewFailureStillErasesBuffers"),
+        ("io.syn443.identity.LocalTrialWitnessTest", "matchesCanonicalControlPlaneWitnessAndKeepsBodyPrivate"),
+        ("io.syn443.identity.LocalTrialWitnessTest", "bindsExactAdminReviewAndEnrollmentGrant"),
+        ("io.syn443.identity.LocalTrialWitnessTest", "checksDeviceBootstrapAndSafeIntegerBounds"),
+        ("io.syn443.identity.LocalTrialWitnessTest", "rejectsMalformedCommitmentsAndAmbiguousOrigins"),
+        ("io.syn443.identity.LocalTrialDeliveryTest", "readsBoundedHttpFramingAndClearsBuffers"),
+        ("io.syn443.identity.LocalTrialDeliveryTest", "acceptsExactLimitsAndRejectsOversizeFields"),
+        ("io.syn443.identity.LocalTrialDeliveryTest", "rejectsAmbiguousHeadersBeforeUse"),
+        ("io.syn443.identity.LocalTrialDeliveryTest", "rejectsNoncanonicalBodyAndCandidate"),
+        ("io.syn443.identity.LocalTrialDeliveryTest", "sanitizesCallbackFailuresAndPreservesInterruption"),
+    ],
+    "emulator": [
+        ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapMatchesWitnessAndBothTimeBounds"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapFencesReplacedFloorDescriptorAndRoot"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRequiresExactDeviceAndSharedServiceOrigin"),
+    ],
+}
+if mode in TRIAL_TRANSPORT_REQUIRED:
+    trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 20, "emulator": 4}[mode], \
+        "Invalid trial transport inventory"
+    assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
+
 NATIVE_HANDOVER_REQUIRED = {
     "emulator": [
         ("io.syn443.android.NetworkApplyBarrierTest", "onlyCurrentNativeOwnerReleasesChecksOnce"),

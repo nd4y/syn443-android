@@ -1,6 +1,8 @@
 package io.syn443.identity
 
 import io.syn443.policy.Canonical
+import io.syn443.policy.LocalTrialBinding
+import io.syn443.policy.VerifiedLocalTrialPermit
 import io.syn443.policy.Policy
 import io.syn443.policy.SubscriptionExpiry
 import io.syn443.policy.Verified
@@ -62,6 +64,19 @@ class IssuerState internal constructor(internal val keys:Map<String,RSAPublicKey
     }
     override fun toString()="SessionReply([redacted])"
 }
+/** Bound to the exact original enrollment session. Never marshal this with
+ * login state or reuse its deadlines to extend an access token. */
+class LocalTrialReceipt internal constructor(
+    val witnessId: String,
+    val expiresAtMs: Long,
+    val time: TrustedTime,
+    internal val submitted: SessionReply,
+    internal val witness: LocalTrialWitness,
+    internal val nonce: String,
+) {
+    override fun toString() = "LocalTrialReceipt([redacted])"
+}
+
 data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val time:TrustedTime) {
     override fun toString()="OverlayDeliveryReply([redacted])"
 }
@@ -250,11 +265,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     internal val authority:String=Identity.bootstrapAuthority(this.bootstrap)
     private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int,
         checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null,
-        archiveRemainingMs: (() -> Long)? = null):Reply =
+        archiveRemainingMs: (() -> Long)? = null, trialRequest: TrialRequest? = null):Reply =
         scope.request(checkDispatch, onFirstWrite) { child ->
             child.archiveRemainingMs = archiveRemainingMs
             child.checkDispatch()
             exchange.request(method,url,headers,body,child,maxBody).also {
+                trialRequest?.capture(it)
                 // An alternate exchange must cross the same boundary before even a nonce reply.
                 if (onFirstWrite != null && !child.writeAdmitted) throw DeliveryException(DeliveryFailure.PROTOCOL)
             }
@@ -352,9 +368,16 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
         deferCapabilityRead: Boolean = false, extendedInventory: Boolean = false,
         inventoryDispatch: (() -> Unit)? = null, restrictedPolicyDispatch: (() -> Unit)? = null,
-        onFirstWrite: (() -> Unit)? = null):Delivered {
+        onFirstWrite: (() -> Unit)? = null, trialRequest: TrialRequest? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check(!SupportArchiveDelivery.path(path))
+        check((path == TrialRequest.WITNESS || path == TrialRequest.DELIVERY) == (trialRequest != null))
+        if (trialRequest != null) {
+            check(body === trialRequest.body && enrollmentRefreshUntilMs == null && foregroundSupportDispatch == null &&
+                inventoryDispatch == null && restrictedPolicyDispatch == null && cellularPolicyDispatch == null &&
+                recoveryDispatch == null && onFirstWrite == null && beforeDispatch == null &&
+                maxReply == (if (path == TrialRequest.WITNESS) 1024 else LocalTrialDelivery.MAX_REPLY))
+        }
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
         check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
@@ -370,8 +393,9 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
+            trialRequest?.check()
             val sourceLimit=DeviceSubscription.resultLimit(path)
-            val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
+            val limit=sourceLimit ?: if (trialRequest != null) 1024 else if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(SupportStatusDelivery.path(path))SupportStatusDelivery.MAX_DOCUMENT_BYTES
                 else if(SupportReconnectDelivery.path(path))SupportReconnectDelivery.MAX_DOCUMENT_BYTES
@@ -395,6 +419,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
             } ?: foregroundSupportDispatch ?: inventoryDispatch ?: restrictedPolicyDispatch
+                ?: trialRequest?.let { it::check }
             val dispatch: (() -> Unit)? = if(cellularPolicyDispatch==null && recoveryDispatch==null)checkDispatch else {
                 {
                     checkDispatch?.invoke()
@@ -432,11 +457,19 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 if (restrictedPolicyDispatch != null) headers["X-SYN443-Accept-NetBird-Restricted"] = "1"
             }
             // A nonce challenge has already crossed the original operation's durable write boundary.
-            val reply=request(scope,method,url,headers,body,maxReply,dispatch,if (attempt == 0) onFirstWrite else null)
+            val reply=request(scope,method,url,headers,body,maxReply,dispatch,if (attempt == 0) onFirstWrite else null,
+                trialRequest = trialRequest)
+            if (trialRequest != null) {
+                trialRequest.check()
+                require(reply.body.size <= maxReply)
+            }
             val authorizationCode=if(reply.status!=401)null else if(attempt==0)json(reply)["code"]?.text()
                 else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
             if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
-                currentNonce=challenge(reply);continue
+                val next = challenge(reply)
+                if (trialRequest != null) require(next != currentNonce && json(reply).size == 1)
+                currentNonce=next
+                continue
             }
             if (enrollmentRefreshUntilMs != null) {
                 // Two nonce challenges exhaust this exchange. Only an unambiguous
@@ -943,7 +976,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                             dispatchFence: (Int, Long) -> Unit): SupportArchiveOffer? = checked {
         val started = elapsed()
         val session = SupportArchiveSession(current, scope, archiveSession, started, boot, elapsed) { floor ->
-            val window = supportReconnectWindow(current, floor, dispatchFence)
+            val window = boundDispatchWindow(current, floor, dispatchFence)
             require(window.upperMs < current.session.refreshUntilMs)
             window
         }
@@ -1105,7 +1138,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         scope: IdentityScope,
         dispatchFence: (Int, Long) -> Unit,
     ): SupportReconnectOffer? = checked {
-        fun guard() = checked { supportReconnectWindow(current, current.time, dispatchFence) }
+        fun guard() = checked { boundDispatchWindow(current, current.time, dispatchFence) }
         guard()
         val body = "{}".toByteArray(Charsets.US_ASCII)
         val delivered = try {
@@ -1114,7 +1147,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         } finally {
             body.fill(0)
         }
-        val window = supportReconnectWindow(current, delivered.time, dispatchFence)
+        val window = boundDispatchWindow(current, delivered.time, dispatchFence)
         require(delivered.reply.body.size <= SupportReconnectDelivery.MAX_OFFER_BYTES)
         if (delivered.reply.status == 204) {
             require(delivered.reply.body.isEmpty())
@@ -1126,7 +1159,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val raw = document.getValue("permit").let { require(it is JsonPrimitive && it.isString); it.content }
         val permit = VerifiedSupportReconnectPermit.verify(raw, command, bootstrap.roots, current.session.deviceId,
             current.keyThumbprint, window.lowerMs, window.upperMs)
-        val latest = supportReconnectWindow(current, delivered.time, dispatchFence)
+        val latest = boundDispatchWindow(current, delivered.time, dispatchFence)
         require(permit.current(latest.lowerMs, latest.upperMs))
         SupportReconnectOffer(permit, delivered.time, current)
     }
@@ -1142,7 +1175,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val permit = offer.permit
         fun guard(floor: TrustedTime): TimeWindow = checked {
             require(offer.matches(current))
-            val window = supportReconnectWindow(current, floor, dispatchFence)
+            val window = boundDispatchWindow(current, floor, dispatchFence)
             require(permit.current(window.lowerMs, window.upperMs))
             window
         }
@@ -1172,7 +1205,134 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         SupportReconnectReceipt(submission.disposition, accepted)
     }
 
-    private fun supportReconnectWindow(
+    private class TrialRequest(val body: ByteArray, val witness: LocalTrialWitness, val guard: () -> Unit) {
+        private var response: ByteArray? = null
+        fun check() {
+            guard()
+            require(body.size in 1..1024 && Identity.hash(body) == witness.bodyHash)
+        }
+        fun capture(reply: Reply) {
+            response?.fill(0)
+            response = reply.body
+        }
+        fun clear() {
+            body.fill(0)
+            response?.fill(0)
+            response = null
+        }
+
+        companion object {
+            const val WITNESS = "/v1/device/local-trial/witness"
+            const val DELIVERY = "/v1/device/local-trial/delivery"
+        }
+    }
+
+    /** Neither POST may acquire new authority. Recheck the caller before
+     * signing, at the HTTP write boundary, on nonce retries and after I/O. */
+    private fun <T> localTrialPost(
+        current: SessionReply, scope: IdentityScope, witness: LocalTrialWitness,
+        receipt: LocalTrialReceipt?, dispatchFence: (Int, Long) -> Unit,
+        consume: (Delivered, () -> TimeWindow) -> T,
+    ): T {
+        require(bootstrap.apiOrigin == bootstrap.controlPanelOrigin && bootstrap.tlsCaDer.isEmpty())
+        Identity.controlOrigin(bootstrap.apiOrigin)
+        require(current.session.deviceId == witness.targetDevice &&
+            current.session.generation in 0L..9_007_199_254_740_991L &&
+            witness.installedBootstrap.serviceId == bootstrap.serviceId &&
+            witness.installedBootstrap.serviceAuthority == authority &&
+            current.session.nonce.isNotBlank())
+        if (receipt != null) require(receipt.submitted == current && receipt.witness === witness)
+        val floor = receipt?.time ?: current.time
+        fun live(time: TrustedTime): TimeWindow {
+            scope.ensureActive()
+            val window = boundDispatchWindow(current, time, dispatchFence)
+            scope.ensureActive()
+            if (window.upperMs >= current.session.refreshUntilMs)
+                throw AuthException(AuthFailure.SESSION_EXPIRED)
+            if (receipt != null) require(window.upperMs < receipt.expiresAtMs)
+            return window
+        }
+        live(floor)
+        val request = TrialRequest(witness.bytes(), witness) { live(floor) }
+        return try {
+            val path = if (receipt == null) TrialRequest.WITNESS else TrialRequest.DELIVERY
+            val limit = if (receipt == null) 1024 else LocalTrialDelivery.MAX_REPLY
+            val result = apiBytes(path, request.body, current.session.accessToken,
+                receipt?.nonce ?: current.session.nonce, floor, scope, limit, trialRequest = request)
+            request.check()
+            live(result.time)
+            consume(result) { live(result.time) }
+        } finally {
+            request.clear()
+        }
+    }
+
+    /** The witness records only independent commitments. It is not consent. */
+    fun witnessLocalTrial(
+        current: SessionReply, scope: IdentityScope, witness: LocalTrialWitness,
+        dispatchFence: (Int, Long) -> Unit,
+    ): LocalTrialReceipt = checked {
+        localTrialPost(current, scope, witness, null, dispatchFence) { result, live ->
+            val reply = result.reply
+            require(reply.body.size in 1..1024 && reply.single("cache-control") == "no-store" &&
+                reply.single("content-type") == "application/json")
+            require(reply.headers.keys.all { it == it.lowercase() } && reply.headers.keys.none {
+                it in setOf("set-cookie", "location", "www-authenticate", "proxy-authenticate", "authorization")
+            })
+            require(reply.single("content-encoding")?.lowercase() in setOf(null, "identity"))
+            val length = reply.single("content-length")
+            if (length != null) require(length == reply.body.size.toString() && reply.single("transfer-encoding") == null)
+            else require(reply.single("transfer-encoding")?.lowercase() in setOf(null, "chunked"))
+            val doc = json(reply)
+            require(doc.keys == setOf("schemaVersion", "witnessId", "expiresAtMs") &&
+                doc.getValue("schemaVersion").number() == 2L)
+            val id = doc.getValue("witnessId").text()
+            val until = doc.getValue("expiresAtMs").number()
+            val now = live()
+            require(AdminIdentity.digest(id) && until > now.upperMs &&
+                until <= minOf(current.session.accessUntilMs, current.session.refreshUntilMs,
+                    Math.addExact(result.time.upperMs, 180_000L)))
+            LocalTrialReceipt(id, until, result.time, current, witness, result.nonce)
+        }
+    }
+
+    /** Verify a pre-existing, independently reviewed intent. Borrowed candidate
+     * bytes live only for this call and confer no right to activate a VPN. */
+    fun <T> readLocalTrial(
+        current: SessionReply, scope: IdentityScope, receipt: LocalTrialReceipt,
+        binding: LocalTrialBinding, expectedTrial: String, dispatchFence: (Int, Long) -> Unit,
+        review: (VerifiedLocalTrialPermit, ByteArray, TrustedTime) -> T,
+    ): T = checked {
+        val witness = receipt.witness
+        require(binding.ownDevice == witness.targetDevice && binding.trialId == witness.trialId &&
+            binding.keyThumbprint == current.keyThumbprint && binding.serviceAuthority == current.authority &&
+            binding.baselinePolicyRevision == witness.baselinePolicyRevision &&
+            binding.baselineEnvelopeHash == witness.baselineEnvelopeHash &&
+            expectedTrial.length in 1..2048)
+        localTrialPost(current, scope, witness, receipt, dispatchFence) { result, live ->
+            LocalTrialDelivery.read(result.reply) { raw, bytes ->
+                try {
+                    val window = live()
+                    val permit = VerifiedLocalTrialPermit.verify(raw, expectedTrial, bootstrap.roots, binding,
+                        window.lowerMs, window.upperMs)
+                    require(permit.matchesCandidate(bytes) && permit.trialUntilMs <= receipt.expiresAtMs &&
+                        permit.restoreUntilMs - permit.trialUntilMs > 48_000L)
+                    fun checkCurrent() {
+                        val latest = live()
+                        require(permit.current(binding, latest.lowerMs, latest.upperMs))
+                    }
+                    checkCurrent()
+                    review(permit, bytes, result.time).also { checkCurrent() }
+                } catch (failure: DeliveryException) {
+                    // The decoder otherwise classifies scope cancellation as malformed input.
+                    if (failure.reason == DeliveryFailure.CANCELLED) throw AuthException(AuthFailure.CANCELLED)
+                    throw failure
+                }
+            }
+        }
+    }
+
+    private fun boundDispatchWindow(
         current: SessionReply,
         floor: TrustedTime,
         dispatchFence: (Int, Long) -> Unit,
