@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -342,12 +343,24 @@ internal class PackagedSshFixture {
         val buffer = ByteArray(8192)
         var total = 0
         while (true) {
-            val count = relayStep(direction, "read") {
-                val read = input.read(buffer)
-                if (read < 0) check(total > 0) else check(total + read <= 256 * 1024)
-                read
+            val count = try {
+                input.read(buffer)
+            } catch (failure: IOException) {
+                // Classify only typed causes. A reset is never a substitute for EOF.
+                val kind = when {
+                    failure is SocketTimeoutException -> "timeout"
+                    (failure.cause as? android.system.ErrnoException)?.errno == android.system.OsConstants.ECONNRESET -> "reset"
+                    failure is SocketException -> "socket"
+                    else -> "io"
+                }
+                throw RelayFailure("$direction-read-$kind", failure)
             }
-            if (count < 0) break
+            if (count == -1) {
+                relayStep(direction, "read-empty") { check(total > 0) }
+                break
+            }
+            relayStep(direction, "read-progress") { check(count > 0) }
+            relayStep(direction, "read-limit") { check(total + count <= 256 * 1024) }
             total += count
             relayStep(direction, "write") { output.write(buffer, 0, count) }
         }

@@ -25,6 +25,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.LocalTrialIntent", "io.syn443.identity.LocalTrialIntent.Companion",
             "io.syn443.identity.LocalTrialAdmission", "io.syn443.identity.LocalTrialAdmission.Companion",
             "io.syn443.identity.LocalTrialReview", "io.syn443.identity.LocalTrialReview.Companion", "io.syn443.identity.LocalTrialInspection",
+            "io.syn443.identity.LocalTrialInspection.Delivery", "io.syn443.identity.LocalTrialConfirmation",
             "io.syn443.identity.RemoteArchiveUpload", "io.syn443.identity.RemoteArchiveUpload.Companion", "io.syn443.identity.RemoteSupportArchive", "io.syn443.identity.RemoteSupportArchive.Companion", "io.syn443.identity.RemoteArchiveProjection",
             "io.syn443.identity.SupportArchiveDelivery", "io.syn443.identity.SupportArchiveSession", "io.syn443.identity.SupportArchiveOffer",
             "io.syn443.identity.SupportArchivePreview", "io.syn443.identity.SupportArchiveSubmission", "io.syn443.identity.SupportArchiveReceipt", "io.syn443.identity.PendingArchiveBody",

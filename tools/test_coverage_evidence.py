@@ -412,7 +412,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         gradle = (Path(__file__).resolve().parent.parent / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
         for name in ('LocalTrialIntent', 'LocalTrialIntent.Companion', 'LocalTrialAdmission',
                      'LocalTrialAdmission.Companion', 'LocalTrialReview', 'LocalTrialReview.Companion',
-                     'LocalTrialInspection'):
+                     'LocalTrialInspection', 'LocalTrialInspection.Delivery', 'LocalTrialConfirmation'):
             qualified = 'io.syn443.identity.' + name
             self.assertIn(qualified, IDENTITY_CLASSES)
             self.assertIn(f'"{qualified}"', gradle)
@@ -420,8 +420,8 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_trial_transport_requires_every_unique_witness_delivery_and_bootstrap_outcome(self):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
-            ('identity', 50, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 45, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 56, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 49, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
         root = Path(__file__).resolve().parent.parent
@@ -438,11 +438,12 @@ class CoverageEvidenceTest(unittest.TestCase):
         owners = {
             'identity': {'LocalTrialTransportTest': 11, 'LocalTrialWitnessTest': 4, 'LocalTrialDeliveryTest': 5,
                          'LocalTrialIntentTest': 7, 'LocalTrialAdmissionTest': 6, 'LocalTrialReviewTest': 14,
-                         'LocalTrialScopeTest': 3},
+                         'LocalTrialScopeTest': 3, 'LocalTrialConfirmationTest': 6},
             'emulator': {'BootstrapTrustStoreTest': 4, 'AdminEditorCoordinatorTest': 6,
                          'AdminTrialAccessTest': 3, 'LocalTrialLoginTest': 3, 'LocalTrialRuntimeTest': 6,
                          'LocalTrialClockTest': 3, 'LocalTrialDeviceIntentTest': 4, 'LocalTrialHandoffTest': 5,
-                         'AdminTrialRouteTest': 4, 'AdminTrialUiTest': 3, 'AdminTrialIpcTest': 4},
+                         'AdminTrialRouteTest': 4, 'AdminTrialUiTest': 3, 'AdminTrialIpcTest': 4,
+                         'AdminTrialConsentTest': 4},
         }
         for mode, _, folder in groups:
             expected = []

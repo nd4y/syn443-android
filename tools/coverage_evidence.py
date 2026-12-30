@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'LocalTrialIntent', 'LocalTrialIntent.Companion', 'LocalTrialAdmission', 'LocalTrialAdmission.Companion',
     'LocalTrialReview', 'LocalTrialReview.Companion', 'LocalTrialInspection',
+    'LocalTrialInspection.Delivery', 'LocalTrialConfirmation',
     'RemoteArchiveUpload', 'RemoteArchiveUpload.Companion', 'RemoteSupportArchive', 'RemoteSupportArchive.Companion', 'RemoteArchiveProjection',
     'SupportArchiveDelivery', 'SupportArchiveSession', 'SupportArchiveOffer', 'SupportArchivePreview',
     'SupportArchiveSubmission', 'SupportArchiveReceipt', 'PendingArchiveBody',

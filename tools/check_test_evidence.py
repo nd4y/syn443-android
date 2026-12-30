@@ -1941,6 +1941,12 @@ if mode in TRIAL_PREFLIGHT_REQUIRED:
 
 TRIAL_TRANSPORT_REQUIRED = {
     "identity": [
+        ("io.syn443.identity.LocalTrialConfirmationTest", "confirmationUsesFreshProofsAndOnlyTheOriginalWitness"),
+        ("io.syn443.identity.LocalTrialConfirmationTest", "confirmationRequiresTheExactSuccessfulDeliveryCallback"),
+        ("io.syn443.identity.LocalTrialConfirmationTest", "confirmationRetiresOnCancellationOrAuthorityChange"),
+        ("io.syn443.identity.LocalTrialConfirmationTest", "confirmationRejectsChangedReviewOrResignedPermit"),
+        ("io.syn443.identity.LocalTrialConfirmationTest", "confirmationCarriesTheFinalClockAcrossChallenges"),
+        ("io.syn443.identity.LocalTrialConfirmationTest", "confirmationFencesBothWritesAndConcurrentUse"),
         ("io.syn443.identity.LocalTrialReviewTest", "reviewRequiresIntersectingClocksAtOneElapsedInstant"),
         ("io.syn443.identity.LocalTrialReviewTest", "reviewAndDeliveryFenceLiveOwnershipAtTheHttpWrite"),
         ("io.syn443.identity.LocalTrialReviewTest", "reviewedDeliveryRevalidatesTheExactBindingAfterTheCallback"),
@@ -2034,6 +2040,10 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.AdminTrialIpcTest", "trialIpcRejectsIneligibleAndMalformedRequestsBeforeStart"),
         ("io.syn443.android.AdminTrialIpcTest", "trialIpcRequiresLiveReadEndAndClosesRejectedTransfers"),
         ("io.syn443.android.AdminTrialIpcTest", "trialIpcOnlyCanonicalResultPassesAndAllBytesAreCleared"),
+        ("io.syn443.android.AdminTrialConsentTest", "trialOfferNeedsVerifiedCurrentReviewAndBothTimeBounds"),
+        ("io.syn443.android.AdminTrialConsentTest", "trialConsentKeyboardConfirmsOnceAtLargeTextWithoutPublishing"),
+        ("io.syn443.android.AdminTrialConsentTest", "trialConsentExcludesPublicationAndRejectsLateOrRepeatedTaps"),
+        ("io.syn443.android.AdminTrialConsentTest", "trialConsentRetiresOnPauseFocusBusyAndReviewChanges"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapMatchesWitnessAndBothTimeBounds"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapFencesReplacedFloorDescriptorAndRoot"),
@@ -2042,7 +2052,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 50, "emulator": 45}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 49}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

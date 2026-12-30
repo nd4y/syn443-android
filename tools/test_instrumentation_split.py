@@ -78,16 +78,24 @@ STATE_METHODS = {
         'packagedSharedSshResponseRecoversWithoutExitPenalty',
         'packagedSharedDnsFailureRecoversBothGroupsWithoutPathPenalty',
     ),
+    'io.syn443.android.AdminEditorRouteTest': (
+        'explicitDeviceRestoreRequiresConfirmationAgainstTheDisplayedCard',
+        'routeReadsDeviceAndExplicitlySavesPreviewsAndConfirmsOneBoundPublication',
+        'explicitFirstAssignmentOpensOnlyTheSelectedServerDraftWithoutPublishing',
+        'stopRemovalAndHostRecreationClearUnsavedRamWithoutAutomaticEditorCommands',
+        'busyPreviewBlocksDuplicatesAndStopCancelsItBeforeLateResultCanReopenEditor',
+        'finiteEditorErrorPreservesDisplayAndReauthenticationClearsPrivilegedRamWithoutAutoLogin',
+    ),
 }
 STATE_OWNERS = tuple(STATE_METHODS)
 STATE_CASES = {(owner, method) for owner, methods in STATE_METHODS.items() for method in methods}
 UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
-    'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
+    'AdminComparisonUiTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
     'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
-    'AdminTrialUiTest', 'AdminTrialRouteTest',
+    'AdminTrialUiTest', 'AdminTrialRouteTest', 'AdminTrialConsentTest',
 ))
-ADMIN_UI = {(UI_CLASSES[i % len(UI_CLASSES)], f'adminUiCase{i}') for i in range(64)}
+ADMIN_UI = {(UI_CLASSES[i % len(UI_CLASSES)], f'adminUiCase{i}') for i in range(62)}
 INVITE_OWNERS = tuple('io.syn443.android.' + name for name in (
     'AdminInvitationIpcTest', 'AdminInvitationLinkTest', 'AdminInvitationReturnTest', 'AdminInvitationUiTest',
 ))
@@ -164,13 +172,19 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual(TRIAL_CLASS, TRIAL_HOST_CLASS)
         self.assertEqual(TRIAL_HOST, trial_host)
         self.assertEqual(STATE_OWNERS, STATE_UI_CLASSES)
-        self.assertEqual(dict(zip(STATE_OWNERS, (6, 18, 3), strict=True)), STATE_UI_COUNTS)
-        self.assertEqual(27, len(state_ui))
+        self.assertEqual(dict(zip(STATE_OWNERS, (6, 18, 3, 6), strict=True)), STATE_UI_COUNTS)
+        self.assertEqual(33, len(state_ui))
         self.assertEqual(STATE_CASES, state_ui)
         self.assertEqual(13, len(set(UI_CLASSES)))
         self.assertEqual(UI_CLASSES, ADMIN_UI_CLASSES)
-        self.assertEqual(64, ADMIN_UI_COUNT)
-        self.assertEqual(64, len(admin_ui))
+        self.assertEqual(62, ADMIN_UI_COUNT)
+        self.assertEqual(62, len(admin_ui))
+        self.assertEqual({
+            'trialOfferNeedsVerifiedCurrentReviewAndBothTimeBounds',
+            'trialConsentKeyboardConfirmsOnceAtLargeTextWithoutPublishing',
+            'trialConsentExcludesPublicationAndRejectsLateOrRepeatedTaps',
+            'trialConsentRetiresOnPauseFocusBusyAndReviewChanges',
+        }, {method for owner, method in admin_ui if owner == 'io.syn443.android.AdminTrialConsentTest'})
         self.assertIn(('io.syn443.android.AdminTrialRouteTest',
                        'trialPauseRetiresOwnerAndRejectsLateReplyAfterNewPreview'), admin_ui)
         self.assertIn(('io.syn443.android.AdminTrialUiTest',

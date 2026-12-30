@@ -3,12 +3,13 @@ package io.syn443.identity
 import io.syn443.policy.Journal
 import io.syn443.policy.LocalTrialBinding
 import io.syn443.policy.Policy
+import io.syn443.policy.VerifiedLocalTrialPermit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Enrollment's independent metadata projection. It contains neither the
  * permit nor the candidate. A later delivery must match every commitment. */
-internal class LocalTrialReview(
+internal data class LocalTrialReview(
     val admissionId: String,
     val adminIntentHash: String,
     val previewHash: String,
@@ -60,13 +61,43 @@ internal class LocalTrialReview(
  * start, policy acknowledgement or publication. No caller-supplied trial. */
 class LocalTrialInspection internal constructor(
     private val admission: LocalTrialAdmission,
-    private val metadata: LocalTrialReview,
+    internal val metadata: LocalTrialReview,
     internal val next: LocalTrialReceipt,
     internal val binding: LocalTrialBinding,
     internal val expectedTrial: String,
 ) {
     private val read = AtomicBoolean()
     internal fun claim() = read.compareAndSet(false, true)
+
+    private class Delivery(
+        val permit: VerifiedLocalTrialPermit, val observed: TrustedTime, val ticket: LocalTrialConfirmation,
+    )
+    private val issued = AtomicBoolean()
+    @Volatile private var delivery: Delivery? = null
+
+    internal fun stage(permit: VerifiedLocalTrialPermit, observed: TrustedTime) {
+        require(delivery == null)
+        delivery = Delivery(permit, observed, LocalTrialConfirmation(admission, metadata, permit))
+    }
+
+    internal fun complete(owner: AdminLayerOwnership, count: Int, at: Long) {
+        val proof = checkNotNull(delivery)
+        proof.ticket.accept(proof.observed, owner, count, at)
+    }
+
+    internal fun discard() {
+        delivery?.ticket?.invalidate()
+        delivery = null
+    }
+
+    /** Exactly the two objects handed to the verified read callback. A ticket
+     * issued there remains unusable until all final read checks succeed. */
+    fun confirmation(permit: VerifiedLocalTrialPermit, observed: TrustedTime): LocalTrialConfirmation {
+        val proof = delivery
+        if (proof == null || proof.permit !== permit || proof.observed !== observed ||
+            !issued.compareAndSet(false, true)) throw AuthException(AuthFailure.INVALID_REPLY)
+        return proof.ticket
+    }
 
     val createdAtMs get() = metadata.createdAtMs
     val trialUntilMs get() = metadata.trialUntilMs

@@ -46,6 +46,22 @@ class PackagedSshTest(unittest.TestCase):
                       '\ninstall_fresh_vpn_fixture\nif [ "$emulator_sdk" = 35 ]; then\n', shell)
         self.assertLess(shell.index(invocation), shell.index("python3 tools/run_ac27_conflict_fixture.py run"))
 
+    def test_standalone_peer_checks_must_pass_before_pinning_a_binary(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(fixture.subprocess, "run") as run:
+            base = Path(directory)
+            run.side_effect = [None, subprocess.CalledProcessError(1, ["go", "test"])]
+            with self.assertRaises(subprocess.CalledProcessError):
+                fixture.build(base)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["go", "vet", "-mod=readonly", "./..."],
+                ["go", "test", "-mod=readonly", "-count=1", "./..."],
+            ])
+            for call in run.call_args_list:
+                self.assertEqual(fixture.MODULE, call.kwargs["cwd"])
+                self.assertTrue(call.kwargs["check"])
+                self.assertEqual("off", call.kwargs["env"]["GOWORK"])
+            self.assertEqual([], list(base.iterdir()))
+
     def test_exact_emulator_command_carries_only_port_and_public_keys(self):
         self.assertEqual(fixture.launch_args(READY), ("shell", "am", "instrument", "-w",
                          "-e", "packagedSshPort", "12345", "-e", "packagedSshHost", FIRST.decode(),
@@ -94,7 +110,9 @@ class PackagedSshTest(unittest.TestCase):
             stages = [side + b"-close"]
             stages.extend(b"-".join((side, direction, step))
                           for direction in (b"inbound", b"outbound")
-                          for step in (b"prefix", b"read", b"write", b"shutdown"))
+                          for step in (b"prefix", b"read", b"read-timeout", b"read-reset", b"read-socket",
+                                       b"read-io", b"read-empty", b"read-progress", b"read-limit",
+                                       b"write", b"shutdown"))
             for stage in stages:
                 reply = RECEIPT.replace(b"passed-51823", b"failed-" + stage)
                 for code in (b"0", b"-1"):
@@ -104,6 +122,8 @@ class PackagedSshTest(unittest.TestCase):
                                 else "missing device channel")
                     self.assertEqual(str(error.exception), expected)
         for stage in (b"valid-inbound-other", b"valid-close-read", b"invalid-inbound-read-" + OTHER,
+                      b"invalid-inbound-read-reset-" + OTHER, b"valid-inbound-read-timeout\nextra",
+                      b"invalid-inbound-read-EOF", b"valid-outbound-read-progress ", b"invalid-inbound-write-reset",
                       b"valid-outbound-write\nextra", b"valid-inbound-shutdown "):
             reply = RECEIPT.replace(b"passed-51823", b"failed-" + stage).replace(b"-1", b"0")
             with self.assertRaises(fixture.FixtureError) as error:

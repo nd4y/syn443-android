@@ -931,10 +931,11 @@ starting it. Each emulator runs nine bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 An API 37 run reached its limit after 1,133 of 1,170 ordinary methods.
 Three completed classes accounted for 196 seconds of host observations.
-The runner now checks the 27 methods from AccountNavigationTest,
-NetBirdProfileStateTest and PackagedSharedIngressTest immediately afterward,
-in the mandatory five-minute state_ui phase. The 64 administration UI
-methods in thirteen classes have their own six-minute phase.
+The five-minute state_ui phase runs 33 methods from AccountNavigationTest,
+NetBirdProfileStateTest, PackagedSharedIngressTest and AdminEditorRouteTest.
+The other 62 administration UI methods in thirteen classes have their own
+six-minute phase. Moving the six editor navigation methods keeps both
+budgets unchanged after an API 37 run stopped at 61 of 64 methods.
 An earlier API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
 The invitation UI and return classes took 157 and 89 seconds respectively.
 One secure dialog replaces its invitation four times without resizing.
@@ -2020,25 +2021,43 @@ WireGuard endpoint and a verified datagram selection.
 
 ## Acquiring an existing local trial
 
-The identity job must report 50 named outcomes across the witness, delivery
+The identity job must report 56 named outcomes across the witness, delivery
 decoder, authenticated transport, intent, one-shot admission and device
 review. Fourteen review tests cover body and proof substitution, session
 replacement, exclusive expiry, rounding of HTTP Date at issue time, pause
 interruption and loss of foreground ownership. Tests advance a monotonic
 clock and exercise real ephemeral signatures. Three scope tests cover the
-lifetime of a child request within one login operation.
+lifetime of a child request within one login operation. Six more tests bind
+confirmation to the successful delivery callback. They require a new
+review and a new delivery under fresh proof, the same original witness,
+the exact permit hash and a conservative time bound across challenges.
+A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 45 outcomes for this group. Four check the installed
+Each emulator must report 49 outcomes for this group. Four check the installed
 bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
 next twelve cover trusted time, the original VPN intent and bounded
 handoff between two workers. Four check the private IPC channel. Seven
 exercise visible screen actions, stale callbacks, cancellation and rendering.
+Four more exercise the explicit trial dialog. The admin must still be
+looking at the same live review and both time bounds must be valid.
+The checks cover the keyboard, large text, window focus, cancellation
+and competing publication. No production service offers a switch until
+it can own the transition and recovery.
 Three identity tests in the operation suite require the exact negotiated
 capability or a safe return to ordinary editing. A new session with the same identifiers must
 never revive a closed operation. Test fixtures use synthetic accounts and
 a controlled runtime. These checks do not contact a deployed service or
 replace an active VPN.
+
+### Failover timing
+
+The AC10 driver logs the time of the observed 503, first and fourth
+completed reserve responses, measured selection and the final 204 through
+the TUN. They share the original monotonic fault start. The log contains
+only stage labels, numbers and a bounded status. Missing timestamps or
+a race between observations do not make a phase duration measurable.
+The existing end-to-end XML value and success requirements stay in force.
 
 ## Recovery priority and trial admission
 
@@ -2099,6 +2118,11 @@ In the packaged SSH check, a valid exchange drains the server response before
 the runtime closes. A refused pin still closes the client first. Both
 directions must transfer SSH identification, payload and EOF before the same
 14-second deadline. Only a fixed set of stage names is available on error.
+For the standalone negative case the host tracks read EOF separately from
+a reset or broken pipe. It retains ownership of the TCP socket while the
+SSH library retires. A successful response requires a complete exchange
+and both half-closes. Actions also exercises the host with the race
+detector. Neither the tunnel test nor the client pin policy is relaxed.
 
 ## Lost session reply during chat
 

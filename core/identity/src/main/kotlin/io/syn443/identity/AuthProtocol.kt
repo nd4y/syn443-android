@@ -413,7 +413,9 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val currentBoot = boot()
             val start = elapsed()
-            val proofSecond = if (enrollmentRefreshUntilMs == null) floor.proofSecond(currentBoot, start) else {
+            val proofSecond = if (enrollmentRefreshUntilMs == null) {
+                (trialRequest?.floor ?: floor).proofSecond(currentBoot, start)
+            } else {
                 if (floor.window(currentBoot, start).upperMs >= enrollmentRefreshUntilMs)
                     throw AuthException(AuthFailure.SESSION_EXPIRED)
                 floor.enrollmentRefreshProofSecond(currentBoot, start)
@@ -478,7 +480,11 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
                 else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
             if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
                 val next = challenge(reply)
-                if (trialRequest != null) require(next != currentNonce && json(reply).size == 1)
+                if (trialRequest != null) {
+                    require(next != currentNonce && json(reply).size == 1)
+                    // The challenged operation is still bounded by the latest server clock.
+                    trialRequest.floor = observed(reply, start, trialRequest.floor)
+                }
                 currentNonce=next
                 continue
             }
@@ -533,7 +539,7 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
                 (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH ||
                     path==SupportReconnectDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
-            return Delivered(reply,observed(reply,start,floor),currentNonce)
+            return Delivered(reply,observed(reply,start,trialRequest?.floor ?: floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)
     }
@@ -1217,11 +1223,11 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
     }
 
     private class TrialRequest(val path: String, val body: ByteArray, val witness: LocalTrialWitness,
-        val guard: () -> Unit) {
+        var floor: TrustedTime, val guard: (TrustedTime) -> Unit) {
         val limit = if (path == DELIVERY) LocalTrialDelivery.MAX_REPLY else 1024
         private var response: ByteArray? = null
         fun check() {
-            guard()
+            guard(floor)
             require(body.size in 1..1024 && Identity.hash(body) == witness.bodyHash)
         }
         fun capture(reply: Reply) {
@@ -1269,7 +1275,7 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
             return window
         }
         live(floor)
-        val request = TrialRequest(path, witness.bytes(), witness) { live(floor) }
+        val request = TrialRequest(path, witness.bytes(), witness, floor) { live(it) }
         return try {
             val result = apiBytes(path, request.body, current.session.accessToken,
                 receipt?.nonce ?: current.session.nonce, floor, scope, request.limit, trialRequest = request)
@@ -1334,7 +1340,10 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
         return window
     }
 
-    private fun trialAnchor(current: SessionReply, admission: LocalTrialAdmission): LocalTrialReceipt {
+    private fun trialAnchor(
+        current: SessionReply, admission: LocalTrialAdmission,
+        previous: TrustedTime? = null, readUntilMs: Long = admission.expiresAtMs,
+    ): LocalTrialReceipt {
         val prior = admission.receipt
         require(current == prior.submitted && prior.witness === admission.intent.witness)
         val count = boot()
@@ -1344,9 +1353,11 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
         // A tolerated clock skew is not a shared instant. Even at an inclusive
         // endpoint, keep the later upper bound so no deadline gains time.
         require(device.lowerMs <= admin.upperMs && admin.lowerMs <= device.upperMs)
-        val floor = TrustedTime(count, at, maxOf(device.lowerMs, admin.lowerMs), maxOf(device.upperMs, admin.upperMs))
-        require(admission.expiresAtMs in (floor.upperMs + 1)..prior.expiresAtMs)
-        return LocalTrialReceipt(prior.witnessId, admission.expiresAtMs, floor, current, prior.witness, prior.nonce)
+        val last = previous?.window(count, at) ?: device
+        val floor = TrustedTime(count, at, maxOf(device.lowerMs, admin.lowerMs, last.lowerMs),
+            maxOf(device.upperMs, admin.upperMs, last.upperMs))
+        require(readUntilMs in (floor.upperMs + 1)..admission.expiresAtMs && admission.expiresAtMs <= prior.expiresAtMs)
+        return LocalTrialReceipt(prior.witnessId, readUntilMs, floor, current, prior.witness, prior.nonce)
     }
 
     /** Fetch commitments with their own proof. Read back current owners rather
@@ -1356,7 +1367,13 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
         owner: () -> AdminLayerOwnership, baseline: () -> Journal,
         dispatchFence: (Int, Long) -> Unit,
     ): LocalTrialInspection = checked {
-        val receipt = trialAnchor(current, admission)
+        inspectTrial(current, scope, admission, trialAnchor(current, admission), owner, baseline, dispatchFence)
+    }
+
+    private fun inspectTrial(
+        current: SessionReply, scope: IdentityScope, admission: LocalTrialAdmission, receipt: LocalTrialReceipt,
+        owner: () -> AdminLayerOwnership, baseline: () -> Journal, dispatchFence: (Int, Long) -> Unit,
+    ): LocalTrialInspection {
         val intent = admission.intent
         scope.ensureActive()
         val snapshot = baseline()
@@ -1372,13 +1389,13 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
             intent.checkDispatch(owner(), count, at, window, offlineUntil)
         }
         fun fence(count: Int, at: Long) = checkAt(receipt.time, count, at)
-        localTrialPost(current, scope, intent.witness, receipt, TrialRequest.REVIEW, ::fence) { result, live ->
+        return localTrialPost(current, scope, intent.witness, receipt, TrialRequest.REVIEW, ::fence) { result, live ->
             val summary = LocalTrialReview.read(result.reply)
             val window = trialWindow(summary.createdAtMs, live)
             val (binding, expected) = intent.bind(summary, admission.receipt, current, owner(), snapshot, window,
                 admission.expiresAtMs)
-            val next = LocalTrialReceipt(receipt.witnessId, receipt.expiresAtMs, result.time, current,
-                intent.witness, result.nonce)
+            val next = LocalTrialReceipt(receipt.witnessId, minOf(receipt.expiresAtMs, summary.trialUntilMs),
+                result.time, current, intent.witness, result.nonce)
             LocalTrialInspection(admission, summary, next, binding, expected).also {
                 it.check(current, owner(), snapshot, live())
                 checkAt(result.time, boot(), elapsed())
@@ -1407,17 +1424,58 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
             inspection.checkDispatch(owner(), count, at, time.window(count, at))
         }
         fun fence(count: Int, at: Long) = checkAt(inspection.next.time, count, at)
-        readLocalTrial(current, scope, inspection.next, inspection.binding, inspection.expectedTrial, ::fence) {
-                permit, bytes, observed ->
-            fun confirm() {
-                inspection.check(current, owner(), snapshot, observed.window(boot(), elapsed()))
-                // Signature verification takes time. Re-sample against the latest
-                // server observation before handing over or accepting any result.
-                checkAt(observed, boot(), elapsed())
-                scope.ensureActive()
+        var accepted = false
+        try {
+            val result = readLocalTrial(current, scope, inspection.next, inspection.binding, inspection.expectedTrial, ::fence) {
+                    permit, bytes, observed ->
+                fun confirm() {
+                    inspection.check(current, owner(), snapshot, observed.window(boot(), elapsed()))
+                    // Signature verification takes time. Re-sample against the latest
+                    // server observation before handing over or accepting any result.
+                    checkAt(observed, boot(), elapsed())
+                    scope.ensureActive()
+                }
+                confirm()
+                inspection.stage(permit, observed)
+                consume(permit, inspection.binding, bytes, observed).also { confirm() }
             }
-            confirm()
-            consume(permit, inspection.binding, bytes, observed).also { confirm() }
+            inspection.complete(owner(), boot(), elapsed())
+            accepted = true
+            result
+        } finally {
+            if (!accepted) inspection.discard()
+        }
+    }
+
+    /** Consume once, including failed attempts. Neither POST creates another
+     * witness or admission. A fresh review must match before requesting bytes. */
+    fun <T> readConfirmedLocalTrial(
+        current: SessionReply, scope: IdentityScope, confirmation: LocalTrialConfirmation,
+        owner: () -> AdminLayerOwnership, baseline: () -> Journal, dispatchFence: (Int, Long) -> Unit,
+        consume: (VerifiedLocalTrialPermit, LocalTrialBinding, ByteArray, TrustedTime) -> T,
+    ): T = checked {
+        val floor = confirmation.claim()
+        try {
+            scope.ensureActive()
+            val admission = confirmation.admission(current)
+            val snapshot = baseline()
+            fun pinned() = baseline().also { require(it === snapshot) }
+            fun fence(count: Int, at: Long) {
+                confirmation.ensureActive()
+                dispatchFence(count, at)
+                confirmation.ensureActive()
+            }
+            val latest = confirmation.bounded(floor, owner(), boot(), elapsed())
+            val receipt = trialAnchor(current, admission, latest, confirmation.trialUntilMs)
+            val fresh = inspectTrial(current, scope, admission, receipt, owner, ::pinned, ::fence)
+            confirmation.check(fresh.metadata)
+            readReviewedLocalTrial(current, scope, fresh, owner, ::pinned, ::fence) {
+                    permit, binding, bytes, observed ->
+                confirmation.check(permit)
+                consume(permit, binding, bytes, observed)
+            }.also { confirmation.ensureActive() }
+        } finally {
+            confirmation.invalidate()
         }
     }
 
