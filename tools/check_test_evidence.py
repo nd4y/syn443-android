@@ -1908,6 +1908,30 @@ TRIAL_PREFLIGHT_REQUIRED = {
         ("io.syn443.android.LocalTrialPreflightTest", "rollbackNeedsCommittedLastGoodLeaseAndBothRestartSlots"),
         ("io.syn443.android.LocalTrialPreflightTest", "shortRestoreReserveAndExactBudgetBoundaryAreRejected"),
         ("io.syn443.android.LocalTrialPreflightTest", "workerBoundaryRejectsMainAndBinder"),
+        ("io.syn443.android.TrialServiceHostTest", "validatesBoundedWindowAndCandidateBeforeEnqueue"),
+        ("io.syn443.android.TrialServiceHostTest", "workerOwnsBytesAndOneTakeConsumesReply"),
+        ("io.syn443.android.TrialServiceHostTest", "foreignUidCannotStartReadOrCancel"),
+        ("io.syn443.android.TrialServiceHostTest", "rejectionInlineExecutorAndFailedDeathLinkAreTerminal"),
+        ("io.syn443.android.TrialServiceHostTest", "cancellationBeforeWorkerDiscardsQueuedFactory"),
+        ("io.syn443.android.TrialServiceHostTest", "latestStartAndDeadlineAreRecheckedAcrossFactory"),
+        ("io.syn443.android.TrialServiceHostTest", "staleExchangeOrObservationCannotDeliverBytes"),
+        ("io.syn443.android.TrialServiceHostTest", "invalidNativeResultsAreClearedAndRefused"),
+        ("io.syn443.android.TrialServiceHostTest", "unknownNativeRetirementNeverReleasesSlot"),
+        ("io.syn443.android.TrialServiceHostTest", "ownerDeathDuringFactoryRetainsSlotUntilLateHandleRetires"),
+        ("io.syn443.android.TrialServiceHostTest", "cancellationDuringExchangeRetainsSlotUntilWorkerExits"),
+        ("io.syn443.android.TrialServiceHostTest", "abandonedResultExpiresWithoutPolling"),
+        ("io.syn443.android.TrialServiceHostTest", "cancellationBeforeExchangeWaitsForFinalRetirement"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerVerifiesSignedManifestBeforeConsent"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerRejectsChangedCandidateBeforeDispatch"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerCancelsOnTerminalReplyOrTransportFailure"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerRejectsAnotherSignedManifest"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerDropsReplyAfterOwnerOrDispatchLoss"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerStopsAtDeadlineOrPollLimit"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerCancelsWhenDetachedDuringPause"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerRechecksLeaseDuringExchangeAndAtConsent"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerRejectsRevokedConfirmation"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerForbidsMainAndBinderBeforeDispatch"),
+        ("io.syn443.android.AdaptiveProbeStoreTest", "trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt"),
     ],
 }
 if mode in TRIAL_PREFLIGHT_REQUIRED:
@@ -2768,6 +2792,8 @@ DURABLE_BUDGET_REQUIRED = {'jvm': [('io.syn443.decision.AdaptiveProbeCheckpointT
  'emulator': [('io.syn443.android.AdaptiveProbeStoreTest',
                'firstLoadAndAdmissionAreDurableBeforeOneBoundedMainCallback'),
               ('io.syn443.android.AdaptiveProbeStoreTest',
+               'trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt'),
+              ('io.syn443.android.AdaptiveProbeStoreTest',
                'sameBootReopenKeepsSpacingMinuteAndHourDebtAndNewBootCarriesAges'),
               ('io.syn443.android.AdaptiveProbeStoreTest',
                'sameBootRollbackPersistsClockSealAndRebootPreservesReservedDebt'),
@@ -2813,7 +2839,7 @@ DURABLE_BUDGET_REQUIRED = {'jvm': [('io.syn443.decision.AdaptiveProbeCheckpointT
                'sixteenGroupsRetainFairProgressRoutineReserveAndHourlyDebtAcrossRebind')]}
 if mode in DURABLE_BUDGET_REQUIRED:
     required = set(DURABLE_BUDGET_REQUIRED[mode])
-    assert len(required) == len(DURABLE_BUDGET_REQUIRED[mode]) == (7 if mode == "jvm" else 23), "Duplicate durable budget requirement"
+    assert len(required) == len(DURABLE_BUDGET_REQUIRED[mode]) == (7 if mode == "jvm" else 24), "Duplicate durable budget requirement"
     assert required <= set(identities), "Missing exact durable adaptive budget checkpoint or storage outcomes"
     for classname in {classname for classname, _ in required}:
         folder = "core/decision/src/test/kotlin/io/syn443/decision" if mode == "jvm" else "app/src/androidTest/kotlin/io/syn443/android"

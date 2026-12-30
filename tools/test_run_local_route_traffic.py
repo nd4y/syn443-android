@@ -1,5 +1,7 @@
 import io
 import os
+from pathlib import Path
+import re
 import unittest
 from types import SimpleNamespace
 from contextlib import redirect_stderr, redirect_stdout
@@ -344,6 +346,44 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.assertIn("local_permission_failed", self.errors.getvalue())
         self.control.assert_not_called()
         self.shutdown.assert_not_called()
+
+    def test_engine_replacement_failures_are_exact_and_stop_before_connect(self):
+        names = {b"traffic_engine_" + stage + b"_failed" for stage in (
+            b"initial", b"import", b"preview", b"reimport", b"stale", b"recheck", b"review", b"matrix", b"install",
+        )}
+        self.assertEqual(names, fixture.ENGINE_FAILURES)
+        self.assertTrue(names.isdisjoint(fixture.FAILURES))
+        source = (Path(__file__).resolve().parents[1] /
+                  "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt").read_bytes()
+        self.assertCountEqual(names, re.findall(rb'failure = "(traffic_engine_[a-z_]+)"', source))
+        for reason in sorted(names):
+            with self.subTest(reason=reason):
+                self.frames = fixture.RESULT + reason + b"\r\nINSTRUMENTATION_CODE: 0"
+                observed = []
+                with self.assertRaises(fixture.FixtureError) as failure:
+                    fixture.instrument(PORT, observed.append)
+                self.assertEqual("instrumentation rejected " + reason.decode("ascii"), str(failure.exception))
+                self.assertEqual([], observed)
+        self.control.assert_not_called()
+        self.shutdown.assert_not_called()
+
+    def test_engine_replacement_rejects_foreign_or_misplaced_receipts_without_echoing_input(self):
+        reason = b"traffic_engine_stale_failed"
+        for prefix, field, value, datagram in (
+                (b"", fixture.RESULT, reason + b" private", False),
+                (b"", fixture.RESULT, b"private_" + reason, False),
+                (b"", fixture.RESULT, b"traffic_engine_private_failed", False),
+                (b"", fixture.RESULT, reason.upper(), False),
+                (b"", fixture.STATUS, reason, False),
+                (b"", fixture.RESULT, reason, True),
+                (READY, fixture.RESULT, reason, False)):
+            with self.subTest(prefix=prefix, field=field, value=value, datagram=datagram):
+                self.datagram = datagram
+                self.frames = prefix + field + value + b"\n" + READY + ARMED + OK
+                observed = []
+                with self.assertRaisesRegex(fixture.FixtureError, "^unexpected instrumentation receipt$"):
+                    fixture.instrument(PORT, observed.append, PORT + 1 if datagram else None)
+                self.assertEqual([0] if prefix else [], observed)
 
     def test_required_reply_is_specific_to_the_current_exchange(self):
         for fallback, expected, other in ((None, TCP_REPLY, UDP_REPLY), (PORT + 1, UDP_REPLY, TCP_REPLY)):

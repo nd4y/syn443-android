@@ -14,9 +14,11 @@ import bridge.Protector
 import bridge.RoutingPlatform
 import io.syn443.host.NativeLaunchGuard
 import io.syn443.host.RouteReportWindow
+import io.syn443.identity.Identity
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
+import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -377,7 +379,9 @@ class EngineHostService : Service() {
         override fun leaseDeadline(session: String, deadline: Long) {
             val previous = synchronized(controlLock) {
                 if (session != token) return
-                val previous = if (desiredLease != deadline) {
+                // Native trial ownership changes on every lease update, even
+                // when a replacement has the same numerical deadline.
+                val previous = if (desiredLease != deadline || assignedOwner is TrialServiceHost) {
                     assignedEpoch.incrementAndGet()
                     assignedOwner
                 } else null
@@ -595,6 +599,69 @@ class EngineHostService : Service() {
                 if (!transferred) runCatching { retained?.close() }
             }
         }
+        // Match the fixed bootstrap endpoint and hash the exact candidate bytes.
+        // The controller separately binds this target to its installed authority.
+        private fun validTrialRequest(target: String, candidateHash: String, candidate: ByteArray): Boolean {
+            if (candidateHash.length != 64 || target.length !in 1..2048 || '%' in target) return false
+            return try {
+                val url = Identity.https(target)
+                val origin = Identity.controlOrigin("https://" + url.rawAuthority)
+                target == origin.toString() + url.rawPath &&
+                    url.rawPath.matches(Regex("/\\.well-known/syn443/bootstrap/[A-Za-z0-9_-]{1,64}")) &&
+                    MessageDigest.getInstance("SHA-256").digest(candidate).joinToString("") {
+                        (it.toInt() and 255).toString(16).padStart(2, '0')
+                    } == candidateHash
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        override fun beginTrialServiceCheck(session: String?, owner: IBinder?, target: String?, candidateHash: String?,
+                                            deadline: Long, latestStartMs: Long, candidate: ByteArray?): ITrialServiceCheck? {
+            // A remote in-array belongs to this Stub. A local Binder call can
+            // alias its caller's buffer, so take a private copy before hashing.
+            var received = if (android.os.Binder.getCallingPid() != Process.myPid()) candidate else null
+            try {
+                if (android.os.Binder.getCallingUid() != Process.myUid() || session.isNullOrBlank() || session != token ||
+                    owner == null || target == null || candidateHash == null || candidate == null ||
+                    candidate.size !in 1..262_144 ||
+                    !TrialServiceHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
+                val epoch = assignedEpoch.get()
+                if (!assignedReady || assignedNetworkPending) return null
+                val bytes = received ?: candidate.copyOf().also { received = it }
+                if (!validTrialRequest(target, candidateHash, bytes)) return null
+                val (runtime, owned) = synchronized(controlLock) {
+                    val runtime = engine ?: return null
+                    val update = latestNetwork ?: return null
+                    val lease = desiredLease
+                    if (session != token || epoch != assignedEpoch.get() || !assignedReady || assignedNetworkPending || assignedOwner != null ||
+                        update.session != session || update.generation <= 0 || update.epoch <= 0 ||
+                        lease <= 1L || lease < deadline ||
+                        !TrialServiceHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
+                    val owned = TrialServiceHost(owner, deadline, latestStartMs, managementWorker,
+                        current = { engine === runtime && token == session && assignedReady && !assignedNetworkPending &&
+                            latestNetwork === update && assignedEpoch.get() == epoch && desiredLease == lease },
+                        retired = { previous -> synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null } })
+                    assignedOwner = owned
+                    runtime to owned
+                }
+                // begin copies the bytes synchronously. Both factory and
+                // exchange run on the bounded worker outside the lifecycle lock.
+                return owned.takeIf {
+                    owned.begin(bytes) {
+                        val handle = runtime.newTrialServiceCheck(target, candidateHash, deadline) ?: return@begin null
+                        object : TrialServiceNative {
+                            override fun exchange(candidate: ByteArray): ByteArray? = handle.exchange(candidate)
+                            override fun cancel() = handle.cancel()
+                            override fun retired() = handle.retired()
+                        }
+                    }
+                }
+            } finally {
+                received?.fill(0)
+            }
+        }
+
         override fun prepareAssignedRouteCheck(session: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long): IAssignedRouteCheck? {
             if (android.os.Binder.getCallingUid() != Process.myUid() || session == null || owner == null ||
@@ -777,6 +844,9 @@ class EngineHostService : Service() {
             binder.recheckFinalTcp(token, generation, epoch, issuedAt, targetHash, armOnly)
         override fun networkChanged(token: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) =
             binder.networkChanged(token, name, index, generation, epoch, measure)
+        override fun beginTrialServiceCheck(token: String?, owner: IBinder?, target: String?, candidateHash: String?,
+                                            deadline: Long, latestStartMs: Long, candidate: ByteArray?) =
+            binder.beginTrialServiceCheck(token, owner, target, candidateHash, deadline, latestStartMs, candidate)
     }
     private fun finishHost() {
         routingPlatform?.close()

@@ -1481,7 +1481,7 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..c738a2c 100644
+index 730040f..c400ce2 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,8 @@ type URLTest struct {
@@ -1746,7 +1746,7 @@ index 730040f..c738a2c 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +342,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,15 +342,28 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1769,15 +1769,39 @@ index 730040f..c738a2c 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +384,7 @@ func (g *URLTestGroup) Touch() {
+ 	g.access.Lock()
+ 	defer g.access.Unlock()
++	if g.started || g.probeCtx.Err() != nil {
++		return
++	}
+ 	g.started = true
+ 	g.lastActive.Store(time.Now())
+@@ -257,11 +373,12 @@ func (g *URLTestGroup) PostStart() {
+ func (g *URLTestGroup) Touch() {
+-	if !g.started {
+-		return
+-	}
++	// A keepalive may arrive while PostStart or Close is still in progress.
+ 	g.access.Lock()
+ 	defer g.access.Unlock()
++	if !g.started || g.probeCtx.Err() != nil {
++		return
++	}
+ 	if g.ticker != nil {
+ 		g.lastActive.Store(time.Now())
+ 		return
+ 	}
+ 	ticker := time.NewTicker(g.interval)
+@@ -271,6 +388,8 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
 +	g.probeCancel()
  	g.access.Lock()
  	defer g.access.Unlock()
++	g.started = false
  	if g.ticker == nil {
-@@ -285,19 +399,37 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +404,37 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1817,7 +1841,7 @@ index 730040f..c738a2c 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +439,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +444,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1826,7 +1850,7 @@ index 730040f..c738a2c 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +495,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +500,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1866,7 +1890,7 @@ index 730040f..c738a2c 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +532,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +537,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -3270,6 +3294,115 @@ index 0000000..f9a2b97
 +				t.Fatal("more than one admission")
 +			}
 +		})
++	}
++}
+diff --git a/protocol/group/urltest_lifecycle_test.go b/protocol/group/urltest_lifecycle_test.go
+new file mode 100644
+index 0000000..aad307d
+--- /dev/null
++++ b/protocol/group/urltest_lifecycle_test.go
+@@ -0,0 +1,103 @@
++package group
++
++import (
++	"context"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++)
++
++// A WireGuard endpoint can start its keepalive while the outbound manager is
++// still running PostStart. Both orders are valid, including during teardown.
++func TestURLTestConcurrentStartupAndRetirement(t *testing.T) {
++	var calls atomic.Int32
++	entered := make(chan struct{})
++	stopped := make(chan error, 1)
++	g := newHealthGroup(t, func(ctx context.Context) (net.Conn, error) {
++		if calls.Add(1) != 1 {
++			return unavailable(ctx)
++		}
++		close(entered)
++		<-ctx.Done()
++		stopped <- ctx.Err()
++		return nil, ctx.Err()
++	})
++	g.pause = service.FromContext[pause.Manager](pause.WithDefaultManager(context.Background()))
++	if g.pause == nil {
++		t.Fatal("missing pause manager")
++	}
++	concurrent := func(actions ...func()) {
++		start := make(chan struct{})
++		var ready, done sync.WaitGroup
++		ready.Add(len(actions))
++		done.Add(len(actions))
++		for _, action := range actions {
++			go func(run func()) {
++				defer done.Done()
++				ready.Done()
++				<-start
++				run()
++			}(action)
++		}
++		ready.Wait()
++		close(start)
++		done.Wait()
++	}
++	g.Touch()
++	if g.ticker != nil || g.pauseCallback != nil {
++		t.Fatal("pre-start packet registered a ticker")
++	}
++	concurrent(g.PostStart, g.Touch)
++	select {
++	case <-entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("startup probe did not enter dial")
++	}
++	// The concurrent Touch may legally have preceded PostStart.
++	g.Touch()
++	g.access.Lock()
++	active := g.started && g.ticker != nil && g.pauseCallback != nil
++	g.access.Unlock()
++	if !active {
++		t.Fatal("live group did not register a ticker")
++	}
++	var closeErr error
++	concurrent(g.PostStart, g.Touch, func() { closeErr = g.Close() })
++	if closeErr != nil {
++		t.Fatal(closeErr)
++	}
++	select {
++	case err := <-stopped:
++		if err != context.Canceled {
++			t.Fatalf("startup probe stopped with %v", err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("retirement did not cancel startup probe")
++	}
++	finishCheck(t, g)
++	assertRetired := func() {
++		t.Helper()
++		g.access.Lock()
++		defer g.access.Unlock()
++		if g.probeCtx.Err() != context.Canceled || g.started || g.ticker != nil || g.pauseCallback != nil || g.checking.Load() || calls.Load() != 1 {
++			t.Fatal("retired group retained or restarted work")
++		}
++	}
++	assertRetired()
++	select {
++	case <-g.close:
++	default:
++		t.Fatal("ticker loop not signaled to exit")
++	}
++	g.PostStart()
++	g.Touch()
++	assertRetired()
++	if err := g.Close(); err != nil {
++		t.Fatal(err)
 +	}
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go

@@ -117,9 +117,20 @@ close keeps the reservation until host retirement. These restrictions apply
 to the preflight alone and leave existing VPN routing unchanged.
 
 The native response is untrusted until the controller verifies the signature
-and the exact installed service identity. Only the isolated emulator can
-currently create a controller reply. The bridge cannot authorize a trial,
-start a replacement VPN or publish a policy.
+and the exact installed service identity. Engine API 8 adds one private Binder
+handle to the existing VPN process. The service rechecks the signed baseline,
+the live dispatch receipt, the same validated network and the same lease.
+The worker may wait up to one second for the first durable budget read.
+This does not extend the request or authorize a retry. The native start
+also expires within one second of the durable reservation.
+
+A single successful read consumes the reply. Cancellation, client death or a
+stale owner discards it. A blocked exchange and its cancellation must both
+finish before the engine can admit another check. If native retirement is
+uncertain, the reservation lasts until the process exits. Only an emulator
+fixture can substitute a transport. A service proof permits the local review
+to proceed to confirmation. It cannot authorize a trial on its own, start a
+replacement VPN or publish a policy.
 
 ## Verification still required
 
@@ -128,6 +139,8 @@ cancellation, boot and epoch changes, absent READY, clock regression, the
 exclusive deadline, incomplete batches and failed checks. The hosted gates also require a Go-issued compact, shared contract vectors,
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
-Production delivery, foreground review, an authenticated transport handoff,
-native host dispatch, independent deadline enforcement and loss of panel
-access on a physical phone still require integration and acceptance.
+The production caller still needs the independent administrative review,
+delivery and foreground consent. The check must run with a live runtime
+receipt. Starting the candidate, enforcing a rollback deadline outside that
+runtime and restoring a disconnected phone still require integration and
+physical acceptance.

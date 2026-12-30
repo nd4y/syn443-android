@@ -405,7 +405,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_trial_preflight_required_rejects_substitution(self):
         self.assert_named_outcome_gate('TRIAL_PREFLIGHT_REQUIRED', [
-            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 30, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
     def test_native_handover_and_managed_client_require_exact_evidence(self):
@@ -1240,7 +1240,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         for mode, floor, folder, classes in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', {'io.syn443.decision.AdaptiveProbeCheckpointTest': 7}),
             ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {
-                'io.syn443.android.AdaptiveProbeStoreTest': 10, 'io.syn443.android.AdaptiveAdmissionCoordinatorTest': 13}),
+                'io.syn443.android.AdaptiveProbeStoreTest': 11, 'io.syn443.android.AdaptiveAdmissionCoordinatorTest': 13}),
         ]:
             originals = {}
             expected = set()

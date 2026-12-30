@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -574,45 +576,106 @@ class LocalSubscriptionControlsTest {
     @Test fun backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible() {
         val at = 1_800_000_000_000L
         val visible = mutableStateOf(true)
-        var reads = 0
         var panel = "ok"
         var direct = "ok"
-        routes({ at }, visible = { visible.value }) { action, extras ->
-            assertEquals("state", action)
-            assertNull(extras)
-            reads++
-            installed(JSONArray().put(source(0, "panel", panel, at))
-                .put(source(1, "direct", direct, at).put("quotaBlocked", direct == "exhausted")))
+        val expected = listOf(
+            Triple(true, "ok", "ok"),
+            Triple(true, "denied", "ok"),
+            Triple(true, "denied", "exhausted"),
+        )
+        val reads = mutableListOf<Triple<Boolean, String, String>>()
+        val arrivals = List(expected.size) { CompletableDeferred<Unit>() }
+
+        fun awaitRead(count: Int) {
+            ui.waitUntil(5_000L) { arrivals[count - 1].isCompleted }
+            ui.waitForIdle()
         }
-        val panelResult = ui.onNodeWithTag("local-subscription-0-result")
-        val directResult = ui.onNodeWithTag("local-subscription-1-result")
-        panelResult.assertTextEquals("Подписка обновлена")
-        ui.runOnIdle {
-            assertEquals(1, reads)
+
+        fun assertReads(count: Int) = ui.runOnIdle {
+            assertEquals(count, reads.size)
+            assertEquals(expected.take(count), reads)
             assertNull(clockEvent)
-            panel = "denied"
         }
-        signalCommit()
-        ui.waitUntil(5_000L) { ui.onAllNodesWithText("Доступ к подписке запрещён").fetchSemanticsNodes().isNotEmpty() }
-        panelResult.assertTextEquals("Доступ к подписке запрещён")
-        ui.onNodeWithTag("local-subscription-0-refresh").assertDoesNotExist()
-        directResult.assertTextEquals("Подписка обновлена")
-        ui.runOnIdle {
-            assertEquals(2, reads)
-            visible.value = false
+
+        fun notifyAndAwaitDelivery() {
+            // Use a fresh observer per signal, including while the screen is hidden.
+            // Advancing Compose time cannot confirm delivery by Android.
+            val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+            val received = AtomicReference<Uri?>()
+            val observer = object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    received.compareAndSet(null, uri ?: Uri.EMPTY)
+                }
+            }
+            resolver.registerContentObserver(LOCAL_SUBSCRIPTION_CHANGES, false, observer)
+            try {
+                signalCommit()
+                ui.waitUntil(15_000L) { received.get() != null }
+                assertEquals(LOCAL_SUBSCRIPTION_CHANGES, received.get())
+            } finally {
+                resolver.unregisterContentObserver(observer)
+            }
         }
-        panelResult.assertDoesNotExist()
-        ui.runOnIdle { direct = "exhausted" }
-        signalCommit()
-        ui.mainClock.advanceTimeBy(60_000L)
-        ui.runOnIdle {
-            assertEquals(2, reads)
-            visible.value = true
+
+        fun advanceIdleMinute() {
+            val previous = ui.mainClock.autoAdvance
+            try {
+                ui.mainClock.autoAdvance = false
+                ui.mainClock.advanceTimeBy(60_000L)
+            } finally {
+                ui.mainClock.autoAdvance = previous
+            }
+            ui.waitForIdle()
         }
-        panelResult.assertTextEquals("Доступ к подписке запрещён")
-        directResult.assertTextEquals("Лимит трафика исчерпан")
-        ui.mainClock.advanceTimeBy(60_000L)
-        ui.runOnIdle { assertEquals(3, reads) }
+
+        var stage = "INITIAL_READ"
+        try {
+            routes({ at }, visible = { visible.value }) { action, extras ->
+                assertEquals("state", action)
+                assertNull(extras)
+                reads.add(Triple(visible.value, panel, direct))
+                arrivals.getOrNull(reads.lastIndex)?.complete(Unit)
+                installed(JSONArray().put(source(0, "panel", panel, at))
+                    .put(source(1, "direct", direct, at).put("quotaBlocked", direct == "exhausted")))
+            }
+            val panelResult = ui.onNodeWithTag("local-subscription-0-result")
+            val directResult = ui.onNodeWithTag("local-subscription-1-result")
+            awaitRead(1)
+            panelResult.assertTextEquals("Подписка обновлена")
+            assertReads(1)
+
+            stage = "VISIBLE_SIGNAL"
+            ui.runOnIdle { panel = "denied" }
+            notifyAndAwaitDelivery()
+            stage = "VISIBLE_RESULT"
+            awaitRead(2)
+            panelResult.assertTextEquals("Доступ к подписке запрещён")
+            ui.onNodeWithTag("local-subscription-0-refresh").assertDoesNotExist()
+            directResult.assertTextEquals("Подписка обновлена")
+            assertReads(2)
+
+            stage = "HIDDEN_SIGNAL"
+            ui.runOnIdle { visible.value = false }
+            panelResult.assertDoesNotExist()
+            directResult.assertDoesNotExist()
+            ui.runOnIdle { direct = "exhausted" }
+            notifyAndAwaitDelivery()
+            stage = "HIDDEN_IDLE"
+            advanceIdleMinute()
+            assertReads(2)
+
+            stage = "RESUME_READ"
+            ui.runOnIdle { visible.value = true }
+            awaitRead(3)
+            panelResult.assertTextEquals("Доступ к подписке запрещён")
+            directResult.assertTextEquals("Лимит трафика исчерпан")
+            assertReads(3)
+            stage = "RESUME_IDLE"
+            advanceIdleMinute()
+            assertReads(3)
+        } catch (cause: Throwable) {
+            throw AssertionError("SYN443_SUBSCRIPTION_STAGE " + stage, cause)
+        }
     }
 
     @Test fun subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus() {

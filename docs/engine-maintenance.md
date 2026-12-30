@@ -62,10 +62,15 @@ the linked result across all modules. Toolchain and app versions are separate.
 The [compatibility matrix](../native/engine-compatibility.json) lists complete
 combinations. Each row binds the host API, native orchestrator, proxy adapter
 and NetBird adapter to the exact Binder surface and source lock. The current
-matrix uses schema version 1 and declares Engine API 7. Its single row uses
+matrix uses schema version 1 and declares Engine API 8. Its single row uses
 ABI 1 for the orchestrator and proxy adapter and ABI 2 for NetBird.
-Every shipped combination
-needs its own complete CI run.
+Every shipped combination needs its own complete CI run.
+
+API 8 adds `IEngineHost.beginTrialServiceCheck`. Its private
+[ITrialServiceCheck](../app/src/main/aidl/io/syn443/android/vpn/ITrialServiceCheck.aidl)
+handle lets the controller retrieve one observation of the proposed route
+or cancel the check. The checker rejects API versions 1 through 7 even if
+the native source lock is unchanged.
 
 1. Review wire, lifecycle, DNS and cancellation changes. On a breaking
    change bump the corresponding `engineAPI`, `orchestratorABI` or
@@ -80,7 +85,7 @@ needs its own complete CI run.
    It hashes the sorted, relative POSIX names and contents of every AIDL file
    under the main source set, with a NUL after each name and each payload.
 3. Update [the host's `EXPECTED`](../app/src/main/kotlin/io/syn443/android/vpn/EngineCompatibility.kt)
-   from the same row. The current format is `syn443/2/1/1/1/<engineLockSha256>`.
+   from the same row. The current format is `syn443/8/1/1/2/<engineLockSha256>`.
    Remove obsolete rows. Require [TestEngineCompatibilityIdentity](../native/bridge/compatibility_test.go)
    in ordinary and race runs, the [matrix rejection tests](../tools/test_engine_compatibility.py)
    and [EngineCompatibilityTest](../app/src/androidTest/kotlin/io/syn443/android/EngineCompatibilityTest.kt)

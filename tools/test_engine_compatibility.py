@@ -23,16 +23,18 @@ class EngineCompatibilityTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = self.root = Path(tmp.name)
         self.aidl = root / AIDL / "IEngineHost.aidl"
+        self.trial = root / AIDL / "ITrialServiceCheck.aidl"
         self.lock = root / "native/engine-lock.json"
         self.host = root / HOST
         for path in (self.aidl, self.lock, self.host):
             path.parent.mkdir(parents=True, exist_ok=True)
-        self.aidl.write_bytes(b"interface IEngineHost {}")
+        self.aidl.write_bytes(b"interface IEngineHost { ITrialServiceCheck beginTrialServiceCheck(); }")
+        self.trial.write_bytes(b"interface ITrialServiceCheck { byte[] take(); oneway void cancel(); }")
         self.lock.write_bytes(b"{}")
         pin = hashlib.sha256(self.lock.read_bytes()).hexdigest()
-        self.identity = "syn443/1/2/3/4/" + pin
+        self.identity = "syn443/8/2/3/4/" + pin
         self.host.write_bytes(f'    private const val EXPECTED = "{self.identity}"\n'.encode())
-        row = dict(zip(COMPONENTS, (1, 2, 3, 4)))
+        row = dict(zip(COMPONENTS, (8, 2, 3, 4)))
         row.update(aidlSha256=aidl_hash(root), engineLockSha256=pin)
         self.row = row
         self.write(row)
@@ -44,22 +46,36 @@ class EngineCompatibilityTest(unittest.TestCase):
         self.assertEqual(self.identity, verify(self.root))
         self.write(dict(self.row, orchestrator=1), self.row)
         self.assertEqual(self.identity, verify(self.root))
-        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/"))
+        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/8/1/1/2/"))
+
+    def test_retired_engine_apis_cannot_reuse_the_current_binder_and_lock(self):
+        current = self.host.read_bytes()
+        for api in range(1, 8):
+            with self.subTest(api=api):
+                retired = dict(self.row, engineApi=api)
+                self.write(self.row, retired)
+                with self.assertRaisesRegex(ValueError, "Retired"):
+                    verify(self.root)
+                self.write(retired)
+                self.host.write_bytes(current.replace(b"/8/", f"/{api}/".encode()))
+                with self.assertRaisesRegex(ValueError, "Retired"):
+                    verify(self.root)
+                self.host.write_bytes(current)
 
     def test_cross_product_of_individually_known_versions_is_disallowed(self):
         for key in COMPONENTS:
             with self.subTest(key=key):
                 other = next(k for k in COMPONENTS if k != key)
-                self.write(dict(self.row, **{key: 5}), dict(self.row, **{other: 6}))
+                self.write(dict(self.row, **{key: 9}), dict(self.row, **{other: 10}))
                 with self.assertRaisesRegex(ValueError, "Unsupported"):
                     verify(self.root)
 
     def test_stale_binder_renamed_source_and_lock(self):
-        originals = {path: path.read_bytes() for path in (self.aidl, self.lock, self.host)}
+        originals = {path: path.read_bytes() for path in (self.aidl, self.trial, self.lock, self.host)}
         for path, content in originals.items():
             path.write_bytes(content + b" ")
             if path == self.host:
-                path.write_bytes(content.replace(b"/1/", b"/2/"))
+                path.write_bytes(content.replace(b"/8/", b"/9/"))
             with self.assertRaises(ValueError):
                 verify(self.root)
             path.write_bytes(content)

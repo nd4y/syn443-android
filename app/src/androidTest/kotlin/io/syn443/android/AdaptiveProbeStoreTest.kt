@@ -88,6 +88,40 @@ class AdaptiveProbeStoreTest {
         }
     }
 
+    @Test fun trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt() {
+        Fixture().use {f->
+            val writing=CountDownLatch(1)
+            val release=CountDownLatch(1)
+            val actor=f.create {stage->
+                if(stage==DurableAdaptiveProbeBudget.IoStage.BEFORE_READBACK) {
+                    writing.countDown()
+                    awaitIgnoringInterrupt(release)
+                }
+            }
+            try {
+                assertTrue(writing.await(10,TimeUnit.SECONDS))
+                assertFalse(actor.awaitInitial(1))
+                assertFalse(actor.canStart(f.now.get(),false))
+                assertFalse(actor.request(f.now.get(),false) {fail("unexpected admission")})
+            }finally {release.countDown()}
+            f.ready(actor)
+            assertFalse(actor.awaitInitial(0))
+            assertFalse(actor.awaitInitial(1_001))
+            assertTrue(actor.awaitInitial(1_000))
+            assertTrue(actor.canStart(f.now.get(),false))
+            assertTrue(entries(f.file).isEmpty())
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertTrue(runCatching {actor.awaitInitial(1_000)}.exceptionOrNull() is IllegalStateException)
+            }
+        }
+        Fixture().use {f->
+            val actor=f.create {throw java.io.IOException("storage")}
+            f.ready(actor)
+            assertFalse(actor.awaitInitial(1_000))
+            assertFalse(actor.canStart(f.now.get(),false))
+        }
+    }
+
     @Test fun firstLoadAndAdmissionAreDurableBeforeOneBoundedMainCallback() {
         Fixture().use {f->
             val syncs=AtomicInteger();val reads=AtomicInteger()
@@ -280,7 +314,12 @@ class AdaptiveProbeStoreTest {
     @Test fun mainAndBinderEntryOnlyScheduleWorkerIoAndLateMainDeliveryKeepsItsOriginalFence() {
         Fixture().use {f->
             val pathReads=AtomicInteger()
+            val appReads=AtomicInteger()
             val guarded=object:ContextWrapper(f.context) {
+                override fun getApplicationContext():Context {
+                    appReads.incrementAndGet()
+                    return f.context
+                }
                 override fun getNoBackupFilesDir():File {
                     check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
                     pathReads.incrementAndGet();return super.getNoBackupFilesDir()
@@ -288,7 +327,9 @@ class AdaptiveProbeStoreTest {
             }
             val owner=AtomicReference<DurableAdaptiveProbeBudget>()
             InstrumentationRegistry.getInstrumentation().runOnMainSync {owner.set(f.create(ownedContext=guarded))}
-            val actor=checkNotNull(owner.get());f.ready(actor);assertTrue(pathReads.get()>0)
+            val actor=checkNotNull(owner.get());f.ready(actor)
+            assertEquals(1,appReads.get())
+            assertTrue(pathReads.get()>0)
             val entered=CountDownLatch(1);val release=CountDownLatch(1);val callback=CountDownLatch(1)
             val result=AtomicReference<AdaptiveStartAdmission.Result>()
             f.main.post {entered.countDown();awaitIgnoringInterrupt(release)}

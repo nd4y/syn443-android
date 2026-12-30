@@ -84,7 +84,8 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         name = 'TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate'
         pattern = re.search(r"-run '([^']+)' github.com/sagernet/sing-box/protocol/group ", script)
         self.assertIsNotNone(pattern)
-        for test in (name, 'TestURLTestEarlyTCPAdmission', 'TestURLTestEarlyTCPReserve'):
+        startup = 'TestURLTestConcurrentStartupAndRetirement'
+        for test in (name, startup, 'TestURLTestEarlyTCPAdmission', 'TestURLTestEarlyTCPReserve'):
             self.assertRegex(test, pattern[1])
         gates = re.findall(r'for test in ([^;]+); do\n([^\n]+)', script)
         streams = [body for names, body in gates if name in names.split()]
@@ -92,6 +93,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         for names, _ in gates:
             if name in names.split():
                 self.assertEqual(names.split().count(name + '/selector/{tcp,udp,packet}'), 1)
+                self.assertEqual(names.split().count(startup), 1)
         for body, stream in zip(streams, ('early-tcp-tests', 'native-patched-race-tests')):
             self.assertIn(f'"$work/{stream}.jsonl"', body)
             self.assertIn('.Package == "github.com/sagernet/sing-box/protocol/group"', body)

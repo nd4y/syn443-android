@@ -3,6 +3,7 @@ import android.os.ParcelFileDescriptor;
 import io.syn443.android.vpn.IPlatform;
 import io.syn443.android.vpn.IAssignedRouteCheck;
 import io.syn443.android.vpn.IRestrictedManagementCheck;
+import io.syn443.android.vpn.ITrialServiceCheck;
 interface IEngineHost {
     int pid();
     long invalidateAdaptiveContext(String token);
@@ -26,4 +27,5 @@ interface IEngineHost {
     String localGroups(String session);
     boolean selectLocalGroup(String session, int index, int member);
     String localActivity(String session);
+    ITrialServiceCheck beginTrialServiceCheck(String token, IBinder owner, String target, String candidateHash, long deadline, long latestStartMs, in byte[] candidate);
 }

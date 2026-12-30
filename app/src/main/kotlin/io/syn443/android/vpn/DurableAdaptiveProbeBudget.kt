@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import android.app.Application
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -24,18 +25,20 @@ import java.util.concurrent.ArrayBlockingQueue
 /** A single lifetime actor owns both disk and the mutable budget. There is no
  * worker replacement, polling, timer, reset, route identity or network I/O. */
 internal class DurableAdaptiveProbeBudget private constructor(
-    private val context:Context,private val mainHandler:Handler,private val test:TestOptions?
+    private val application:Application,private val mainHandler:Handler,private val test:TestOptions?
 ):AdaptiveStartAdmission {
-    constructor(context:Context,mainHandler:Handler):this(context.applicationContext,mainHandler,null)
+    constructor(application:Application,mainHandler:Handler):this(application,mainHandler,null)
 
     internal enum class IoStage { BEFORE_FILE_SYNC, BEFORE_DIRECTORY_SYNC, BEFORE_READBACK }
-    private class TestOptions(val namespace:String,val clock:()->Long,val bootCount:()->Int,val io:(IoStage)->Unit)
+    private class TestOptions(val namespace:String,val clock:()->Long,val bootCount:()->Int,
+        val io:(IoStage)->Unit,val noBackupDirectory:()->File)
     private data class Envelope(val bootCount:Int,val checkpoint:AdaptiveProbeBudget.Checkpoint)
     private data class Preview(val checkpoint:AdaptiveProbeBudget.Checkpoint?=null,val storageFailed:Boolean=false)
     private data class Request(val routine:Boolean,val callback:(AdaptiveStartAdmission.Result)->Unit)
     init {require(mainHandler.looper==Looper.getMainLooper())}
     private val guard=Any()
     private val requests=ArrayBlockingQueue<Request>(1)
+    private val initialized=java.util.concurrent.CountDownLatch(1)
     @Volatile private var preview=Preview()
     @Volatile private var busy=true
     @Volatile private var closing=false
@@ -50,7 +53,8 @@ internal class DurableAdaptiveProbeBudget private constructor(
         internal fun isolatedForTest(context:Context,namespace:String,mainHandler:Handler,
             clock:()->Long,bootCount:()->Int,io:(IoStage)->Unit={}):DurableAdaptiveProbeBudget {
             require(BuildConfig.DEBUG && testNamespace.matches(namespace))
-            return DurableAdaptiveProbeBudget(context,mainHandler,TestOptions(namespace,clock,bootCount,io))
+            return DurableAdaptiveProbeBudget(context.applicationContext as Application,mainHandler,
+                TestOptions(namespace,clock,bootCount,io) { context.noBackupFilesDir })
         }
         private fun workerOnly() {
             check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
@@ -93,9 +97,23 @@ internal class DurableAdaptiveProbeBudget private constructor(
     private fun clock()=test?.clock?.invoke() ?: SystemClock.elapsedRealtime()
     private fun bootCount():Int {
         workerOnly()
-        return (test?.bootCount?.invoke() ?: Settings.Global.getInt(context.contentResolver,Settings.Global.BOOT_COUNT,-1))
+        return (test?.bootCount?.invoke() ?: Settings.Global.getInt(application.contentResolver,Settings.Global.BOOT_COUNT,-1))
             .also {require(it>=0)}
     }
+    /** Bound only the initial load. Never wait for another reservation,
+     * retry a write, or grant an attempt on account of this signal. */
+    internal fun awaitInitial(timeoutMs:Long):Boolean {
+        workerOnly()
+        if(timeoutMs !in 1L..1_000L || closing || Thread.currentThread()===worker)return false
+        return try {
+            initialized.await(timeoutMs,java.util.concurrent.TimeUnit.MILLISECONDS) &&
+                !closing && !preview.storageFailed && preview.checkpoint!=null
+        } catch(_:InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     override fun canStart(nowMs:Long,routine:Boolean):Boolean {
         val saved=preview
         if(closing || busy || saved.storageFailed || saved.checkpoint==null)return false
@@ -133,6 +151,7 @@ internal class DurableAdaptiveProbeBudget private constructor(
             if(saved==null || saved.bootCount!=boot || cp.clockSealed && !saved.checkpoint.clockSealed)
                 storage.write(Envelope(boot,cp))
             synchronized(guard) {busy=false}
+            initialized.countDown()
             while(!closing) {
                 val request=try {requests.take()}catch(_:InterruptedException) {if(closing)break else continue}
                 var allowed=false;var observed=0L;var latest=0L
@@ -155,6 +174,7 @@ internal class DurableAdaptiveProbeBudget private constructor(
             }
         }catch(_:Exception) {preview=Preview(budget?.checkpoint() ?: preview.checkpoint,true)}
         finally {
+            initialized.countDown()
             try {storage?.close()}finally {synchronized(guard) {busy=false}}
         }
     }
@@ -170,7 +190,8 @@ internal class DurableAdaptiveProbeBudget private constructor(
     internal fun busyForTest():Boolean {require(test!=null);return busy}
 
     private inner class Store {
-        private val directory=File(context.noBackupFilesDir,test?.let {"probe-admission-"+it.namespace} ?: "probe-admission")
+        private val directory=File(test?.noBackupDirectory?.invoke() ?: application.noBackupFilesDir,
+            test?.let {"probe-admission-"+it.namespace} ?: "probe-admission")
         private val atomic=AtomicFile(File(directory,"adaptive-v1.json"))
         private val lockFile=File(directory,"owner.lock")
         private var lockStream:FileOutputStream?=null

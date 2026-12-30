@@ -9,12 +9,14 @@ from unittest import mock
 import json
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from instrumentation_timing import HostReceiptTiming
 from run_packaged_instrumentation import (
     LIFECYCLE_COUNT,
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
+    SUBSCRIPTION_UI_IDENTITY, SUBSCRIPTION_UI_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint, VIDEO_UI_IDENTITY, VIDEO_UI_STAGES,
     VPN_LIFECYCLE_CLASS, VPN_PHASES, VPN_REASONS, vpn_lifecycle_snapshot,
     AC21_IDENTITY, ac21_checkpoint,
@@ -531,6 +533,41 @@ class InterruptedPhaseTest(unittest.TestCase):
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def _subscription_lines(self, stack, *, identity=SUBSCRIPTION_UI_IDENTITY, status=-2, known=True):
+        owner, name = identity
+        def emit(code):
+            return event(name, 2, code).replace('io.syn443.android.ExampleTest', owner)
+        raw = START + PASS + emit(1) + 'INSTRUMENTATION_STATUS: stack=' + stack + '\n' + emit(status) + END
+        inventory = {('io.syn443.android.ExampleTest', 'firstCase'), identity} if known else None
+        with redirect_stdout(io.StringIO()) as log:
+            suite = parse_run(raw, expected=inventory)
+        self.assertNotIn('private-data', log.getvalue())
+        self.assertNotIn('private-data', ET.tostring(suite, encoding='unicode'))
+        if status == -2:
+            self.assertEqual('failure', suite[1][0].tag)
+        return [s for s in log.getvalue().splitlines() if s.startswith('Subscription UI checkpoint:')]
+
+    def test_subscription_ui_reports_only_seven_named_stages_of_the_expected_failure(self):
+        names = ('INITIAL_READ', 'VISIBLE_SIGNAL', 'VISIBLE_RESULT', 'HIDDEN_SIGNAL',
+                 'HIDDEN_IDLE', 'RESUME_READ', 'RESUME_IDLE')
+        self.assertEqual(set(names), SUBSCRIPTION_UI_STAGES)
+        for stage in names:
+            stack = 'java.lang.AssertionError: SYN443_SUBSCRIPTION_STAGE ' + stage + '\nCaused by: private-data'
+            self.assertEqual(['Subscription UI checkpoint: ' + stage], self._subscription_lines(stack))
+
+    def test_subscription_ui_rejects_foreign_ambiguous_nonassertion_and_inexact_receipts(self):
+        owner, name = SUBSCRIPTION_UI_IDENTITY
+        header = 'java.lang.AssertionError: SYN443_SUBSCRIPTION_STAGE VISIBLE_RESULT'
+        for value in (header + ' private-data', 'VISIBLE_RESULT', header.lower(),
+                      header.replace('AssertionError', 'Exception'), header + '\nINSTRUMENTATION_STATUS: stack=' + header,
+                      'private-data\nINSTRUMENTATION_STATUS: stack=' + header):
+            self.assertEqual([], self._subscription_lines(value))
+        for identity in ((owner, 'otherCase'), ('io.syn443.android.OtherTest', name)):
+            self.assertEqual([], self._subscription_lines(header, identity=identity))
+        self.assertEqual([], self._subscription_lines(header, known=False))
+        for status in (0, -1, -3, -4):
+            self.assertEqual([], self._subscription_lines(header, status=status))
+
     def test_only_exact_video_cancel_checkpoint_is_printed(self):
         owner, name = VIDEO_UI_IDENTITY
         tag = "java.lang.AssertionError: SYN443_VIDEO_STAGE "
@@ -1094,6 +1131,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn("choices=(1200, 1500), default=1200", runner)
         self.assertIn('collect_instrumentation(command, timeout=seconds, timing=timing)', runner)
         self.assertIn('args.timeout_seconds, ordinary)', runner)
+        self.assertIn('STATE_UI_SECONDS, state_ui)', runner)
         self.assertIn('INVITATION_SECONDS, invitation)', runner)
         self.assertIn('LOCAL_ROUTE_SECONDS, local_routes)', runner)
         self.assertIn('ADMIN_LOGIN_SECONDS, admin_login)', runner)
