@@ -232,17 +232,19 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         var activityWindow: String? = null
         val appRule = if (datagram) 2 else 1
         val selected = if (datagram) plan.select(0, 1) else plan
-        fun decisions(expected: LocalRoutePlan, starting: Boolean = false,
-                      state: JSONObject = call("state", Bundle())): Counts? {
-            if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
-            check(state.opt("ok") == true && state.opt("digest") == expected.digest)
-            if (state.opt("active") != true) {
-                check(!state.has("activityWindow"))
-                return null
-            }
-            // Only compare counters from one continuous native network window.
+        failure = "traffic_start_failed"
+        val readiness = LocalRouteTrafficReadiness(trafficStatus(), plan.digest, SystemClock.elapsedRealtime())
+        fun windowOf(state: JSONObject): String {
             val window = state.opt("activityWindow")
             check(window is String && window.matches(Regex("[0-9a-f]{32}")))
+            check(state.opt("activity") is JSONArray)
+            return window
+        }
+        fun decisions(expected: LocalRoutePlan, starting: Boolean = false,
+                      state: JSONObject = call("state", Bundle())): Counts {
+            check(state.opt("ok") == true && state.opt("digest") == expected.digest && state.opt("active") == true)
+            // Only compare counters from one continuous native network window.
+            val window = windowOf(state)
             if (activityWindow == null) activityWindow = window else check(activityWindow == window)
             val groups = state.getJSONArray("groups")
             if (datagram) {
@@ -297,22 +299,40 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                     }
                 }
             }
+            readiness.checkCurrent(trafficStatus())
             return counts
         }
-        failure = "traffic_start_failed"
-        progress("traffic_ready")
-        val start = SystemClock.elapsedRealtime() + 55_000L
-        var baseline = decisions(plan, starting = true)
-        while (baseline == null && SystemClock.elapsedRealtime() < start) {
-            SystemClock.sleep(250L)
-            baseline = decisions(plan, starting = true)
+        fun baseline(): Counts {
+            while (true) {
+                val from = SystemClock.elapsedRealtime()
+                readiness.remaining(from)
+                val first = trafficStatus()
+                // Avoid a state read racing the initial Connect. Once the engine is
+                // known, active also requires an acknowledged network in the host.
+                val state = if (first.desiredOn && first.engineActive == true) call("state", Bundle()) else null
+                val active = if (state == null) false else {
+                    check(state.opt("ok") == true && state.opt("digest") == plan.digest)
+                    val value = checkNotNull(state.opt("active") as? Boolean)
+                    // Reject broken telemetry immediately but only pin the window at baseline.
+                    if (value) windowOf(state) else check(!state.has("activityWindow"))
+                    value
+                }
+                val last = if (state == null) first else trafficStatus()
+                if (readiness.observe(from, first, active, last, SystemClock.elapsedRealtime())) {
+                    val counts = decisions(plan, starting = true, state = checkNotNull(state))
+                    readiness.remaining(SystemClock.elapsedRealtime())
+                    return counts
+                }
+                SystemClock.sleep(minOf(250L, readiness.remaining(SystemClock.elapsedRealtime())))
+            }
         }
-        val before = checkNotNull(baseline)
+        progress("traffic_ready")
+        val before = baseline()
         check(if (datagram) before.udp == 0 else before.tcp == 0)
         if (datagram) {
             failure = "traffic_selection_failed"
             check(selected.digest != plan.digest)
-            val generation = vpnGeneration()
+            val generation = trafficStatus().also(readiness::checkCurrent).generation
             check(generation > 1L)
             fun select(member: Int, expected: Long = generation) = call("select", selection(plan, 0, member, expected))
             rejected(select(1, generation - 1L), "stale")
@@ -335,13 +355,14 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             progress("traffic_addresses")
         }
         failure = "traffic_delivery_failed"
+        readiness.checkCurrent(trafficStatus())
         progress("traffic_armed")
         // The datagram receipt follows the UDP probe and both DNS exchanges.
         val end = SystemClock.elapsedRealtime() + (if (datagram) 80_000L else 70_000L)
         while (!received.exists() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100L)
         check(received.isFile && received.length() == 0L && received.delete())
         failure = "traffic_match_failed"
-        val after = checkNotNull(decisions(selected))
+        val after = decisions(selected)
         if (datagram) check(after == before.copy(udp = before.udp + 1))
         else check(after.tcp == before.tcp + 1)
         progress(if (datagram) "traffic_udp_reply_counted" else "traffic_tcp_reply_counted")
@@ -357,10 +378,33 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         putLong("generation", generation)
     }
 
-    private fun vpnGeneration(): Long {
+    private fun vpnStatus(): JSONObject {
         val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
         check(status.getBoolean("ok"))
-        return JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+        return JSONObject(checkNotNull(status.getString("json")))
+    }
+
+    private fun vpnGeneration(): Long = vpnStatus().getLong("generation")
+
+    private fun trafficStatus(): LocalRouteTrafficReadiness.Status {
+        val status = vpnStatus()
+        fun integer(key: String) = checkNotNull(when (val value = status.opt(key)) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> null
+        })
+        val known = checkNotNull(status.opt("engineStateKnown") as? Boolean)
+        val active = if (known) checkNotNull(status.opt("engineActive") as? Boolean) else {
+            check(status.opt("engineActive") === JSONObject.NULL)
+            null
+        }
+        return LocalRouteTrafficReadiness.Status(
+            generation = integer("generation"),
+            configRevision = checkNotNull(status.opt("configRevision") as? String),
+            desiredOn = checkNotNull(status.opt("desiredOn") as? Boolean),
+            engineActive = active,
+            networkEpoch = if (status.has("networkEpoch")) integer("networkEpoch") else null,
+        )
     }
 
     /** Real same-UID Binder calls without ever making an external request.

@@ -20,6 +20,15 @@ import io.syn443.recovery.LocalTrialLifecycle.Record
 internal class LocalTrialClock(private val session: TrustedTime) {
     private var last = session.elapsedMs
 
+    /** Session verification may block. The comparison instant must follow the
+     * verified owner observation without allowing a future or regressed clock. */
+    fun sampleAfterOwnership(
+        ownership: () -> TrustedTime, server: TrustedTime?, elapsed: () -> Long,
+    ): TimeWindow {
+        val admin = ownership()
+        return sample(elapsed(), admin, server)
+    }
+
     fun sample(at: Long, admin: TrustedTime, server: TrustedTime? = null): TimeWindow {
         require(at >= last)
         val a = session.window(session.boot, at)
@@ -127,7 +136,7 @@ internal object LocalTrialRouteReview {
          * are checked only on the worker, on both sides of each request. */
         private fun sample(server: TrustedTime? = null): Sample {
             check(current())
-            val before = clock.sample(SystemClock.elapsedRealtime(), time(admin.ownership()), server)
+            val before = clock.sampleAfterOwnership({ time(admin.ownership()) }, server, SystemClock::elapsedRealtime)
             check(device.confirmed(before.lowerMs, before.upperMs) && running.confirmed())
             val checkpoint = checkNotNull(LocalTrialDeviceIntent.current(context, device, running.generation))
             val prior = journal.read()

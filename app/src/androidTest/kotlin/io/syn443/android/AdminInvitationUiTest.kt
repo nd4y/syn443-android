@@ -26,6 +26,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.identity.Identity
@@ -274,13 +276,27 @@ class AdminInvitationUiTest {
             compose.onNodeWithTag("admin-invitations").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
             compose.invitationField(activity, "owner", "")
         }
+        fun enterAndFinish(field: String, value: String) {
+            val input = compose.invitationField(compose.activity, field, "")
+            input.performTextInput(value)
+            input.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(value)))
+            input.performImeAction()
+            input.assertIsNotFocused()
+            assertTrue(bridge.commands.isEmpty())
+        }
+        fun ready(view: View): Boolean =
+            if (view is DialogWindowProvider) {
+                view.isAttachedToWindow && view.isShown && view.hasWindowFocus() && !view.isLayoutRequested &&
+                    ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+            } else view is ViewGroup && (0 until view.childCount).any { ready(view.getChildAt(it)) }
+        val editorClosed = { WindowInspector.getGlobalWindowViews().count(::ready) == 1 }
         enter()
-        type("owner", owner)
+        enterAndFinish("owner", owner)
+        compose.clickInvitationButton("manual", editorClosed)
+        enterAndFinish("grant", grant)
         input("owner", owner)
-        manual()
-        type("grant", grant)
         input("grant", grant)
-        click("close")
+        compose.clickInvitationButton("close", editorClosed)
         compose.waitUntil(10_000) { bridge.retired.size == 1 }
         enter()
         node("grant").assertDoesNotExist()

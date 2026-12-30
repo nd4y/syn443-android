@@ -24,6 +24,8 @@ RESULT_OK = fixture.RESULT + b"traffic_ok\nINSTRUMENTATION_CODE: -1"
 TCP_REPLY = fixture.STATUS + b"traffic_tcp_reply_counted\nINSTRUMENTATION_STATUS_CODE: 2\n"
 UDP_REPLY = fixture.STATUS + b"traffic_udp_reply_counted\nINSTRUMENTATION_STATUS_CODE: 2\n"
 OK = TCP_REPLY + RESULT_OK
+WIFI_LINK = {"transport": "WIFI", "ipv4Address": True, "ipv4Default": True,
+             "ipv6Address": False, "ipv6Default": False, "androidValidated": True, "metered": False}
 
 
 class LocalRouteTrafficTest(unittest.TestCase):
@@ -59,6 +61,7 @@ class LocalRouteTrafficTest(unittest.TestCase):
         self.selector.select.side_effect = [self.listener, []]
         self.echo = RECEIPT
         self.epochs = iter([4, 4])
+        self.links = None
 
     def adb(self, *args, **kwargs):
         self.commands.append(args)
@@ -89,6 +92,8 @@ class LocalRouteTrafficTest(unittest.TestCase):
             value.update(desiredOn=False, testHealth=True, generation=11)
         elif method == "status":
             value.update(engineActive=True, engineStateKnown=True, networkEpoch=next(self.epochs))
+            if self.links is not None:
+                value["physicalLink"] = next(self.links)
         return value
 
     def process(self, argv, **kwargs):
@@ -328,9 +333,76 @@ class LocalRouteTrafficTest(unittest.TestCase):
 
     def test_epoch_change_discards_successful_exchange(self):
         self.epochs = iter([4, 5])
-        self.assertRaisesRegex(fixture.FixtureError, "transport changed", fixture.run)
+        self.links = iter([WIFI_LINK, {"transport": "CELLULAR", "ipv4Address": True, "ipv4Default": True,
+                                      "ipv6Address": False, "ipv6Default": False}])
+        self.assertRaisesRegex(fixture.FixtureError, "^transport changed during trial$", fixture.run)
         self.assertFalse(any("touch" in c for c in self.commands))
         self.shutdown.assert_called_once()
+
+    def test_epoch_diagnostic_distinguishes_only_reported_changes(self):
+        before = fixture.link_observation(WIFI_LINK)
+        for changes, category in (
+            ({"ipv4Address": False}, "family/default"), ({"ipv4Default": False}, "family/default"),
+            ({"ipv6Address": True, "ipv6Default": True}, "family/default"),
+            ({"androidValidated": False}, "androidValidated"), ({"metered": True}, "metered"),
+            ({"androidValidated": False, "metered": True}, "indeterminate"),
+            ({"ipv6Default": True, "metered": True}, "indeterminate"),
+            ({"other": NONCE}, "indeterminate"), ({}, "indeterminate"),
+        ):
+            with self.subTest(category=category):
+                after = fixture.link_observation({**WIFI_LINK, **changes})
+                self.assertEqual("network epoch changed during trial (physicalLink: " + category + ")",
+                                 fixture.epoch_change(before, after))
+
+    def test_incomplete_or_untrusted_link_has_no_diagnostic_values(self):
+        before = fixture.link_observation(WIFI_LINK)
+        self.assertEqual(before, fixture.link_observation({**WIFI_LINK, NONCE: {"extra": NONCE}}))
+        incomplete = [{k: v for k, v in WIFI_LINK.items() if k != missing} for missing in WIFI_LINK]
+        for link in [None, [], NONCE, {}, *incomplete, dict(WIFI_LINK, transport=NONCE),
+                     dict(WIFI_LINK, transport=[NONCE]), dict(WIFI_LINK, androidValidated=1),
+                     dict(WIFI_LINK, metered=0), dict(WIFI_LINK, ipv4Default="true"),
+                     dict(WIFI_LINK, ipv6Address={"value": NONCE})]:
+            after = fixture.link_observation(link)
+            self.assertIsNone(after)
+            for pair in ((before, after), (after, before)):
+                self.assertEqual("network epoch changed during trial (physicalLink: unknown)",
+                                 fixture.epoch_change(*pair))
+
+    def test_datagram_epoch_change_on_same_transport_does_not_retry_or_ack(self):
+        self.datagram_case()
+        self.epochs = iter([4, 5])
+        self.links = iter([WIFI_LINK, dict(WIFI_LINK, androidValidated=False, extra=NONCE)])
+        self.assertEqual(1, fixture.main(["--datagram"]))
+        self.assertEqual("Local route traffic failed: network epoch changed during trial "
+                         "(physicalLink: androidValidated)\n", self.errors.getvalue())
+        self.assertEqual("", self.console.getvalue())
+        self.assertEqual(["test-health", "connect", "status", "status", "disconnect"],
+                         [c.args[0] for c in self.control.call_args_list])
+        self.assertEqual(2, self.popen.call_count)
+        self.assertEqual([0, 1, 2], [c.args[2] for c in self.reply.call_args_list])
+        self.assertEqual(3, self.server.sendto.call_count)
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once_with(fixture.vpn_stopped, timeout=30)
+
+    def test_legacy_epoch_change_is_unknown_and_still_rejected(self):
+        self.epochs = iter([5, 4])
+        self.assertEqual(1, fixture.main())
+        self.assertEqual("Local route traffic failed: network epoch changed during trial "
+                         "(physicalLink: unknown)\n", self.errors.getvalue())
+        self.stream.sendall.assert_called_once_with(RESPONSE)
+        self.assertFalse(any("touch" in c for c in self.commands))
+        self.shutdown.assert_called_once()
+
+    def test_live_rejects_invalid_epochs_and_changed_owners(self):
+        start = {"generation": 12, "configRevision": "b" * 64}
+        live = dict(start, desiredOn=True, engineStateKnown=True, engineActive=True, physicalLink=WIFI_LINK)
+        for epoch in (None, -1, True, 4.0, "4"):
+            self.control.side_effect = [dict(live, networkEpoch=epoch)]
+            self.assertRaisesRegex(fixture.FixtureError, "^missing network epoch$", fixture.live, start)
+        for changes in ({"generation": 13}, {"configRevision": "c" * 64}, {"engineActive": False},
+                        {"engineStateKnown": False}, {"desiredOn": False}):
+            self.control.side_effect = [{**live, **changes, "networkEpoch": 5}]
+            self.assertRaisesRegex(fixture.FixtureError, "^route owner changed during trial$", fixture.live, start)
 
     def test_tcp_success_without_the_expected_route_is_rejected(self):
         self.frames = READY + ARMED + fixture.RESULT + b"traffic_match_failed\nINSTRUMENTATION_CODE: 0"

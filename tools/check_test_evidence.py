@@ -2019,6 +2019,8 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialRuntimeTest", "stopBootAndExclusiveLeaseLimitsAreRechecked"),
         ("io.syn443.android.LocalTrialRuntimeTest", "confirmationRechecksRecoveryAndOwnerAfterBlockingReads"),
         ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewAllowsOneAttemptAcrossScreensUntilANewReview"),
+        ("io.syn443.android.LocalTrialClockTest", "verifiedOwnerMayAdvanceTheClockBeforeTheComparison"),
+        ("io.syn443.android.LocalTrialClockTest", "delayedOwnerNeverMovesComparisonToAFutureAnchor"),
         ("io.syn443.android.LocalTrialClockTest", "projectedReviewRetainsTheLargestUpperBoundIncludingDrift"),
         ("io.syn443.android.LocalTrialClockTest", "everyAnchorMustShareOneInstantBeforeDispatch"),
         ("io.syn443.android.LocalTrialClockTest", "reviewClockRefusesAnotherBootFutureAnchorsAndElapsedRollback"),
@@ -2078,7 +2080,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 71}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 73}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 
@@ -3522,6 +3524,13 @@ if mode == 'emulator':
     # Pin this feature's source and successful XML outcomes independently of totals.
     from run_packaged_instrumentation import source_inventory
     local_route_tests = {
+        'LocalRouteTrafficReadinessTest': {
+            'requiresThreeSeparatedSamplesAndTheFullQuietWindow',
+            'startupAndPendingOwnerDoNotContributeStableTime',
+            'epochChangeBeforeBaselineRestartsOnlyTheQuietWindow',
+            'aFrozenBaselineCannotCrossAnOwnerOrEpochChange',
+            'elapsedRollbackAndTheOriginalStartDeadlineFailClosed',
+        },
         'LocalOrderedDnsTest': {
             'rejectsNetBirdDnsShadowAcrossNamesAndSuffixes',
             'keepsNetBirdDnsLabelAndApexBoundaries',
