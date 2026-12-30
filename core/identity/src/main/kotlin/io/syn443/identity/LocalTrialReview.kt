@@ -73,6 +73,11 @@ class LocalTrialInspection internal constructor(
     val restoreUntilMs get() = metadata.restoreUntilMs
     val candidateContentHash get() = metadata.candidateContentHash
 
+    internal fun checkDispatch(owner: AdminLayerOwnership, count: Int, at: Long, now: TimeWindow) {
+        require(now.lowerMs >= createdAtMs && now.upperMs < minOf(next.expiresAtMs, trialUntilMs))
+        admission.intent.checkDispatch(owner, count, at, now, binding.baselineOfflineUntilMs)
+    }
+
     internal fun check(current: SessionReply, owner: AdminLayerOwnership, baseline: Journal, now: TimeWindow) {
         require(current == next.submitted && admission.receipt.submitted == current &&
             admission.receipt.witness === next.witness && admission.intent.witness === next.witness &&

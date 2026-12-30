@@ -186,6 +186,30 @@ fixture can substitute a transport. A service proof permits the local review
 to proceed to confirmation. It cannot authorize a trial on its own, start a
 replacement VPN or publish a policy.
 
+## Checking the proposed route
+
+The administrative worker waits at most 2.5 seconds for the login operation
+to start and at most 50 seconds in total. The original, possibly shorter
+review and token deadlines still apply. The login worker must release the
+borrowed identity before a successful result can return. No ticket, proof
+key or proposed configuration crosses the administrative mailbox.
+
+The controller compares the committed device and VPN journals. It checks
+the current Android VPN permission, the original Connect generation and
+the boot marker around blocking reads. The stable intent digest includes
+the account context and activation but excludes the current network and
+retry counters. The current network and dispatch still have to match for
+every effect. Only one handle to a document review can request a witness.
+An uncertain result requires a fresh review.
+
+All observed clock intervals must overlap when projected to one elapsed
+time. The largest upper bound limits the available time. The review and
+delivery requests keep the same verified journal snapshot within each
+exchange. The identity module passes its independently verified binding
+into the delivery callback. The callback runs the native service check on
+the proposed route while the ordinary VPN stays active. It closes the
+review without claiming the trial journal or granting confirmation.
+
 ## Verification still required
 
 `LocalTrialRestoreCheckTest` covers stale and replayed callbacks, owner identity,
@@ -193,7 +217,7 @@ cancellation, boot and epoch changes, absent READY, clock regression, the
 exclusive deadline, incomplete batches and failed checks. The hosted gates also require a Go-issued compact, shared contract vectors,
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
-The production caller still needs to combine these owners for delivery,
-service verification and foreground consent. Starting the candidate, enforcing a rollback deadline outside that
+The controller still needs a negotiated foreground entry point and a
+separate confirmation step. Starting the candidate, enforcing a rollback deadline outside that
 runtime and restoring a disconnected phone still require integration and
 physical acceptance.

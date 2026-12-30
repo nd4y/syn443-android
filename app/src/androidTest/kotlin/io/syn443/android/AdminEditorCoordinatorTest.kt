@@ -1164,6 +1164,26 @@ class AdminEditorCoordinatorTest {
         }
     }
 
+    @Test fun trialPreviewAllowsOneAttemptAcrossScreensUntilANewReview() {
+        Fixture().use { f ->
+            val screen = AtomicBoolean(true)
+            val review = f.run(AdminEditorCoordinator.Kind.PREVIEW, f.run(AdminEditorCoordinator.Kind.OPEN))
+            val first = checkNotNull(f.trial(review, screen))
+            val second = checkNotNull(f.trial(review, AtomicBoolean(true)))
+            assertTrue(first.claim())
+            assertFalse(first.claim())
+            assertFalse(second.claim())
+            screen.set(false)
+            assertFalse(first.current())
+            assertFalse(checkNotNull(f.trial(review, AtomicBoolean(true))).claim())
+
+            val next = f.run(AdminEditorCoordinator.Kind.PREVIEW, review)
+            assertNotEquals(review.reviewBinding, next.reviewBinding)
+            assertFalse(second.current())
+            assertTrue(checkNotNull(f.trial(next, AtomicBoolean(true))).claim())
+        }
+    }
+
     @Test fun trialPreviewOnlyCapturesExactLiveReviewWithoutMutation() {
         Fixture().use { f ->
             val screen = AtomicBoolean(true)

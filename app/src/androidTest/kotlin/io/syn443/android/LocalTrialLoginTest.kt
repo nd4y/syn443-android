@@ -10,6 +10,7 @@ import io.syn443.identity.*
 import io.syn443.policy.Canonical
 import io.syn443.policy.Journal
 import io.syn443.policy.Policy
+import io.syn443.recovery.Checkpoint
 import kotlinx.serialization.encodeToString
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -133,7 +134,12 @@ class LocalTrialLoginTest {
         fun borrow(allowed: Boolean = true, work: (LocalTrialLogin) -> Unit = {}) {
             val failure = AtomicReference<Throwable?>()
             val access = AtomicReference<LocalTrialLogin?>()
-            check(controller.withLocalTrialLogin(attached::get) {
+            val completions = AtomicInteger()
+            val released = AtomicBoolean()
+            check(controller.withLocalTrialLogin(attached::get, finished = {
+                released.set(access.get()?.scope?.isCancelled != false)
+                completions.incrementAndGet()
+            }) {
                 try {
                     check(access.compareAndSet(null, it))
                     work(it)
@@ -142,6 +148,7 @@ class LocalTrialLoginTest {
                 }
             })
             idle()
+            check(completions.get() == 1 && released.get())
             failure.get()?.let { throw it }
             check((access.get() != null) == allowed)
             access.get()?.let { check(it.scope.isCancelled && !it.current() && !it.confirmed(now, now + 1_000)) }
@@ -168,9 +175,15 @@ class LocalTrialLoginTest {
             check(Thread.currentThread().name == "syn443-login" && access.current())
             check(access.session == payload.session && access.journal == state.journal &&
                 access.installed.descriptor == service.snapshot().descriptor && access.confirmed(now, now + 1_000))
-            check(access.toString() == "LocalTrialLogin([redacted])")
+            check(access.onWorker() && access.toString() == "LocalTrialLogin([redacted])")
+            val checkpoint = Checkpoint(true, 7)
+            val binding = controller.adminContextBinding(login)
+            check(controller.adminContextBinding(login.copy(sessionGeneration = login.sessionGeneration + 1)) == binding)
+            check(controller.adminContextBinding(login.copy(reauthRevision = login.reauthRevision + 1)) != binding)
+            check(LocalTrialDeviceIntent.hash(access, checkpoint) == LocalTrialDeviceIntent.hash(
+                binding, state.journal.activationGeneration, access.boot, checkpoint, login.policyHash))
             val other = FutureTask {
-                access.current() && !access.confirmed(now, now + 1_000) &&
+                access.current() && !access.onWorker() && !access.confirmed(now, now + 1_000) &&
                     !controller.withLocalTrialLogin({ true }) { error("overlap") }
             }
             Thread(other).start()
@@ -203,11 +216,13 @@ class LocalTrialLoginTest {
             }.exceptionOrNull() is AuthException)
         }
         val failed = AtomicReference<LocalTrialLogin?>()
-        check(controller.withLocalTrialLogin(attached::get) {
+        val finished = AtomicInteger()
+        check(controller.withLocalTrialLogin(attached::get, finished = { finished.incrementAndGet() }) {
             failed.set(it)
             throw AuthException(AuthFailure.SESSION_EXPIRED)
         })
         idle()
+        check(finished.get() == 1)
         check(checkNotNull(failed.get()).let { it.scope.isCancelled && !it.current() })
         check(posts.get() == 1 && store.snapshot() == login && store.readAssignment(login) == state)
         check(controller.loginReadStatus().toString() == before)
@@ -215,7 +230,9 @@ class LocalTrialLoginTest {
 
     @Test fun localTrialLosesOwnerOnDetachCancellationOrRenewal() = fixture {
         attached.set(false)
-        check(!controller.withLocalTrialLogin(attached::get) { error("detached") })
+        val finished = AtomicBoolean()
+        check(!controller.withLocalTrialLogin(attached::get, finished = { finished.set(true) }) { error("detached") })
+        check(!finished.get())
         attached.set(true)
         borrow { access ->
             val refused = AtomicBoolean()

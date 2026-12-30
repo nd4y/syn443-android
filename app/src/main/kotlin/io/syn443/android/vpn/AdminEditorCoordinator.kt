@@ -6,6 +6,7 @@ import io.syn443.identity.*
 import io.syn443.policy.Policy
 import org.json.JSONObject
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Sole controller worker's private editor state. No executor, credentials,
@@ -88,6 +89,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private var preview:AdminLayerPreview?=null
     private var trialOwner: AdminLayerOwnership? = null
     private var trialObserved: AtomicLong? = null
+    private var trialSpent = AtomicBoolean(true)
     private var reviewBinding=""
     private var reviewDeadline=0L
     private var reviewBoot=-1
@@ -236,6 +238,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     // A queued preview must still belong to the session that requested it.
     // These markers are independent of publication and are never journaled.
     private fun revokeTrialPreview() {
+        trialSpent.set(true)
         trialObserved?.set(-1)
         trialObserved = null
         trialOwner = null
@@ -260,7 +263,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             recipients != listOf(selected.owner.deviceId)) return null
         return try {
             val foreground = access.trialForeground() ?: return null
-            val result = AdminTrialPreview(checked, owner, reviewDeadline, observed, elapsed, foreground)
+            val result = AdminTrialPreview(checked, owner, reviewDeadline, observed, trialSpent, elapsed, foreground)
             if (!result.current()) return null
             fun checkOwner() {
                 access.check()
@@ -858,6 +861,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         if (!initialAssignment && trialOwner != null) {
                             trialOwner = owned
                             trialObserved = AtomicLong(owned.observedElapsedMs)
+                            trialSpent = AtomicBoolean(false)
                         }
                         preparedDiff=null
                     }

@@ -1341,8 +1341,9 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
         val at = elapsed()
         val device = prior.time.window(count, at)
         val admin = admission.time.window(count, at)
-        require(device.lowerMs <= Math.addExact(admin.upperMs, 30_000L) &&
-            admin.lowerMs <= Math.addExact(device.upperMs, 30_000L))
+        // A tolerated clock skew is not a shared instant. Even at an inclusive
+        // endpoint, keep the later upper bound so no deadline gains time.
+        require(device.lowerMs <= admin.upperMs && admin.lowerMs <= device.upperMs)
         val floor = TrustedTime(count, at, maxOf(device.lowerMs, admin.lowerMs), maxOf(device.upperMs, admin.upperMs))
         require(admission.expiresAtMs in (floor.upperMs + 1)..prior.expiresAtMs)
         return LocalTrialReceipt(prior.witnessId, admission.expiresAtMs, floor, current, prior.witness, prior.nonce)
@@ -1357,21 +1358,30 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
     ): LocalTrialInspection = checked {
         val receipt = trialAnchor(current, admission)
         val intent = admission.intent
-        fun fence(count: Int, at: Long) {
+        scope.ensureActive()
+        val snapshot = baseline()
+        val startBoot = boot()
+        val started = elapsed()
+        dispatchFence(startBoot, started)
+        val offlineUntil = intent.checkCurrent(current, owner(), snapshot, receipt.time.window(startBoot, started))
+        fun checkAt(time: TrustedTime, count: Int, at: Long) {
             dispatchFence(count, at)
-            val window = receipt.time.window(count, at)
+            require(at >= started && baseline() === snapshot)
+            val window = time.window(count, at)
             require(window.upperMs < admission.expiresAtMs)
-            intent.checkCurrent(current, owner(), baseline(), window)
+            intent.checkDispatch(owner(), count, at, window, offlineUntil)
         }
+        fun fence(count: Int, at: Long) = checkAt(receipt.time, count, at)
         localTrialPost(current, scope, intent.witness, receipt, TrialRequest.REVIEW, ::fence) { result, live ->
             val summary = LocalTrialReview.read(result.reply)
             val window = trialWindow(summary.createdAtMs, live)
-            val (binding, expected) = intent.bind(summary, admission.receipt, current, owner(), baseline(), window,
+            val (binding, expected) = intent.bind(summary, admission.receipt, current, owner(), snapshot, window,
                 admission.expiresAtMs)
             val next = LocalTrialReceipt(receipt.witnessId, receipt.expiresAtMs, result.time, current,
                 intent.witness, result.nonce)
             LocalTrialInspection(admission, summary, next, binding, expected).also {
-                it.check(current, owner(), baseline(), live())
+                it.check(current, owner(), snapshot, live())
+                checkAt(result.time, boot(), elapsed())
                 scope.ensureActive()
             }
         }
@@ -1382,22 +1392,32 @@ class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:Proo
     fun <T> readReviewedLocalTrial(
         current: SessionReply, scope: IdentityScope, inspection: LocalTrialInspection,
         owner: () -> AdminLayerOwnership, baseline: () -> Journal, dispatchFence: (Int, Long) -> Unit,
-        consume: (VerifiedLocalTrialPermit, ByteArray, TrustedTime) -> T,
+        consume: (VerifiedLocalTrialPermit, LocalTrialBinding, ByteArray, TrustedTime) -> T,
     ): T = checked {
         scope.ensureActive()
         require(inspection.claim())
-        fun fence(count: Int, at: Long) {
+        val snapshot = baseline()
+        val startBoot = boot()
+        val started = elapsed()
+        dispatchFence(startBoot, started)
+        inspection.check(current, owner(), snapshot, inspection.next.time.window(startBoot, started))
+        fun checkAt(time: TrustedTime, count: Int, at: Long) {
             dispatchFence(count, at)
-            inspection.check(current, owner(), baseline(), inspection.next.time.window(count, at))
+            require(at >= started && baseline() === snapshot)
+            inspection.checkDispatch(owner(), count, at, time.window(count, at))
         }
+        fun fence(count: Int, at: Long) = checkAt(inspection.next.time, count, at)
         readLocalTrial(current, scope, inspection.next, inspection.binding, inspection.expectedTrial, ::fence) {
                 permit, bytes, observed ->
-            inspection.check(current, owner(), baseline(), observed.window(boot(), elapsed()))
-            scope.ensureActive()
-            consume(permit, bytes, observed).also {
-                inspection.check(current, owner(), baseline(), observed.window(boot(), elapsed()))
+            fun confirm() {
+                inspection.check(current, owner(), snapshot, observed.window(boot(), elapsed()))
+                // Signature verification takes time. Re-sample against the latest
+                // server observation before handing over or accepting any result.
+                checkAt(observed, boot(), elapsed())
                 scope.ensureActive()
             }
+            confirm()
+            consume(permit, inspection.binding, bytes, observed).also { confirm() }
         }
     }
 

@@ -47,8 +47,16 @@ class LocalTrialIntent private constructor(
         require(owner.time.upperMs in owner.time.lowerMs until reviewUntilMs)
     }
 
-    internal fun checkCurrent(current: SessionReply, owner: AdminLayerOwnership, baseline: Journal, now: TimeWindow) {
-        currentPolicy(current, owner, baseline, now)
+    internal fun checkCurrent(current: SessionReply, owner: AdminLayerOwnership, baseline: Journal, now: TimeWindow): Long =
+        currentPolicy(current, owner, baseline, now).offlineUntilMs
+
+    /** The caller pins the exact immutable journal verified by currentPolicy on
+     * the login worker. Only live ownership and time are sampled on HTTP writes. */
+    internal fun checkDispatch(owner: AdminLayerOwnership, count: Int, at: Long, now: TimeWindow, offlineUntilMs: Long) {
+        checkOwner(owner)
+        require(count == boot && at in source.observedElapsedMs until deadlineElapsedMs)
+        require(now.lowerMs >= initial.lowerMs && now.upperMs >= initial.upperMs &&
+            now.upperMs < minOf(reviewUntilMs, offlineUntilMs))
     }
 
     private fun currentPolicy(
