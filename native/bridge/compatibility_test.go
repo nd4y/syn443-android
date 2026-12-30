@@ -113,6 +113,7 @@ func TestEngineCompatibilityIdentity(t *testing.T) {
 	}{
 		{"api", func(r *engineCompatibilityRow) { r.EngineAPI++ }},
 		{"preflight-only", func(r *engineCompatibilityRow) { r.EngineAPI = 8 }},
+		{"trial-start-only", func(r *engineCompatibilityRow) { r.EngineAPI = 9 }},
 		{"orchestrator", func(r *engineCompatibilityRow) { r.Orchestrator++ }},
 		{"proxy", func(r *engineCompatibilityRow) { r.ProxyAdapter++ }},
 		{"netbird", func(r *engineCompatibilityRow) { r.NetBirdAdapter++ }},

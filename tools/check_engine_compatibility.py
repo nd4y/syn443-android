@@ -6,8 +6,8 @@ import re
 
 
 COMPONENTS = ("engineApi", "orchestrator", "proxyAdapter", "netBirdAdapter")
-# API 9 adds a separate deadline-bound trial start after the private service check.
-MIN_ENGINE_API = 9
+# API 10 adds a private service check through the already running trial engine.
+MIN_ENGINE_API = 10
 MATRIX = Path("native/engine-compatibility.json")
 HOST = Path("app/src/main/kotlin/io/syn443/android/vpn/EngineCompatibility.kt")
 AIDL = Path("app/src/main/aidl")

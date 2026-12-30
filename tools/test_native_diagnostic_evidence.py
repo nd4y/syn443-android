@@ -32,7 +32,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
     def test_trial_service_requires_the_actual_owner_and_both_transport_streams(self):
         from check_native_diagnostic_evidence import TRIAL_SERVICE_REQUIRED as names
         package = 'io.syn443/bridge'
-        self.assertEqual(26, verify(self.rows(names, package=package), names, package))
+        self.assertEqual(42, verify(self.rows(names, package=package), names, package))
         script = (Path(__file__).resolve().parents[1] / 'native/build_engine.sh').read_text(encoding='utf-8')
         for stream in ('native', 'native-race'):
             self.assertIn(f'check_native_diagnostic_evidence.py" "$work/{stream}-tests.jsonl" --trial-service', script)

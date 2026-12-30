@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,21 +14,22 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 )
 
-// TrialServiceCheck belongs to one started static managed runtime. It can
-// perform exactly one anonymous exchange on a private candidate path. It
-// cannot install policy, use the active default route or verify signatures.
+// TrialServiceCheck belongs to one started runtime. A managed baseline
+// checks an isolated candidate path. A temporary host checks its own fixed
+// outbound once. The two capabilities cannot be interchanged.
 // The host must bind target and hash to its own permit and bootstrap.
 type TrialServiceCheck struct {
-	routes            *routeRunner
-	router            adapter.Router
-	lease             *leaseGuard
-	authority         *leaseState
-	epoch             uint64
-	created, deadline int64
-	target, hash      string
-	ctx               context.Context
-	cancel            context.CancelFunc
-	used, retired     atomic.Bool
+	routes                     *routeRunner
+	router                     adapter.Router
+	running                    *runningTrialRoute
+	lease                      *leaseGuard
+	authority                  *leaseState
+	epoch                      uint64
+	created, deadline          int64
+	target, hash               string
+	ctx                        context.Context
+	cancel                     context.CancelFunc
+	used, retired, closeFailed atomic.Bool
 }
 
 func (*TrialServiceCheck) String() string     { return "TrialServiceCheck([redacted])" }
@@ -47,8 +49,11 @@ func trialServiceBaseline(config []byte) bool {
 }
 
 func (e *Runtime) NewTrialServiceCheck(target, candidateHash string, deadline int64) *TrialServiceCheck {
+	return e.newTrialServiceCheck(target, candidateHash, deadline, false)
+}
+func (e *Runtime) newTrialServiceCheck(target, candidateHash string, deadline int64, running bool) *TrialServiceCheck {
 	if e == nil || e.box == nil || e.routes == nil || e.platform == nil || e.adaptive != nil ||
-		e.routeGroups != nil || !privateManagedLease(e.platform.lease) || !privateScopeID.MatchString(candidateHash) {
+		e.routeGroups != nil || e.platform.lease == nil || !privateScopeID.MatchString(candidateHash) {
 		return nil
 	}
 	if _, err := trialServiceURL(target); err != nil {
@@ -58,16 +63,27 @@ func (e *Runtime) NewTrialServiceCheck(target, candidateHash string, deadline in
 	r := e.routes
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var bound *runningTrialRoute
+	if running {
+		bound = e.runningTrial
+		if !lease.trial || r.trialReady || !lease.allowed() || bound == nil || bound.spent ||
+			bound.hash != candidateHash || bound.authority != lease.state.Load() || bound.epoch != r.ownerEpoch.Load() ||
+			bound.outbound == nil || bound.outbound != e.registeredTrialOutboundLocked() {
+			return nil
+		}
+	} else if lease.trial || !r.trialReady || e.runningTrial != nil || !privateManagedLease(lease) {
+		return nil
+	}
 	authority := lease.state.Load()
 	now := lease.clock()
-	if !r.trialReady || r.ctx == nil || r.ctx.Err() != nil || r.trial.Load() != nil || r.busy || r.assigned != nil ||
+	if r.ctx == nil || r.ctx.Err() != nil || r.trial.Load() != nil || r.busy || r.assigned != nil ||
 		authority == nil || authority.expired || now < 0 || deadline <= now || deadline > authority.deadline || deadline-now > 20_000 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, time.Duration(deadline-now)*time.Millisecond)
 	ctx = context.WithValue(ctx, privateAdaptiveWorkDeadlineKey{}, deadline)
 	c := &TrialServiceCheck{routes: r, router: e.box.Router(), lease: lease, authority: authority,
-		epoch: r.ownerEpoch.Load(), created: now, deadline: deadline, target: target, hash: candidateHash,
+		running: bound, epoch: r.ownerEpoch.Load(), created: now, deadline: deadline, target: target, hash: candidateHash,
 		ctx: ctx, cancel: cancel}
 	// Reserve on creation. A later caller cannot race in between returning
 	// the handle and starting the isolated worker. Also retire abandoned
@@ -75,6 +91,9 @@ func (e *Runtime) NewTrialServiceCheck(target, candidateHash string, deadline in
 	if !r.trial.CompareAndSwap(nil, c) {
 		cancel()
 		return nil
+	}
+	if bound != nil {
+		bound.spent = true
 	}
 	context.AfterFunc(ctx, c.Cancel)
 	if !c.current() {
@@ -85,6 +104,9 @@ func (e *Runtime) NewTrialServiceCheck(target, candidateHash string, deadline in
 }
 
 func (c *TrialServiceCheck) current() bool {
+	if c.running != nil && (c.running.epoch != c.epoch || c.running.authority != c.authority || !c.lease.allowed()) {
+		return false
+	}
 	if c.ctx.Err() != nil || c.routes.trial.Load() != c || c.routes.ownerEpoch.Load() != c.epoch || c.lease.state.Load() != c.authority {
 		return false
 	}
@@ -97,7 +119,7 @@ func (c *TrialServiceCheck) acquire() bool {
 	r := c.routes
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.trialReady && !r.busy && r.assigned == nil && c.current()
+	return r.trialReady == (c.running == nil) && !r.busy && r.assigned == nil && c.current()
 }
 
 // Exchange returns untrusted descriptor bytes only after both the socket
@@ -108,18 +130,21 @@ func (c *TrialServiceCheck) Exchange(candidate []byte) []byte {
 
 // Tests use a private loopback CA. There is deliberately no CA argument on
 // the bridge, no alternate transport and no attempt on another route.
-func (c *TrialServiceCheck) exchange(candidate []byte, roots *x509.CertPool) (body []byte) {
+func (c *TrialServiceCheck) exchange(candidate []byte, roots *x509.CertPool) []byte {
+	return c.exchangeOn(candidate, roots, false)
+}
+func (c *TrialServiceCheck) exchangeOn(candidate []byte, roots *x509.CertPool, running bool) (body []byte) {
 	if c == nil || c.cancel == nil || !c.used.CompareAndSwap(false, true) {
 		return nil
 	}
 	defer c.cancel()
-	if !c.acquire() {
+	if running != (c.running != nil) || !c.acquire() {
 		c.release()
 		return nil
 	}
 	var pool *privatePathPool
 	defer func() {
-		clean := recover() == nil
+		clean := recover() == nil && !c.closeFailed.Load()
 		if pool != nil {
 			clean = retireTrialPool(pool) && clean
 		}
@@ -132,6 +157,9 @@ func (c *TrialServiceCheck) exchange(candidate []byte, roots *x509.CertPool) (bo
 			body = nil
 		}
 	}()
+	if running {
+		return c.exchangeHTTPS(roots, c.running.outbound.DialContext)
+	}
 	profiles, hops, err := trialServiceRoute(candidate, c.hash)
 	defer clearTrialProfiles(profiles)
 	if err != nil || !c.current() {
@@ -158,6 +186,12 @@ func (c *TrialServiceCheck) exchange(candidate []byte, roots *x509.CertPool) (bo
 	if !c.current() {
 		return nil
 	}
+	return c.exchangeHTTPS(roots, func(ctx context.Context, network string, to M.Socksaddr) (net.Conn, error) {
+		return path.dialTCP(c.hash, ctx, network, to)
+	})
+}
+
+func (c *TrialServiceCheck) exchangeHTTPS(roots *x509.CertPool, dial func(context.Context, string, M.Socksaddr) (net.Conn, error)) (body []byte) {
 	u, err := trialServiceURL(c.target)
 	if err != nil {
 		return nil
@@ -166,16 +200,26 @@ func (c *TrialServiceCheck) exchange(candidate []byte, roots *x509.CertPool) (bo
 	if port == "" {
 		port = "443"
 	}
-	conn, err := path.dialTCP(c.hash, c.ctx, "tcp", M.ParseSocksaddr(net.JoinHostPort(u.Hostname(), port)))
+	if !c.current() {
+		return nil
+	}
+	conn, err := dial(c.ctx, "tcp", M.ParseSocksaddr(net.JoinHostPort(u.Hostname(), port)))
+	if err != nil && conn != nil {
+		_ = conn.Close()
+	}
 	if err != nil || conn == nil {
 		return nil
 	}
 	// Some proxy streams do not implement socket deadlines. Cancellation
 	// always closes the same leased flow, including a stalled TLS handshake.
-	stop := context.AfterFunc(c.ctx, func() { _ = conn.Close() })
+	closeConn := trialCloseOnce(conn.Close)
+	stop := context.AfterFunc(c.ctx, func() { _ = closeConn() })
 	defer func() {
 		stopped := stop()
-		if conn.Close() != nil || !stopped || !c.current() {
+		if closeConn() != nil {
+			c.closeFailed.Store(true)
+		}
+		if c.closeFailed.Load() || !stopped || !c.current() {
 			clear(body)
 			body = nil
 		}
@@ -194,6 +238,19 @@ func (c *TrialServiceCheck) exchange(candidate []byte, roots *x509.CertPool) (bo
 		return nil
 	}
 	return reply
+}
+
+// Cancellation and normal retirement join the same Close. A second
+// Close on some transports can return before the first one has finished.
+func trialCloseOnce(closeSocket func() error) func() error {
+	return sync.OnceValue(func() (err error) {
+		defer func() {
+			if recover() != nil {
+				err = errPrivatePath
+			}
+		}()
+		return closeSocket()
+	})
 }
 
 func clearTrialProfiles(profiles map[string]json.RawMessage) {

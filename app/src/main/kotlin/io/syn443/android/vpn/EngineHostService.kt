@@ -14,7 +14,6 @@ import bridge.Protector
 import bridge.RoutingPlatform
 import io.syn443.host.NativeLaunchGuard
 import io.syn443.host.RouteReportWindow
-import io.syn443.identity.Identity
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
@@ -64,7 +63,10 @@ class EngineHostService : Service() {
     private fun invalidateAssignedOwner(session: String? = null, notReady: Boolean = false, update: NetworkUpdate? = null) {
         val previous = synchronized(controlLock) {
             if (session != null && session != token) return
-            if (notReady) assignedReady = false
+            if (notReady) {
+                assignedReady = false
+                runningTrial = null
+            }
             if (update != null) {
                 latestNetwork = update
                 assignedNetworkPending = true
@@ -240,6 +242,11 @@ class EngineHostService : Service() {
     // A temporary engine receives a single verified candidate, never a
     // rendered engine config or a controller-selected lease extension.
     @Volatile private var temporary = false
+    private class TemporaryStart(
+        val network: NetworkUpdate, val hash: String, val deadline: Long, val acceptedAt: Long,
+        val version: Long, val platform: IPlatform,
+    )
+    @Volatile private var runningTrial: TemporaryStart? = null
 
     private fun protector(platform: IPlatform, session: String) = object : Protector {
         override fun protect(socket: Int) {
@@ -254,15 +261,19 @@ class EngineHostService : Service() {
     private fun trialWindow(now: Long, deadline: Long): Boolean =
         now > 0 && deadline in 2L..9_007_199_254_740_991L && deadline - now in 1L..120_000L
 
-    private fun runTemporary(
-        fd: ParcelFileDescriptor, bytes: ByteArray, hash: String, session: String, name: String, index: Int,
-        deadline: Long, acceptedAt: Long, platform: IPlatform,
-    ) {
-        fun current(): Boolean {
-            val now = SystemClock.elapsedRealtime()
-            return temporary && session == token && desiredLease == deadline && now >= acceptedAt &&
-                trialWindow(now, deadline) && platform.asBinder().isBinderAlive
-        }
+    private fun temporaryCurrent(start: TemporaryStart): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        return temporary && start.network.session == token && callback === start.platform &&
+            !assignedReady && !assignedNetworkPending && assignedEpoch.get() == start.version &&
+            desiredLease == start.deadline && now >= start.acceptedAt && trialWindow(now, start.deadline) &&
+            start.platform.asBinder().isBinderAlive
+    }
+
+    private fun runTemporary(fd: ParcelFileDescriptor, bytes: ByteArray, start: TemporaryStart) {
+        val network = start.network
+        val session = network.session
+        val platform = start.platform
+        fun current() = temporaryCurrent(start)
         var owned = false
         var event = INVALID
         try {
@@ -273,7 +284,8 @@ class EngineHostService : Service() {
             tun = fd
             owned = true
             val created = try {
-                Bridge.newTrialRuntime(bytes, hash, fd.fd, protector(platform, session), name, index, deadline)
+                Bridge.newTrialRuntime(bytes, start.hash, fd.fd, protector(platform, session), network.name,
+                    network.index, start.deadline)
             } finally {
                 bytes.fill(0)
             }
@@ -287,13 +299,21 @@ class EngineHostService : Service() {
                 }
             }
             created.start()
-            if (current()) event = READY
+            synchronized(controlLock) {
+                // A temporary engine never grants ordinary assigned management authority.
+                if (engine === created && current() && latestNetwork == null) {
+                    latestNetwork = network
+                    runningTrial = start
+                    event = READY
+                }
+            }
         } catch (_: Exception) {
             // No second attempt. Only the controller may claim a baseline restore.
         } finally {
             bytes.fill(0)
             if (!owned) runCatching { fd.close() }
             if (event != READY || !current()) {
+                synchronized(controlLock) { if (runningTrial === start) runningTrial = null }
                 runCatching { engine?.setLeaseDeadline(1L) }
                 if (event == READY) event = FAILED
             }
@@ -356,12 +376,14 @@ class EngineHostService : Service() {
                 val bytes = received ?: candidate.copyOf().also { received = it }
                 if (!matchesCandidate(bytes, candidateHash)) return
                 failure = FAILED
-                synchronized(controlLock) {
+                val start = synchronized(controlLock) {
                     if (token != null || !launch.acceptStart(this@EngineHostService)) return
                     temporary = true
                     desiredLease = deadline
                     callback = platform
                     token = session
+                    TemporaryStart(NetworkUpdate(session, name, index, initialGeneration, initialEpoch, false),
+                        candidateHash, deadline, now, assignedEpoch.get(), platform)
                 }
                 try {
                     platform.asBinder().linkToDeath({ stop(session) }, 0)
@@ -370,7 +392,7 @@ class EngineHostService : Service() {
                     return
                 }
                 posted = worker.post {
-                    runTemporary(fd, bytes, candidateHash, session, name, index, deadline, now, platform)
+                    runTemporary(fd, bytes, start)
                 }
             } finally {
                 if (!posted) {
@@ -490,7 +512,10 @@ class EngineHostService : Service() {
             val previous = synchronized(controlLock) {
                 if (session != token) return
                 // No network migration or mutable lease in a temporary process.
-                if (temporary && deadline != 1L) return
+                if (temporary) {
+                    if (deadline != 1L) return
+                    runningTrial = null
+                }
                 // Native trial ownership changes on every lease update, even
                 // when a replacement has the same numerical deadline.
                 val previous = if (desiredLease != deadline || assignedOwner is TrialServiceHost) {
@@ -723,21 +748,6 @@ class EngineHostService : Service() {
                 (it.toInt() and 255).toString(16).padStart(2, '0')
             } == hash
 
-        // Match the fixed bootstrap endpoint and hash the exact candidate bytes.
-        // The controller separately binds this target to its installed authority.
-        private fun validTrialRequest(target: String, candidateHash: String, candidate: ByteArray): Boolean {
-            if (candidateHash.length != 64 || target.length !in 1..2048 || '%' in target) return false
-            return try {
-                val url = Identity.https(target)
-                val origin = Identity.controlOrigin("https://" + url.rawAuthority)
-                target == origin.toString() + url.rawPath &&
-                    url.rawPath.matches(Regex("/\\.well-known/syn443/bootstrap/[A-Za-z0-9_-]{1,64}")) &&
-                    matchesCandidate(candidate, candidateHash)
-            } catch (_: Exception) {
-                false
-            }
-        }
-
         override fun beginTrialServiceCheck(session: String?, owner: IBinder?, target: String?, candidateHash: String?,
                                             deadline: Long, latestStartMs: Long, candidate: ByteArray?): ITrialServiceCheck? {
             // A remote in-array belongs to this Stub. A local Binder call can
@@ -751,7 +761,7 @@ class EngineHostService : Service() {
                 val epoch = assignedEpoch.get()
                 if (!assignedReady || assignedNetworkPending) return null
                 val bytes = received ?: candidate.copyOf().also { received = it }
-                if (!validTrialRequest(target, candidateHash, bytes)) return null
+                if (!TrialServiceHost.validTarget(target, candidateHash) || !matchesCandidate(bytes, candidateHash)) return null
                 val (runtime, owned) = synchronized(controlLock) {
                     val runtime = engine ?: return null
                     val update = latestNetwork ?: return null
@@ -781,6 +791,42 @@ class EngineHostService : Service() {
                 }
             } finally {
                 received?.fill(0)
+            }
+        }
+
+        override fun beginRunningTrialCheck(session: String?, owner: IBinder?, target: String?, candidateHash: String?,
+                                            deadline: Long, latestStartMs: Long): ITrialServiceCheck? {
+            val caller = android.os.Binder.getCallingPid()
+            if (android.os.Binder.getCallingUid() != Process.myUid() || caller <= 0 ||
+                session == null || session != token || owner == null || target == null || candidateHash == null ||
+                !TrialServiceHost.validTarget(target, candidateHash)) return null
+            val (runtime, owned) = synchronized(controlLock) {
+                val start = runningTrial ?: return null
+                val runtime = engine ?: return null
+                val network = start.network
+                // startTrial is oneway and its sender PID can be zero. The same
+                // platform Binder ties this attempt to the original live controller.
+                if (owner !== start.platform.asBinder() || assignedOwner != null || network.session != session ||
+                    network.generation <= 0 || network.epoch <= 0 || latestNetwork !== network ||
+                    candidateHash != start.hash || deadline > start.deadline || !temporaryCurrent(start) ||
+                    !TrialServiceHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
+                val owned = TrialServiceHost(owner, deadline, latestStartMs, managementWorker,
+                    current = { runningTrial === start && engine === runtime && latestNetwork === network &&
+                        temporaryCurrent(start) },
+                    retired = { previous -> synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null } },
+                    resultPid = caller)
+                assignedOwner = owned
+                runtime to owned
+            }
+            return owned.takeIf {
+                owned.beginRunning {
+                    val handle = runtime.newRunningTrialCheck(target, candidateHash, deadline) ?: return@beginRunning null
+                    object : RunningTrialNative {
+                        override fun exchangeRunning(): ByteArray? = handle.exchangeRunning()
+                        override fun cancel() = handle.cancel()
+                        override fun retired() = handle.retired()
+                    }
+                }
             }
         }
 
@@ -974,6 +1020,9 @@ class EngineHostService : Service() {
         override fun beginTrialServiceCheck(token: String?, owner: IBinder?, target: String?, candidateHash: String?,
                                             deadline: Long, latestStartMs: Long, candidate: ByteArray?) =
             binder.beginTrialServiceCheck(token, owner, target, candidateHash, deadline, latestStartMs, candidate)
+        override fun beginRunningTrialCheck(token: String?, owner: IBinder?, target: String?, candidateHash: String?,
+                                            deadline: Long, latestStartMs: Long) =
+            binder.beginRunningTrialCheck(token, owner, target, candidateHash, deadline, latestStartMs)
     }
     private fun finishHost() {
         routingPlatform?.close()

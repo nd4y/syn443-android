@@ -230,6 +230,22 @@ TRIAL_RUNTIME_REQUIRED = {
 }
 
 TRIAL_SERVICE_REQUIRED = {
+    'TestRunningTrialRequiresRenderedFinalAndHash',
+    'TestRunningTrialRefusesCrossedExchangeModes',
+    'TestRunningTrialRefusesStaleAuthority',
+    'TestRunningTrialFailsOnRevocationBeforeDial',
+    'TestTrialCloseWaitsForTheSameSocket',
+    'TestRunningTrialWireUsesRegisteredFinalOnly',
+    'TestRunningTrialWireUsesRegisteredFinalOnly/two-hop',
+    'TestRunningTrialWireUsesRegisteredFinalOnly/system-trust',
+    'TestRunningTrialWireUsesRegisteredFinalOnly/refused',
+    'TestRunningTrialWireRequiresBoundDefault',
+    'TestRunningTrialWireCancelsBlockedReply',
+    'TestRunningTrialWireCancelsBlockedReply/network',
+    'TestRunningTrialWireCancelsBlockedReply/cancel',
+    'TestRunningTrialWireDeadlineDuringTLS',
+    'TestRunningTrialWireDeadlineDuringTLS/just-before',
+    'TestRunningTrialWireDeadlineDuringTLS/at-deadline',
     'TestTrialServiceAbandonedHandleExpiresWithoutExchange',
     'TestTrialServiceAdmissionBoundsAndSingleUse',
     'TestTrialServiceBaselineDoesNotSubstituteDNS',

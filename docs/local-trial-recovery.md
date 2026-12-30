@@ -289,6 +289,22 @@ These checks prepare a new observation for one state transition. They do
 not write a trial claim or release an engine on their own. The installed
 application still advertises checks only.
 
+## Verifying the running path
+
+Engine API 10 adds a separate check after the temporary engine reports
+READY. The request names the same controller Binder, network observation,
+session and candidate digest. It contains no configuration bytes or tag.
+The temporary host never grants ordinary management access.
+
+The native check binds the fixed final tag from the rendering to the
+concrete default outbound on that engine. It makes a single HTTPS request
+through this adapter. The ordinary preflight cannot use the running handle
+and a running handle cannot construct a candidate. Cancellation spends
+the attempt. Network changes, lease expiry and uncertain retirement
+cannot produce a successful proof. The host returns untrusted bytes.
+The controller must still verify the signed service descriptor and run
+the ordinary recovery checks before reporting a successful restoration.
+
 ## Starting a separate engine
 
 API 9 appends a private one-way startTrial call. The same application
