@@ -210,6 +210,23 @@ into the delivery callback. The callback runs the native service check on
 the proposed route while the ordinary VPN stays active. It closes the
 review without claiming the trial journal or granting confirmation.
 
+## Checking from the phone
+
+A fresh configuration preview for the enrolled phone can show a check
+button. The existing VPN has to be healthy on its current network. The
+client asks for the exact check-only version set in an authenticated
+configuration protocol request. An older installation can omit the
+capability. A portal-only administrator, a different recipient and a first
+assignment continue through the ordinary editor.
+
+One tap opens a single foreground pipe. Only the editor commitments cross
+the private request boundary. The controller reads the current device,
+its administration session and the VPN again on the worker. The response
+is one byte indicating whether the signed service descriptor was verified.
+Leaving the foreground closes the pipe. A reply for an expired review or
+different login cannot update the screen. Checking a path cannot publish
+an edit or give consent to replace the running connection.
+
 ## Verification still required
 
 `LocalTrialRestoreCheckTest` covers stale and replayed callbacks, owner identity,
@@ -217,7 +234,7 @@ cancellation, boot and epoch changes, absent READY, clock regression, the
 exclusive deadline, incomplete batches and failed checks. The hosted gates also require a Go-issued compact, shared contract vectors,
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
-The controller still needs a negotiated foreground entry point and a
-separate confirmation step. Starting the candidate, enforcing a rollback deadline outside that
+The installation owner still needs to enable the complete server path.
+A separate confirmation step remains necessary before a local switch. Starting the candidate, enforcing a rollback deadline outside that
 runtime and restoring a disconnected phone still require integration and
 physical acceptance.

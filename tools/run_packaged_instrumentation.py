@@ -37,8 +37,9 @@ ADMIN_UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
     'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
     'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
+    'AdminTrialUiTest', 'AdminTrialRouteTest',
 ))
-ADMIN_UI_COUNT = 57
+ADMIN_UI_COUNT = 64
 ADMIN_UI_SECONDS = 360
 # Invitation dialogs and foreground handoffs have a separate invocation on
 # the same installed pair. Account for all methods before producing any XML.

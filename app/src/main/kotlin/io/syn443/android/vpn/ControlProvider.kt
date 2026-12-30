@@ -497,6 +497,12 @@ class ControlProvider : ContentProvider() {
                         route?.service?.let {putBundle("selection",it.extras())}
                     }
                 }
+                "admin-local-trial-check" -> {
+                    require(caller == Process.myUid())
+                    val admitted = AdminTrialRequest.submit(arg, requireNotNull(extras),
+                        AdminController.get(context)::startLocalTrialReview)
+                    return Bundle().apply { putBoolean("ok", true); putBoolean("admitted", admitted) }
+                }
                 "admin-editor-start" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}

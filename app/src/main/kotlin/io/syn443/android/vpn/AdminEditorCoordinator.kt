@@ -57,6 +57,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         /** Immutable screen epoch, permanently false after dismissal. Its
          * callback may run on transport workers and must only read memory. */
         fun trialForeground(): (() -> Boolean)? = null
+        fun localTrialSupported(device: String): Boolean = false
         fun reviewDeadline(preview:AdminLayerPreview):Long
         fun check()
     }
@@ -90,6 +91,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private var trialOwner: AdminLayerOwnership? = null
     private var trialObserved: AtomicLong? = null
     private var trialSpent = AtomicBoolean(true)
+    private var trialOffered = false
     private var reviewBinding=""
     private var reviewDeadline=0L
     private var reviewBoot=-1
@@ -238,6 +240,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     // A queued preview must still belong to the session that requested it.
     // These markers are independent of publication and are never journaled.
     private fun revokeTrialPreview() {
+        trialOffered = false
         trialSpent.set(true)
         trialObserved?.set(-1)
         trialObserved = null
@@ -290,6 +293,14 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             if (trialObserved === observed) revokeTrialPreview()
             null
         }
+    }
+
+    /** Only the reviewed document may spend a positive service capability.
+     * Capture alone conveys no authority to start a check. */
+    fun trialAvailable(review: AdminTrialPreview): Boolean {
+        worker()
+        return trialOffered && !trialSpent.get() && preview === review.preview &&
+            trialOwner === review.owner && review.current()
     }
 
     private fun clearReview() {revokeTrialPreview();preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
@@ -862,6 +873,15 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                             trialOwner = owned
                             trialObserved = AtomicLong(owned.observedElapsedMs)
                             trialSpent = AtomicBoolean(false)
+                            val device = prepared.current.device
+                            if (recipients == listOf(device) && prepared.current.revision > 0) {
+                                // Failure of this optional read cannot replace the successful
+                                // preview, renew a session, or authorize an ordinary write.
+                                val offered = try { access.localTrialSupported(device) } catch (_: Exception) { false }
+                                val after = admitted(access)
+                                trialOffered = offered && trialOwner === owned && owned.sameLocalSession(after) &&
+                                    owned.legacyServiceHash == after.legacyServiceHash && elapsed() < deadline
+                            }
                         }
                         preparedDiff=null
                     }
@@ -1222,6 +1242,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             comparisonBinding=if(showBody)comparisonCache?.binding?:"" else "",
             operationBinding=if(showBody)operationBinding() else "",operationOutcome=if(showBody)operationOutcome else "",
             canSeal=showBody && sealBinding.isNotEmpty() && sealBinding==operationBinding() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN,
+            canCheckLocalTrial = showBody && trialOffered && !trialSpent.get() && !initialAssignment &&
+                phase == AdminEditorPhase.REVIEW && current != null && current.revision > 0 &&
+                recipients == listOf(current.owner.deviceId) && head?.revision != 0L && elapsed() < reviewDeadline,
             canPreparePromotion = parents.any { it.kind in setOf("group", "template") } && canPreparePromotion(currentProposal),
             canCheckPromotionDraft=showBody && current!=null && ownedService==current.owner.serviceHash &&
                 ownedActor==current.owner.actor && phase!=AdminEditorPhase.LOCAL_OFFLINE &&

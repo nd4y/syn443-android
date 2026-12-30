@@ -62,6 +62,7 @@ class AdminEditorCoordinatorTest {
         var failList=false
         var unavailableRead:AdminLayerAction?=null
         var rejectPreview=""
+        var trialCapability: (String) -> Boolean = { false }
         var promotionSupported = false
         var promotionProbes = 0
         var remoteOwnValue:Int?=null
@@ -124,6 +125,7 @@ class AdminEditorCoordinatorTest {
             override fun check(){if(!enabled)throw AdminException(AdminFailure.REAUTHENTICATE)}
             override fun ownership()=protocol.layerOwnership(session)
             override fun reviewDeadline(preview:AdminLayerPreview)=protocol.layerReviewDeadline(preview,session)
+            override fun localTrialSupported(device: String) = trialCapability(device)
             override fun promotionPrepareSupported() = protocol.promotionPrepareSupported(session, IdentityScope())
             override fun promotionDraftCreateVersion()=protocol.promotionDraftCreateVersion(session,IdentityScope())
             override fun preparePromotion(request: AdminLayerRequest) = action(request) as AdminPromotionPrepared
@@ -1161,6 +1163,82 @@ class AdminEditorCoordinatorTest {
             assertEquals(AdminPromotionDraftStatus.SAVED,f.promotionDraft(reopened,retry).status)
             assertEquals(writes+1,f.sent.size)
             assertEquals(source,f.record())
+        }
+    }
+
+    @Test fun trialPreviewOffersOnlyOneSupportedRecipientAndRoundTripsTheWire() {
+        Fixture().use { f ->
+            val reads = mutableListOf<String>()
+            f.trialCapability = { reads += it; true }
+            val open = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertFalse(open.canCheckLocalTrial)
+            assertTrue(reads.isEmpty())
+            f.queuePreview = true
+            val pending = f.run(AdminEditorCoordinator.Kind.PREVIEW, open)
+            assertFalse(pending.canCheckLocalTrial)
+            assertTrue(reads.isEmpty())
+            f.now += 1000
+            val review = f.run(AdminEditorCoordinator.Kind.POLL, pending)
+            assertEquals(AdminEditorPhase.REVIEW, review.phase)
+            assertEquals(listOf(review.device), reads)
+            assertTrue(review.canCheckLocalTrial)
+            val snapshot = f.record()
+            val calls = f.calls.toList()
+            f.worker {
+                val encoded = AdminEditorWire.encode(review)
+                try {
+                    val decoded = AdminEditorWire.decode(encoded)
+                    assertTrue(decoded.canCheckLocalTrial)
+                    assertEquals(review.reviewBinding, decoded.reviewBinding)
+                    val flag = "\"canCheckLocalTrial\":true"
+                    val wire = encoded.toString(Charsets.UTF_8)
+                    assertTrue(wire.contains(flag))
+                    for (wrong in listOf("\"canCheckLocalTrial\":false", "$flag,$flag",
+                        "\"canCheckLocalTrial\":1", "\"canCheckLocalTrial\":null")) {
+                        val invalid = wire.replace(flag, wrong).toByteArray()
+                        try { assertTrue(runCatching { AdminEditorWire.decode(invalid) }.isFailure) }
+                        finally { invalid.fill(0) }
+                    }
+                } finally { encoded.fill(0) }
+            }
+            val screen = AtomicBoolean(true)
+            val owned = checkNotNull(f.trial(review, screen))
+            assertTrue(f.worker { f.coordinator.trialAvailable(owned) })
+            assertTrue(owned.claim())
+            assertFalse(f.worker { f.coordinator.trialAvailable(owned) })
+            assertFalse(f.worker { f.coordinator.snapshot(f.access) }.canCheckLocalTrial)
+            assertEquals(snapshot, f.record())
+            assertEquals(calls, f.calls)
+            assertEquals(1, reads.size)
+        }
+    }
+
+    @Test fun trialPreviewOptionalReadFailureLeavesReviewIntactAndNeverAuthorizesACheck() {
+        Fixture().use { f ->
+            val open = f.run(AdminEditorCoordinator.Kind.OPEN)
+            var attempts = 0
+            f.trialCapability = { attempts++; throw AdminException(AdminFailure.TRANSPORT) }
+            val review = f.run(AdminEditorCoordinator.Kind.PREVIEW, open)
+            assertEquals(1, attempts)
+            assertEquals(AdminEditorPhase.REVIEW, review.phase)
+            assertFalse(review.canCheckLocalTrial)
+            val obj = checkNotNull(f.trial(review, AtomicBoolean(true)))
+            assertFalse(f.worker { f.coordinator.trialAvailable(obj) })
+            val old = f.worker { AdminEditorWire.encode(review) }
+            try { assertFalse(old.toString(Charsets.UTF_8).contains("canCheckLocalTrial")) }
+            finally { old.fill(0) }
+            f.trialCapability = { attempts++; true }
+            val still = f.worker { f.coordinator.snapshot(f.access) }
+            assertEquals(review.reviewBinding, still.reviewBinding)
+            assertFalse(still.canCheckLocalTrial)
+            assertEquals(1, attempts)
+            val next = f.run(AdminEditorCoordinator.Kind.PREVIEW, review)
+            assertEquals(2, attempts)
+            assertNotEquals(review.reviewBinding, next.reviewBinding)
+            assertTrue(next.canCheckLocalTrial)
+            assertFalse(f.worker { f.coordinator.trialAvailable(obj) })
+            f.now = next.reviewDeadlineElapsed
+            assertFalse(f.worker { f.coordinator.snapshot(f.access) }.canCheckLocalTrial)
         }
     }
 

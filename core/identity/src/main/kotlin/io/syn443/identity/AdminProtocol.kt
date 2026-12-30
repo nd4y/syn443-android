@@ -825,21 +825,27 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         configurationProtocol(current, scope).requestVersion
 
     fun promotionPrepareSupported(current: AdminSession, scope: IdentityScope): Boolean =
-        configurationProtocol(current, scope, PromotionFeature.PREPARE).featureSupported
+        configurationProtocol(current, scope, ConfigurationFeature.PREPARE).featureSupported
 
     fun promotionDraftCreateVersion(current: AdminSession, scope: IdentityScope): Int? =
-        configurationProtocol(current, scope, PromotionFeature.CREATE).let { if(it.featureSupported)it.requestVersion else null }
+        configurationProtocol(current, scope, ConfigurationFeature.CREATE).let { if(it.featureSupported)it.requestVersion else null }
 
-    private enum class PromotionFeature(val requestField:String,val replyField:String) {
+    /** Read support only. Actual admission independently checks the current MFA evidence. */
+    fun localTrialPreflightSupported(current: AdminSession, scope: IdentityScope): Boolean =
+        configurationProtocol(current, scope, ConfigurationFeature.LOCAL_TRIAL).featureSupported
+
+    private enum class ConfigurationFeature(val requestField:String,val replyField:String) {
         PREPARE("includePromotionPrepare","promotionPrepare"),
-        CREATE("includePromotionDraftCreate","promotionDraftCreate")
+        CREATE("includePromotionDraftCreate","promotionDraftCreate"),
+        LOCAL_TRIAL("includeLocalTrialPreflight","localTrialPreflight")
     }
 
     private class ConfigurationProtocol(val requestVersion: Int, val featureSupported: Boolean)
 
     private fun configurationProtocol(current: AdminSession, scope: IdentityScope,
-                                      feature: PromotionFeature? = null): ConfigurationProtocol = checked {
+                                      feature: ConfigurationFeature? = null): ConfigurationProtocol = checked {
         controlAccess(current)
+        val trial = feature == ConfigurationFeature.LOCAL_TRIAL
         val guard=checkNotNull(admission)
         val body=Canonical.encode(buildJsonObject {
             put("version",1);put("action","configuration.protocol.get")
@@ -856,7 +862,13 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 Identity.proof(key.publicKey,key::sign,"POST",url,trusted.proofSecond(started.boot,started.elapsed),
                     token=current.accessToken,body=body)
             }
-            val reply=scope.request {
+            val checkWrite: (() -> Unit)? = if (!trial) null else ({
+                val at = elapsed()
+                if (!current.available() || boot() != started.boot || at - started.elapsed !in 0L..20_000L ||
+                    at >= minOf(current.accessUntilElapsedMs, current.sessionUntilElapsedMs))
+                    throw DeliveryException(DeliveryFailure.CANCELLED)
+            })
+            val reply=scope.request(checkDispatch = checkWrite) {
                 val now=elapsed()
                 require(boot()==started.boot && now>=started.elapsed && now-started.elapsed<=20_000)
                 controlAccess(current)
@@ -865,8 +877,12 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                     .also {controlAccess(current)}
             }
             require(reply.body.size<=4096 && reply.headers.keys.none {it.equals("dpop-nonce",true)})
-            val promotionUnavailable = feature!=null && reply.status == 403 && catalogCode(reply) == "catalog_denied"
-            if(promotionUnavailable || reply.status==404 || reply.status==405 || reply.status==400 && catalogCode(reply)=="catalog_invalid") {
+            val featureUnavailable = feature != null && reply.status == 403 && when (catalogCode(reply)) {
+                "catalog_denied" -> true
+                "catalog_reauthentication_required" -> trial
+                else -> false
+            }
+            if(featureUnavailable || reply.status==404 || reply.status==405 || reply.status==400 && catalogCode(reply)=="catalog_invalid") {
                 // An unsupported read provides no trusted clock or new authority.
                 return@checked scope.request { controlAccess(current); ConfigurationProtocol(1, false) }
             }
@@ -894,16 +910,25 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 require(!schema.isString && schema.content=="1" && !selected.isString && selected.content in setOf("1","2"))
                 if (descriptorField!=null) {
                     val descriptor = value.getValue(descriptorField).jsonObject
-                    require(descriptor.keys == setOf("version", "fields", "targetKinds") &&
+                    if (trial) require(descriptor == buildJsonObject {
+                        put("version", 1)
+                        put("witnessVersion", 2)
+                        put("admissionVersion", 1)
+                        put("reviewVersion", 1)
+                        put("deliveryVersion", 1)
+                        put("targetKind", "ownDevice")
+                        put("mode", "checkOnly")
+                    }) else require(descriptor.keys == setOf("version", "fields", "targetKinds") &&
                         descriptor["version"] == JsonPrimitive(1) &&
                         descriptor["fields"] == JsonArray(listOf(JsonPrimitive(AdminLayerControl.PROMOTION_FIELD))) &&
                         descriptor["targetKinds"] == JsonArray(AdminPromotionTargetKind.entries.map { JsonPrimitive(it.wire) }))
                 }
                 controlAccess(current,time)
-                ConfigurationProtocol(selected.content.toInt(), descriptorField!=null)
+                ConfigurationProtocol(selected.content.toInt(), descriptorField != null && (!trial || selected.content == "2"))
             }
             val accepted=guard.record(time)
             controlAccess(current,accepted,admit=false)
+            if (trial) scope.ensureActive()
             protocol
         }finally {body.fill(0)}
     }

@@ -421,7 +421,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
             ('identity', 50, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 32, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 45, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
         root = Path(__file__).resolve().parent.parent
@@ -439,9 +439,10 @@ class CoverageEvidenceTest(unittest.TestCase):
             'identity': {'LocalTrialTransportTest': 11, 'LocalTrialWitnessTest': 4, 'LocalTrialDeliveryTest': 5,
                          'LocalTrialIntentTest': 7, 'LocalTrialAdmissionTest': 6, 'LocalTrialReviewTest': 14,
                          'LocalTrialScopeTest': 3},
-            'emulator': {'BootstrapTrustStoreTest': 4, 'AdminEditorCoordinatorTest': 4,
+            'emulator': {'BootstrapTrustStoreTest': 4, 'AdminEditorCoordinatorTest': 6,
                          'AdminTrialAccessTest': 3, 'LocalTrialLoginTest': 3, 'LocalTrialRuntimeTest': 6,
-                         'LocalTrialClockTest': 3, 'LocalTrialDeviceIntentTest': 4, 'LocalTrialHandoffTest': 5},
+                         'LocalTrialClockTest': 3, 'LocalTrialDeviceIntentTest': 4, 'LocalTrialHandoffTest': 5,
+                         'AdminTrialRouteTest': 4, 'AdminTrialUiTest': 3, 'AdminTrialIpcTest': 4},
         }
         for mode, _, folder in groups:
             expected = []
@@ -1091,9 +1092,9 @@ class CoverageEvidenceTest(unittest.TestCase):
         old_editor = declaration('ADMIN_LAYER_EDITOR_REQUIRED')
         old_comparison = declaration('ADMIN_LAYER_COMPARISON_REQUIRED')
         for mode, count, floor, folder, classes in [
-            ('identity', 52, 249, 'core/identity/src/test/kotlin/io/syn443/identity', {
+            ('identity', 55, 249, 'core/identity/src/test/kotlin/io/syn443/identity', {
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
-                'AdminOperationVersionTest': 9, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
+                'AdminOperationVersionTest': 12, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
             ('emulator', 51, 562, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,

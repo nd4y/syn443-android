@@ -2019,6 +2019,19 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialHandoffTest", "handoffBoundsStartAndWholeAttemptWithoutRenewal"),
         ("io.syn443.android.LocalTrialHandoffTest", "handoffLossOfForegroundOrInterruptFencesLateResults"),
         ("io.syn443.android.LocalTrialHandoffTest", "handoffFrozenClockDropsUnstartedWork"),
+        ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewOffersOnlyOneSupportedRecipientAndRoundTripsTheWire"),
+        ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewOptionalReadFailureLeavesReviewIntactAndNeverAuthorizesACheck"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteDispatchesOneBoundReviewAndWaitsForVerifiedResult"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialPauseRetiresOwnerAndRejectsLateReplyAfterNewPreview"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteDiscardsResultsAfterGenerationChangeOrDisposal"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteExpiresAndPreservesUnsentEditsAcrossPause"),
+        ("io.syn443.android.AdminTrialUiTest", "trialCheckRequiresOneLiveRecipientAndOneExplicitTap"),
+        ("io.syn443.android.AdminTrialUiTest", "trialProgressAndResultStaySeparateFromPublication"),
+        ("io.syn443.android.AdminTrialUiTest", "trialReviewRefusesStaleBusyEditedAndExpiredActions"),
+        ("io.syn443.android.AdminTrialIpcTest", "trialIpcCarriesOnlyCurrentReviewAndTransfersAnIndependentReader"),
+        ("io.syn443.android.AdminTrialIpcTest", "trialIpcRejectsIneligibleAndMalformedRequestsBeforeStart"),
+        ("io.syn443.android.AdminTrialIpcTest", "trialIpcRequiresLiveReadEndAndClosesRejectedTransfers"),
+        ("io.syn443.android.AdminTrialIpcTest", "trialIpcOnlyCanonicalResultPassesAndAllBytesAreCleared"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapMatchesWitnessAndBothTimeBounds"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapFencesReplacedFloorDescriptorAndRoot"),
@@ -2027,7 +2040,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 50, "emulator": 32}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 50, "emulator": 45}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 
@@ -2632,6 +2645,9 @@ if mode in ADMIN_LAYER_COMPARISON_REQUIRED:
 # Operation receipts are body-bound historical observations, never renewed authority.
 ADMIN_OPERATION_RECONCILE_REQUIRED = {
     'identity': [
+        ("io.syn443.identity.AdminOperationVersionTest", "localTrialPreflightReadsOnlyExactVersionTwoWithoutMutation"),
+        ("io.syn443.identity.AdminOperationVersionTest", "localTrialPreflightRejectsMalformedDescriptorsAndNeverReplays"),
+        ("io.syn443.identity.AdminOperationVersionTest", "localTrialPreflightFencesSessionClockCancellationAndMfa"),
         ('io.syn443.identity.AdminOperationReconcileTest', 'explicitMutationVersionTwoKeepsEveryDefaultVersionOneByteAndReadBuilderUnchanged'),
         ('io.syn443.identity.AdminOperationReconcileTest', 'versionTwoRestoreAndWrapperPreserveExactBodyContextIdAndReplayOnlyOwnership'),
         ('io.syn443.identity.AdminOperationReconcileTest', 'reconciliationOnlyAcceptsClosedGoStyleOrderingWithoutRelaxingDurableRestoreOrRawHashes'),
