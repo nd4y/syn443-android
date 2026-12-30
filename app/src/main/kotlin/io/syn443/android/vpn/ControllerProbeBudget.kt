@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import android.app.Application
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -9,6 +10,7 @@ import android.os.Looper
 internal object ControllerProbeBudget {
     @Volatile private var admission:DurableAdaptiveProbeBudget?=null
     fun get(context:Context):DurableAdaptiveProbeBudget=admission ?: synchronized(this) {
-        admission ?: DurableAdaptiveProbeBudget(context,Handler(Looper.getMainLooper())).also {admission=it}
+        admission ?: DurableAdaptiveProbeBudget(context.applicationContext as Application,
+            Handler(Looper.getMainLooper())).also {admission=it}
     }
 }
