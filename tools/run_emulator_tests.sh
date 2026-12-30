@@ -178,6 +178,10 @@ install_fresh_vpn_fixture
 # Exercise the real same-UID import IPC in its own empty, disposable install.
 # Do not leave a local profile for any managed or competing-VPN scenario.
 python3 tools/run_local_route_import.py
+# The cold restore above intentionally retains a local profile. Give the
+# ordinary-engine replacement its own empty store. The following HTTPS
+# trial then checks that the TCP trial actually left the VPN off.
+install_fresh_vpn_fixture
 # Always retain a failure. The HTTPS trial independently checks that the
 # tunnel is off. Scheduling runs in its own clean install even after a failure.
 local_failed=0

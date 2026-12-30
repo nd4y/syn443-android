@@ -20,6 +20,12 @@ FAILURES = frozenset({
     b"traffic_start_failed", b"traffic_match_failed", b"traffic_delivery_failed", b"local_permission_failed",
     b"traffic_reply_failed", b"traffic_selection_failed", b"traffic_seed_failed", b"traffic_addresses_failed",
 })
+# The ordinary engine is replaced only before the TCP fixture signals readiness.
+ENGINE_FAILURES = frozenset({
+    b"traffic_engine_initial_failed", b"traffic_engine_import_failed", b"traffic_engine_preview_failed",
+    b"traffic_engine_reimport_failed", b"traffic_engine_stale_failed", b"traffic_engine_recheck_failed",
+    b"traffic_engine_review_failed", b"traffic_engine_matrix_failed", b"traffic_engine_install_failed",
+})
 STATUS = b"INSTRUMENTATION_STATUS: localRoutePhase="
 RESULT = b"INSTRUMENTATION_RESULT: localRoutePhase="
 
@@ -251,8 +257,10 @@ def instrument(port, step, fallback=None):
         if not line.startswith((STATUS, RESULT, b"INSTRUMENTATION_CODE:")):
             return
         if line != expected[position]:
-            if line.startswith(RESULT) and line[len(RESULT):] in FAILURES:
-                raise FixtureError("instrumentation rejected " + line[len(RESULT):].decode("ascii"))
+            if line.startswith(RESULT):
+                reason = line[len(RESULT):]
+                if reason in FAILURES or (fallback is None and position == 0 and reason in ENGINE_FAILURES):
+                    raise FixtureError("instrumentation rejected " + reason.decode("ascii"))
             raise FixtureError("unexpected instrumentation receipt")
         if line == ready:
             step(0)

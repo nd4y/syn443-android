@@ -181,12 +181,14 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         // Keep the fresh import and datagram paths intact. In the TCP trial
         // replace an ordinary engine document through the same provider as the UI.
         val prior = if (datagram) null else prepareEngineReplacement(plan)
+        if (prior != null) failure = "traffic_engine_review_failed"
         LocalRouteTransfer().use { transfer ->
             val reviewed = preview(transfer, plan)
             check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
             if (prior != null) {
                 val token = replacementToken(reviewed, plan)
                 check(token != prior.first)
+                failure = "traffic_engine_matrix_failed"
                 rejectUnreviewed(plan)
                 rejectUnreviewed(plan) { putString("replacementReview", token) }
                 rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", false); putString("replacementReview", token) }
@@ -194,6 +196,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", true) }
                 rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", true); putString("replacementReview", prior.first) }
                 state(null, engineRevision = prior.second)
+                failure = "traffic_engine_install_failed"
             } else check(!reviewed.has("replacesEngineConfig") && !reviewed.has("replacementReview"))
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
@@ -536,16 +539,22 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(target.contentResolver.call(uri, "import", encoded, null)?.getBoolean("ok") == true)
             return LocalRoutePlan.sha256(raw).also { state(null, engineRevision = it) }
         }
+        failure = "traffic_engine_initial_failed"
         state(null)
+        failure = "traffic_engine_import_failed"
         save("previous")
+        failure = "traffic_engine_preview_failed"
         val revision = LocalRouteTransfer().use { stale ->
             replacementToken(stale.review(plan.raw.toByteArray(), ::call), plan)
+            failure = "traffic_engine_reimport_failed"
             val changed = save("changed")
+            failure = "traffic_engine_stale_failed"
             rejected(stale.install(plan.digest, ::call), "stale")
             state(null, engineRevision = changed)
             changed
         }
         // A second preview of the same candidate and base supersedes this one.
+        failure = "traffic_engine_recheck_failed"
         return LocalRouteTransfer().use { previous ->
             replacementToken(previous.review(plan.raw.toByteArray(), ::call), plan) to revision
         }
