@@ -1939,6 +1939,30 @@ if mode in TRIAL_PREFLIGHT_REQUIRED:
 
 TRIAL_TRANSPORT_REQUIRED = {
     "identity": [
+        ("io.syn443.identity.LocalTrialIntentTest", "intentBuildsExactReviewAndVerifiesIndependentPolicyPermit"),
+        ("io.syn443.identity.LocalTrialIntentTest", "intentRejectsForeignPreviewAndRecipient"),
+        ("io.syn443.identity.LocalTrialIntentTest", "intentRequiresLiveAdministratorAndSingleAdmission"),
+        ("io.syn443.identity.LocalTrialIntentTest", "intentRejectsReplacedEnrollmentAndBootstrap"),
+        ("io.syn443.identity.LocalTrialIntentTest", "intentRequiresCommittedSignedBaselineAndStableActivation"),
+        ("io.syn443.identity.LocalTrialIntentTest", "intentBindsEveryReviewCommitmentAndReceipt"),
+        ("io.syn443.identity.LocalTrialIntentTest", "intentFencesClockAndRestorationBoundaries"),
+        ("io.syn443.identity.LocalTrialAdmissionTest", "admissionBindsCanonicalWitnessAndOneFreshAdminProof"),
+        ("io.syn443.identity.LocalTrialAdmissionTest", "admissionRequiresSignedFreshMobileMfa"),
+        ("io.syn443.identity.LocalTrialAdmissionTest", "admissionFencesOwnerAndForegroundAtEveryWriteAndAfterReply"),
+        ("io.syn443.identity.LocalTrialAdmissionTest", "admissionRejectsForeignWitnessAndDivergentOrExpiredClocks"),
+        ("io.syn443.identity.LocalTrialAdmissionTest", "admissionRejectsMutatedReceiptsAndUnsafeFraming"),
+        ("io.syn443.identity.LocalTrialAdmissionTest", "admissionNeverRetriesAfterLostOrRejectedResponse"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewedTrialUsesDifferentProofsBoundToTheSameWitness"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewRequiresExactCompactMetadataOnly"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewRejectsAmbiguousTransportBeforeDelivery"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewRechecksBothLiveOwnersBeforeSendingAnyBytes"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewCombinesAdministratorAndDeviceDeadlinesConservatively"),
+        ("io.syn443.identity.LocalTrialReviewTest", "deliveryBindsReviewAndConsumesItEvenWhenRejected"),
+        ("io.syn443.identity.LocalTrialReviewTest", "inspectionCannotOutliveThePreviewBaselineOrForeground"),
+        ("io.syn443.identity.LocalTrialReviewTest", "inspectionAndDeliveryDiscardRepliesAfterDetachment"),
+        ("io.syn443.identity.LocalTrialReviewTest", "sameSecondCreationAndSigningWaitForRealElapsedProgress"),
+        ("io.syn443.identity.LocalTrialReviewTest", "timeBarrierRejectsUnboundedOrFrozenAndInterruptedClocks"),
+        ("io.syn443.identity.LocalTrialReviewTest", "waitingForSignedTimeRechecksForegroundAndDoesNotHonorFutureOrInvalidPermits"),
         ("io.syn443.identity.LocalTrialTransportTest", "localTrialProofsBindBothPostsAndNonceRetries"),
         ("io.syn443.identity.LocalTrialTransportTest", "localTrialWitnessRejectsForeignDeviceServiceAndKeyBeforeSend"),
         ("io.syn443.identity.LocalTrialTransportTest", "localTrialReceiptRequiresClosedFreshNoStoreReply"),
@@ -1969,7 +1993,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 20, "emulator": 4}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 44, "emulator": 4}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

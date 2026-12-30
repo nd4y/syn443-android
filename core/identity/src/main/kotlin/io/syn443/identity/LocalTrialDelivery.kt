@@ -11,8 +11,8 @@ internal object LocalTrialDelivery {
     private const val END = "\"}"
     private val headerName = Regex("[A-Za-z0-9-]{1,64}")
 
-    private fun headers(reply: Reply) {
-        require(reply.status == 200 && reply.body.size in 1..MAX_REPLY)
+    fun headers(reply: Reply, limit: Int = MAX_REPLY) {
+        require(limit in 1..MAX_REPLY && reply.status == 200 && reply.body.size in 1..limit)
         val seen = HashSet<String>()
         for ((key, values) in reply.headers) {
             require(headerName.matches(key) && values.size == 1)
