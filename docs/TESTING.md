@@ -159,6 +159,13 @@ with 32 other matches, late owner change, a runtime denial and recovery
 from a short controller busy state. A device that leaves the issue filter
 keeps its updated row and loses the hidden card and its actions.
 
+AdminActivationInventoryTest now checks the selected assignment, issued
+revision and explicit provenance against the device receipt. Matching numbers
+alone cannot confirm delivery. Checks include different counters, restricted
+activation, rollback with and without a previous policy, a missing source or
+clock, malformed states, owner changes and independent expiry in both orders.
+The Compose scenario checks the selected lines and drops them on filtering.
+
 Two required AdminOperationRouteTest cases cover the independent receipt
 deadlines. One pauses a visible activity, advances the device clock, resumes
 and lets two rows expire without another request. The other holds a runtime

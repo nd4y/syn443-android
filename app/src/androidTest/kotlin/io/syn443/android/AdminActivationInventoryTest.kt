@@ -195,7 +195,87 @@ class AdminActivationInventoryTest {
         .put("users",JSONArray().apply { owners.forEach { put(JSONObject().put("owner",it)) } })
         .put("next",next).put("observedAtMs",1_000)
 
+    private fun assignmentCard(receipt: JSONObject = report("committed"), timed: Boolean = true) =
+        card(receipt, timed).put("state", "assigned").put("currentRevision", 5)
+            .put("approvalUntilMs", 4000L).put("publicationSource", "matches_desired").put("owner", user(0))
+
+    private fun checkAssignmentEvidence() {
+        val document = cardAt(assignmentCard())
+        val row = AdminDeviceRow(id(0), 4, 5, "Synthetic")
+        val model = AdminUiModel(status = AdminUiStatus(1, AdminUiPhase.AUTHENTICATED), selected = id(0),
+            page = AdminDevicesPage(listOf(row), "", 1000), userFilter = AdminUserFilter(owner = user(0)),
+            configuration = document, runtime = AdminDocument(emptyList(), "Synthetic"))
+        val view = checkNotNull(model.selectedAssignment())
+        assertEquals("Назначена конфигурация версии 5.", view.desired)
+        assertEquals("Политика 4 выдана по этой версии.", view.issuance)
+        assertEquals("Устройство подтвердило применение этой версии.", view.application)
+        assertEquals("AdminAssignment([redacted])", view.toString())
+        assertNull(model.copy(status = AdminUiStatus(2, AdminUiPhase.SIGNED_OUT)).selectedAssignment())
+        assertNull(model.copy(selected = id(1)).selectedAssignment())
+        assertNull(model.copy(userFilter = AdminUserFilter(owner = user(1))).selectedAssignment())
+        assertNull(model.copy(page = model.page!!.withRow(row.withoutReport())).selectedAssignment())
+        assertNull(model.copy(runtime = null).selectedAssignment())
+        assertNull(model.withAccessReceipt(AdminAccessView(id(0), "revoked", "pending", 1001L)).selectedAssignment())
+
+        // Report and approval have separate deadlines on the same monotonic clock.
+        assertEquals(2200L, model.nextReportDeadline())
+        val stale = model.expireReports(2200)
+        assertEquals(3200L, stale.nextReportDeadline())
+        assertTrue(checkNotNull(stale.selectedAssignment()?.application).contains("устарело"))
+        val retired = stale.expireReports(3200)
+        assertTrue(checkNotNull(retired.selectedAssignment()).expired)
+        assertNull(retired.selectedAssignment()?.application)
+        assertNull(retired.nextReportDeadline())
+        assertSame(retired, retired.expireReports(200))
+        val sooner = assignmentCard().put("approvalUntilMs", 2500)
+        val active = model.copy(configuration = cardAt(sooner, 1699))
+        assertEquals(1700L, active.nextReportDeadline())
+        val ended = active.expireReports(1700)
+        assertNull(ended.selectedAssignment()?.application)
+        assertTrue(checkNotNull(ended.selectedAssignment()).desired.contains("Срок назначения версии 5 истёк"))
+        assertEquals(2200L, ended.nextReportDeadline())
+        assertEquals(ended.configuration, cardAt(sooner, 1700))
+
+        fun viewOf(raw: JSONObject) = checkNotNull(cardAt(raw).assignment)
+        assertTrue(viewOf(assignmentCard().put("state", "expired")).expired)
+        assertTrue(viewOf(assignmentCard().put("approvalUntilMs", 1000)).expired)
+        assertEquals("Устройство применило эту версию с ограничениями.",
+            viewOf(assignmentCard(report("degraded"))).application)
+        assertEquals("Откат на устройстве. Активна политика 3.",
+            viewOf(assignmentCard(report("rolled_back", 3))).application)
+        assertEquals("Откат на устройстве. Активной политики нет.",
+            viewOf(assignmentCard(report("rolled_back", 0))).application)
+        val unrelated = viewOf(assignmentCard().put("revision", 4).put("currentRevision", 4)
+            .put("publicationSource", "different_revision"))
+        assertTrue(unrelated.issuance.contains("другой версии"))
+        assertNull(unrelated.application)
+        val unassigned = viewOf(assignmentCard().put("revision", 0).put("currentRevision", 0)
+            .put("hash", "").put("state", "unassigned").put("approvalUntilMs", 0).put("publicationSource", "unlinked"))
+        assertEquals("Конфигурация не назначена.", unassigned.desired)
+        assertTrue(unassigned.issuance.contains("Источник не зафиксирован"))
+        assertNull(unassigned.application)
+        val waiting = JSONObject().put("state", "awaiting_report").put("activePolicyRevision", 0)
+        val notIssued = JSONObject().put("state", "not_issued").put("activePolicyRevision", 0)
+        assertEquals("Политика ещё не выдана.", viewOf(assignmentCard(notIssued, false)
+            .put("policyRevision", 0).put("publicationSource", "not_issued")).issuance)
+        for (raw in listOf(assignmentCard(waiting, false), assignmentCard(report("committed"), false),
+            assignmentCard(report("committed", 4, "historical"), false),
+            assignmentCard(report("committed").put("receivedAtMs", 1001)))) {
+            assertEquals("Применение этой версии пока не подтверждено.", viewOf(raw).application)
+        }
+        val legacy = cardAt(assignmentCard(timed = false).apply { remove("activation"); remove("publicationSource") })
+        assertEquals(4L, legacy.issuedRevision)
+        assertTrue(checkNotNull(legacy.assignment).issuance.contains("Связь с назначением неизвестна"))
+        assertNull(legacy.assignment?.application)
+        assertEquals("На момент чтения назначена версия 5.", legacy.assignment?.desired)
+        val explicit = cardAt(assignmentCard(timed = false).apply { remove("activation") })
+        assertEquals("Применение этой версии пока не подтверждено.", explicit.assignment?.application)
+        assertNull(explicit.assignment?.validUntilElapsedMs)
+        assertSame(explicit, explicit.expire(Long.MAX_VALUE))
+    }
+
     @Test fun currentReportsDistinguishDegradationAndRollbackFromHistoricalEvidence():Unit=runBlocking(Dispatchers.IO) {
+        checkAssignmentEvidence()
         val rows=decode(listOf(
             report("committed"),report("degraded"),report("rolled_back",3),report("rolled_back",0),
             report("rolled_back",3,"historical"),
@@ -302,6 +382,12 @@ class AdminActivationInventoryTest {
     }
 
     @Test fun malformedReceiptsCannotClaimSuccessfulActivation():Unit=runBlocking(Dispatchers.IO) {
+        for (invalid in listOf(assignmentCard().put("currentRevision", 6), assignmentCard().put("historical", true),
+            assignmentCard().put("state", "unexpected"), assignmentCard().put("approvalUntilMs", "4000"),
+            assignmentCard().put("publicationSource", "not_issued"), assignmentCard().put("publicationSource", "unknown"),
+            assignmentCard().put("publicationSource", JSONObject.NULL), assignmentCard().put("policyRevision", "4"))) {
+            assertThrows(IllegalArgumentException::class.java) { cardAt(invalid) }
+        }
         val malformed=listOf(
             report("committed").put("outcome",JSONObject.NULL),report("committed").put("policyRevision",3),
             report("committed").put("receivedAtMs",0),report("committed").put("activePolicyRevision","4"),
@@ -377,7 +463,8 @@ class AdminActivationInventoryTest {
         }
     }
 
-    private class Inventory(val first:AdminDevicesPage,val second:AdminDevicesPage):AdminUiBridge {
+    private class Inventory(val first:AdminDevicesPage,val second:AdminDevicesPage,
+                            val assigned:AdminDocument):AdminUiBridge {
         var session=8L
         val cursors=mutableListOf<String>()
         val refreshed=mutableListOf<String>()
@@ -409,6 +496,7 @@ class AdminActivationInventoryTest {
             val expected = if (cursors.last() == first.next) "row-32" else "row-00"
             check(generation == session && target == expected)
             documents+=action
+            if (action == AdminReadAction.CONFIGURATION && target == "row-00") return assigned
             return AdminDocument(listOf("synthetic"),action.name+"-"+refreshed.size)
         }
         override suspend fun login(generation:Long):Boolean=error("unexpected_login")
@@ -437,16 +525,22 @@ class AdminActivationInventoryTest {
                 2->report("degraded")
                 else->report("committed")
             }}
-            Inventory(decode(rows),decode(listOf(report("rolled_back",3,"historical")),32))
+            val config = assignmentCard().put("approvalUntilMs", 3_601_000L)
+            config.getJSONObject("reportTiming").put("validUntilMs", 3_601_000L)
+            val assigned = AdminWire.document(config.toString().toByteArray(), AdminReadAction.CONFIGURATION, id(0))
+            Inventory(decode(rows),decode(listOf(report("rolled_back",3,"historical")),32),assigned)
         }
         compose.setContent { MaterialTheme(colorScheme=darkColorScheme()) { AdminRoute(bridge) } }
         val toggle="admin-issues-only"
         reveal("admin-device-row-00").performClick()
         reveal("admin-edit-configuration").assertIsEnabled()
+        reveal("admin-assignment-state").assertTextEquals("Назначена конфигурация версии 5.")
+        reveal("admin-assignment-policy").assertTextEquals("Политика 4 выдана по этой версии.")
+        reveal("admin-assignment-result").assertTextEquals("Устройство подтвердило применение этой версии.")
         reveal(toggle).assertIsOff().performClick()
         reveal(toggle).assertIsOn()
         absentFromList("admin-device-row-00")
-        absentFromList("admin-edit-configuration")
+        absentFromList("admin-edit-configuration", "admin-assignment-state", "admin-assignment-policy", "admin-assignment-result")
         reveal("admin-device-row-01").assert(hasText("Выполнен откат политики")).assert(hasText("По отчёту нет активной политики"))
         reveal("admin-device-row-02").assert(hasText("Политика применена с ограничениями")).assert(hasText("По отчёту активна политика 4"))
         reveal("admin-devices-next").performClick()

@@ -62,15 +62,17 @@ internal data class AdminUsersPage(val owners:List<String>,val next:String,val o
 }
 internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null,
     val validUntilElapsedMs:Long?=null,val owner:String="",val issuedRevision:Long?=null,
-    val route:AdminRouteObservation?=null) {
+    val route:AdminRouteObservation?=null,val assignment:AdminAssignment?=null) {
     fun expire(nowMs: Long): AdminDocument {
         val deadline = validUntilElapsedMs
-        if (deadline != null && nowMs !in 0L until deadline)
+        val archived = deadline != null && nowMs !in 0L until deadline
+        val next = assignment?.expire(nowMs, archived)
+        if (archived)
             return copy(summary = "Архивный отчёт. Срок подтверждения истёк. $summary Текущее состояние неизвестно.",
-                validUntilElapsedMs = null, route = null)
+                validUntilElapsedMs = null, route = null, assignment = next)
         if (route != null && (deadline == null || nowMs !in 0L until route.validUntilElapsedMs))
-            return copy(route = null)
-        return this
+            return copy(route = null, assignment = next)
+        return if (next === assignment) this else copy(assignment = next)
     }
     override fun toString()="AdminDocument([redacted])"
 }
@@ -706,15 +708,55 @@ internal object AdminWire {
         }
     }
 
-    private fun cardReceipt(root: JSONObject, device: String, start: Long): AdminDeviceRow? {
+    private fun JSONObject.whole(key: String): Long {
+        val value = opt(key)
+        require(value is Int || value is Long)
+        return (value as Number).toLong().also { require(it in 0..9_007_199_254_740_991L) }
+    }
+
+    private fun assignment(root: JSONObject, device: String, issued: Long, receipt: AdminDeviceRow?,
+                           start: Long): AdminAssignment {
+        val revision = root.whole("revision")
+        val state = root.opt("state")
+        val until = root.whole("approvalUntilMs")
+        require(root.whole("currentRevision") == revision && (!root.has("historical") || root.opt("historical") == false))
+        if (revision == 0L) require(state == "unassigned" && until == 0L && root.opt("hash") == "")
+        else require((state == "assigned" || state == "expired") && until > 0L && root.has("hash"))
+        val source = root.opt("publicationSource")
+        if (root.has("publicationSource")) {
+            if (issued == 0L) require(source == "not_issued")
+            else require(source == "unlinked" || source == "different_revision" ||
+                source == "matches_desired" && revision > 0L)
+        }
+        val issuance = when {
+            issued == 0L -> "Политика ещё не выдана."
+            source == "matches_desired" -> "Политика $issued выдана по этой версии."
+            source == "different_revision" -> "Политика $issued выдана по другой версии."
+            source == "unlinked" -> "Выдана политика $issued. Источник не зафиксирован."
+            else -> "Выдана политика $issued. Связь с назначением неизвестна."
+        }
+        // The server provides a clock anchor only for a timed report. Other
+        // responses describe the assignment at read time, never a live success.
+        val observed = root.optJSONObject("reportTiming")?.whole("observedAtMs")
+        val expired = state == "expired" || state == "assigned" && observed != null && until <= observed
+        val end = if (state == "assigned" && !expired && observed != null) deadline(start, observed, until) else null
+        val application = when {
+            state != "assigned" || expired || source != "matches_desired" -> null
+            end == null || receipt?.currentOutcome == null -> "Применение этой версии пока не подтверждено."
+            receipt.currentOutcome == AdminPolicyOutcome.COMMITTED -> "Устройство подтвердило применение этой версии."
+            receipt.currentOutcome == AdminPolicyOutcome.DEGRADED -> "Устройство применило эту версию с ограничениями."
+            receipt.activePolicyRevision == 0L -> "Откат на устройстве. Активной политики нет."
+            else -> "Откат на устройстве. Активна политика " + requireNotNull(receipt.activePolicyRevision) + "."
+        }
+        return AdminAssignment(device, revision, issuance, application, end, expired)
+    }
+
+    private fun cardReceipt(root: JSONObject, device: String, start: Long, issued: Long?): AdminDeviceRow? {
         if (!root.has("activation")) {
             require(!root.has("reportTiming"))
             return null
         }
-        val revision = root.opt("policyRevision")
-        require(revision is Int || revision is Long)
-        val issued = (revision as Number).toLong()
-        require(issued in 0..9_007_199_254_740_991L)
+        requireNotNull(issued)
         val report = flat(root.opt("activation"))
         val timing = if (root.has("reportTiming")) flat(root.opt("reportTiming")) else null
         if (timing == null) return activation(device, issued, 0, report, null, null)
@@ -739,7 +781,11 @@ internal object AdminWire {
             value.takeIf(::editorDigest).orEmpty()
         } else ""
         require(action == AdminReadAction.CONFIGURATION || !root.has("reportTiming"))
-        val receipt = if (action == AdminReadAction.CONFIGURATION) cardReceipt(root, target, startedElapsedMs) else null
+        val config = action == AdminReadAction.CONFIGURATION
+        val issued = if (config && root.has("policyRevision")) root.whole("policyRevision") else null
+        val receipt = if (config) cardReceipt(root, target, startedElapsedMs, issued) else null
+        val assignment = if (config && root.has("state"))
+            assignment(root, target, requireNotNull(issued), receipt, startedElapsedMs) else null
         val runtime = if (action == AdminReadAction.RUNTIME) runtimeReceiptSummary(text, target, startedElapsedMs) else null
         val summary=if(action==AdminReadAction.CONFIGURATION) {
             val detail = when {
@@ -758,15 +804,14 @@ internal object AdminWire {
         }
         require(chunks.size<=512)
         val publication=if(action==AdminReadAction.CONFIGURATION && root.has("revision") && root.has("hash")) {
-            val number=root.get("revision");require(number is Int || number is Long)
-            val revision=(number as Number).toLong();require(revision in 0..9_007_199_254_740_991L)
+            val revision=root.whole("revision")
             if(revision==0L)null else {
                 require(root.get("hash") is String)
                 AdminPublicationRef(target,revision,root.getString("hash"))
             }
         } else null
         return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.validUntilElapsedMs,
-            owner, issuedRevision = receipt?.policyRevision, route = runtime?.route)
+            owner, issuedRevision = issued, route = runtime?.route, assignment = assignment)
             .expire(readTime(startedElapsedMs, nowElapsedMs))
     }
 }
