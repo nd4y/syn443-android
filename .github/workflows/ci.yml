@@ -442,7 +442,9 @@ jobs:
     # API 37 uploaded 1,042 results before a 90-minute cancellation. Allow runner cleanup after upload.
     # API 35 reached 80 minutes after support status but before the final enrolled checks.
     # Reserve a dedicated 600 seconds for the three slower login and admin classes.
-    timeout-minutes: ${{ matrix.api == '37.0' && 120 || matrix.api == 35 && 110 || 90 }}
+    # API 29 completed instrumentation in 38 minutes but reached only 14 of
+    # 19 enrolled checks before the 90-minute job cut off the remaining evidence.
+    timeout-minutes: ${{ matrix.api == 35 && 110 || 120 }}
     strategy:
       fail-fast: false
       matrix:

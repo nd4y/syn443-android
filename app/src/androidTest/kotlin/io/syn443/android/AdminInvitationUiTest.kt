@@ -5,12 +5,16 @@ import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -68,12 +72,16 @@ internal fun ComposeTestRule.activateInvitationButton(tag: String) {
         .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
 }
 
-internal fun ComposeTestRule.clickInvitationButton(tag: String) {
+internal fun ComposeTestRule.clickInvitationButton(tag: String, ready: (() -> Boolean)? = null) {
     val button = onNodeWithTag("admin-invite-$tag").performScrollTo()
     // The keyboard and a multiline identifier can move the hit target after
     // editing. Observe the layout across frames, then send just one real tap.
     var previous: Rect? = null
     waitUntil(10_000) {
+        if (ready != null && !runOnIdle(ready)) {
+            previous = null
+            return@waitUntil false
+        }
         val node = button.fetchSemanticsNode()
         val bounds = node.boundsInWindow
         // A clipped edge can appear steady while focus scrolls the field
@@ -118,6 +126,8 @@ class AdminInvitationUiTest {
     private val screenOwner = mutableStateOf(owner)
     private val opened = mutableStateOf(true)
     private val lost = AtomicInteger()
+    private lateinit var finishPairInput: () -> Unit
+    private lateinit var dialogReady: () -> Boolean
 
     private class Bridge : AdminUiBridge {
         val commands = CopyOnWriteArrayList<AdminInviteCommand>()
@@ -164,8 +174,18 @@ class AdminInvitationUiTest {
                         AdminInvitationRoute(9, screenOwner.value, bridge, close, expire, now::get,
                             openDevice = openDevice) { dismiss, content ->
                             AdminAccessFrame(true, dismiss) {
-                                val density = LocalDensity.current.density
-                                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                                val density = LocalDensity.current
+                                val focus = LocalFocusManager.current
+                                val dialog = LocalView.current
+                                val ime = WindowInsets.ime
+                                SideEffect {
+                                    finishPairInput = { focus.clearFocus(force = true) }
+                                    dialogReady = {
+                                        dialog.isAttachedToWindow && dialog.isShown && dialog.hasWindowFocus() &&
+                                            ime.getBottom(density) == 0
+                                    }
+                                }
+                                CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
                                     Box(Modifier.width(280.dp)) { content() }
                                 }
                             }
@@ -506,7 +526,15 @@ class AdminInvitationUiTest {
         click("cancel-revoke")
         node("approve").assertIsNotEnabled()
         type("pair", "004319")
-        click("approve")
+        // The withdrawal above keeps the keyboard path. On return, let the
+        // secure dialog finish editing and settle before the single approval tap.
+        node("approve").assertIsEnabled()
+        compose.runOnIdle { finishPairInput() }
+        node("pair").assertIsNotFocused()
+        assertEquals(listOf("get"), actions())
+        compose.clickInvitationButton("approve", dialogReady)
+        // This bridge records the command on Main before throwing TRANSPORT.
+        compose.runOnIdle { assertEquals(listOf("get", "approve"), actions()) }
         waitFor("notice")
         text("notice", "не подтверждён")
         assertTrue(bridge.commands.last().let { it.handle == approval.handle && it.pairCode == "004319" })
