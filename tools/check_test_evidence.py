@@ -1939,6 +1939,9 @@ if mode in TRIAL_PREFLIGHT_REQUIRED:
 
 TRIAL_TRANSPORT_REQUIRED = {
     "identity": [
+        ("io.syn443.identity.LocalTrialScopeTest", "transportGuardOwnsExactlyOneChildUntilReturn"),
+        ("io.syn443.identity.LocalTrialScopeTest", "cancellationImmediatelyRetiresAChildAndItsParentOperation"),
+        ("io.syn443.identity.LocalTrialScopeTest", "retiredChildCannotAuthorizeTransferEvenWhileItsParentIsAlive"),
         ("io.syn443.identity.LocalTrialIntentTest", "intentBuildsExactReviewAndVerifiesIndependentPolicyPermit"),
         ("io.syn443.identity.LocalTrialIntentTest", "intentRejectsForeignPreviewAndRecipient"),
         ("io.syn443.identity.LocalTrialIntentTest", "intentRequiresLiveAdministratorAndSingleAdmission"),
@@ -1985,6 +1988,21 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.identity.LocalTrialDeliveryTest", "sanitizesCallbackFailuresAndPreservesInterruption"),
     ],
     "emulator": [
+        ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewOnlyCapturesExactLiveReviewWithoutMutation"),
+        ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewCannotOutliveForegroundSessionOrDeadline"),
+        ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewRejectsInitialReplayAndChangedStoredRevision"),
+        ("io.syn443.android.AdminTrialAccessTest", "trialScopeGrantsOneAdmissionAcrossWorkersAndClosesOnReturn"),
+        ("io.syn443.android.AdminTrialAccessTest", "trialScopeRejectsExpiredOrDetachedResultsAndClearsBytes"),
+        ("io.syn443.android.AdminTrialAccessTest", "trialScopeCancellationAndFailureCannotLeakIntoNextOperation"),
+        ("io.syn443.android.LocalTrialLoginTest", "localTrialUsesOnlyCurrentWorkerAndOwnedRequest"),
+        ("io.syn443.android.LocalTrialLoginTest", "localTrialLosesOwnerOnDetachCancellationOrRenewal"),
+        ("io.syn443.android.LocalTrialLoginTest", "localTrialRequiresExactCommittedReportAndLiveTime"),
+        ("io.syn443.android.LocalTrialRuntimeTest", "staticRuntimeChecksLiveOwnersWithoutReadingStorageAtWrite"),
+        ("io.syn443.android.LocalTrialRuntimeTest", "onlyCompleteRealHttpsOnTheSamePathCanEstablishHealth"),
+        ("io.syn443.android.LocalTrialRuntimeTest", "retiredDispatchOrReplacedAppliedOwnerCannotReviveAFrame"),
+        ("io.syn443.android.LocalTrialRuntimeTest", "assignmentRepublishOrPendingActivationRetiresTheExactPermit"),
+        ("io.syn443.android.LocalTrialRuntimeTest", "stopBootAndExclusiveLeaseLimitsAreRechecked"),
+        ("io.syn443.android.LocalTrialRuntimeTest", "confirmationRechecksRecoveryAndOwnerAfterBlockingReads"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapMatchesWitnessAndBothTimeBounds"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapFencesReplacedFloorDescriptorAndRoot"),
@@ -1993,7 +2011,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 44, "emulator": 4}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 47, "emulator": 19}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

@@ -6,6 +6,7 @@ import io.syn443.identity.*
 import io.syn443.policy.Policy
 import org.json.JSONObject
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 
 /** Sole controller worker's private editor state. No executor, credentials,
  * network implementation or authority survives here. Durable pending bytes are
@@ -52,6 +53,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         fun promotionDraftAction(request:AdminLayerRequest):AdminLayerReply = throw AdminException(AdminFailure.ACCESS_DENIED)
         fun promotionDraftLookup(request:AdminOperationRequest):AdminOperationReceipt = throw AdminException(AdminFailure.ACCESS_DENIED)
         fun reconcile(request:AdminOperationRequest):AdminOperationReceipt=throw AdminException(AdminFailure.TRANSPORT)
+        /** Immutable screen epoch, permanently false after dismissal. Its
+         * callback may run on transport workers and must only read memory. */
+        fun trialForeground(): (() -> Boolean)? = null
         fun reviewDeadline(preview:AdminLayerPreview):Long
         fun check()
     }
@@ -82,6 +86,8 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private var lastElapsed=-1L
     private var activeOperation:AdminLayerRequest?=null
     private var preview:AdminLayerPreview?=null
+    private var trialOwner: AdminLayerOwnership? = null
+    private var trialObserved: AtomicLong? = null
     private var reviewBinding=""
     private var reviewDeadline=0L
     private var reviewBoot=-1
@@ -227,15 +233,83 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             throw AdminEditorStorageException(AdminEditorStorageFailure.WRONG_THREAD)
     }
     private fun fail(code:String):Nothing=throw Failure(code)
-    private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
-    private fun clearComparison() {comparisonCache=null;preparedDiff=null}
+    // A queued preview must still belong to the session that requested it.
+    // These markers are independent of publication and are never journaled.
+    private fun revokeTrialPreview() {
+        trialObserved?.set(-1)
+        trialObserved = null
+        trialOwner = null
+    }
+
+    /** Read the exact reviewed copy without refreshing a token, extending its
+     * deadline, changing the editor or issuing any configuration request. */
+    fun captureTrialPreview(
+        documentBinding: String, localRevision: Long, reviewBinding: String, reviewDeadline: Long, access: Access,
+    ): AdminTrialPreview? {
+        worker()
+        val checked = preview ?: return null
+        val owner = trialOwner ?: return null
+        val observed = trialObserved ?: return null
+        val selected = record ?: return null
+        val compared = comparisonCache ?: return null
+        if (phase != AdminEditorPhase.REVIEW || initialAssignment || checked.replayOnly || selected.pending != null ||
+            selected.closed || selected.initialBinding.isNotEmpty() || this.reviewBinding != reviewBinding || this.reviewDeadline != reviewDeadline ||
+            reviewDocument != documentBinding || localRevision != selected.revision || !compared.readOnly ||
+            compared.review != reviewBinding || compared.reviewDeadline != reviewDeadline ||
+            compared.document != documentBinding || compared.localRevision != localRevision ||
+            recipients != listOf(selected.owner.deviceId)) return null
+        return try {
+            val foreground = access.trialForeground() ?: return null
+            val result = AdminTrialPreview(checked, owner, reviewDeadline, observed, elapsed, foreground)
+            if (!result.current()) return null
+            fun checkOwner() {
+                access.check()
+                val current = access.ownership()
+                access.check()
+                val now = elapsed()
+                require(owner.sameLocalSession(current) && owner.legacyServiceHash == current.legacyServiceHash &&
+                    current.bootCount == reviewBoot && boot() == reviewBoot && now >= lastElapsed &&
+                    current.observedElapsedMs in owner.observedElapsedMs..now &&
+                    current.time.lowerMs >= owner.time.lowerMs && current.time.upperMs >= owner.time.upperMs &&
+                    current.time.upperMs < minOf(checked.expiresAtMs, Math.addExact(checked.issuedAtMs, 90_000L)))
+            }
+            checkOwner()
+            require(this.documentBinding() == documentBinding && proposalHash() == compared.proposalHash &&
+                compared.current.device == selected.owner.deviceId && compared.current.revision > 0)
+            val target = JSONObject(checked.wireJson()).getJSONObject("preview")
+            require(target.getString("targetKind") == "device" && target.getString("targetId") == selected.owner.deviceId &&
+                target.getString("actor") == owner.actor && target.getString("origin") == owner.apiOrigin)
+            verifyDeviceRecipient(checked, compared.current)
+            require(store.load(selected.owner) == selected)
+            checkOwner()
+            result.takeIf { trialObserved === observed && it.current() }
+        } catch (_: Exception) {
+            if (trialObserved === observed) revokeTrialPreview()
+            null
+        }
+    }
+
+    private fun clearReview() {revokeTrialPreview();preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
+    private fun clearComparison() {revokeTrialPreview();comparisonCache=null;preparedDiff=null}
     private fun clearOutcome() {operationOutcome="";sealBinding=""}
     private fun clearRam() {initialChoices=null;initialAssignment=false;otherDraftTarget="";record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;promotionReview=null;promotionSeal=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
     private fun admitted(access:Access):AdminLayerOwnership {
-        access.check();val owned=access.ownership();access.check()
+        val owned = try {
+            access.check()
+            access.ownership().also { access.check() }
+        } catch (failure: Exception) {
+            revokeTrialPreview()
+            throw failure
+        }
         val now=elapsed()
-        if(owned.bootCount!=boot() || now<owned.observedElapsedMs || now>=owned.sessionUntilElapsedMs || now<0 || now<lastElapsed)
+        if(owned.bootCount!=boot() || now<owned.observedElapsedMs || now>=owned.sessionUntilElapsedMs || now<0 || now<lastElapsed) {
+            revokeTrialPreview()
             fail("REAUTHENTICATE")
+        }
+        trialOwner?.let {
+            if (!it.sameLocalSession(owned) || it.legacyServiceHash != owned.legacyServiceHash ||
+                reviewDeadline > 0 && now >= reviewDeadline) revokeTrialPreview()
+        }
         if(ownedService.isNotEmpty() && (owned.serviceHash!=ownedService || owned.actor!=ownedActor || owned.apiOrigin!=ownedOrigin || owned.bootCount!=ownedBoot)) {
             clearRam();fail("REAUTHENTICATE")
         }
@@ -781,6 +855,10 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         diffs=if(initialAssignment)listOf("Первое назначение. Проверьте все параметры нового плана.") else overrideSummary()
                         phase=AdminEditorPhase.REVIEW
                         comparisonCache=cache(null,prepared.diff,prepared.current,prepared.saved,owned,true,reviewBinding,deadline)
+                        if (!initialAssignment && trialOwner != null) {
+                            trialOwner = owned
+                            trialObserved = AtomicLong(owned.observedElapsedMs)
+                        }
                         preparedDiff=null
                     }
                 }
@@ -982,7 +1060,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         worker();promotionSeal=null;error=""
         val wasOffline=localRecoveryOnly()
         try {
-            admitted(access)
+            val entered = admitted(access)
             if (AdminWire.id.matches(command.device) && record?.owner?.let { it.deviceId != command.device } == true &&
                 command.kind != Kind.OPEN) {
                 otherDraft(command.device)
@@ -1012,6 +1090,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                     Kind.SAVE_DRAFT->{clearReview();clearComparison();val candidate=prepared(access,true);val version=mutationVersion(access);val request=AdminLayerControl.saveDraft(checkNotNull(savedRevision),candidate,Identity.random(),version);pending(request,access);result(remote(request,access),access)}
                     Kind.PREVIEW->{
                         clearReview();clearComparison()
+                        if (!initialAssignment) trialOwner = entered
                         val candidate=if(initialAssignment)proposal() else prepared(access,false)
                         preparedDiff=if(initialAssignment) {
                             if (phase !in setOf(AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.REVIEW) ||

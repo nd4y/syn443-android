@@ -420,8 +420,8 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_trial_transport_requires_every_unique_witness_delivery_and_bootstrap_outcome(self):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
-            ('identity', 44, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 47, 'core/identity/src/test/kotlin/io/syn473/identity'),
+            ('emulator', 19, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
         root = Path(__file__).resolve().parent.parent
@@ -437,8 +437,10 @@ class CoverageEvidenceTest(unittest.TestCase):
         gate = compile(ast.Module(body=[unique, guard], type_ignores=[]), str(source), 'exec')
         owners = {
             'identity': {'LocalTrialTransportTest': 11, 'LocalTrialWitnessTest': 4, 'LocalTrialDeliveryTest': 5,
-                         'LocalTrialIntentTest': 7, 'LocalTrialAdmissionTest': 6, 'LocalTrialReviewTest': 11},
-            'emulator': {'BootstrapTrustStoreTest': 4},
+                         'LocalTrialIntentTest': 7, 'LocalTrialAdmissionTest': 6, 'LocalTrialReviewTest': 11,
+                         'LocalTrialScopeTest': 3},
+            'emulator': {'BootstrapTrustStoreTest': 4, 'AdminEditorCoordinatorTest': 3,
+                         'AdminTrialAccessTest': 3, 'LocalTrialLoginTest': 3, 'LocalTrialRuntimeTest': 6},
         }
         for mode, _, folder in groups:
             expected = []
@@ -447,6 +449,8 @@ class CoverageEvidenceTest(unittest.TestCase):
                 methods = re.findall(r'@Test\s+fun\s+(\w+)', text)
                 if owner == 'BootstrapTrustStoreTest':
                     methods = [method for method in methods if method.startswith('localTrialBootstrap')]
+                elif owner == 'AdminEditorCoordinatorTest':
+                    methods = [method for method in methods if method.startswith('trialPreview')]
                 self.assertEqual(count, len(methods))
                 package, = re.findall(r'^package ([\w.]+)$', text, re.MULTILINE)
                 expected.extend((package + '.' + owner, method) for method in methods)

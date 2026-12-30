@@ -39,6 +39,14 @@ fun interface IdentityExchange {
 class IdentityScope {
     private val cancelled=AtomicBoolean()
     private val current=AtomicReference<BoundedHttp.Scope?>()
+    val isCancelled: Boolean get() = cancelled.get()
+    fun ownsRequest(child: BoundedHttp.Scope): Boolean {
+        if (isCancelled || current.get() !== child) return false
+        return try {
+            child.active()
+            !isCancelled && current.get() === child
+        } catch (_: DeliveryException) { false }
+    }
     fun cancel() {cancelled.set(true);current.get()?.cancel()}
     internal fun ensureActive() { if (cancelled.get()) throw DeliveryException(DeliveryFailure.CANCELLED) }
     internal fun <T> request(checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null,

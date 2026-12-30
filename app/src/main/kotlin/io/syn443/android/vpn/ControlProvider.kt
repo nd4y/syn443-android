@@ -764,6 +764,7 @@ class ControlProvider : ContentProvider() {
                         val accepted = store.serialized {
                             val controller = LoginController.get(context)
                             fun stopVpn() {
+                                LifecycleAccess.invalidatePeerStarts()
                                 reconcile = true
                                 store.update {
                                     store.put(it,Recovery.command(store.checkpoint(it),false))

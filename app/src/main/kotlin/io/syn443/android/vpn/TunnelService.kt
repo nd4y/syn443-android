@@ -127,6 +127,7 @@ class TunnelService : VpnService() {
     @Volatile private var retiring = false
     @Volatile private var boundGeneration = -1L
     private var lastProbe = 0L
+    private val trialHealth = LocalTrialHealth()
     private var internetHealthy = false
     private val localWifiReview = PhysicalNetworkSelection.WifiReview()
     private var networkWaitReason = "network_unavailable"
@@ -625,6 +626,12 @@ class TunnelService : VpnService() {
     // network change. Fence even a capability-only change before epoch++.
     private var peerStartDispatched = false
     internal fun invalidatePeerStarts() {
+        // This is also the controller's synchronous intent-change fence.
+        trialHealth.clear()
+        yieldPeerStarts()
+    }
+
+    private fun yieldPeerStarts() {
         if (peerStarts.isInitialized()) peerStarts.value.invalidate()
     }
     private val peerStarts = lazy {
@@ -797,47 +804,80 @@ class TunnelService : VpnService() {
         }
     }
 
+    private fun trialWorker() = Looper.myLooper() != Looper.getMainLooper() &&
+        !Thread.currentThread().name.startsWith("Binder:") && Binder.getCallingPid() == Process.myPid() &&
+        !Thread.currentThread().isInterrupted
+
+    private fun <T> awaitTrial(reply: java.util.concurrent.CompletableFuture<T>, deadline: Long): T? = try {
+        val remaining = minOf(1_000L, deadline - SystemClock.elapsedRealtime())
+        if (remaining <= 0L) null else reply.get(remaining, java.util.concurrent.TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
+    } catch (_: Exception) { null }
+
+    /** Read handler-confined identities only here. CompletableFuture publishes the
+     * immutable references. The HTTP thread observes revocation via the volatile
+     * applied owner and the native and host fences, never via dispatchReceipt. */
+    private inner class TrialPath(
+        val receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt,
+        val runtime: IEngineHost, val owned: HostFence.Token, val applied: NetworkApplyTiming.Owner,
+        val physical: Network, val path: PhysicalPathToken, val context: PhysicalProbeContext,
+        val hash: String, val lease: Long,
+    ) {
+        fun current() = host === runtime && overlayOwner(applied.session) === applied && !localRouteSession &&
+            network == physical && probeContext === context && physicalPathContinuity.currentToken === path &&
+            runningConfigHash == hash && appliedLeaseDeadline == lease && dispatchOwner.running(receipt, owned) &&
+            fence.snapshot().let { it.phase == HostFence.Phase.RUNNING && it.token === owned }
+
+        fun sameUnderlay() = liveUnderlayCandidate(physical) == context.network
+    }
+
+    private fun trialPath(): TrialPath? {
+        val receipt = staticManagedReceipt ?: return null
+        if (dispatchReceipt !== receipt || localRouteSession || pendingReadyNetwork != null) return null
+        val applied = overlayOwner(token ?: return null) ?: return null
+        val physical = network ?: return null
+        val context = probeContext ?: return null
+        if (applied.generation != receipt.generation || !context.network.validated ||
+            context.network.captive || context.network.handle != physical.networkHandle) return null
+        return TrialPath(receipt, host ?: return null, hostToken ?: return null, applied, physical,
+            physicalPathContinuity.currentToken ?: return null, context, runningConfigHash, appliedLeaseDeadline)
+    }
+
+    private fun captureTrialPath(deadline: Long): TrialPath? {
+        val snapshot = java.util.concurrent.CompletableFuture<TrialPath?>()
+        if (!handler.post { snapshot.complete(trialPath()) }) return null
+        return awaitTrial(snapshot, deadline)
+    }
+
+    /** Observe the existing tunnel only. No probe, budget reservation or native work. */
+    internal fun captureLocalTrialRuntime(attached: () -> Boolean): LocalTrialRuntime? {
+        if (!trialWorker() || !attached()) return null
+        val captured = captureTrialPath(SystemClock.elapsedRealtime() + 1_000L) ?: return null
+        fun live() = trialWorker() && attached() && LifecycleAccess.localRouteOwner(captured.applied.generation) === this &&
+            captured.current()
+        if (!live()) return null
+        val login = LoginController.get(this)
+        return LocalTrialRuntime.capture(captured.receipt, captured.applied, captured.hash, captured.lease,
+            trialHealth, login.assignedRuntime, login::loginIntent, { store.checkpoint() },
+            SystemClock::elapsedRealtime, System::currentTimeMillis, ::live, captured::sameUnderlay)
+    }
     /** Capture on the controller, wait and dispatch only on the caller's worker.
      * Budget completion never sends a request, even if the caller has gone away. */
     internal fun prepareTrialService(
         request: LocalTrialPreflight.Request, attached: () -> Boolean,
     ): TrialServiceDispatch? {
-        fun worker() = Looper.myLooper() != Looper.getMainLooper() &&
-            !Thread.currentThread().name.startsWith("Binder:") && Binder.getCallingPid() == Process.myPid() &&
-            !Thread.currentThread().isInterrupted
         val deadline = request.deadlineMs
-        if (!worker() || !attached() || request.startedMs < 0 || deadline !in 1L..io.syn443.decision.Decision.MAX_TIME ||
+        if (!trialWorker() || !attached() || request.startedMs < 0 || deadline !in 1L..io.syn443.decision.Decision.MAX_TIME ||
             deadline - request.startedMs !in 1L..20_000L || SystemClock.elapsedRealtime() !in request.startedMs until deadline ||
             request.leaseDeadlineMs < deadline || request.baselineHash.isEmpty() || request.boot < 0) return null
         val receipt = request.owner as? io.syn443.host.NativeDispatchOwner.DispatchReceipt ?: return null
         val budget = ControllerProbeBudget.get(this)
-        fun <T> await(reply: java.util.concurrent.CompletableFuture<T>): T? = try {
-            val remaining = minOf(1_000L, deadline - SystemClock.elapsedRealtime())
-            if (remaining <= 0L) null else reply.get(remaining, java.util.concurrent.TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            null
-        } catch (_: Exception) { null }
-
-        class Captured(
-            val runtime: IEngineHost, val owned: HostFence.Token, val applied: NetworkApplyTiming.Owner,
-            val physical: Network, val path: PhysicalPathToken, val context: PhysicalProbeContext,
-        )
-        fun capture(): Captured? {
-            if (dispatchReceipt !== receipt || staticManagedReceipt !== receipt || localRouteSession ||
-                receipt.generation != request.generation || runningConfigHash != request.baselineHash ||
-                appliedLeaseDeadline != request.leaseDeadlineMs || pendingReadyNetwork != null) return null
-            val applied = overlayOwner(token ?: return null) ?: return null
-            val physical = network ?: return null
-            val context = probeContext ?: return null
-            if (applied.generation != request.generation || applied.epoch != request.networkEpoch ||
-                !context.network.validated || context.network.captive || context.network.handle != physical.networkHandle) return null
-            return Captured(host ?: return null, hostToken ?: return null, applied, physical,
-                physicalPathContinuity.currentToken ?: return null, context)
-        }
-        val snapshot = java.util.concurrent.CompletableFuture<Captured?>()
-        if (!handler.post { snapshot.complete(capture()) }) return null
-        val captured = await(snapshot) ?: return null
+        val captured = captureTrialPath(deadline) ?: return null
+        if (captured.receipt !== receipt || receipt.generation != request.generation ||
+            captured.applied.epoch != request.networkEpoch || captured.hash != request.baselineHash ||
+            captured.lease != request.leaseDeadlineMs) return null
         val login = LoginController.get(this)
         val assigned = login.assignedRuntime
         val view = runCatching { assigned.read(login.loginIntent()) }.getOrNull() ?: return null
@@ -851,14 +891,9 @@ class TunnelService : VpnService() {
         // No disk or system-service lookup on the polling path. The applied
         // network receipt changes even when a handle is reused after handover.
         val session = captured.applied.session
-        fun current(): Boolean = worker() && attached() && !budget.invalidated() &&
+        fun current(): Boolean = trialWorker() && attached() && !budget.invalidated() &&
             SystemClock.elapsedRealtime() in request.startedMs until deadline &&
-            host === captured.runtime && overlayOwner(session) === captured.applied && !localRouteSession &&
-            network == captured.physical && probeContext === captured.context &&
-            physicalPathContinuity.currentToken === captured.path && runningConfigHash == request.baselineHash &&
-            appliedLeaseDeadline == request.leaseDeadlineMs && assigned.hasDiagnosticPermit(permit) &&
-            dispatchOwner.running(receipt, captured.owned) &&
-            fence.snapshot().let { it.phase == HostFence.Phase.RUNNING && it.token === captured.owned }
+            assigned.hasDiagnosticPermit(permit) && captured.current()
         // The immutable permit checks the current boot in allowed(). File
         // reads and the live network veto run only at effect boundaries.
         fun confirmed(): Boolean = runCatching {
@@ -871,7 +906,7 @@ class TunnelService : VpnService() {
             val payload = assigned.allowed(intent, active)?.payload ?: return@runCatching false
             payload.operation == "configure" && payload.contentHash == request.baselineHash &&
                 payload.algorithmRevision != Policy.ADAPTIVE_ALGORITHM &&
-                liveUnderlayCandidate(captured.physical) == captured.context.network && current()
+                captured.sameUnderlay() && current()
         }.getOrDefault(false)
 
         if (!current() || !budget.awaitInitial(minOf(1_000L, deadline - SystemClock.elapsedRealtime())) ||
@@ -880,7 +915,7 @@ class TunnelService : VpnService() {
         val admission = java.util.concurrent.CompletableFuture<AdaptiveStartAdmission.Result>()
         if (!budget.canStart(now, routine = false) || !current() ||
             !budget.request(now, routine = false) { admission.complete(it) }) return null
-        val outcome = await(admission) ?: return null
+        val outcome = awaitTrial(admission, deadline) ?: return null
         val at = SystemClock.elapsedRealtime()
         val latestStartMs = minOf(outcome.latestStartMs, deadline - 1L, at + io.syn443.decision.AdaptiveProbeBudget.MAX_HANDOFF_MS)
         if (!outcome.allowed || outcome.observedAtMs < now || at !in outcome.observedAtMs..latestStartMs ||
@@ -1247,6 +1282,7 @@ class TunnelService : VpnService() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
+        if (intent?.action == STOP) trialHealth.clear()
         store.update { it.put("alwaysOn", isAlwaysOn).put("lockdown", isLockdownEnabled) }
         // A later foreground start may be queued on the same instance after a
         // previous Stop removed its notification. Re-promote before inspecting intent.
@@ -2622,7 +2658,7 @@ class TunnelService : VpnService() {
             )?.let { handler.postAtTime(earlyProbe, it) }
             return
         }
-        invalidatePeerStarts()
+        yieldPeerStarts()
         // The detector and live checks share the serial coordinator. Cancel
         // its receipt wait or active sockets even if this check needs a gap.
         cancelRestrictedCheck()
@@ -2647,6 +2683,7 @@ class TunnelService : VpnService() {
             firstWifi = null
             wifiReturn.observe(null)
             finalTcpRecheck.resetSeries()
+            trialHealth.clear()
             internetHealthy=false
             localWifiReview.reset()
             phase("BlockedByPolicy","health_policy_not_authorized",generation)
@@ -2697,6 +2734,13 @@ class TunnelService : VpnService() {
         // Only an existing real mandatory HTTPS batch may enable an
         // additional management observation. Never launch a new health probe
         // just to obtain a Wi-Fi vote, or reuse a result from a prior tick.
+        // Keep only an identity and a count. Never keep destinations, or run a
+        // new probe for a trial. A normal successful recheck preserves ownership.
+        val observedPath = if (!synthetic && initialPolicy.enrolled && initialPolicy.journal.phase == "committed" &&
+            initialPolicy.journal.candidate == null) trialPath() else null
+        val trialCheck = if (observedPath != null && initialPolicy.ticket != null)
+            trialHealth.begin(observedPath.receipt, observedPath.applied, initialPolicy.ticket, targets.size) else null
+        if (trialCheck == null) trialHealth.clear()
         val wifiStart = if (synthetic) null else wifiBatch(initialPolicy)
         wifiReturn.observe(wifiStart?.fence?.scope)
         val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
@@ -2730,17 +2774,24 @@ class TunnelService : VpnService() {
                     null else policies.read()
                 if (currentPolicy == null || activation != currentPolicy.journal.activationGeneration ||
                     !Recovery.current(store.checkpoint(), generation)) {
+                    trialHealth.clear()
                     wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     return@post
                 }
                 if(runCatching {policies.internetChecks(runningConfigHash,synthetic)==targets}.getOrDefault(false).not()) {
+                    trialHealth.clear()
                     wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     internetHealthy=false
                     localWifiReview.reset()
                     phase("BlockedByPolicy","health_policy_not_authorized",generation)
                     return@post
+                }
+                if (trialCheck != null && observedPath != null) {
+                    trialHealth.complete(trialCheck, result, synthetic, observedPath.current() &&
+                        currentPolicy.ticket == trialCheck.ticket && currentPolicy.journal.phase == "committed" &&
+                        currentPolicy.journal.candidate == null, batchStarted, batchCompleted, SystemClock.elapsedRealtime())
                 }
                 if (probeContext?.network?.let { it.transport == PhysicalTransport.WIFI && !it.validated } == true) {
                     val owner = if (synthetic || host !== currentHost || targets.singleOrNull()?.let {
@@ -2915,6 +2966,7 @@ class TunnelService : VpnService() {
             }
         }
         if (!accepted && healthJob === job) {
+            trialHealth.clear()
             wifiReturn.observe(null)
             finalTcpRecheck.resetSeries()
             healthJob = null
@@ -3196,6 +3248,7 @@ class TunnelService : VpnService() {
         }
     }
     override fun onRevoke() {
+        trialHealth.clear()
         // Framework callbacks may arrive on a Binder thread. Persist the revoked
         // intent first; confine ownership changes and the bounded drain to main.
         val generation = store.serialized {

@@ -2035,8 +2035,35 @@ class LoginController private constructor(private val context:android.app.Applic
                 exchange(s.generation,b,false,physical,passiveOnly,foregroundSupport),::boot,::elapsed),scope)
         } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
     }
+    /** Borrow the running managed session for one foreground action. The queue is
+     * only an admission gate. Neither recovery nor credential renewal belongs here. */
+    internal fun withLocalTrialLogin(attached: () -> Boolean, work: (LocalTrialLogin) -> Unit): Boolean {
+        val owner = cached ?: return false
+        val login = owner.first
+        if (login.phase != LoginPhase.POLICY_CACHED || !activeAdminContext(login) || !attached()) return false
+        return submitIfIdle(quiet = true, admit = { cached === owner && activeScope == null }) {
+            val epoch = workerEpoch
+            fun present() = commandEpoch == epoch && cancelledGeneration != login.generation &&
+                cached === owner && pendingCommands.get() == 1
+            val scope = IdentityScope()
+            synchronized(commands) {
+                if (!present() || activeScope != null) return@submitIfIdle
+                activeScope = scope
+            }
+            try {
+                val trial = LocalTrialLogin.capture(login, owner.second, journal, assignedRuntime,
+                    bootstrapTrust, scope, ::boot, ::elapsed, { present() && attached() }) {
+                    exchange(login.generation, owner.second.bootstrap, false, trial = it)
+                } ?: return@submitIfIdle
+                work(trial)
+            } finally {
+                scope.cancel()
+                synchronized(commands) { if (activeScope === scope) activeScope = null }
+            }
+        }
+    }
     private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null,passiveOnly:Boolean=false,
-                         foregroundSupport:ForegroundSupportKind?=null)=IdentityExchange {method,url,headers,body,child,maxBody->
+                         foregroundSupport:ForegroundSupportKind?=null,trial:LocalTrialLogin?=null)=IdentityExchange {method,url,headers,body,child,maxBody->
         val uri=Identity.https(url)
         val supportPath = when {
             uri.path == SupportStatusDelivery.OFFER_PATH || uri.path == SupportStatusDelivery.RESULT_PATH ->
@@ -2046,7 +2073,12 @@ class LoginController private constructor(private val context:android.app.Applic
             else -> null
         }
         require(supportPath == foregroundSupport)
+        require(uri.path.startsWith("/v1/device/local-trial/") == (trial != null))
         fun admitted() {
+            if (trial != null) {
+                if (!trial.current() || !trial.scope.ownsRequest(child)) throw AuthException(AuthFailure.CANCELLED)
+                return
+            }
             val current=journal.snapshot()
             require(workerEpoch==commandEpoch && current.generation==generation && (current.phase==LoginPhase.RETIRING)==retiring && cancelledGeneration!=generation)
             if(foregroundSupport!=null)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)

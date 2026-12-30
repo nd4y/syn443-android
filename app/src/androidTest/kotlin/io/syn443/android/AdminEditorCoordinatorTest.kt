@@ -103,6 +103,19 @@ class AdminEditorCoordinatorTest {
         var coordinator:AdminEditorCoordinator
         val wall get()=if(hosted==null) WALL+now-1000 else System.currentTimeMillis()
         fun originalSessionDeadline():Long=worker {session.sessionUntilElapsedMs}
+        fun trial(
+            model: AdminEditorModel, screen: AtomicBoolean, document: String = model.documentBinding,
+            revision: Long = model.localRevision, review: String = model.reviewBinding,
+            deadline: Long = model.reviewDeadlineElapsed, readingOwner: (() -> Unit)? = null,
+        ) = worker {
+            val upstream = access
+            val focused = object : AdminEditorCoordinator.Access by upstream {
+                override fun trialForeground(): () -> Boolean = screen::get
+                override fun ownership() = upstream.ownership().also { readingOwner?.invoke() }
+            }
+            coordinator.captureTrialPreview(document, revision, review, deadline, focused)
+        }
+
         val key=object:ProofKey {
             override val publicKey=proof.public as ECPublicKey
             override fun sign(input:ByteArray)=Signature.getInstance("SHA256withECDSA").run {initSign(proof.private);update(input);sign()}
@@ -1148,6 +1161,131 @@ class AdminEditorCoordinatorTest {
             assertEquals(AdminPromotionDraftStatus.SAVED,f.promotionDraft(reopened,retry).status)
             assertEquals(writes+1,f.sent.size)
             assertEquals(source,f.record())
+        }
+    }
+
+    @Test fun trialPreviewOnlyCapturesExactLiveReviewWithoutMutation() {
+        Fixture().use { f ->
+            val screen = AtomicBoolean(true)
+            val open = f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertNull(f.trial(open, screen))
+            f.queuePreview = true
+            val queued = f.run(AdminEditorCoordinator.Kind.PREVIEW, open)
+            assertEquals(AdminEditorPhase.UNCERTAIN, queued.phase)
+            assertNull(f.trial(queued, screen))
+            f.now += 1000
+            val ready = f.run(AdminEditorCoordinator.Kind.POLL, queued)
+            assertEquals(AdminEditorPhase.REVIEW, ready.phase)
+            val issued = f.now
+            val original = f.record()
+            val calls = f.calls.toList()
+            val sent = f.sent.size
+            f.now += 3000
+            val captured = checkNotNull(f.trial(ready, screen))
+            assertEquals(issued, captured.owner.observedElapsedMs)
+            assertTrue(captured.owner.sameLocalSession(f.worker { f.access.ownership() }))
+            assertEquals("AdminTrialPreview([redacted])", captured.toString())
+            assertEquals(ready.device, JSONObject(captured.preview.wireJson()).getJSONObject("preview").getString("targetId"))
+            assertNull(f.trial(ready, screen, document = Identity.random()))
+            assertNull(f.trial(ready, screen, revision = ready.localRevision + 1))
+            assertNull(f.trial(ready, screen, review = Identity.random()))
+            assertNull(f.trial(ready, screen, deadline = ready.reviewDeadlineElapsed + 1))
+            assertNull(f.worker {
+                f.coordinator.captureTrialPreview(ready.documentBinding, ready.localRevision, ready.reviewBinding,
+                    ready.reviewDeadlineElapsed, f.access)
+            })
+            assertTrue(captured.current())
+            assertSame(captured.preview, checkNotNull(f.trial(ready, screen)).preview)
+            assertEquals(original, f.record())
+            assertEquals(calls, f.calls)
+            assertEquals(sent, f.sent.size)
+            assertEquals(ready.reviewBinding, f.worker { f.coordinator.snapshot(f.access) }.reviewBinding)
+
+            f.queuePreview = false
+            val replacement = f.run(AdminEditorCoordinator.Kind.PREVIEW, ready)
+            assertEquals(AdminEditorPhase.REVIEW, replacement.phase)
+            assertFalse(captured.current())
+            assertNull(f.trial(ready, screen))
+            val fresh = checkNotNull(f.trial(replacement, screen))
+            assertNotEquals(captured.preview.previewId, fresh.preview.previewId)
+            val edited = f.run(AdminEditorCoordinator.Kind.SAVE_LOCAL, replacement, replacement.pages)
+            assertEquals(AdminEditorPhase.LOCAL_DIRTY, edited.phase)
+            assertFalse(fresh.current())
+            assertNull(f.trial(replacement, screen))
+            val lastReview = f.run(AdminEditorCoordinator.Kind.PREVIEW, edited)
+            val closing = checkNotNull(f.trial(lastReview, screen))
+            assertEquals(AdminEditorPhase.INVENTORY, f.run(AdminEditorCoordinator.Kind.CLOSE, lastReview).phase)
+            assertFalse(closing.current())
+            assertFalse(AdminLayerAction.PUBLISH in f.calls)
+        }
+    }
+
+    @Test fun trialPreviewCannotOutliveForegroundSessionOrDeadline() {
+        Fixture().use { f ->
+            val screen = AtomicBoolean(true)
+            val ready = f.run(AdminEditorCoordinator.Kind.PREVIEW, f.run(AdminEditorCoordinator.Kind.OPEN))
+            val first = checkNotNull(f.trial(ready, screen))
+            assertNull(f.trial(ready, screen) { screen.set(false) })
+            assertFalse(screen.get())
+            assertFalse(first.current())
+            val reopened = AtomicBoolean(true)
+            val second = checkNotNull(f.trial(ready, reopened))
+            assertSame(first.preview, second.preview)
+            assertTrue(second.current())
+            assertFalse(first.current())
+            val deadline = second.owner.sessionUntilElapsedMs
+            f.loginAs("synthetic-admin", replaceCoordinator = false)
+            assertEquals(deadline, f.originalSessionDeadline())
+            assertFalse(second.current())
+            assertNull(f.trial(ready, reopened))
+
+            f.queuePreview = true
+            val queued = f.run(AdminEditorCoordinator.Kind.PREVIEW, ready)
+            assertEquals(AdminEditorPhase.UNCERTAIN, queued.phase)
+            f.loginAs("synthetic-admin", replaceCoordinator = false)
+            val late = f.run(AdminEditorCoordinator.Kind.POLL, queued)
+            assertEquals(AdminEditorPhase.REVIEW, late.phase)
+            assertNull(f.trial(late, reopened))
+            f.queuePreview = false
+            val fresh = f.run(AdminEditorCoordinator.Kind.PREVIEW, late)
+            val expiring = checkNotNull(f.trial(fresh, reopened))
+            f.now = fresh.reviewDeadlineElapsed
+            assertFalse(expiring.current())
+            assertNull(f.trial(fresh, reopened))
+            f.now--
+            assertFalse(expiring.current())
+            assertFalse(AdminLayerAction.PUBLISH in f.calls)
+        }
+    }
+
+    @Test fun trialPreviewRejectsInitialReplayAndChangedStoredRevision() {
+        val screen = AtomicBoolean(true)
+        Fixture().use { f ->
+            f.firstAssignment()
+            val ready = f.run(AdminEditorCoordinator.Kind.PREVIEW, f.openFirst())
+            assertEquals(AdminEditorPhase.REVIEW, ready.phase)
+            assertTrue(ready.initialAssignment)
+            assertNull(f.trial(ready, screen))
+        }
+        Fixture().use { f ->
+            val open = f.run(AdminEditorCoordinator.Kind.OPEN)
+            f.loseNext = true
+            assertEquals(AdminEditorPhase.UNCERTAIN, f.run(AdminEditorCoordinator.Kind.PREVIEW, open).phase)
+            f.coordinator = f.newCoordinator()
+            val replay = f.run(AdminEditorCoordinator.Kind.POLL, f.run(AdminEditorCoordinator.Kind.OPEN))
+            assertEquals(AdminEditorPhase.LOCAL_DIRTY, replay.phase)
+            assertNull(f.trial(replay, screen))
+            val ready = f.run(AdminEditorCoordinator.Kind.PREVIEW, replay)
+            val captured = checkNotNull(f.trial(ready, screen))
+            val original = f.record()
+            val newer = f.worker { f.store().edit(original, original.proposal) }
+            assertTrue(newer.revision > ready.localRevision)
+            val before = f.calls.size
+            assertNull(f.trial(ready, screen))
+            assertFalse(captured.current())
+            assertEquals(newer, f.record())
+            assertEquals(before, f.calls.size)
+            assertFalse(AdminLayerAction.PUBLISH in f.calls)
         }
     }
 
