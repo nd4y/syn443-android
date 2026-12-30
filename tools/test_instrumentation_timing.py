@@ -243,10 +243,11 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual('io.syn443.android.ChatStorageTest', CHAT_STORAGE_CLASS)
         self.assertEqual(240, CHAT_STORAGE_SECONDS)
         self.assertEqual(13, len(set(ADMIN_UI_CLASSES)))
-        self.assertEqual(64, ADMIN_UI_COUNT)
+        self.assertIn('io.syn443.android.AdminTrialConsentTest', ADMIN_UI_CLASSES)
+        self.assertEqual(62, ADMIN_UI_COUNT)
         self.assertEqual(360, ADMIN_UI_SECONDS)
         state_classes = tuple('io.syn443.android.' + name for name in (
-            'AccountNavigationTest', 'NetBirdProfileStateTest', 'PackagedSharedIngressTest',
+            'AccountNavigationTest', 'NetBirdProfileStateTest', 'PackagedSharedIngressTest', 'AdminEditorRouteTest',
         ))
         self.assertEqual(state_classes, STATE_UI_CLASSES)
         self.assertEqual(300, STATE_UI_SECONDS)
@@ -258,7 +259,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual(420, INVITATION_SECONDS)
         observed = source_inventory(Path(__file__).resolve().parents[1])
         state_ui = {identity for identity in observed if identity[0] in state_classes}
-        self.assertEqual(27, len(state_ui))
+        self.assertEqual(33, len(state_ui))
         self.assertEqual(state_ui, phase_inventory(observed)[1])
         invitation = {identity for identity in observed if identity[0] in invitation_classes}
         self.assertEqual(INVITATION_COUNT, len(invitation))

@@ -726,6 +726,12 @@ class SignedFailoverEvidenceTest(unittest.TestCase):
                                   sessions={'key': {'deviceId': 'device'}}, registrations=1)
         exchanges = []
         waits = []
+        now_ns = 0
+
+        def timestamp():
+            if fault == 'missing_mark' and now_ns == 5_000_999_999:
+                raise OSError('unavailable diagnostic clock')
+            return now_ns
 
         def control(action):
             if action == 'policy-refresh':
@@ -743,17 +749,38 @@ class SignedFailoverEvidenceTest(unittest.TestCase):
                                 'measuredPath': ['group', selected]}]}
 
         def wait(condition, timeout):
+            nonlocal now_ns
             waits.append(timeout)
             if timeout == 240:
                 self.assertFalse(primary.ssh_ok)
                 self.assertEqual(0, self.reserve.reserve_replies)
-                for _ in range(3 if fault == 'short' else 4):
+                for now_ns in (5_000_999_999, 6_000_000_000, 7_000_000_000):
                     self.probe()
+                if fault not in ('short', 'late_fourth'):
+                    now_ns = 8_500_999_999
+                    self.probe()
+                now_ns = 9_222_222_222
             self.assertTrue(condition())
+            if timeout == 240:
+                # A completed callback may become visible between the status
+                # observation and the existing locked count assertion.
+                now_ns += 1
+                if fault == 'late_fourth':
+                    self.probe()
+                now_ns += 100_000_000  # Poll bookkeeping is not the measured-path instant.
 
         def exchange(proxy, destination=None, *, expected_status=204):
+            nonlocal now_ns
             self.assertNotIn('failoverRecoveryMs', self.case.attrib)
             exchanges.append((proxy is self.reserve, destination is None, expected_status))
+            if destination is not None:
+                now_ns = 16_345_999_999
+            elif proxy is self.reserve:
+                now_ns = 13_345_999_999
+            elif expected_status == 503:
+                now_ns = 4_000_990_222
+            else:
+                now_ns = 1_000_000_000
             if destination is not None and fault == 'default':
                 raise RuntimeError('wrong default')
 
@@ -783,13 +810,53 @@ class SignedFailoverEvidenceTest(unittest.TestCase):
             stack.enter_context(patch.object(driver, 'pid', return_value='engine'))
             stack.enter_context(patch.object(driver, 'await_condition', side_effect=wait))
             stack.enter_context(patch.object(driver, 'exchange_through_proxy', side_effect=exchange))
-            stack.enter_context(patch.object(driver.time, 'monotonic_ns', side_effect=[1_000_000_000, 13_345_999_999]))
+            stack.enter_context(patch.object(driver.time, 'monotonic_ns', side_effect=timestamp))
             ipv6_probe = stack.enter_context(patch.object(driver, '_signed_reserve_ipv6', side_effect=ipv6))
             next_case = stack.enter_context(patch.object(driver, 'rejected_program_updates', side_effect=updates))
-            stack.enter_context(patch('builtins.print'))
+            printed = stack.enter_context(patch('builtins.print'))
             driver.signed_program_failover(fixture, primary, 8, self.case)
             self.assertIs(driver._FailoverReserveProxy, server.call_args.args[1])
             next_case.assert_called_once()
+            self.assertTrue(all(call.kwargs == {'flush': True} for call in printed.call_args_list))
+            return [call.args[0] for call in printed.call_args_list]
+
+    def test_ac10_milestones_use_the_original_outage_and_only_the_observed_events(self):
+        self.assertEqual([
+            'Signed Wi-Fi failover payloads: primary=204, primary=503, reserve=204, default=503',
+            'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs=12345',
+            'AC10 timings status=ok http503Ms=3000 ssh1Ms=4000 ssh4Ms=7500 measuredMs=8222 tun204Ms=12345',
+        ], self.trial())
+        self.assertEqual({'name', 'classname', 'failoverRecoveryMs'}, set(self.case.attrib))
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+
+    def test_ac10_late_fourth_write_reports_uncertain_order_even_inside_one_millisecond(self):
+        self.assertEqual('AC10 timings status=order_unknown tun204Ms=12345', self.trial('late_fourth')[-1])
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+
+    def test_ac10_missing_mark_preserves_the_original_count_and_recovery(self):
+        self.assertEqual('AC10 timings status=unavailable tun204Ms=12345', self.trial('missing_mark')[-1])
+        self.assertEqual(4, self.reserve.reserve_replies)
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+
+    def test_ac10_only_first_and_fourth_completed_reserve_writes_publish_marks_under_lock(self):
+        marks = []
+
+        def timestamp():
+            self.assertTrue(self.reserve.progress_lock.locked())
+            marks.append(self.reserve.reserve_replies)
+            return len(marks) * 1_000_000
+
+        with patch.object(driver.time, 'monotonic_ns', side_effect=timestamp):
+            self.probe('arm_during_write')
+            self.reserve.ssh_ok = False
+            self.probe()
+            self.reserve.ssh_ok = True
+            with self.assertRaises(BrokenPipeError):
+                self.probe('broken')
+            for _ in range(6):
+                self.probe()
+        self.assertEqual([1, 4], marks)
+        self.assertEqual((1_000_000, 2_000_000), (self.reserve.first_ssh_ns, self.reserve.fourth_ssh_ns))
 
     def test_signed_ipv6_must_keep_measured_route_and_committed_activation_on_both_sides(self):
         with self.assertRaisesRegex(RuntimeError, 'missing IPv6 receipt'):

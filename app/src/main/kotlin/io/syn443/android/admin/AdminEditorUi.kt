@@ -8,6 +8,13 @@ import java.util.Base64
 
 internal enum class AdminTrialStatus { HIDDEN, AVAILABLE, CHECKING, VERIFIED, FAILED }
 
+/** A single foreground offer. Its identity changes with the authorization. */
+internal class AdminTrialOffer(
+    val untilElapsedMs: Long,
+    val restoreUntilElapsedMs: Long,
+    val confirm: () -> Unit,
+)
+
 internal enum class AdminEditorPhase {
     INVENTORY, EDITING, LOCAL_DIRTY, LOCAL_OFFLINE, SAVING, PREVIEWING, REVIEW, PUBLISHING,
     PUBLISHED, UNCERTAIN, CONFLICT, NEEDS_REAUTH, LIMITED, UNAVAILABLE

@@ -69,6 +69,7 @@ def build(base):
     source_pins()
     env = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", CGO_ENABLED="0")
     for args in (["go", "vet", "-mod=readonly", "./..."],
+                 ["go", "test", "-mod=readonly", "-count=1", "./..."],
                  ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", str(binary), "."]):
         subprocess.run(args, cwd=MODULE, env=env, timeout=160, check=True)
     digest = binary_digest(binary)
@@ -106,7 +107,8 @@ def device_channel(device):
             rb"INSTRUMENTATION_RESULT: packagedSsh=failed-"
             rb"(setup|permission|(?:valid|invalid)-(?:entry|header(?:-(?:vless|options|connect|marker|response))?|"
             rb"check|outcome|close|traps|"
-            rb"(?:outbound|inbound)(?:-(?:prefix|read|write|shutdown))?))", lines[0])
+            rb"(?:outbound|inbound)(?:-(?:prefix|read(?:-(?:timeout|reset|socket|io|empty|progress|limit))?|"
+            rb"write|shutdown))?))", lines[0])
         if failure:
             raise FixtureError("device rejected at " + failure[1].decode("ascii"))
     if len(lines) != 2 or lines[1] != b"INSTRUMENTATION_CODE: -1":

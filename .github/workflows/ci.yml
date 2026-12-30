@@ -165,6 +165,10 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - name: Check standalone SSH half-close ownership under the race detector
+        working-directory: tools/packaged_ssh_fixture
+        timeout-minutes: 3
+        run: CGO_ENABLED=1 GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -race -v -count=1 -timeout=90s ./...
       - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:policy:localTrialInteropTest :core:policy:subscriptionExpiryInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:collectDebugEngineBoundary --stacktrace
       - run: python3 tools/check_engine_class_boundary.py debug
       - run: python3 tools/check_test_evidence.py jvm

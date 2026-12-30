@@ -42,7 +42,8 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                                promotion: AdminPromotionView? = null, promotionError: String = "",
                                promotionDraftStatus:AdminPromotionDraftStatus?=null,
                                promotionSealBinding:String="",
-                               trialStatus: AdminTrialStatus = AdminTrialStatus.HIDDEN) {
+                               trialStatus: AdminTrialStatus = AdminTrialStatus.HIDDEN,
+                               trialOffer: AdminTrialOffer? = null) {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
@@ -127,6 +128,18 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             AdminTrialStatus.AVAILABLE -> !trialSubmitted && trialTarget(current)
             AdminTrialStatus.VERIFIED, AdminTrialStatus.FAILED -> trialTarget(current)
         }
+    val consent = remember(trialOffer) { trialOffer?.let { AdminTrialConsent(it, model, elapsed()) } }
+    val latestConsent by rememberUpdatedState(consent)
+    fun publishAllowed(current: AdminEditorModel, now: Long) =
+        latestConsent?.asking != true && reviewAllowed(current, now)
+    val askForTrial = consent?.let { pending ->
+        key(pending) {
+            pending.action(elapsed, publishing = { confirmation != null }, allowed = { now ->
+                latestConsent === pending && latestModel === pending.review && latestTrial == AdminTrialStatus.VERIFIED &&
+                    trialTarget(latestModel) && reviewAllowed(latestModel, now)
+            }, consumeReview = { reviewSubmitted = true })
+        }
+    }
     // Keep the one-shot guard outside the lazy item so scrolling cannot renew it.
     val trialKey = remember(model, trialStatus, confirmation) { Any() }
     val startTrial = rememberDraftConfirmation(trialKey) {
@@ -360,11 +373,17 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                             else MaterialTheme.colorScheme.onSurface)
                 }
             }
+            if (askForTrial != null) item {
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = askForTrial,
+                    modifier = Modifier.fillMaxWidth().testTag("editor-trial-open")) {
+                    Text("Временно переключить VPN…")
+                }
+            }
             if(expired)item {Text(adminEditorErrorText("REVIEW_EXPIRED"),Modifier.testTag("editor-review-expired"))}
             item {Button(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel;val now=latestElapsed()
-                if(current === model && reviewAllowed(current,now))confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now)
+                if(current === model && publishAllowed(current,now))confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now)
                 else localError="REVIEW_EXPIRED"
-            },enabled=reviewAllowed(model,elapsed()),modifier=Modifier.fillMaxWidth().testTag("editor-publish")) {Text("Опубликовать после подтверждения")}}
+            },enabled=publishAllowed(model,elapsed()),modifier=Modifier.fillMaxWidth().testTag("editor-publish")) {Text("Опубликовать после подтверждения")}}
         }
         if(model.phase==AdminEditorPhase.UNCERTAIN) {
             item {Text("Ответ предыдущей операции неизвестен. Повтор использует только её прежние тело и ID; новая публикация не создаётся.",Modifier.testTag("editor-uncertain"))}
@@ -489,7 +508,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     confirmation?.let {captured->
         val current=model
         val currentTime=elapsed()
-        val valid=reviewAllowed(current,currentTime) && currentTime>=captured.openedAt && captured.binding==current.reviewBinding && captured.deadline==current.reviewDeadlineElapsed
+        val valid=publishAllowed(current,currentTime) && currentTime>=captured.openedAt && captured.binding==current.reviewBinding && captured.deadline==current.reviewDeadlineElapsed
         AlertDialog(onDismissRequest={confirmation=null},modifier=Modifier.testTag("editor-confirm-dialog"),
             title={Text(if (initial) "Опубликовать первую конфигурацию?" else "Подтвердить публикацию?")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Будет изменена желаемая конфигурация получателей. Это не подтверждение применения и не включение VPN.")
@@ -501,7 +520,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             }},confirmButton={Button(shapes = ButtonDefaults.shapes(), onClick={
                 if (confirmation === captured) {
                     val latest=latestModel;val now=latestElapsed()
-                    val allowed=reviewAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
+                    val allowed=publishAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
                     confirmation=null
                     if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
                 }

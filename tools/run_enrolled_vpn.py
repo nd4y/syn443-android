@@ -778,6 +778,29 @@ class _ReserveIPv6Reply(_StartReply):
         self.claimed = False
 
 
+def _failover_mark_ns():
+    # A missing diagnostic sample must not change the original AC10 result.
+    try:
+        return time.monotonic_ns()
+    except (OSError, OverflowError, RuntimeError):
+        return None
+
+
+def _failover_milestones(outage, refused, first, fourth, measured, recovered):
+    # These are host observations. HTTP includes the client wait and the
+    # measured path includes polling. Do not infer native switch latency.
+    marks = (outage, refused, first, fourth, measured, recovered)
+    total = (recovered - outage) // 1_000_000
+    if any(type(mark) is not int for mark in marks):
+        return f'AC10 timings status=unavailable tun204Ms={total}'
+    if any(b < a for a, b in zip(marks, marks[1:])):
+        # The fourth write can become visible just after the path was read.
+        return f'AC10 timings status=order_unknown tun204Ms={total}'
+    http503, ssh1, ssh4, selected = ((mark - outage) // 1_000_000 for mark in marks[1:-1])
+    return (f'AC10 timings status=ok http503Ms={http503} ssh1Ms={ssh1} '
+            f'ssh4Ms={ssh4} measuredMs={selected} tun204Ms={total}')
+
+
 class _FailoverReserveProxy(EnrolledRouteProxy):
     def handle(self):
         # An earlier connection finishing its reply during the outage is not
@@ -808,7 +831,13 @@ class _FailoverReserveProxy(EnrolledRouteProxy):
     def ssh_banner(self):
         if self._send_ssh_banner() and self._during_outage:
             with self.server.progress_lock:
-                self.server.reserve_replies = min(4, self.server.reserve_replies + 1)
+                previous = self.server.reserve_replies
+                self.server.reserve_replies = min(4, previous + 1)
+                # Record the same completed writes as the saturating counter.
+                if previous == 0:
+                    self.server.first_ssh_ns = _failover_mark_ns()
+                elif previous == 3:
+                    self.server.fourth_ssh_ns = _failover_mark_ns()
 
 
 def _failover_measured(member):
@@ -883,15 +912,28 @@ def signed_program_failover(fixture, primary, generation, case):
         outage_ns = time.monotonic_ns()
         primary.refuse_payload = True
         exchange_through_proxy(primary, expected_status=503)
+        refused_ns = _failover_mark_ns()
         with reserve.progress_lock:
             primary.ssh_ok = False
+            reserve.first_ssh_ns = reserve.fourth_ssh_ns = None
             reserve.reserve_replies = 0
+        measured_ns = None
+
+        def reserve_measured():
+            nonlocal measured_ns
+            if not _failover_measured('reserve'):
+                return False
+            measured_ns = _failover_mark_ns()
+            return True
+
         # No check or switch command is issued after the outage.
-        await_condition(lambda: _failover_measured('reserve'), 240)
+        await_condition(reserve_measured, 240)
         with reserve.progress_lock:
             assert reserve.reserve_replies == 4, 'Reserve lacked four completed SSH banner writes'
+            first_ns, fourth_ns = reserve.first_ssh_ns, reserve.fourth_ssh_ns
         exchange_through_proxy(reserve)
-        recovery_ms = (time.monotonic_ns() - outage_ns) // 1_000_000
+        recovered_ns = time.monotonic_ns()
+        recovery_ms = (recovered_ns - outage_ns) // 1_000_000
         # This destination is outside the signed selector rule. It must still
         # reach the original failing egress, including after the scoped recovery.
         exchange_through_proxy(primary, "203.0.113.11", expected_status=503)
@@ -901,6 +943,7 @@ def signed_program_failover(fixture, primary, generation, case):
         assert recovery_ms > 0
         case.set('failoverRecoveryMs', str(recovery_ms))
         print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
+        print(_failover_milestones(outage_ns, refused_ns, first_ns, fourth_ns, measured_ns, recovered_ns), flush=True)
         # Keep the independent IPv6 exchange outside the failover SLO.
         _signed_reserve_ipv6(fixture, reserve, generation, original, activation, thumb, original_device)
         rejected_program_updates(fixture, reserve, generation, original, activation, thumb, original_device)
