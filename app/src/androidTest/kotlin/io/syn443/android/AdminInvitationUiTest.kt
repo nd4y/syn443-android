@@ -5,8 +5,10 @@ import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -127,6 +129,7 @@ class AdminInvitationUiTest {
     private val opened = mutableStateOf(true)
     private val lost = AtomicInteger()
     private lateinit var finishPairInput: () -> Unit
+    private lateinit var inputReady: () -> Boolean
     private lateinit var dialogReady: () -> Boolean
 
     private class Bridge : AdminUiBridge {
@@ -164,6 +167,7 @@ class AdminInvitationUiTest {
         override suspend fun webPanel(): String = error("unexpected_panel")
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     private fun open(narrow: Boolean = false, openDevice: ((String, String) -> Unit)? = null) {
         compose.setContent {
             MaterialTheme {
@@ -178,12 +182,14 @@ class AdminInvitationUiTest {
                                 val focus = LocalFocusManager.current
                                 val dialog = LocalView.current
                                 val ime = WindowInsets.ime
+                                val target = WindowInsets.imeAnimationTarget
                                 SideEffect {
                                     finishPairInput = { focus.clearFocus(force = true) }
-                                    dialogReady = {
+                                    inputReady = {
                                         dialog.isAttachedToWindow && dialog.isShown && dialog.hasWindowFocus() &&
-                                            ime.getBottom(density) == 0
+                                            !dialog.isLayoutRequested && ime.getBottom(density) == target.getBottom(density)
                                     }
+                                    dialogReady = { inputReady() && ime.getBottom(density) == 0 }
                                 }
                                 CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
                                     Box(Modifier.width(280.dp)) { content() }
@@ -517,13 +523,23 @@ class AdminInvitationUiTest {
         inspect()
         node("open-device").assertDoesNotExist()
         text("fingerprint", fingerprint)
+        node("pair").performScrollTo().assertIsDisplayed().performClick()
         type("pair", "00431")
         node("approve").assertIsNotEnabled()
         type("pair", "004319")
-        click("revoke")
+        node("pair").assertIsFocused()
+        node("approve").assertIsEnabled()
+        // Keep editing active. A stationary button can still be covered by an
+        // animating keyboard, so check the dialog insets before the single tap.
+        compose.clickInvitationButton("revoke", inputReady)
+        // Withdrawal changes the local form synchronously, without a request.
+        node("pair").assertDoesNotExist()
+        node("approve").assertDoesNotExist()
+        node("confirm-revoke").assertIsEnabled().assertHasClickAction()
+        node("warning").performScrollTo().assertIsDisplayed()
         text("warning", "не удаляется")
         assertEquals(listOf("get"), actions())
-        click("cancel-revoke")
+        compose.clickInvitationButton("cancel-revoke", inputReady)
         node("approve").assertIsNotEnabled()
         type("pair", "004319")
         // The withdrawal above keeps the keyboard path. On return, let the

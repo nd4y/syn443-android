@@ -3,6 +3,7 @@ package io.syn443.android
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import mockwebserver3.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
@@ -62,6 +64,14 @@ internal class PackagedSshFixture {
     fun run(args: Bundle): Int {
         check(args.keySet() == setOf("packagedSshPort", "packagedSshHost", "packagedSshOther"))
         val peer = peer(args, "packagedSsh")
+        if (Build.VERSION.SDK_INT >= 37) {
+            stage = "permission"
+            val target = InstrumentationRegistry.getInstrumentation().targetContext
+            check(target.packageName == "io.syn443.android" && target.applicationInfo.uid == android.os.Process.myUid())
+            check(target.checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+            stage = "setup"
+        }
         val port = peer.port
         val host = peer.host
         val other = peer.other
@@ -260,17 +270,28 @@ internal class PackagedSshFixture {
         }
         entry.soTimeout = 8_000
         entry.accept().use { client ->
+            stage = "$side-header-options"
             client.tcpNoDelay = true
             Socket().use { server ->
-                stage = "$side-header"
-                // Bound the whole header exchange, including partial reads and writes.
-                workers.submit {
-                    chain.expectVless(client, ssh)
-                    server.tcpNoDelay = true
-                    server.connect(InetSocketAddress(runner, port), minOf(2_000L, remaining()).toInt())
-                    server.getOutputStream().write((if (correct) "SYN1" else "SYN2").toByteArray(Charsets.US_ASCII))
-                    client.getOutputStream().write(byteArrayOf(0, 0))
-                }.get(minOf(5_000L, remaining()), TimeUnit.MILLISECONDS)
+                // Keep one deadline across all partial reads and writes. The
+                // worker only records fixed steps, including on assertion errors.
+                val header = AtomicReference("vless")
+                try {
+                    workers.submit {
+                        chain.expectVless(client, ssh)
+                        header.set("options")
+                        server.tcpNoDelay = true
+                        header.set("connect")
+                        server.connect(InetSocketAddress(runner, port), minOf(2_000L, remaining()).toInt())
+                        header.set("marker")
+                        server.getOutputStream().write((if (correct) "SYN1" else "SYN2").toByteArray(Charsets.US_ASCII))
+                        header.set("response")
+                        client.getOutputStream().write(byteArrayOf(0, 0))
+                    }.get(minOf(5_000L, remaining()), TimeUnit.MILLISECONDS)
+                } catch (failure: Exception) {
+                    stage = "$side-header-${header.get()}"
+                    throw failure
+                }
                 client.soTimeout = remaining().toInt()
                 server.soTimeout = remaining().toInt()
                 stage = "$side-check"

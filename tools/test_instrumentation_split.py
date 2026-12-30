@@ -166,8 +166,8 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual({identity for identity in observed if identity[0] in UI_CLASSES}, admin_ui)
         self.assertEqual(4, len(set(INVITE_OWNERS)))
         self.assertEqual(INVITE_OWNERS, INVITATION_CLASSES)
-        self.assertEqual(23, INVITATION_COUNT)
-        self.assertEqual(23, len(invitation))
+        self.assertEqual(24, INVITATION_COUNT)
+        self.assertEqual(24, len(invitation))
         self.assertEqual(INVITATIONS, invitation)
         self.assertEqual({identity for identity in observed if identity[0] in INVITE_OWNERS}, invitation)
         # Controller and invitation privacy methods still run in the ordinary invocation.

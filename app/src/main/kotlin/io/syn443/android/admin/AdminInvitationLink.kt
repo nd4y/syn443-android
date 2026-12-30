@@ -32,6 +32,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.WriterException
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import io.syn443.android.invitationAction
 import io.syn443.identity.BootstrapTrust
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -115,75 +116,85 @@ internal fun AdminInvitationLink(
     val lifecycle = host.findViewTreeLifecycleOwner()?.lifecycle
     val window = LocalWindowInfo.current
     val visit = remember(host, lifecycle, link, untilElapsedMs) { Any() }
-    key(visit) {
-        val now by rememberUpdatedState(elapsedMs)
-        var retired by remember { mutableStateOf(false) }
-        val hide = rememberDraftConfirmation(visit) {
-            retired = true
-            conceal()
+    val now by rememberUpdatedState(elapsedMs)
+    var retired by remember(visit) { mutableStateOf(false) }
+    val hide = rememberDraftConfirmation(visit) {
+        retired = true
+        conceal()
+    }
+    val valid = remember(visit) {
+        link.length in 1..BootstrapTrust.MAX_LINK && link.startsWith("syn443://enroll/v1?") &&
+            link.all { it.code in 33..126 }
+    }
+    fun fresh() = valid && !retired && now() in 0L until untilElapsedMs
+    DisposableEffect(visit) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY || !fresh()) hide()
         }
-        val valid = remember {
-            link.length in 1..BootstrapTrust.MAX_LINK && link.startsWith("syn443://enroll/v1?") &&
-                link.all { it.code in 33..126 }
-        }
-        fun fresh() = valid && !retired && now() in 0L until untilElapsedMs
-        DisposableEffect(visit) {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
-                    event == Lifecycle.Event.ON_DESTROY || !fresh()) hide()
-            }
-            lifecycle?.addObserver(observer)
-            onDispose { lifecycle?.removeObserver(observer) }
-        }
-        val visible = fresh() && lifecycle != null
-        LaunchedEffect(visible) {
-            val start = now()
-            if (visible && start in 0L until untilElapsedMs) delay(untilElapsedMs - start)
-            hide()
-        }
-        if (visible && lifecycle != null) {
-            var attempt by remember { mutableIntStateOf(0) }
-            var copied by remember { mutableStateOf<Boolean?>(null) }
-            val focused = window.isWindowFocused
-            val transfer = rememberDraftConfirmation(Triple(attempt, enabled, focused)) {
-                if (!fresh() || !host.isAttachedToWindow || lifecycle.currentState != Lifecycle.State.RESUMED) {
-                    hide()
-                } else if (enabled && focused && host.hasWindowFocus()) {
-                    attempt++
-                    copied = try {
-                        if (copy != null) copy(link)
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    val visible = fresh() && lifecycle != null
+    LaunchedEffect(visit, visible) {
+        val start = now()
+        if (visible && start in 0L until untilElapsedMs) delay(untilElapsedMs - start)
+        hide()
+    }
+    // Keep ownership and the lifecycle observer in fixed positions. Commit
+    // removal of the old controls before presenting a replacement. A pending
+    // gesture, clipboard action or late bitmap must not follow a new link.
+    var presented by remember { mutableStateOf(visit) }
+    if (presented !== visit) {
+        SideEffect { presented = visit }
+        return
+    }
+    if (visible && lifecycle != null) {
+        var attempt by remember { mutableIntStateOf(0) }
+        var copied by remember { mutableStateOf<Boolean?>(null) }
+        val focused = window.isWindowFocused
+        val copyVisit = remember(visit, attempt, enabled, focused) { Any() }
+        val transfer = rememberDraftConfirmation(copyVisit) {
+            if (!fresh() || !host.isAttachedToWindow || lifecycle.currentState != Lifecycle.State.RESUMED) {
+                hide()
+            } else if (enabled && focused && host.hasWindowFocus()) {
+                attempt++
+                copied = try {
+                    if (copy != null) copy(link)
+                    else {
+                        val clipboard = host.context.getSystemService(ClipboardManager::class.java)
+                        val clip = adminInvitationClip(link)
+                        if (clipboard == null || !host.hasWindowFocus() || !fresh()) false
                         else {
-                            val clipboard = host.context.getSystemService(ClipboardManager::class.java)
-                            val clip = adminInvitationClip(link)
-                            if (clipboard == null || !host.hasWindowFocus() || !fresh()) false
-                            else {
-                                clipboard.setPrimaryClip(clip)
-                                true
-                            }
+                            clipboard.setPrimaryClip(clip)
+                            true
                         }
-                    } catch (_: RuntimeException) {
-                        false
                     }
+                } catch (_: RuntimeException) {
+                    false
                 }
             }
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Передайте приглашение только получателю.", style = MaterialTheme.typography.bodyMedium)
-                InvitationQr(link)
-                val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                val insets = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = transfer, enabled = enabled && focused,
-                    modifier = button.testTag("admin-invite-copy"), contentPadding = insets) {
-                    Text("Скопировать ссылку", textAlign = TextAlign.Center)
-                }
-                copied?.let { success ->
-                    Text(if (success) "Ссылка скопирована." else "Не удалось скопировать ссылку. Попробуйте ещё раз.",
-                        Modifier.testTag("admin-invite-copy-status").semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = hide,
-                    modifier = button.testTag("admin-invite-conceal"), contentPadding = insets) {
-                    Text("Скрыть приглашение", textAlign = TextAlign.Center)
-                }
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Передайте приглашение только получателю.", style = MaterialTheme.typography.bodyMedium)
+            InvitationQr(link)
+            val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            val insets = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+            FilledTonalButton(shapes = ButtonDefaults.shapes(),
+                onClick = invitationAction("admin-invite-copy", enabled && focused, transfer),
+                enabled = enabled && focused,
+                modifier = button.testTag("admin-invite-copy"), contentPadding = insets) {
+                Text("Скопировать ссылку", textAlign = TextAlign.Center)
+            }
+            copied?.let { success ->
+                Text(if (success) "Ссылка скопирована." else "Не удалось скопировать ссылку. Попробуйте ещё раз.",
+                    Modifier.testTag("admin-invite-copy-status").semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            OutlinedButton(shapes = ButtonDefaults.shapes(),
+                onClick = invitationAction("admin-invite-conceal", true, hide),
+                modifier = button.testTag("admin-invite-conceal"), contentPadding = insets) {
+                Text("Скрыть приглашение", textAlign = TextAlign.Center)
             }
         }
     }

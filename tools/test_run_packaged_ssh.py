@@ -4,6 +4,7 @@ from contextlib import contextmanager, redirect_stdout
 import io
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
@@ -109,6 +110,100 @@ class PackagedSshTest(unittest.TestCase):
                 fixture.device_channel(reply)
             self.assertEqual(str(error.exception), "missing device success")
 
+    def test_header_and_permission_failures_are_closed(self):
+        stages = [b"permission"]
+        stages.extend(side + b"-header-" + step for side in (b"valid", b"invalid")
+                      for step in (b"vless", b"options", b"connect", b"marker", b"response"))
+        for stage in stages:
+            failed = RECEIPT.replace(b"passed-51823", b"failed-" + stage)
+            for code in (b"0", b"-1"):
+                with self.subTest(stage=stage, code=code), self.assertRaises(fixture.FixtureError) as error:
+                    fixture.verify_receipts(failed.replace(b"-1", code), DONE)
+                self.assertEqual(str(error.exception), "device rejected at " + stage.decode("ascii")
+                                 if code == b"0" else "missing device channel")
+        for stage in (b"permission-" + OTHER, b"valid-header-read", b"invalid-header-connect-" + FIRST,
+                      b"valid-header-vless\nextra", b"invalid-header-marker ", b"valid-permission"):
+            reply = RECEIPT.replace(b"passed-51823", b"failed-" + stage).replace(b"-1", b"0")
+            with self.assertRaises(fixture.FixtureError) as error:
+                fixture.device_channel(reply)
+            self.assertEqual(str(error.exception), "missing device success")
+
+    def test_standalone_local_network_is_scoped_to_api37_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            for matrix in ("29", "35", "37.0"):
+                observed = []
+
+                def adb(*args):
+                    observed.append(args)
+                    return {("get-serialno",): b"emulator-5554",
+                            ("shell", "getprop", "ro.build.version.sdk"): b"37",
+                            ("shell", "run-as", "io.syn443.android", "id", "-u"): b"10123"}[args]
+
+                env = dict(GITHUB_ACTIONS="true", RUNNER_OS="Linux", SYN443_CI_AVD="syn443-ci",
+                           RUNNER_TEMP=directory, SYN443_SSH_MATRIX_API=matrix)
+                with self.subTest(matrix=matrix), patch.dict(os.environ, env, clear=True), \
+                        patch.object(fixture, "check_target") as check, patch.object(fixture, "adb", adb), \
+                        patch.object(fixture.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")) as grant, \
+                        patch.object(fixture, "fresh", side_effect=fixture.FixtureError("reached fresh")) as fresh, \
+                        patch.object(fixture, "peer") as peer:
+                    with self.assertRaisesRegex(fixture.FixtureError, "^reached fresh$"):
+                        fixture.run(base)
+                    fresh.assert_called_once_with()
+                    peer.assert_not_called()
+                    if matrix == "37.0":
+                        self.assertEqual(check.call_count, 2)
+                        self.assertEqual(observed.count(("get-serialno",)), 3)
+                        self.assertEqual(observed.count(("shell", "run-as", "io.syn443.android", "id", "-u")), 2)
+                        grant.assert_called_once_with(
+                            ["adb", "-s", "emulator-5554", "shell", "pm", "grant", "--user", "0",
+                             "io.syn443.android", "android.permission.ACCESS_LOCAL_NETWORK"],
+                            capture_output=True, timeout=15)
+                    else:
+                        self.assertFalse(observed)
+                        check.assert_not_called()
+                        grant.assert_not_called()
+
+    def test_standalone_local_network_rejects_mismatches_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            after_grant = ("exit", "stdout", "stderr", "timeout", "new_serial", "new_uid")
+            for defect in ("actions", "os", "avd", "directory", "package", "target", "sdk", "late_sdk",
+                           "physical", "ambiguous", "changed", "bad_uid", *after_grant):
+                env = dict(GITHUB_ACTIONS="true", RUNNER_OS="Linux", SYN443_CI_AVD="syn443-ci",
+                           RUNNER_TEMP=directory, SYN443_SSH_MATRIX_API="37.0")
+                for name, variable in (("actions", "GITHUB_ACTIONS"), ("os", "RUNNER_OS"), ("avd", "SYN443_CI_AVD")):
+                    if defect == name:
+                        env[variable] = "unexpected"
+                serials = iter(({"physical": b"usb", "ambiguous": b"emulator-5554\nemulator-5556"}.get(defect, b"emulator-5554"),
+                                b"emulator-5556" if defect == "changed" else b"emulator-5554",
+                                b"emulator-5556" if defect == "new_serial" else b"emulator-5554"))
+                uids = iter((b"2000" if defect == "bad_uid" else b"10123", b"10124" if defect == "new_uid" else b"10123"))
+                sdks = iter((b"35" if defect == "sdk" else b"37", b"29" if defect == "late_sdk" else b"37"))
+
+                def adb(*args):
+                    return next({("get-serialno",): serials, ("shell", "getprop", "ro.build.version.sdk"): sdks,
+                                 ("shell", "run-as", "io.syn443.android", "id", "-u"): uids}[args])
+
+                result = subprocess.CompletedProcess([], int(defect == "exit"), OTHER if defect == "stdout" else b"",
+                                                     FIRST if defect == "stderr" else b"")
+                package = "io.syn443.android.test" if defect == "package" else "io.syn443.android"
+                with self.subTest(defect=defect), patch.dict(os.environ, env, clear=True), \
+                        patch.object(fixture, "PACKAGE", package), patch.object(fixture, "check_target") as check, \
+                        patch.object(fixture, "adb", adb), patch.object(fixture.subprocess, "run", return_value=result) as grant, \
+                        patch.object(fixture, "fresh") as fresh, patch.object(fixture, "peer") as peer:
+                    if defect == "target":
+                        check.side_effect = fixture.FixtureError("emulator rejected")
+                    if defect == "timeout":
+                        grant.side_effect = subprocess.TimeoutExpired([OTHER], 15)
+                    with self.assertRaises(fixture.FixtureError) as error:
+                        fixture.run(base.parent if defect == "directory" else base)
+                    self.assertNotIn(FIRST.decode(), str(error.exception))
+                    self.assertNotIn(OTHER.decode(), str(error.exception))
+                    self.assertEqual(grant.call_count, int(defect in after_grant))
+                    fresh.assert_not_called()
+                    peer.assert_not_called()
+
     def test_exact_emulator_sdk_is_bound_to_the_ssh_job(self):
         with patch.object(fixture, "check_target") as check, patch.object(fixture, "adb") as adb, \
                 patch.object(fixture, "call", return_value=OFF) as call, patch.object(fixture, "pid", return_value=""):
@@ -179,6 +274,7 @@ class PackagedSshTest(unittest.TestCase):
         with self.assertRaises(fixture.FixtureError):
             observe(READY, True, -1)
 
+    @patch.dict(os.environ, SYN443_SSH_MATRIX_API="37.0")
     def test_tunnel_peer_requires_owned_reverse_and_complete_result_on_all_paths(self):
         class Peer:
             stdout = None
@@ -251,6 +347,7 @@ class PackagedSshTest(unittest.TestCase):
                     self.assertRaises(fixture.FixtureError):
                 fixture.reverse_routes()
 
+    @patch.dict(os.environ, SYN443_SSH_MATRIX_API="35")
     def test_result_requires_both_observers_and_clean_shutdown(self):
         @contextmanager
         def peer(_):

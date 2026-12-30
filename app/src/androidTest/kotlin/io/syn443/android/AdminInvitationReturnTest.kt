@@ -3,10 +3,12 @@ package io.syn443.android
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.identity.Identity
@@ -161,17 +163,58 @@ class AdminInvitationReturnTest {
             node(tag).assertDoesNotExist()
     }
 
+    // A dialog can already expose its tags while the owner edit, IME or review
+    // is still changing the layout. Observe the actual page before one press.
+    private fun await(tag: String, evidence: SemanticsMatcher) {
+        val action = hasTestTag("admin-invite-$tag") and isEnabled() and hasClickAction()
+        var previous: Rect? = null
+        compose.waitUntil(10_000) {
+            val button = compose.onAllNodes(action).fetchSemanticsNodes(atLeastOneRootRequired = false).singleOrNull()
+            if (button == null || compose.onAllNodes(evidence).fetchSemanticsNodes(atLeastOneRootRequired = false).size != 1) {
+                previous = null
+                return@waitUntil false
+            }
+            val bounds = button.boundsInWindow
+            if (bounds.isEmpty || bounds.height + 1f < button.size.height || bounds.width + 1f < button.size.width) {
+                previous = null
+                node(tag).performScrollTo()
+                return@waitUntil false
+            }
+            val steady = bounds == previous
+            previous = bounds
+            steady
+        }
+    }
+
     private fun issue(press: (String) -> Unit = { click(it) }) {
+        val expected = generation.get()
+        val before = commands.size
+        assertEquals(expected, pages.last())
+        assertEquals(before, visits.size)
         node("recent").assertDoesNotExist()
-        compose.enterInvitationText(compose.activity, "owner", owner)
+        val field = compose.invitationField(compose.activity, "owner", "")
+        node("resolve").assertIsNotEnabled()
+        field.performTextReplacement(owner)
+        val entered = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(owner))
+        await("resolve", hasTestTag("admin-invite-owner") and isEnabled() and hasSetTextAction() and entered)
+        field.assert(entered)
         press("resolve")
-        await("issue")
+        await("issue", hasTestTag("admin-invite-recipient") and hasText("Получатель - $owner"))
+        assertEquals(before + 1, commands.size)
+        assertEquals(before + 1, visits.size)
         assertTrue(commands.last().action == "resolve" && commands.last().owner == owner)
-        assertEquals(generation.get(), visits.last().first)
+        val reviewed = visits.last()
+        assertEquals(expected, reviewed.first)
+        assertEquals(generation.get(), reviewed.first)
+        assertTrue(visits.dropLast(1).none { it.second == reviewed.second })
+        assertTrue(retired.none { it.second == reviewed.second })
         press("issue")
         await("qr")
         node("qr").performScrollTo().assertIsDisplayed()
-        assertTrue(visits.last().first == generation.get() && visits.last() == visits[visits.lastIndex - 1])
+        assertEquals(before + 2, commands.size)
+        assertEquals(before + 2, visits.size)
+        assertTrue(commands.last().action == "issue")
+        assertTrue(visits.last().first == generation.get() && visits.last() == reviewed)
     }
 
     private fun install() {

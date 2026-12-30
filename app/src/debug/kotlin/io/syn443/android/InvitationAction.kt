@@ -14,7 +14,8 @@ internal fun invitationAction(tag: String, enabled: Boolean, action: () -> Unit)
     val actions = LocalInvitationActions.current
     if (enabled && actions != null &&
         (tag == "invite-show-pair" || tag == "admin-invite-recent" ||
-            tag == "admin-invite-inspect" || tag == "admin-invite-open-device")) {
+            tag == "admin-invite-inspect" || tag == "admin-invite-open-device" ||
+            tag == "admin-invite-copy" || tag == "admin-invite-conceal")) {
         DisposableEffect(actions, tag, action) {
             actions[tag] = action
             onDispose { if (actions[tag] === action) actions.remove(tag) }
