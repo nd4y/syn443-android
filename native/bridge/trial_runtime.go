@@ -77,8 +77,17 @@ func NewTrialRuntime(candidate []byte, expectedHash string, fd int32, protector 
 	}
 	return engineProcess.start(candidate, expectedHash, deadline, bootMillis, armTrialProcessTimer,
 		func(config []byte, g *leaseGuard) (*Runtime, error) {
-			return newGuardedRuntime(string(config), "", fd, &trialProtector{g, protector}, nil,
+			route := renderedTrialRoute(config, expectedHash)
+			if route == nil {
+				return nil, errTrialHost
+			}
+			e, err := newGuardedRuntime(string(config), "", fd, &trialProtector{g, protector}, nil,
 				name, index, deadline, false, g)
+			if err != nil || e == nil {
+				return nil, errTrialHost
+			}
+			e.runningTrial = route
+			return e, nil
 		})
 }
 

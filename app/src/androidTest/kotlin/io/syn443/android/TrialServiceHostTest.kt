@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import io.syn443.android.vpn.ITrialServiceCheck
+import io.syn443.android.vpn.RunningTrialNative
 import io.syn443.android.vpn.TrialServiceHost
 import io.syn443.android.vpn.TrialServiceNative
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -39,8 +40,9 @@ class TrialServiceHostTest {
         }
     }
 
-    private class Native : TrialServiceNative {
+    private class Native : TrialServiceNative, RunningTrialNative {
         val calls = AtomicInteger()
+        val running = AtomicInteger()
         val cancels = AtomicInteger()
         val proofs = AtomicInteger()
         @Volatile var received: ByteArray? = null
@@ -53,6 +55,10 @@ class TrialServiceHostTest {
             received = candidate
             return respond()
         }
+        override fun exchangeRunning(): ByteArray? {
+            running.incrementAndGet()
+            return respond()
+        }
         override fun cancel() {
             cancels.incrementAndGet()
             stop()
@@ -63,7 +69,7 @@ class TrialServiceHostTest {
         }
     }
 
-    private class Fixture(deadline: Long = 21_000L, latest: Long = 2_000L) : AutoCloseable {
+    private class Fixture(deadline: Long = 21_000L, latest: Long = 2_000L, resultPid: Int? = null) : AutoCloseable {
         val owner = Owner()
         val native = Native()
         val queue = ConcurrentLinkedQueue<Runnable>()
@@ -77,11 +83,13 @@ class TrialServiceHostTest {
         val host = TrialServiceHost(owner, deadline, latest, Executor { execute(it) }, { beforeCurrent(); current }, {
             releases.incrementAndGet()
             released.countDown()
-        }, { now }, { sameUid })
+        }, { now }, { sameUid }, resultPid)
         val remote: ITrialServiceCheck = ITrialServiceCheck.Stub.asInterface(host.asBinder())
 
         fun begin(input: ByteArray = byteArrayOf(1), create: () -> TrialServiceNative? = { native }) =
             host.begin(input, create)
+
+        fun running(create: () -> RunningTrialNative? = { native }) = host.beginRunning(create)
 
         fun startNext(name: String = "trial-fixture"): FutureTask<Unit> {
             val task = FutureTask<Unit>(queue.remove(), Unit)
@@ -449,6 +457,136 @@ class TrialServiceHostTest {
             assertEquals(1, f.native.cancels.get())
             assertEquals(1, f.native.proofs.get())
             f.terminal()
+        }
+    }
+
+    @Test fun runningAndPreflightRequireTheSameCanonicalTarget() {
+        val origin = "https://api.example.invalid"
+        val path = "/.well-known/syn443/bootstrap/"
+        val target = origin + path + "fixture-0_A"
+        val hash = "ab09".repeat(16)
+        assertTrue(TrialServiceHost.validTarget(target, hash))
+        assertTrue(TrialServiceHost.validTarget(origin + ":8443" + path + "z".repeat(64), hash))
+        for (invalid in listOf(
+            "", target.replace("https:", "http:"), target.replace("api.", "user@api."),
+            target.replace("api.", "API."), origin + ":443" + path + "fixture",
+            origin + path, origin + path + "z".repeat(65), origin + path + "%61",
+            origin + "/x/.." + path + "fixture", target + "/", target + "?query", target + "#",
+        )) assertFalse(TrialServiceHost.validTarget(invalid, hash))
+        for (invalid in listOf("", hash.drop(1), hash + "0", hash.uppercase(), "g".repeat(64)))
+            assertFalse(TrialServiceHost.validTarget(target, invalid))
+    }
+
+    @Test fun runningCheckExchangesWithoutCandidateAndSharesTheOneUseSlot() {
+        Fixture(resultPid = android.os.Process.myPid()).use { f ->
+            val caller = Thread.currentThread()
+            f.native.respond = {
+                check(Thread.currentThread() !== caller && f.native.received == null)
+                f.now = 20_999L
+                f.native.bytes
+            }
+            assertTrue(f.running())
+            assertFalse(f.begin())
+            assertFalse(f.running())
+            assertNull(f.remote.take())
+            f.now = 2_000L
+            f.next()
+            assertEquals(1, f.native.running.get())
+            assertEquals(0, f.native.calls.get())
+            assertNull(f.native.received)
+            assertArrayEquals(byteArrayOf(0, 0), f.native.bytes)
+            assertEquals(0, f.releases.get())
+            f.sameUid = false
+            f.denied()
+            f.remote.cancel()
+            f.sameUid = true
+            assertArrayEquals(byteArrayOf(7, 8), f.remote.take())
+            assertEquals(1, f.native.proofs.get())
+            assertEquals(0, f.native.cancels.get())
+            f.terminal()
+        }
+        Fixture().use { f ->
+            assertTrue(f.begin())
+            assertFalse(f.running())
+            f.next()
+            assertArrayEquals(byteArrayOf(7, 8), f.remote.take())
+            assertEquals(0, f.native.running.get())
+            f.terminal()
+        }
+    }
+
+    @Test fun runningCheckRejectsStaleWindowsOwnersAndLateAnswers() {
+        Fixture(resultPid = android.os.Process.myPid() + 1).use { f ->
+            assertTrue(f.running())
+            f.next()
+            f.denied()
+            assertEquals(0, f.releases.get())
+            f.terminal()
+        }
+        Fixture(deadline = 21_001L).use { f ->
+            assertFalse(f.running())
+            assertTrue(f.queue.isEmpty())
+            f.terminal()
+        }
+        Fixture().use { f ->
+            f.sameUid = false
+            assertFalse(f.running())
+            assertTrue(f.queue.isEmpty())
+            f.terminal()
+        }
+        for (mode in listOf("death", "cancel", "late", "stale", "factory", "deadline", "take")) Fixture().use { f ->
+            var factories = 0
+            assertTrue(f.running {
+                factories++
+                if (mode == "factory") f.current = false
+                f.native
+            })
+            when (mode) {
+                "death" -> f.owner.die()
+                "cancel" -> f.remote.cancel()
+                "late" -> f.now = 2_001L
+                "stale" -> f.current = false
+                "deadline" -> f.native.respond = { f.now = 21_000L; f.native.bytes }
+            }
+            f.next()
+            if (mode == "take") f.current = false
+            val exchanged = mode == "deadline" || mode == "take"
+            assertEquals(if (exchanged || mode == "factory") 1 else 0, factories)
+            assertEquals(if (exchanged) 1 else 0, f.native.running.get())
+            assertEquals(0, f.native.calls.get())
+            if (exchanged) assertArrayEquals(byteArrayOf(0, 0), f.native.bytes)
+            f.terminal()
+        }
+    }
+
+    @Test fun runningCheckCancellationWaitsForNativeRetirement() {
+        for (confirmed in listOf(true, false)) Fixture().use { f ->
+            val entered = CountDownLatch(1)
+            val exit = CountDownLatch(1)
+            f.native.proof = { confirmed }
+            f.native.respond = {
+                entered.countDown()
+                check(exit.await(10, TimeUnit.SECONDS))
+                f.native.bytes
+            }
+            assertTrue(f.running())
+            val task = f.startNext()
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                if (confirmed) f.owner.die() else f.remote.cancel()
+                assertEquals(1, f.native.cancels.get())
+                assertEquals(0, f.releases.get())
+                f.denied()
+                assertFalse(f.begin())
+            } finally {
+                exit.countDown()
+                task.get(5, TimeUnit.SECONDS)
+            }
+            assertEquals(1, f.native.running.get())
+            assertEquals(1, f.native.proofs.get())
+            assertEquals(1, f.native.cancels.get())
+            assertArrayEquals(byteArrayOf(0, 0), f.native.bytes)
+            f.terminal(expected = if (confirmed) 1 else 0)
         }
     }
 

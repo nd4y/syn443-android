@@ -2140,13 +2140,25 @@ the correct exit signal at the boot-time deadline in both cases. A test
 timeout cannot count as success. These checks do not claim device sleep
 or baseline restoration on a phone.
 
-For a candidate path, both native jobs require 26 named trial service outcomes
+For a candidate path, both native jobs require 42 named trial service outcomes
 from the bridge. They include a real loopback TLS request through HTTP CONNECT
 and through SOCKS5 plus CONNECT. The fixtures refuse the test CA under system
 trust, withhold direct fallback, interrupt a partial response and move the
 boot clock to the deadline while TLS is in progress. No HTTP request may
 reach the server after expiry. A successful response must leave the baseline
 outbound unchanged and release the temporary worker before another check starts.
+
+A running temporary VPN gets one separate proof. The test starts a real
+two-hop chain and requires the final adapter registered on that exact box.
+It rejects another instance with an identical tag, a stale network, an
+expired clock and a second attempt. Only the authenticated TLS path can
+return a descriptor. A refused hop cannot trigger a direct request. The
+read and cancellation code share one socket close and wait for its result.
+
+Each emulator must report all 34 preflight outcomes. Four exercise the
+running host contract, including an expired start, owner loss, a late reply
+and cancellation before native retirement. This covers the host boundary.
+It does not establish that the controller switched the device.
 
 The standalone SSH scenario runs between two clean installs. On API 37
 the launcher checks the designated Actions emulator, package and UID before

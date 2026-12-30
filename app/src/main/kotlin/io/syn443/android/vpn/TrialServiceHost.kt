@@ -9,12 +9,20 @@ import android.os.SystemClock
 import io.syn443.decision.AdaptiveProbeBudget
 import io.syn443.decision.Decision
 import io.syn443.identity.BootstrapTrust
+import io.syn443.identity.Identity
 import java.util.concurrent.Executor
 
-internal interface TrialServiceNative {
-    fun exchange(candidate: ByteArray): ByteArray?
+internal interface TrialServiceControl {
     fun cancel()
     fun retired(): Boolean
+}
+
+internal interface TrialServiceNative : TrialServiceControl {
+    fun exchange(candidate: ByteArray): ByteArray?
+}
+
+internal interface RunningTrialNative : TrialServiceControl {
+    fun exchangeRunning(): ByteArray?
 }
 
 /** One anonymous observation. The controller checks the signed descriptor
@@ -28,6 +36,7 @@ internal class TrialServiceHost(
     private val retired: (TrialServiceHost) -> Unit,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     private val sameUid: () -> Boolean = { Binder.getCallingUid() == Process.myUid() },
+    private val resultPid: Int? = null,
 ) : ITrialServiceCheck.Stub(), AutoCloseable {
     private val created = clock()
     private val main = Handler(Looper.getMainLooper())
@@ -42,10 +51,12 @@ internal class TrialServiceHost(
     private var closed = false
     private var linked = false
     private var uncertain = false
-    private var queued: ByteArray? = null
+    // A queued running check owns no candidate. Null work means cancelled or taken.
+    private class Work(val candidate: ByteArray?)
+    private var queued: Work? = null
     private var answer: ByteArray? = null
-    private var handle: TrialServiceNative? = null
-    private var pendingRetirement: TrialServiceNative? = null
+    private var handle: TrialServiceControl? = null
+    private var pendingRetirement: TrialServiceControl? = null
 
     private fun fresh(start: Boolean = false): Boolean = runCatching {
         owner.isBinderAlive && current() && clock().let {
@@ -55,7 +66,15 @@ internal class TrialServiceHost(
 
     private fun live(start: Boolean = false) = fresh(start) && synchronized(lock) { !closed }
 
-    fun begin(candidate: ByteArray, create: () -> TrialServiceNative?): Boolean {
+    fun begin(candidate: ByteArray, create: () -> TrialServiceNative?): Boolean =
+        enqueue(candidate, create) { native, input -> native.exchange(checkNotNull(input)) }
+
+    fun beginRunning(create: () -> RunningTrialNative?): Boolean =
+        enqueue(null, create) { native, _ -> native.exchangeRunning() }
+
+    private fun <N : TrialServiceControl> enqueue(
+        candidate: ByteArray?, create: () -> N?, exchange: (N, ByteArray?) -> ByteArray?,
+    ): Boolean {
         synchronized(lock) {
             if (started || closed) return false
             started = true
@@ -63,17 +82,17 @@ internal class TrialServiceHost(
         }
         var accepted = false
         try {
-            if (!sameUid() || candidate.size !in 1..262_144 ||
+            if (!sameUid() || (candidate != null && candidate.size !in 1..262_144) ||
                 !validWindow(created, deadline, latestStartMs) || !live(start = true)) return false
             owner.linkToDeath(death, 0)
             linked = true
             if (!live(start = true) || !main.postDelayed(expiry, deadline - clock())) return false
             synchronized(lock) {
                 if (closed) return false
-                queued = candidate.copyOf()
+                queued = Work(candidate?.copyOf())
             }
             val caller = Thread.currentThread()
-            worker.execute { runExchange(caller, create) }
+            worker.execute { runExchange(caller, create, exchange) }
             accepted = live()
             return accepted
         } catch (_: Exception) {
@@ -84,14 +103,16 @@ internal class TrialServiceHost(
         }
     }
 
-    private fun runExchange(caller: Thread, create: () -> TrialServiceNative?) {
+    private fun <N : TrialServiceControl> runExchange(
+        caller: Thread, create: () -> N?, exchange: (N, ByteArray?) -> ByteArray?,
+    ) {
         val input = synchronized(lock) {
             val owned = queued ?: return
             queued = null
             active++
             owned
         }
-        var unverified: TrialServiceNative? = null
+        var unverified: TrialServiceControl? = null
         var output: ByteArray? = null
         try {
             if (Thread.currentThread() === caller || !nativeWorkerThread() || !live(start = true)) return
@@ -104,7 +125,7 @@ internal class TrialServiceHost(
             unverified = native
             synchronized(lock) { handle = native }
             if (!live(start = true)) return
-            val bytes = native.exchange(input) ?: return
+            val bytes = exchange(native, input.candidate) ?: return
             try {
                 if (!live() || bytes.size !in 1..BootstrapTrust.MAX_MANIFEST || !native.retired()) return
                 unverified = null
@@ -116,7 +137,7 @@ internal class TrialServiceHost(
         } catch (_: Throwable) {
             // JNI failures are opaque. Only positive retirement releases the slot.
         } finally {
-            input.fill(0)
+            input.candidate?.fill(0)
             if (output == null) close()
             synchronized(lock) {
                 handle = null
@@ -130,7 +151,8 @@ internal class TrialServiceHost(
     }
 
     override fun take(): ByteArray? {
-        if (!sameUid()) return byteArrayOf()
+        // Synchronous take has a sender PID. An asynchronous cancellation may have none.
+        if (!sameUid() || (resultPid != null && resultPid != Binder.getCallingPid())) return byteArrayOf()
         if (!live()) {
             close()
             return byteArrayOf()
@@ -159,7 +181,7 @@ internal class TrialServiceHost(
             // later. Its own finally must cancel that exact handle once.
             if (closed && handle == null) return
             closed = true
-            queued?.fill(0)
+            queued?.candidate?.fill(0)
             queued = null
             answer?.fill(0)
             answer = null
@@ -182,7 +204,7 @@ internal class TrialServiceHost(
         }
     }
 
-    private fun cancelAndFinish(stop: TrialServiceNative) {
+    private fun cancelAndFinish(stop: TrialServiceControl) {
         try {
             // Only nonblocking cancellation may enter native code on Binder.
             runCatching { stop.cancel() }
@@ -215,6 +237,21 @@ internal class TrialServiceHost(
     }
 
     companion object {
+        // Both paths accept only a canonical bootstrap GET and the lower-case content hash.
+        // The controller separately binds the endpoint to its installed trust.
+        fun validTarget(target: String, candidateHash: String): Boolean {
+            if (candidateHash.length != 64 || candidateHash.any { it !in '0'..'9' && it !in 'a'..'f' } ||
+                target.length !in 1..2048 || '%' in target) return false
+            return try {
+                val url = Identity.https(target)
+                val origin = Identity.controlOrigin("https://" + url.rawAuthority)
+                target == origin.toString() + url.rawPath &&
+                    url.rawPath.matches(Regex("/\\.well-known/syn443/bootstrap/[A-Za-z0-9_-]{1,64}"))
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun validWindow(now: Long, deadline: Long, latestStartMs: Long): Boolean =
             now >= 0 && deadline in 1L..Decision.MAX_TIME && deadline - now in 1L..20_000L &&
                 latestStartMs in now until deadline && latestStartMs - now <= AdaptiveProbeBudget.MAX_HANDOFF_MS

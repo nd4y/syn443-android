@@ -13,6 +13,10 @@ START_TRIAL = (
     b"String token, String interfaceName, int interfaceIndex, long deadline, long initialGeneration, "
     b"long initialEpoch, IPlatform platform);"
 )
+RUNNING_TRIAL_CHECK = (
+    b"    ITrialServiceCheck beginRunningTrialCheck(String token, IBinder owner, String target, "
+    b"String candidateHash, long deadline, long latestStartMs);"
+)
 
 
 class PackagedCompatibilityTest(unittest.TestCase):
@@ -21,7 +25,8 @@ class PackagedCompatibilityTest(unittest.TestCase):
         api = verify(root).split("/")[1]
         host = (root / AIDL / "io/syn443/android/vpn/IEngineHost.aidl").read_bytes()
         self.assertEqual(1, host.count(b"void startTrial("))
-        self.assertTrue(host.endswith(b"\n" + START_TRIAL + b"\n}\n"))
+        self.assertEqual(1, host.count(b"beginRunningTrialCheck"))
+        self.assertTrue(host.endswith(b"\n" + START_TRIAL + b"\n" + RUNNING_TRIAL_CHECK + b"\n}\n"))
         spec = (root / "app/src/androidTest/kotlin/io/syn443/android/EngineCompatibilityTest.kt").read_text(
             encoding="utf-8")
         self.assertEqual([api], re.findall(r"(?m)^\s*const val TESTED_API\s*=\s*(\d+)\s*$", spec))
@@ -39,13 +44,13 @@ class EngineCompatibilityTest(unittest.TestCase):
         for path in (self.aidl, self.lock, self.host):
             path.parent.mkdir(parents=True, exist_ok=True)
         self.aidl.write_bytes(b"interface IEngineHost { ITrialServiceCheck beginTrialServiceCheck();\n"
-                              + START_TRIAL + b"\n}\n")
+                              + START_TRIAL + b"\n" + RUNNING_TRIAL_CHECK + b"\n}\n")
         self.trial.write_bytes(b"interface ITrialServiceCheck { byte[] take(); oneway void cancel(); }")
         self.lock.write_bytes(b"{}")
         pin = hashlib.sha256(self.lock.read_bytes()).hexdigest()
-        self.identity = "syn443/9/2/3/4/" + pin
+        self.identity = "syn443/10/2/3/4/" + pin
         self.host.write_bytes(f'    private const val EXPECTED = "{self.identity}"\n'.encode())
-        row = dict(zip(COMPONENTS, (9, 2, 3, 4)))
+        row = dict(zip(COMPONENTS, (10, 2, 3, 4)))
         row.update(aidlSha256=aidl_hash(root), engineLockSha256=pin)
         self.row = row
         self.write(row)
@@ -57,18 +62,18 @@ class EngineCompatibilityTest(unittest.TestCase):
         self.assertEqual(self.identity, verify(self.root))
         self.write(dict(self.row, orchestrator=1), self.row)
         self.assertEqual(self.identity, verify(self.root))
-        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/9/1/1/2/"))
+        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/10/1/1/2/"))
 
     def test_retired_engine_apis_cannot_reuse_the_current_binder_and_lock(self):
         current = self.host.read_bytes()
-        for api in range(1, 9):
+        for api in range(1, 10):
             with self.subTest(api=api):
                 retired = dict(self.row, engineApi=api)
                 self.write(self.row, retired)
                 with self.assertRaisesRegex(ValueError, "Retired"):
                     verify(self.root)
                 self.write(retired)
-                self.host.write_bytes(current.replace(b"/9/", f"/{api}/".encode()))
+                self.host.write_bytes(current.replace(b"/10/", f"/{api}/".encode()))
                 with self.assertRaisesRegex(ValueError, "Retired"):
                     verify(self.root)
                 self.host.write_bytes(current)
@@ -87,11 +92,17 @@ class EngineCompatibilityTest(unittest.TestCase):
         for path, content in originals.items():
             path.write_bytes(content + b" ")
             if path == self.host:
-                path.write_bytes(content.replace(b"/9/", b"/10/"))
+                path.write_bytes(content.replace(b"/10/", b"/11/"))
             with self.assertRaises(ValueError):
                 verify(self.root)
             path.write_bytes(content)
-        self.aidl.write_bytes(originals[self.aidl].replace(START_TRIAL + b"\n", b""))
+        for method in (START_TRIAL, RUNNING_TRIAL_CHECK):
+            with self.subTest(removed=method):
+                self.aidl.write_bytes(originals[self.aidl].replace(method + b"\n", b""))
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    verify(self.root)
+        with_candidate = RUNNING_TRIAL_CHECK.replace(b");", b", in byte[] candidate);")
+        self.aidl.write_bytes(originals[self.aidl].replace(RUNNING_TRIAL_CHECK, with_candidate))
         with self.assertRaisesRegex(ValueError, "Stale"):
             verify(self.root)
         self.aidl.write_bytes(originals[self.aidl])

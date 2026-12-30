@@ -56,6 +56,7 @@ type Runtime struct {
 	activity        *localActivity
 	wifiConnections adapter.ConnectionManager // only local profiles with SSID rules
 	trialBase       bool
+	runningTrial    *runningTrialRoute
 }
 
 func NewRuntime(config, routeSelection string, fd int32, protector Protector, name string, index int32, leaseDeadline int64) (*Runtime, error) {
@@ -299,6 +300,11 @@ func (e *Runtime) Start() error {
 		return err
 	}
 	e.routes.mu.Lock()
+	if e.platform.lease.trial && !e.bindRunningTrialLocked() {
+		e.routes.mu.Unlock()
+		_ = e.platform.lease.set(1)
+		return errTrialHost
+	}
 	e.routes.trialReady = e.trialBase && e.routes.ctx.Err() == nil
 	if e.routeGroups != nil && !e.routeGroups.retired {
 		e.routeGroups.ready = true
