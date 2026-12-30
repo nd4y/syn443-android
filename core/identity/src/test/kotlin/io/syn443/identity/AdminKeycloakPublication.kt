@@ -6,18 +6,19 @@ import java.util.HexFormat
 
 /** Three explicit publications against the disposable Actions issuer and control plane. */
 internal object AdminKeycloakPublication {
-    private const val DEVICE = "fixture-visible"
+    val DEVICE = Identity.hash("fixture-visible".toByteArray())
     private const val TIMEOUT = "/activation/timeoutSeconds"
 
     fun exercise(
-        client: AdminProtocol, first: AdminSession, origin: String, elapsed: () -> Long, stage: (String) -> Unit
+        client: AdminProtocol, first: AdminSession, origin: String, elapsed: () -> Long,
+        device: AdminDeviceDelivery, stage: (String) -> Unit
     ) {
         check(System.getenv("GITHUB_ACTIONS") == "true")
         val match = checkNotNull(Regex("""https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})""").matchEntire(origin))
         check(match.groupValues[1].toInt() in 1024..65535)
         val session = client.layerOwnership(first)
         check(session.apiOrigin == origin && session.actor == client.layerActor(first))
-        Run(client, first, session, elapsed, stage).exercise()
+        Run(client, first, session, elapsed, device, stage).exercise()
     }
 
     private fun initial(untilMs: Long) = AdminLayerControl.proposal(
@@ -53,6 +54,7 @@ internal object AdminKeycloakPublication {
         private val first: AdminSession,
         private val session: AdminLayerOwnership,
         private val elapsed: () -> Long,
+        private val recipientDevice: AdminDeviceDelivery,
         private val stage: (String) -> Unit
     ) {
         private val AdminLayerInventory.root get() = document.root.jsonObject
@@ -88,6 +90,15 @@ internal object AdminKeycloakPublication {
             val restored = publishRound(live, restore)
             check(restored.revision == 3L && restored.root["effective"] == original.root["effective"])
             check(restored.approvalUntilMs == untilMs && hashes.size == 3 && calls == 46)
+
+            // The test server withdraws only draft writes after version negotiation.
+            // A valid session and a current base revision must not authorize the save.
+            val next = AdminLayerControl.editDevice(restored, "mobile-round-4", "device", DEVICE,
+                TIMEOUT, AdminLayerEdit.SET, "32", untilMs)
+            val operation = AdminLayerControl.saveDraft(0, next, Identity.random(), version())
+            val refused = runCatching { request(operation) }.exceptionOrNull()
+            check(refused is AdminException && refused.reason == AdminFailure.ACCESS_DENIED)
+            check(first.available() && calls == 48)
         }
 
         private fun current(): AdminLayerOwnership = client.layerOwnership(first).also {
@@ -170,7 +181,13 @@ internal object AdminKeycloakPublication {
                 now, publishVersion)
             val head = submit(publish, "published").heads.single()
             check(head.device == DEVICE && head.revision == revision && head.hash == preview.draftHash)
+            recipientDevice.apply(revision)
             val result = inventory()
+            check(result.root["policyRevision"] == JsonPrimitive(revision))
+            check(result.root["publicationSource"] == JsonPrimitive("matches_desired"))
+            val activation = result.root.getValue("activation").jsonObject
+            check(activation["state"] == JsonPrimitive("reported") && activation["outcome"] == JsonPrimitive("committed"))
+            check(activation["activePolicyRevision"] == JsonPrimitive(revision))
             check(result.owner == base.owner && result.revision == head.revision && result.hash == head.hash)
             check(result.root["state"] == JsonPrimitive("assigned") && result.mode == proposal.mode)
             check(result.approvalUntilMs == proposal.approvalUntilMs && result.approvalUntilMs > current().time.upperMs)

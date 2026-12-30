@@ -25,7 +25,7 @@ const (
 	mobilePublish    = "configuration.publish"
 	mobilePoll       = "configuration.request.get"
 	mobileHistory    = "configuration.history.get"
-	publicationCalls = 46
+	publicationCalls = 48
 	refreshStep      = 2 + publicationCalls
 )
 
@@ -51,12 +51,15 @@ func mobileOperations() []mobileOperation {
 		}
 		calls = append(calls, mobileOperation{mobileInventory, round, round})
 	}
-	return calls
+	// Negotiate again while all eight extra grants still exist. Revoke
+	// just draft writes before a fourth, otherwise valid save.
+	return append(calls, mobileOperation{mobileProtocol, 4, 3}, mobileOperation{mobileDraftPut, 4, 3})
 }
 
 type mobilePublicationTrace struct {
 	calls                    []mobileOperation
 	signer                   *mobileSigner
+	device                   *mobileDeviceTrace
 	hashes                   [4]string
 	jobID, ticket, previewID string
 	queuedAction             string
@@ -140,6 +143,21 @@ func (p *mobilePublicationTrace) response(ctx context.Context, index int, action
 			return "control_protocol"
 		}
 	case mobileDraftGet, mobileDraftPut:
+		if index == publicationCalls-1 {
+			// HTTP status and the exact refusal body were checked by exchange.
+			// No fourth draft, receipt, job or assignment may have appeared.
+			if op.round != 4 || op.name != mobileDraftPut || p.jobID != "" || p.previewID != "" || p.ticket != "" || p.hashes[3] == "" {
+				return "control_unfinished"
+			}
+			if failure := p.signer.complete(ctx); failure != "" {
+				return failure
+			}
+			if !p.device.complete(ctx) {
+				return "control_device_final"
+			}
+			p.published = true
+			return ""
+		}
 		var v deviceprovisioning.ConfigurationDraft
 		if json.Unmarshal(body, &v) != nil || v.ID != op.draft() || v.Revision != 1 || v.SavedAtMs <= 0 || v.Proposal.TargetID != mobileVisible || v.Proposal.DraftID != op.draft() {
 			return "control_draft"
@@ -165,6 +183,18 @@ func (p *mobilePublicationTrace) response(ctx context.Context, index int, action
 		}
 		if v.Historical && v.Revision == 2 && (v.Previous == nil || v.Previous.Revision != 1 || v.Previous.Hash != p.hashes[1]) {
 			return "control_history"
+		}
+		if v.Historical {
+			if v.Activation != nil || v.PublicationSource != "" {
+				return "control_device_history"
+			}
+		} else if expected > 0 {
+			a := v.Activation
+			if v.PolicyRevision != expected || v.PublicationSource != "matches_desired" || v.ReportTiming != nil ||
+				a == nil || a.State != "reported" || a.Outcome != "committed" || a.PolicyRevision != expected ||
+				a.ActivePolicyRevision != expected || a.ReceivedAtMs <= 0 {
+				return "control_device_inventory"
+			}
 		}
 	case mobilePreview, mobilePublish:
 		var queued deviceprovisioning.ConfigurationRequestView
@@ -201,20 +231,17 @@ func (p *mobilePublicationTrace) response(ctx context.Context, index int, action
 			if h.Device != mobileVisible || h.Revision != int64(op.round) || h.Hash != p.hashes[op.round] {
 				return "control_head"
 			}
+			if !p.device.issue(ctx, op.round, h.Hash) {
+				return "control_device_issue"
+			}
 			p.previewID, p.ticket = "", ""
 		}
 		p.jobID, p.queuedAction = "", ""
 	default:
 		return "control_plan"
 	}
-	if index == publicationCalls-1 {
-		if p.jobID != "" || p.previewID != "" || p.ticket != "" || p.hashes[3] == "" {
-			return "control_unfinished"
-		}
-		if failure := p.signer.complete(ctx); failure != "" {
-			return failure
-		}
-		p.published = true
+	if index == publicationCalls-2 && (op.name != mobileProtocol || !p.signer.withdrawDraftWrite(ctx)) {
+		return "control_signer_acl"
 	}
 	return ""
 }

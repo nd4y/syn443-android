@@ -38,15 +38,17 @@ import (
 	"github.com/nd4y/syn443-control-plane/internal/identity"
 )
 
-const mobileVisible = "fixture-visible"
+var mobileVisible = identity.Hash([]byte("fixture-visible"))
+
 const mobileList = "configuration.devices.list"
 const mobileInventory = "configuration.inventory.get"
 
 type mobileControlInput struct {
-	Issuer  string `json:"issuer"`
-	Backend int    `json:"backend"`
-	Subject string `json:"subject"`
-	CA      string `json:"ca"`
+	Issuer  string            `json:"issuer"`
+	Backend int               `json:"backend"`
+	Subject string            `json:"subject"`
+	CA      string            `json:"ca"`
+	Device  mobileDeviceInput `json:"device"`
 }
 
 // The public gateway counts the Android browser and token requests. Only the
@@ -119,7 +121,7 @@ func mobileControlTLS(t *testing.T) (*tls.Config, string) {
 	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: server}}}, base64.StdEncoding.EncodeToString(der)
 }
 
-func mobileControlSeed(t *testing.T, db *sql.DB, issuer, actor string) string {
+func mobileControlSeed(t *testing.T, db *sql.DB, issuer, actor string, input mobileDeviceInput) (string, enrollment.Grant) {
 	grant := issuanceGrant(&fixture{issuer: issuer, userID: "synthetic-device-owner"}, "mobile-inventory")
 	owner := enrollment.Owner(grant.Issuer, grant.Subject)
 	if owner == actor || enrollment.Authorize(t.Context(), db, grant, time.Now()) != nil {
@@ -131,7 +133,11 @@ func mobileControlSeed(t *testing.T, db *sql.DB, issuer, actor string) string {
 		if err != nil {
 			t.Fatal("control_device_key")
 		}
-		jwk := identity.PublicJWK(&key.PublicKey)
+		public := &key.PublicKey
+		if id == mobileVisible {
+			public = input.public(t)
+		}
+		jwk := identity.PublicJWK(public)
 		thumb, err := jwk.Thumbprint()
 		if err != nil || thumb == "" || thumb == previous {
 			t.Fatal("control_device_binding")
@@ -141,8 +147,8 @@ func mobileControlSeed(t *testing.T, db *sql.DB, issuer, actor string) string {
 		if err != nil {
 			t.Fatal("control_device_request")
 		}
-		if _, err := db.ExecContext(t.Context(), `INSERT INTO identity_devices(id,owner,jkt,request_body,receipt,approved,revision)
-			VALUES($1,$2,$3,$4,$5,true,0)`, id, owner, thumb, raw, []byte("synthetic fixture receipt")); err != nil {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO identity_devices(id,owner,jkt,request_body,receipt,approved,revision,refresh_after)
+			VALUES($1,$2,$3,$4,$5,true,0,$6)`, id, owner, thumb, raw, []byte("synthetic fixture receipt"), grant.Until); err != nil {
 			t.Fatal("control_device_seed")
 		}
 	}
@@ -151,7 +157,7 @@ func mobileControlSeed(t *testing.T, db *sql.DB, issuer, actor string) string {
         ($1,'configuration.layers.read','template','fixture-template',$3)`, actor, mobileVisible, grant.Until); err != nil {
 		t.Fatal("control_device_grant")
 	}
-	return owner
+	return owner, grant
 }
 
 type mobileControlTrace struct {
@@ -184,12 +190,13 @@ func (s *mobileControlTrace) validBody(step int, body []byte) bool {
 		return len(page.Devices) == 0
 	}
 	var desired int64
+	report := "not_issued"
 	if step == refreshStep {
-		desired = 3
+		desired, report = 3, "reported"
 	}
 	return len(page.Devices) == 1 && page.Devices[0].Device == mobileVisible &&
-		page.Devices[0].PolicyRevision == 0 && page.Devices[0].DesiredRevision == desired &&
-		page.Devices[0].Report.State == "not_issued"
+		page.Devices[0].PolicyRevision == desired && page.Devices[0].DesiredRevision == desired &&
+		page.Devices[0].Report.State == report
 }
 
 // Keep the lock across both scoped withdrawals, through the preceding response.
@@ -210,13 +217,29 @@ func (s *mobileControlTrace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	rec := httptest.NewRecorder()
-	s.failure = s.exchange(rec, r)
-	if rec.Body.Len() == 0 {
+	deviceRequest := r.RequestURI == "/v1/device/policy" || r.RequestURI == "/v1/device/policy/status"
+	if deviceRequest {
+		if s.key == "" || s.key == s.publication.signer.thumb || !s.publication.device.exchange(rec, r) {
+			s.failure = "control_device_exchange"
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	} else {
+		s.failure = s.exchange(rec, r)
+	}
+	if rec.Body.Len() == 0 && !(deviceRequest && rec.Code == http.StatusNoContent) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	for name, values := range rec.Header() {
 		w.Header()[name] = values
+	}
+	if deviceRequest && rec.Code == http.StatusNoContent {
+		w.WriteHeader(rec.Code)
+		if http.NewResponseController(w).Flush() != nil {
+			s.failure = "control_write"
+		}
+		return
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(rec.Body.Len()))
 	w.WriteHeader(rec.Code)
@@ -226,7 +249,7 @@ func (s *mobileControlTrace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if s.failure == "" && (s.step == refreshStep+1 || s.step == refreshStep+3) {
+	if !deviceRequest && s.failure == "" && (s.step == refreshStep+1 || s.step == refreshStep+3) {
 		action, kind, target := "configuration.drafts.read", "device", mobileVisible
 		if s.step == refreshStep+3 {
 			action, kind, target = "configuration.layers.read", "template", "fixture-template"
@@ -312,7 +335,11 @@ func (s *mobileControlTrace) exchange(rec *httptest.ResponseRecorder, r *http.Re
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	s.api.ServeHTTP(rec, r)
 	if publication {
-		if rec.Code != http.StatusOK {
+		if step == refreshStep-1 {
+			if rec.Code != http.StatusForbidden || !bytes.Equal(rec.Body.Bytes(), []byte("{\"code\":\"catalog_denied\"}\n")) {
+				return "control_write_denied"
+			}
+		} else if rec.Code != http.StatusOK {
 			return "control_publication_http"
 		}
 		if failure := s.publication.response(r.Context(), step-2, action, s.actor, s.owner, rec.Body.Bytes()); failure != "" {
@@ -365,8 +392,7 @@ func (s *mobileControlTrace) verify(t *testing.T) {
 	var active, grants int
 	if err := s.db.QueryRowContext(t.Context(), `SELECT count(*),(SELECT count(*) FROM catalog_acl WHERE actor=$1)
 		FROM identity_devices d JOIN identity_accounts a ON a.owner=d.owner
-		WHERE d.owner=$2 AND d.id IN ('fixture-visible','fixture-hidden') AND d.active AND d.approved
-		AND d.revision=0 AND a.enabled AND a.valid_until>$3`, s.actor, s.owner, time.Now().Unix()).Scan(&active, &grants); err != nil || active != 2 || grants != 0 {
+		WHERE d.owner=$2 AND ((d.id=$4 AND d.revision=3) OR (d.id='fixture-hidden' AND d.revision=0)) AND d.active AND d.approved AND a.enabled AND a.valid_until>$3`, s.actor, s.owner, time.Now().Unix(), mobileVisible).Scan(&active, &grants); err != nil || active != 2 || grants != 0 {
 		t.Fatal("control_final_scope")
 	}
 }
@@ -382,9 +408,9 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 		t.Fatal("control_input")
 	}
 	provider := mobileControlProvider(t, input)
-	ownerDB, _, signerDB, controlDB := nativePublicationDatabases(t)
+	ownerDB, deviceDB, signerDB, controlDB := nativePublicationDatabases(t)
 	actor := enrollment.Owner(input.Issuer, input.Subject)
-	owner := mobileControlSeed(t, ownerDB, input.Issuer, actor)
+	owner, grant := mobileControlSeed(t, ownerDB, input.Issuer, actor, input.Device)
 	var keys [64]byte
 	if _, err := rand.Read(keys[:]); err != nil {
 		t.Fatal("control_keys")
@@ -414,6 +440,11 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 	journey := mobilePublicationTrace{
 		calls: mobileOperations(), signer: makeMobileSigner(t, ownerDB, signerDB, provider, origin, actor, owner, keys[:32], keys[32:]),
 	}
+	deviceStore, err := enrollment.NewStore(deviceDB, keys[32:])
+	if err != nil {
+		t.Fatal("control_device_store")
+	}
+	journey.device = makeMobileDevice(t, input.Device, grant, deviceStore, journey.signer)
 	clear(keys[:])
 	if len(journey.calls) != publicationCalls {
 		t.Fatal("control_plan")
@@ -424,7 +455,11 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 	defer server.Close()
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(tls.NewListener(listener, config)) }()
-	if _, err := fmt.Printf("READY %d %s\n", listener.Addr().(*net.TCPAddr).Port, ca); err != nil {
+	policyRoot, err := x509.MarshalPKIXPublicKey(&journey.signer.worker.Key.PublicKey)
+	if err != nil {
+		t.Fatal("control_device_root")
+	}
+	if _, err := fmt.Printf("READY %d %s %s\n", listener.Addr().(*net.TCPAddr).Port, ca, base64.StdEncoding.EncodeToString(policyRoot)); err != nil {
 		t.Fatal("control_ready")
 	}
 	finish := make(chan bool, 1)
@@ -449,7 +484,7 @@ func TestAndroidControlInventoryTLS(t *testing.T) {
 		t.Fatal("control_shutdown")
 	}
 	trace.verify(t)
-	if _, err := fmt.Println("CONTROL_OK 52 3"); err != nil {
+	if _, err := fmt.Println("CONTROL_OK 54 3 6"); err != nil {
 		t.Fatal("control_output")
 	}
 }

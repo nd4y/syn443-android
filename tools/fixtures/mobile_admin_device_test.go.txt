@@ -1,0 +1,313 @@
+//go:build keycloak && nativepublication
+
+package keycloak_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nd4y/syn443-control-plane/internal/deviceprovisioning"
+	"github.com/nd4y/syn443-control-plane/internal/enrollment"
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+	"github.com/nd4y/syn443-control-plane/internal/policy"
+)
+
+// Only the ephemeral public key crosses from the device client. The private
+// key never enters the control server, even in this disposable fixture.
+type mobileDeviceInput struct {
+	SPKI    string `json:"spki"`
+	Access  string `json:"access"`
+	Refresh string `json:"refresh"`
+	Nonce   string `json:"nonce"`
+	Issued  int64  `json:"issued"`
+}
+
+func (mobileDeviceInput) String() string   { return "mobileDeviceInput([redacted])" }
+func (mobileDeviceInput) GoString() string { return "mobileDeviceInput([redacted])" }
+
+func (in mobileDeviceInput) public(t *testing.T) *ecdsa.PublicKey {
+	t.Helper()
+	der, err := base64.StdEncoding.Strict().DecodeString(in.SPKI)
+	if err != nil || len(der) != 91 || base64.StdEncoding.EncodeToString(der) != in.SPKI {
+		t.Fatal("control_device_input")
+	}
+	value, err := x509.ParsePKIXPublicKey(der)
+	key, ok := value.(*ecdsa.PublicKey)
+	if err != nil || !ok || key.Curve != elliptic.P256() {
+		t.Fatal("control_device_input")
+	}
+	canonical, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil || !bytes.Equal(der, canonical) {
+		t.Fatal("control_device_input")
+	}
+	return key
+}
+
+// All calls, including the publication poll that triggers issue, share the
+// existing mobileControlTrace lock. A new head cannot skip an outstanding GET
+// or report, and a report cannot precede receipt of that exact envelope.
+type mobileDeviceTrace struct {
+	signer    *mobileSigner
+	publisher enrollment.Publisher
+	api       *enrollment.API
+	access    string
+	nonce     string
+	round     int
+	calls     int
+	proofs    [6]string
+	envelopes [3]string
+	content   string
+}
+
+func makeMobileDevice(t *testing.T, input mobileDeviceInput, grant enrollment.Grant, deviceStore *enrollment.Store, signer *mobileSigner) *mobileDeviceTrace {
+	t.Helper()
+	now := time.Now().Unix()
+	for _, value := range []string{input.Access, input.Refresh, input.Nonce} {
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
+		if err != nil || len(raw) != 32 || base64.RawURLEncoding.EncodeToString(raw) != value {
+			t.Fatal("control_device_input")
+		}
+	}
+	thumb, err := identity.PublicJWK(input.public(t)).Thumbprint()
+	if err != nil || thumb != signer.thumb || grant.Hash() != signer.grant ||
+		enrollment.Owner(grant.Issuer, grant.Subject) != signer.owner ||
+		input.Issued <= now-600 || input.Issued > now || input.Issued+1800 > grant.Until ||
+		input.Access == input.Refresh || input.Access == input.Nonce || input.Refresh == input.Nonce {
+		t.Fatal("control_device_input")
+	}
+	ctx := t.Context()
+	worker := &signer.worker
+	api, err := enrollment.NewAPI(deviceStore, worker.Verifier, worker.Origin, worker.Roots, false)
+	if err != nil || deviceStore.RuntimeRole(ctx, false) != nil || worker.Store.RuntimeRole(ctx, true) != nil {
+		t.Fatal("control_device_api")
+	}
+
+	// Supply only an already-approved, key-bound session. The normal device
+	// API and publisher retain their separate, unmodified database roles.
+	accessHash := identity.Hash([]byte(input.Access))
+	result, err := signer.db.ExecContext(ctx, `WITH seeded AS (
+		INSERT INTO identity_sessions(id,device,access_hash,refresh_hash,access_until,refresh_until,generation,nonce)
+		SELECT $1,id,$2,$3,$4,$5,0,$6 FROM identity_devices
+		WHERE id=$7 AND owner=$8 AND jkt=$9 AND active AND approved AND revision=0 AND publication IS NULL
+		RETURNING id,refresh_hash,refresh_until
+	) INSERT INTO identity_refresh_history(hash,session,expires) SELECT refresh_hash,id,refresh_until FROM seeded`,
+		random(), accessHash, identity.Hash([]byte(input.Refresh)), input.Issued+600, input.Issued+1800,
+		input.Nonce, mobileVisible, signer.owner, thumb)
+	if err != nil {
+		t.Fatal("control_device_session")
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		t.Fatal("control_device_session")
+	}
+	return &mobileDeviceTrace{
+		signer: signer, api: api, access: accessHash, nonce: input.Nonce,
+		publisher: enrollment.Publisher{
+			Store: worker.Store, Verifier: worker.Verifier, Origin: worker.Origin,
+			KeyID: worker.KeyID, Key: worker.Key, Grants: map[string]enrollment.Grant{signer.owner: grant},
+			Configurations: &deviceprovisioning.NetworkAuthority{
+				Sources: worker.Sources,
+				Layers: &deviceprovisioning.SQLNetworkLayers{
+					Store: worker.Store, ControlOrigin: worker.Origin, Roots: worker.Roots,
+				},
+			},
+		},
+	}
+}
+
+// RunOnce can persist a per-device failure and still return nil. Require
+// the signed, encrypted result for this head and this exact account key.
+func (d *mobileDeviceTrace) publication(ctx context.Context, n int, hash string) ([]byte, policy.Payload, bool) {
+	s := d.signer
+	var sealed []byte
+	var refresh, offline int64
+	err := s.db.QueryRowContext(ctx, `SELECT d.publication,d.refresh_after,d.offline_until
+		FROM identity_devices d JOIN managed_configuration_heads h ON h.device=d.id
+		WHERE d.id=$1 AND d.owner=$2 AND d.jkt=$3 AND d.active AND d.approved
+		AND d.publication_grant_hash=$4 AND d.revision=$5 AND d.publication_source_policy_revision=d.revision
+		AND d.publication_source_revision=h.revision AND h.revision=$5
+		AND d.publication_source_hash=h.body_hash AND h.body_hash=$6
+		AND d.publication_error='' AND d.retry_after=0`,
+		mobileVisible, s.owner, s.thumb, s.grant, n, hash).Scan(&sealed, &refresh, &offline)
+	if err != nil || len(sealed) == 0 {
+		return nil, policy.Payload{}, false
+	}
+	raw, err := s.worker.Store.Open(sealed, "publication/v1/"+mobileVisible+"/"+strconv.Itoa(n))
+	if err != nil {
+		return nil, policy.Payload{}, false
+	}
+	wantCheck := policy.Check{
+		ID: "internet", Type: "https_204", Target: "https://health.example.invalid/generate_204", Required: true,
+	}
+	p, err := policy.VerifyBound(string(raw), s.worker.Roots, mobileVisible, s.thumb, time.Now())
+	if err != nil || p.Revision != int64(n) || p.Operation != "configure" || p.AlgorithmRevision != policy.BaselineAlgorithm ||
+		p.SecurityEpoch != 0 || p.RevocationFloor != 0 ||
+		p.RefreshAfterMs/1000 != refresh || p.OfflineUntilMs/1000 != offline || p.OfflineUntilMs > s.approval ||
+		p.Activation.AllowDegraded || p.Activation.TimeoutSeconds != [3]int{30, 31, 30}[n-1] ||
+		len(p.Activation.Checks) != 1 || p.Activation.Checks[0] != wantCheck {
+		return nil, policy.Payload{}, false
+	}
+	engine, err := base64.RawURLEncoding.Strict().DecodeString(p.EngineConfigB64)
+	if err != nil || len(engine) == 0 || mobileSignerHash(engine) != p.ContentHash {
+		return nil, policy.Payload{}, false
+	}
+	return raw, p, true
+}
+
+func (d *mobileDeviceTrace) issue(ctx context.Context, n int, hash string) bool {
+	if n < 1 || n > 3 || n != d.round+1 || d.calls != 2*d.round ||
+		hash == "" || d.signer.rounds[n-1].hash != hash || !d.recorded(ctx, d.round) {
+		return false
+	}
+	now := time.Now()
+	// The assignment commit, not the test, must schedule the recipient.
+	var ready bool
+	if err := d.signer.db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(id=$1 AND revision=$2
+		AND refresh_after=0 AND retry_after=0 AND approved)
+		FROM identity_devices WHERE active AND retry_after<=$3 AND (NOT approved OR refresh_after<=$3)`,
+		mobileVisible, n-1, now.Unix()).Scan(&ready); err != nil || !ready || d.publisher.RunOnce(ctx, now) != nil {
+		return false
+	}
+	raw, p, ok := d.publication(ctx, n, hash)
+	if !ok || p.IssuedAtMs != now.UnixMilli() || p.NotBeforeMs != p.IssuedAtMs ||
+		n > 1 && p.ContentHash != d.content || !d.recorded(ctx, d.round) {
+		return false
+	}
+	envelope := identity.Hash(raw)
+	if slices.Contains(d.envelopes[:d.round], envelope) {
+		return false
+	}
+	// The API's durable clock and HTTP Date have whole-second precision.
+	// Keep the publisher's actual time, including the approval fence. Wait
+	// at most one tick before allowing the client to read the new policy.
+	first := time.Unix((p.NotBeforeMs+999)/1000, 0)
+	if wait := time.Until(first); wait > 0 {
+		if wait > time.Second {
+			return false
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if ctx.Err() != nil || time.Now().Before(first) {
+		return false
+	}
+	d.round, d.content, d.envelopes[n-1] = n, p.ContentHash, envelope
+	return true
+}
+
+// The activation table retains one record. Verify each before it can be
+// overwritten, including that issuance or a GET never creates a report.
+func (d *mobileDeviceTrace) recorded(ctx context.Context, n int) bool {
+	var ok bool
+	if n == 0 {
+		return d.signer.db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM identity_policy_activation)`).Scan(&ok) == nil && ok
+	}
+	err := d.signer.db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(device=$1 AND policy_revision=$2
+		AND active_policy_revision=$2 AND activation_generation=$2 AND envelope_hash=$3
+		AND outcome='committed' AND received_at_ms>0)
+		FROM identity_policy_activation`, mobileVisible, n, d.envelopes[n-1]).Scan(&ok)
+	return err == nil && ok
+}
+
+func (d *mobileDeviceTrace) exchange(rec *httptest.ResponseRecorder, r *http.Request) bool {
+	n := d.round
+	if n < 1 || n > 3 || d.calls/2+1 != n || r.TLS == nil || "https://"+r.Host != d.api.Origin ||
+		len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Authorization")) != 1 ||
+		len(r.Header.Values("DPoP")) != 1 || len(r.Header.Values("Content-Encoding")) != 0 {
+		return false
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
+	if !ok || identity.Hash([]byte(token)) != d.access {
+		return false
+	}
+	const path = "/v1/device/policy"
+	read := d.calls%2 == 0
+	if read {
+		if r.Method != http.MethodGet || r.RequestURI != path || len(r.Header.Values("Content-Type")) != 0 ||
+			!slices.Equal(r.Header.Values("X-SYN443-Accept-Adaptive-XMux"), []string{"1"}) ||
+			!slices.Equal(r.Header.Values("X-SYN443-Accept-HTTPS-Body"), []string{"1"}) {
+			return false
+		}
+	} else if r.Method != http.MethodPost || r.RequestURI != path+"/status" ||
+		!slices.Equal(r.Header.Values("Content-Type"), []string{"application/json"}) {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1025))
+	if err != nil || len(raw) > 1024 || read && len(raw) != 0 {
+		return false
+	}
+	want := d.envelopes[n-1]
+	var bodyHash string
+	if !read {
+		var report enrollment.ActivationReport
+		if identity.Decode(raw, &report, true) != nil || report != (enrollment.ActivationReport{
+			Version: 1, PolicyRevision: int64(n), EnvelopeHash: want,
+			ActivationGeneration: int64(n), Outcome: "committed", ActivePolicyRevision: int64(n),
+		}) {
+			return false
+		}
+		bodyHash = identity.Hash(raw)
+	}
+	proof, err := identity.VerifyProof(r.Header.Get("DPoP"), identity.ProofContext{
+		Method: r.Method, URI: d.api.Origin + r.RequestURI, Token: token,
+		Nonce: d.nonce, BodyHash: bodyHash, Now: time.Now(),
+	})
+	if err != nil || proof.Thumbprint != d.signer.thumb || slices.Contains(d.proofs[:d.calls], proof.Claims.Jti) {
+		return false
+	}
+
+	// Forward the original request bytes to the production handler. The API
+	// independently authenticates the session and consumes the proof.
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	d.api.ServeHTTP(rec, r)
+	date, err := http.ParseTime(rec.Header().Get("Date"))
+	if err != nil || len(rec.Header().Values("Date")) != 1 || rec.Header().Get("Cache-Control") != "no-store" {
+		return false
+	}
+	ctx := r.Context()
+	if read {
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/jose" ||
+			identity.Hash(rec.Body.Bytes()) != want || rec.Header().Get("ETag") != strconv.Quote(want) {
+			return false
+		}
+		p, err := policy.VerifyBound(rec.Body.String(), d.api.Roots, mobileVisible, d.signer.thumb, date)
+		if err != nil || p.Revision != int64(n) || p.ContentHash != d.content || !d.recorded(ctx, n-1) {
+			return false
+		}
+	} else if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || !d.recorded(ctx, n) {
+		return false
+	}
+	var consumed bool
+	err = d.signer.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_replays WHERE jkt=$1 AND jti=$2)`,
+		proof.Thumbprint, proof.Claims.Jti).Scan(&consumed)
+	if err != nil || !consumed {
+		return false
+	}
+	d.proofs[d.calls] = proof.Claims.Jti
+	d.calls++
+	return true
+}
+
+func (d *mobileDeviceTrace) complete(ctx context.Context) bool {
+	if d.calls != len(d.proofs) || d.round != len(d.envelopes) || !d.recorded(ctx, d.round) {
+		return false
+	}
+	raw, p, ok := d.publication(ctx, d.round, d.signer.rounds[d.round-1].hash)
+	return ok && identity.Hash(raw) == d.envelopes[d.round-1] && p.ContentHash == d.content
+}
