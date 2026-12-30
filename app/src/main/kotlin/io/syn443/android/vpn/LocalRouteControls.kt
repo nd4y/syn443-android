@@ -637,6 +637,45 @@ private fun RouteCounts(state: JSONObject) {
     if (counts.isNotEmpty()) Text(counts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
 }
 
+// An omitted object is the legacy response or a plan without NetBird.
+// Only the two validated choices and the registration decision may be displayed.
+private fun meshPreviewText(preview: JSONObject?): String? {
+    if (preview == null || !preview.has("meshPreview")) return ""
+    val mesh = preview.optJSONObject("meshPreview") ?: return null
+    if (mesh.length() != 3 || mesh.opt("wifi") != "direct") return null
+    val mobile = when (mesh.opt("cellular")) {
+        "vless" -> "через VLESS"
+        "urltest" -> "автоматический выбор в группе"
+        else -> return null
+    }
+    val registration = when (mesh.opt("registration")) {
+        "required" -> "Потребуется регистрация нового пира."
+        "existing" -> "Будет использована сохранённая регистрация пира."
+        else -> return null
+    }
+    return "NetBird по Wi-Fi - напрямую. Мобильная сеть - $mobile. $registration"
+}
+
+@Composable
+internal fun LocalMeshPreview(preview: JSONObject?) {
+    val details = meshPreviewText(preview)
+    if (details == "") return
+    val valid = details != null
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = if (valid) colors.secondaryContainer else colors.errorContainer,
+        contentColor = if (valid) colors.onSecondaryContainer else colors.onErrorContainer,
+    ) {
+        Text(
+            details ?: "Не удалось проверить параметры NetBird. Отмените перенос и проверьте файл заново.",
+            Modifier.fillMaxWidth().padding(12.dp).testTag(if (valid) "local-mesh-preview" else "local-mesh-preview-error"),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
 @Composable
 internal fun LocalRouteImportDialog(
     recipient: String, preview: JSONObject?, installed: Boolean, enabled: Boolean, busy: Boolean,
@@ -645,7 +684,9 @@ internal fun LocalRouteImportDialog(
     retryState: (() -> Unit)? = null,
 ) {
     val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
-    var checked by remember(digest, enabled) { mutableStateOf(false) }
+    val meshInfo = meshPreviewText(preview)
+    val canReview = enabled && !busy && digest != null && meshInfo != null
+    var checked by remember(digest, enabled, meshInfo) { mutableStateOf(false) }
     val retry = retryState?.takeIf { !enabled && !busy }
     val canCancel = !busy || recipient.isNotEmpty() && preview == null && !savingRecipient
     AlertDialog(
@@ -659,7 +700,7 @@ internal fun LocalRouteImportDialog(
             })
         },
         text = {
-            val scroll = remember(digest) { ScrollState(0) }
+            val scroll = remember(digest, meshInfo) { ScrollState(0) }
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (preview == null && recipient.isNotEmpty()) {
                     // This is the public SPKI only. Keep the receiver's private material out of UI state.
@@ -685,6 +726,7 @@ internal fun LocalRouteImportDialog(
                     Text(digest, Modifier.testTag("local-routes-file-digest"), fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
                     RouteCounts(preview)
+                    LocalMeshPreview(preview)
                     if (preview.opt("peerService") == true) Text(
                         NetBirdPresentation.PEER_SERVICE_NOTICE, Modifier.testTag("local-peer-service-preview"),
                     )
@@ -697,9 +739,9 @@ internal fun LocalRouteImportDialog(
                     Text(if (installed) "При установке текущие локальные маршруты будут заменены. VPN останется выключенным."
                         else "Настройки сохранятся на телефоне. VPN останется выключенным.")
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("local-routes-reviewed")
-                        .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
+                        .toggleable(value = checked, enabled = canReview, role = Role.Checkbox,
                             onValueChange = { checked = it }), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                        Checkbox(checked, onCheckedChange = null, enabled = canReview)
                         Spacer(Modifier.width(10.dp))
                         Text("Я сверил отпечаток файла")
                     }
@@ -727,8 +769,8 @@ internal fun LocalRouteImportDialog(
                 Button(onClick = choose, enabled = enabled && !busy && recipient.isNotEmpty(), shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.testTag("local-routes-pick")) { Text("Выбрать файл") }
             } else {
-                Button(onClick = { if (digest != null && checked) confirm(digest) },
-                    enabled = enabled && !busy && checked && digest != null, shapes = ButtonDefaults.shapes(),
+                Button(onClick = { if (canReview && checked && digest != null) confirm(digest) },
+                    enabled = canReview && checked, shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.testTag("local-routes-install")) { Text("Установить") }
             }
         },

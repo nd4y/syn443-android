@@ -241,6 +241,16 @@ verifies the controller is absent and starts the second phase. The chosen member
 and base document must survive. The uncommitted review must be lost before its
 ten-minute expiry. A newly reviewed replacement must allow both home modes.
 
+For NetBird, compare the preview with the checked Wi-Fi and cellular
+branches. Test single VLESS, automatic selection and a document without
+an overlay. A confirmed receipt can survive a temporary change of peer.
+A pending setup still needs enrollment. A stale registration decision
+must fail before changing the document, selector, schedule or pending read.
+Exercise both receipt states in the import dialog, including 280 dp with
+double font scale. Malformed summaries block confirmation and never echo
+untrusted values. A replacement with the same digest resets confirmation
+when the registration decision changes.
+
 This fixture never starts a VPN, uses a real subscription or registers a peer.
 It runs only on the disposable Actions AVD, between two fresh installations.
 Only exact successful phase results pass. The host never prints untrusted driver

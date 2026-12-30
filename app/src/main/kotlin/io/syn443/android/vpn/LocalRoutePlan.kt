@@ -288,6 +288,15 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         mesh?.let { require(branches.getValue(it).has("setup_key")) }
     }
 
+    fun meshPreview(registration: LocalMeshMaterial.Registration): JSONObject? {
+        require((mesh == null) == (registration == LocalMeshMaterial.Registration.NONE))
+        if (mesh == null) return null
+        // Report the checked branch itself. A URLTest group need not have a VLESS winner.
+        fun type(network: String) = branches.getValue(networks.getValue(network)).text("type")
+        return JSONObject().put("wifi", type("wifi")).put("cellular", type("cellular"))
+            .put("registration", if (registration == LocalMeshMaterial.Registration.EXISTING) "existing" else "required")
+    }
+
     private fun project(cellular: Boolean): JSONObject {
         val config = JSONObject(raw)
         config.remove("local_routes")
