@@ -992,6 +992,17 @@ class CoverageEvidenceTest(unittest.TestCase):
             self.assertEqual(new_count, len(comparison[mode]))
             self.assertFalse(set(editor[mode]) & set(comparison[mode]))
             required[mode] = editor[mode] + comparison[mode]
+        # The same editor owns the existing comparison and the independent
+        # trial eligibility check. The original 70 + 21 outcomes are fixed.
+        trial, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                  any(isinstance(target, ast.Name) and target.id == 'TRIAL_TRANSPORT_REQUIRED'
+                      for target in node.targets)]
+        bound = [(owner, name) for owner, name in ast.literal_eval(trial.value)['emulator']
+                 if owner == 'io.syn443.android.AdminEditorCoordinatorTest']
+        self.assertGreaterEqual(len(bound), 3)
+        self.assertEqual(len(bound), len(set(bound)))
+        self.assertFalse(set(bound) & set(required['emulator']))
+        required['emulator'].extend(bound)
         expected = {'identity': set(), 'emulator': set()}
         for mode, folder, classes in [
             ('identity', 'core/identity/src/test/kotlin/io/syn443/identity', {
@@ -999,7 +1010,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminLayerProtocolTest': 8, 'AdminLayerOwnershipTest': 5, 'AdminLayerComparisonTest': 14}),
             ('emulator', 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 6, 'AdminEditorUiTest': 18,
-                'AdminEditorCoordinatorTest': 30, 'AdminEditorRouteTest': 6,
+                'AdminEditorCoordinatorTest': 30 + len(bound), 'AdminEditorRouteTest': 6,
                 'AdminComparisonUiTest': 7, 'AdminComparisonWireTest': 5, 'AdminComparisonRouteTest': 4}),
         ]:
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -1022,7 +1033,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         })
         for mode, count, floor, folder in [
             ('identity', 62, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 91, 562, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 91 + len(bound), 562, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))
