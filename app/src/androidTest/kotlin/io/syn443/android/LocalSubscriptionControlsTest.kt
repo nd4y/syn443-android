@@ -360,14 +360,35 @@ class LocalSubscriptionControlsTest {
         node(0, "remaining").assertTextEquals("Осталось 1 Б")
         val switching = row(0).apply { remove("result") }
         ui.runOnIdle {
-            now-- // Still after receipt, but earlier than the previous display.
+            now = base + 2_000L // Still after receipt, but earlier than the previous display.
             sources.value = JSONArray().put(switching)
         }
         hidden(0)
         ui.runOnIdle {
             now = base + 5_000L
-            sources.value = JSONArray().put(switching)
+            // Binder delivers parsed JSON, not the same JSONObject instance.
+            // Reusing the instance here would not update the Compose state.
+            val same = JSONArray().put(switching)
+            assertEquals(sources.value, same)
+            val fresh = JSONArray(same.toString())
+            assertNotEquals(sources.value, fresh)
+            sources.value = fresh
         }
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+
+        // No new sample at all. Stay hidden during rollback and restore
+        // locally when both clocks permit this exact reading again.
+        ui.runOnIdle {
+            now = base + 2_000L
+            tick = started + 9_000L
+            sources.value = JSONArray(sources.value.toString())
+        }
+        hidden(0)
+        ui.runOnIdle { now = base + 4_000L; tick += 2_000L }
+        ui.mainClock.advanceTimeBy(2_000L)
+        hidden(0)
+        ui.runOnIdle { now = base + 5_000L; tick += 1_000L }
+        ui.mainClock.advanceTimeBy(1_100L)
         node(0, "remaining").assertTextEquals("Осталось 750 МБ")
 
         fun malformed(field: String, value: Any) = row(0).apply { getJSONObject("usage").put(field, value) }

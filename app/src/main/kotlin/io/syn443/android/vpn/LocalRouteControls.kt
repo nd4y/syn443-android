@@ -984,12 +984,26 @@ private fun visibleProviderUsage(
     sources: JSONArray, digest: String, clock: () -> Long, elapsed: () -> Long,
 ): List<ProviderUsage?> {
     val readings = List(sources.length()) { sources.optJSONObject(it)?.providerUsage() }
+    var highWater by remember(digest) { mutableLongStateOf(0L) }
     if (readings.all { it == null }) return readings
     var revision by remember { mutableIntStateOf(0) }
-    var highWater by remember(digest) { mutableLongStateOf(0L) }
     SubscriptionClockEvents { revision++ }
-    val (now, tick) = remember(sources, revision) { clock() to elapsed() }
+    val (now, tick) = remember(digest, sources, revision) { clock() to elapsed() }
     if (now > highWater) SideEffect { highWater = now }
+    // A wall-clock correction can hide a receipt before its elapsed limit.
+    // Reconsider the same in-memory sample once the previous wall time is
+    // reachable. No refresh is needed and the elapsed deadline cannot move.
+    val resumeAt = highWater
+    if (now in 1L until resumeAt && tick >= 0L && readings.any { reading ->
+            reading != null && resumeAt in reading.receivedMs until reading.untilMs &&
+                reading.untilElapsedMs - tick > resumeAt - now &&
+                reading.untilElapsedMs - tick <= reading.untilMs - reading.receivedMs
+        }) {
+        LaunchedEffect(digest, resumeAt, revision) {
+            delay(resumeAt - now)
+            revision++
+        }
+    }
     val visible = readings.map { reading ->
         reading?.takeIf { now >= highWater && now in it.receivedMs until it.untilMs &&
             tick in 0L until it.untilElapsedMs && it.untilElapsedMs - tick <= it.untilMs - it.receivedMs }

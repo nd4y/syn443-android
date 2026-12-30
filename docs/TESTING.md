@@ -22,7 +22,11 @@ case uses 200% font scale. Confirm a single pending timer retires each source
 even with VPN off. Return a manual refresh result before the next frame and
 check only the requested source is fetched. At the nearest subscription
 deadline require a local journal read without another network request.
-Repeat after clock changes. The host TLS test sends one legacy panel reply, a gzip
+Repeat after clock changes. On a backward clock adjustment, hide traffic
+amounts until the last displayed clock reading is reached. Check recovery
+both with a freshly parsed copy of the same reply and without any reply.
+The elapsed deadline must still hide the amount even if wall time is behind.
+The host TLS test sends one legacy panel reply, a gzip
 provider response and two panel receipts. It rejects a usage request header
 on a direct connection and verifies the accepted measurements after reopening
 the encrypted journal. The cold scheduling scenario checks an initial bounded
