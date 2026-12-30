@@ -124,6 +124,15 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
         task?.cancel()
     }
 
+    fun openDevice(from: InvitePage, open: (String, String) -> Unit) {
+        if (closed || !foreground || page !== from || from.step != InviteStep.STATUS) return
+        val result = from.result ?: return
+        if (result.state != "completed" || result.id != from.id) return
+        // Consume this exact page before a second tap or a delayed action.
+        end()
+        open(result.owner, result.device)
+    }
+
     fun change(from: InvitePage, to: InvitePage) {
         if (!closed && page === from && from.step != InviteStep.WAIT) page = to
     }
@@ -286,8 +295,9 @@ internal fun AdminInvitationDialog(
     sessionLost: () -> Unit,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime,
     recent: RecentInvitation? = null,
+    openDevice: ((owner: String, device: String) -> Unit)? = null,
 ) {
-    AdminInvitationRoute(generation, initialOwner, bridge, close, sessionLost, elapsedMs, recent) { dismiss, content ->
+    AdminInvitationRoute(generation, initialOwner, bridge, close, sessionLost, elapsedMs, recent, openDevice) { dismiss, content ->
         AdminAccessFrame(true, dismiss, content)
     }
 }
@@ -301,6 +311,7 @@ internal fun AdminInvitationRoute(
     sessionLost: () -> Unit,
     elapsedMs: () -> Long,
     recent: RecentInvitation? = null,
+    openDevice: ((owner: String, device: String) -> Unit)? = null,
     frame: @Composable (dismiss: () -> Unit, content: @Composable () -> Unit) -> Unit,
 ) {
     val visit = remember(generation, initialOwner, bridge) { InviteVisit(generation, bridge, initialOwner) }
@@ -357,7 +368,12 @@ internal fun AdminInvitationRoute(
                     val previous = recent?.reference?.takeIf {
                         (initialOwner.isEmpty() || initialOwner == it.owner) && it.valid(clock())
                     }
-                    InviteContent(page, clock, resume = previous?.let { ref ->
+                    val open: (() -> Unit)? = if (openDevice != null && page.step == InviteStep.STATUS &&
+                        review?.state == "completed" && review.id == page.id && editorDigest(review.owner) &&
+                        editorDigest(review.device) && (initialOwner.isEmpty() || initialOwner == review.owner)) {
+                        { visit.openDevice(page, openDevice) }
+                    } else null
+                    InviteContent(page, clock, openDevice = open, resume = previous?.let { ref ->
                         {
                             visit.submit(page, AdminInviteCommand("get", id = ref.id), scope,
                                 { clock() }, { lost() }, recent, focus, ref)
@@ -413,6 +429,7 @@ private fun InviteContent(
     page: InvitePage,
     clock: () -> Long,
     resume: (() -> Unit)?,
+    openDevice: (() -> Unit)?,
     change: (InvitePage) -> Unit,
     send: (AdminInviteCommand) -> Unit,
     close: () -> Unit,
@@ -508,6 +525,9 @@ private fun InviteContent(
                     val result = checkNotNull(view)
                     Text("Версия " + result.version, Modifier.inviteTag("version"))
                     if (result.device.isNotEmpty()) Text("ID устройства - " + result.device, Modifier.inviteTag("device"))
+                    if (openDevice != null) {
+                        InviteButton("open-device", "Открыть карточку устройства", primary = true, click = openDevice)
+                    }
                     if (result.handle.isNotEmpty() && result.state in openInvitations) {
                         if (result.state == "pending_approval") {
                             Text("Отпечаток ключа устройства - " + result.thumbprint, Modifier.inviteTag("fingerprint"))

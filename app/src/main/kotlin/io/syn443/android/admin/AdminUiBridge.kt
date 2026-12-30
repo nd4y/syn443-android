@@ -58,6 +58,8 @@ internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:S
     override fun toString()="AdminDevicesPage([redacted])"
 }
 internal data class AdminUsersPage(val owners:List<String>,val next:String,val observedAtMs:Long) {
+    fun requireExact(owner: String): String = owners.singleOrNull { it == owner }
+        ?: throw AdminUiFailure(if (next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
     override fun toString()="AdminUsersPage([redacted])"
 }
 internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null,

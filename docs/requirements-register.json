@@ -3086,6 +3086,7 @@
         "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDevice.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",

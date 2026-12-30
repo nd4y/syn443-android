@@ -81,8 +81,12 @@ class AdminPublicationUiTest {
     }
 
     @Test fun publicationFactsRequireOneExplicitActionAndKeepDesiredAndActiveLabelsSeparate() {
-        val bridge=Bridge(reference);open(bridge)
+        val bridge = HistoryBridge(reference, owner) { throw AdminUiFailure("CONFLICT") }
+        open(bridge)
         compose.runOnIdle {assertTrue(bridge.calls.isEmpty())}
+        historyClick()
+        historyText("admin-history-error", "Публикация изменилась")
+        onlyHistoryReads(bridge, 1)
         absentFromLazyList("admin-publication-facts");scroll("admin-publication-load")
         compose.onNodeWithTag("admin-publication-load").assertIsEnabled().performClick()
         compose.waitUntil(5000) {bridge.completed.get()==1}
@@ -95,7 +99,12 @@ class AdminPublicationUiTest {
         compose.onNodeWithText("Ревизия 2").assertIsDisplayed()
         scroll("admin-device-"+reference.device)
         compose.onNodeWithText("Выданная политика: 4; желаемая ревизия: 2").assertIsDisplayed()
-        compose.runOnIdle {assertEquals(listOf(reference),bridge.calls.toList())}
+        compose.runOnIdle {
+            assertEquals(listOf(reference), bridge.calls.toList())
+            assertEquals(listOf(8L to reference), bridge.history.toList())
+            assertEquals(2, bridge.documentReads.get())
+        }
+        absentMatcherFromLazyList(hasTestTag("admin-history-error") or historyResult)
         absentMatcherFromLazyList(hasText("Подключено"));compose.onNodeWithText("Подключено").assertDoesNotExist()
         absentMatcherFromLazyList(hasText("Опубликовать"));compose.onNodeWithText("Опубликовать").assertDoesNotExist()
     }

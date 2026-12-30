@@ -15,11 +15,14 @@ expiry. A new reservation admitted after clock rollback must supersede the
 old interval even if the device reboots before receiving a reply.
 
 The local subscription inventory requires 55 journal, 12 scheduling and
-9 control outcomes on each emulator. Verify fresh and spent uint64 counters,
+11 control outcomes on each emulator. Verify fresh and spent uint64 counters,
 independent quota ages, missing or contradictory evidence, separate readers,
 clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
 case uses 200% font scale. Confirm a single pending timer retires each source
-even with VPN off. The host TLS test sends one legacy panel reply, a gzip
+even with VPN off. Return a manual refresh result before the next frame and
+check only the requested source is fetched. At the nearest subscription
+deadline require a local journal read without another network request.
+Repeat after clock changes. The host TLS test sends one legacy panel reply, a gzip
 provider response and two panel receipts. It rejects a usage request header
 on a direct connection and verifies the accepted measurements after reopening
 the encrypted journal. The cold scheduling scenario checks an initial bounded
@@ -40,7 +43,7 @@ frame is available, even when the generation has not changed.
 
 ## Mobile invitations
 
-Actions requires 15 named JVM outcomes and 28 instrumentation outcomes
+Actions requires 15 named JVM outcomes and 32 instrumentation outcomes
 for the wire format, signed discovery, invitation lifetime, bounded Binder
 messages, controller, QR delivery and on-device admin screens. Missing,
 duplicated and foreign-class substitutions fail the evidence checks.
@@ -50,6 +53,9 @@ revision only. A 280 dp screen with 200% font scale verifies the displayed
 expiration. Changing owners and switching to manual entry retire the review.
 Stop and resume the activity with an issued invitation. Verify that only
 an explicit status check reads it again and that no QR code is restored.
+Open the completed device only on request. Check the exact recipient,
+membership before and after the reads, revision changes, a paused visit
+and a replaced login. A nearby match must never open another card.
 Replace the session, expire a captured action and confirm that neither
 can dispatch a stale request. The recipient must explicitly reveal the
 pairing details on each visit. Both values disappear together on expiry,

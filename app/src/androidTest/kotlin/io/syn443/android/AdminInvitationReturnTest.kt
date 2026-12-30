@@ -9,6 +9,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.identity.Identity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -30,8 +32,28 @@ class AdminInvitationReturnTest {
     private val visits = CopyOnWriteArrayList<Pair<Long, String>>()
     private val retired = CopyOnWriteArrayList<Pair<Long, String>>()
 
+    private val device = digest(4)
+    private var completed = false
+    private val reads = CopyOnWriteArrayList<String>()
+    private val row = AdminDeviceRow(device, 3, 7, "Получен отчёт")
+    private val reference = AdminPublicationRef(device, 7, "a".repeat(64))
+    private var accounts = AdminUsersPage(listOf(owner), "", 1_000)
+    private var scoped = AdminDevicesPage(listOf(row), "", 1_000)
+    private var documentOwner = owner
+    private var onRead: suspend (String) -> Unit = {}
+    private var busyOnce = false
+
+    private suspend fun read(kind: String) {
+        reads.add(kind)
+        onRead(kind)
+    }
+
     private val inventory = object : AdminUiBridge {
-        override suspend fun status() = AdminUiStatus(generation.get(), AdminUiPhase.AUTHENTICATED)
+        override suspend fun status(): AdminUiStatus {
+            val busy = busyOnce
+            busyOnce = false
+            return AdminUiStatus(generation.get(), AdminUiPhase.AUTHENTICATED, busy)
+        }
 
         override suspend fun devices(generation: Long, after: String, prefix: String): AdminDevicesPage {
             check(after.isEmpty() && prefix.isEmpty())
@@ -59,7 +81,9 @@ class AdminInvitationReturnTest {
                 }
                 "get" -> {
                     check(command.id == id)
-                    AdminInviteView("pending_approval", owner, expires, deadline, "2".repeat(32),
+                    if (completed) AdminInviteView("completed", owner, expires, 0,
+                        id = id, version = 4, thumbprint = fingerprint, device = device)
+                    else AdminInviteView("pending_approval", owner, expires, deadline, "2".repeat(32),
                         id = id, version = 2, thumbprint = fingerprint)
                 }
                 else -> error("unexpected_invitation_action")
@@ -76,8 +100,37 @@ class AdminInvitationReturnTest {
         override suspend fun logout(generation: Long): Boolean = error("unexpected_logout")
         override suspend fun browser(generation: Long): AdminBrowserLaunch = error("unexpected_browser")
         override suspend fun callback(raw: String): Unit = error("unexpected_callback")
-        override suspend fun document(generation: Long, action: AdminReadAction, target: String): AdminDocument =
-            error("unexpected_card")
+        override suspend fun users(generation: Long, after: String, prefix: String): AdminUsersPage {
+            assertTrue(completed && generation == 9L && after.isEmpty() && prefix == owner)
+            read("users")
+            return accounts
+        }
+
+        override suspend fun devicesForOwner(generation: Long, owner: String, after: String, prefix: String): AdminDevicesPage {
+            assertTrue(completed && generation == 9L && after.isEmpty() && prefix == device)
+            assertEquals(this@AdminInvitationReturnTest.owner, owner)
+            read("devices")
+            return scoped
+        }
+
+        override suspend fun document(generation: Long, action: AdminReadAction, target: String): AdminDocument {
+            assertTrue(completed && generation == 9L && target == device)
+            read(action.name)
+            return when (action) {
+                AdminReadAction.CONFIGURATION -> AdminDocument(listOf("config"), "Проверенная конфигурация",
+                    publicationRef = reference, owner = documentOwner, issuedRevision = 3)
+                AdminReadAction.RUNTIME -> AdminDocument(listOf("report"), "Проверенный отчёт")
+                else -> error("unexpected_document")
+            }
+        }
+
+        override suspend fun publication(generation: Long, reference: AdminPublicationRef): AdminPublicationInfo {
+            assertEquals(9L, generation)
+            assertEquals(this@AdminInvitationReturnTest.reference, reference)
+            read("publication")
+            return AdminPublicationInfo(reference, digest(8), 1_700_000_000_000L)
+        }
+
         override suspend fun webPanel(): String = error("unexpected_panel")
     }
 
@@ -119,13 +172,17 @@ class AdminInvitationReturnTest {
         assertTrue(visits.last().first == generation.get() && visits.last() == visits[visits.lastIndex - 1])
     }
 
-    private fun start() {
+    private fun install() {
         compose.setContent {
             CompositionLocalProvider(LocalInvitationActions provides taps) {
                 MaterialTheme { AdminRoute(inventory, elapsedMs = now::get) }
             }
         }
         compose.waitUntil(10_000) { pages.size == 1 }
+    }
+
+    private fun start() {
+        install()
         enter()
         issue()
         assertActions("resolve", "issue")
@@ -143,6 +200,174 @@ class AdminInvitationReturnTest {
         node("title").assertDoesNotExist()
         node("qr").assertDoesNotExist()
         enter()
+    }
+
+    private fun completedStatus() {
+        click("existing")
+        await("id")
+        node("id").performScrollTo().performTextReplacement(digest(9))
+        click("inspect")
+        await("open-device")
+        node("status").assertTextEquals("Привязка завершена")
+    }
+
+    private fun reveal(tag: String): SemanticsNodeInteraction {
+        compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag(tag))
+        return compose.onNodeWithTag(tag).assertIsDisplayed()
+    }
+
+    private fun noCard() {
+        reveal("admin-invitations").assertIsEnabled()
+        val privateContent = hasTestTag("admin-selected") or hasTestTag("admin-config-summary") or
+            hasTestTag("admin-runtime-summary") or hasTestTag("admin-edit-configuration") or
+            hasTestTag("admin-publication-load") or hasTestTag("admin-publication-facts")
+        val missing = assertThrows(AssertionError::class.java) {
+            compose.onNodeWithTag("admin-content").performScrollToNode(privateContent)
+        }
+        assertTrue(missing.message?.contains("No node found that matches " + privateContent.description +
+            " in scrollable container") == true)
+    }
+
+    private val expectedReads = listOf("users", "devices", "CONFIGURATION", "RUNTIME", "devices")
+
+    @Test fun completedInvitationOpensOnlyFreshOwnerScopedCard() {
+        completed = true
+        install()
+        enter()
+        completedStatus()
+        val replaced = handler("open-device")
+        click("other")
+        await("id")
+        compose.runOnIdle { replaced() }
+        assertTrue(reads.isEmpty())
+        click("new")
+        await("owner")
+        completedStatus()
+        val open = handler("open-device")
+        compose.runOnIdle {
+            assertTrue(reads.isEmpty())
+            // The controller can still be releasing the preceding result.
+            onRead = { busyOnce = true }
+            open()
+            open()
+        }
+        compose.waitUntil(10_000) {
+            reads.size == expectedReads.size && retired.isNotEmpty() &&
+                compose.onAllNodesWithTag("admin-selected").fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
+        compose.waitForIdle()
+        reveal("admin-selected").assertTextContains(device, substring = true)
+        reveal("admin-user-card-owner").assertTextEquals(owner)
+        reveal("admin-config-summary").assertTextEquals("Проверенная конфигурация")
+        reveal("admin-runtime-summary").assertTextEquals("Проверенный отчёт")
+        reveal("admin-user-scope").assertTextEquals(owner)
+        compose.runOnIdle {
+            assertFalse(taps.containsKey("admin-invite-open-device"))
+            open()
+        }
+        assertEquals(expectedReads, reads.toList())
+        assertActions("get", "get")
+        assertEquals(listOf(9L), pages.toList())
+
+        // A later publication read must also lose the card if the device changes hands.
+        compose.runOnIdle {
+            onRead = { if (it == "publication") scoped = AdminDevicesPage(emptyList(), "", 2_000) }
+        }
+        reveal("admin-publication-load").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        noCard()
+        assertEquals(expectedReads + listOf("devices", "publication", "devices"), reads.toList())
+        assertEquals(listOf(9L), pages.toList())
+    }
+
+    @Test fun completedInvitationRejectsNeighboursAndChangedMembership() {
+        completed = true
+        val validAccounts = accounts
+        val validDevices = scoped
+        fun rejected(reason: String, count: Int) {
+            reads.clear()
+            val failure = assertThrows(AdminUiFailure::class.java) {
+                runBlocking {
+                    inventory.readInvitedDevice(9, owner, device, verified = { true }) { _, _, _ ->
+                        fail("unexpected_card")
+                    }
+                }
+            }
+            assertEquals(reason, failure.code)
+            assertEquals(expectedReads.take(count), reads.toList())
+        }
+        accounts = AdminUsersPage(listOf(owner.replaceFirstChar { it.lowercaseChar() }), "", 1_000)
+        rejected("ACCESS_DENIED", 1)
+        accounts = validAccounts
+        val neighbours = List(32) { index -> row.copy(id = device.uppercase() + "-" + index.toString().padStart(2, '0')) }
+        scoped = AdminDevicesPage(neighbours, neighbours.last().id, 1_000)
+        rejected("UNAVAILABLE", 2)
+        scoped = AdminDevicesPage(listOf(row.copy(id = device + "-2")), "", 1_000)
+        rejected("ACCESS_DENIED", 2)
+        scoped = validDevices
+        documentOwner = digest(12)
+        rejected("INVALID_REPLY", 3)
+        documentOwner = owner
+        onRead = { if (it == "RUNTIME") scoped = AdminDevicesPage(emptyList(), "", 2_000) }
+        rejected("ACCESS_DENIED", 5)
+        scoped = validDevices
+        onRead = { if (it == "RUNTIME") scoped = validDevices.copy(devices = listOf(row.copy(desiredRevision = 8))) }
+        rejected("CONFLICT", 5)
+        scoped = validDevices
+        onRead = { if (it == "CONFIGURATION") throw AdminUiFailure("ACCESS_DENIED") }
+        rejected("ACCESS_DENIED", 3)
+        onRead = {}
+        for (limit in 0..expectedReads.size) {
+            reads.clear()
+            runBlocking {
+                inventory.readInvitedDevice(9, owner, device, verified = { reads.size < limit }) { _, _, _ ->
+                    fail("unexpected_card")
+                }
+            }
+            assertEquals(expectedReads.take(limit), reads.toList())
+        }
+        assertTrue(pages.isEmpty())
+    }
+
+    @Test fun completedInvitationDropsLateRepliesOnPauseAndLoginChange() {
+        completed = true
+        install()
+        for (replaceLogin in listOf(false, true)) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val returned = CompletableDeferred<Unit>()
+            compose.runOnIdle {
+                reads.clear()
+                onRead = {
+                    if (it == "RUNTIME") {
+                        entered.complete(Unit)
+                        release.await()
+                        returned.complete(Unit)
+                    }
+                }
+            }
+            enter()
+            completedStatus()
+            val late = handler("open-device")
+            try {
+                click("open-device")
+                compose.waitUntil(10_000) { entered.isCompleted }
+                if (replaceLogin) generation.incrementAndGet()
+                else {
+                    compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+                    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+                }
+                compose.runOnIdle { late() }
+            } finally {
+                release.complete(Unit)
+            }
+            compose.waitUntil(10_000) { returned.isCompleted }
+            compose.waitForIdle()
+            noCard()
+            assertEquals(expectedReads.take(4), reads.toList())
+            assertEquals(listOf(9L), pages.toList())
+        }
+        assertActions("get", "get")
     }
 
     @Test fun recentInvitationRequiresExplicitStatusReadAfterReturn() {

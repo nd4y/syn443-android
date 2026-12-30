@@ -88,14 +88,15 @@ class AdminInvitationUiTest {
         override suspend fun webPanel(): String = error("unexpected_panel")
     }
 
-    private fun open(narrow: Boolean = false) {
+    private fun open(narrow: Boolean = false, openDevice: ((String, String) -> Unit)? = null) {
         compose.setContent {
             MaterialTheme {
                 if (opened.value) {
                     val close = { opened.value = false }
                     val expire = { lost.incrementAndGet(); opened.value = false }
                     if (narrow) {
-                        AdminInvitationRoute(9, screenOwner.value, bridge, close, expire, now::get) { dismiss, content ->
+                        AdminInvitationRoute(9, screenOwner.value, bridge, close, expire, now::get,
+                            openDevice = openDevice) { dismiss, content ->
                             AdminAccessFrame(true, dismiss) {
                                 val density = LocalDensity.current.density
                                 CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
@@ -103,7 +104,8 @@ class AdminInvitationUiTest {
                                 }
                             }
                         }
-                    } else AdminInvitationDialog(9, screenOwner.value, bridge, close, expire, now::get)
+                    } else AdminInvitationDialog(9, screenOwner.value, bridge, close, expire, now::get,
+                        openDevice = openDevice)
                 }
             }
         }
@@ -422,8 +424,10 @@ class AdminInvitationUiTest {
                 else -> error("unexpected_invitation_action")
             }
         }
-        open(narrow = true)
+        val targets = mutableListOf<Pair<String, String>>()
+        open(narrow = true) { account, phone -> targets.add(account to phone) }
         inspect()
+        node("open-device").assertDoesNotExist()
         text("fingerprint", fingerprint)
         type("pair", "00431")
         node("approve").assertIsNotEnabled()
@@ -486,6 +490,7 @@ class AdminInvitationUiTest {
         waitFor("device")
         text("device", device)
         text("status", "готова к получению")
+        node("open-device").assertDoesNotExist()
         node("approve").assertDoesNotExist()
         node("revoke").assertIsEnabled()
         compose.runOnIdle {
@@ -498,6 +503,37 @@ class AdminInvitationUiTest {
         node("revoke").assertDoesNotExist()
         node("approve").assertDoesNotExist()
         assertTrue(bridge.commands.takeLast(2).all { it.action == "get" && it.id == nextId })
+        val before = actions()
+        compose.runOnIdle { assertTrue(targets.isEmpty()) }
+        node("open-device").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(owner to device), targets) }
+        assertEquals(before, actions())
+    }
+
+    @Test fun completedInvitationCannotBypassSelectedRecipient() {
+        var current = AdminInviteView("completed", digest(7), expires, 0,
+            id = id, version = 5, thumbprint = fingerprint, device = device)
+        bridge.reply = { current }
+        open { _, _ -> fail("unexpected_device_open") }
+        inspect()
+        text("recipient", digest(7))
+        text("device", device)
+        node("open-device").assertDoesNotExist()
+        // The server can return a device ID even after expiry or withdrawal.
+        for ((index, state) in listOf("expired", "revoked").withIndex()) {
+            val version = 6L + index
+            compose.runOnIdle {
+                current = AdminInviteView(state, owner, expires, 0, id = id, version = version,
+                    thumbprint = fingerprint, device = device)
+            }
+            click("inspect")
+            waitFor("status")
+            text("version", version.toString())
+            text("recipient", owner)
+            text("device", device)
+            node("open-device").assertDoesNotExist()
+        }
+        assertEquals(listOf("get", "get", "get"), actions())
     }
 
     @Test fun expiredConfirmationAndChangedOwnerCannotReuseAReview() {

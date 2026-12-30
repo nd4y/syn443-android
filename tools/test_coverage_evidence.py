@@ -974,7 +974,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_mobile_invitation_requires_all_controller_link_ui_and_wire_outcomes(self):
         self.assert_named_outcome_gate('ADMIN_INVITATION_REQUIRED', [
             ('identity', 15, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 28, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 32, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing mobile invitation outcomes')
         root = Path(__file__).resolve().parent.parent
         required = {'io.syn443.identity.' + name for name in (
@@ -1647,7 +1647,9 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertIn('delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots', work_methods)
         controls = 'io.syn443.android.LocalSubscriptionControlsTest'
         ui_methods = {name for classname, name in observed if classname == controls}
-        self.assertEqual(9, len(ui_methods))
+        self.assertEqual(11, len(ui_methods))
+        self.assertIn('shortManualReplyRestartsStatusReadsForTheRequestedSlot', ui_methods)
+        self.assertIn('idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges', ui_methods)
         self.assertIn('providerUsageShowsOnlyFreshConsistentSubscriptionAmounts', ui_methods)
         self.assertIn('manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan', ui_methods)
         self.assertIn('separatesLastAttemptFromSuccessAndShowsEffectiveLimits', ui_methods)

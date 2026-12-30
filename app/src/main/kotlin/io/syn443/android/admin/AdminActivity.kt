@@ -498,15 +498,18 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     }
 
     suspend fun checkCardOwner(ticket: Long, device: String, owner: String, afterRead: Boolean = true,
-                               blockSent: Boolean = false): Boolean {
-        fun ownsCard() = current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
+                               blockSent: Boolean = false, onScreen: () -> Boolean = { true }): Boolean {
+        fun ownsCard() = onScreen() && current(ticket, favoriteOwner) && favoriteVisit == foregroundSession &&
             model.status.phase == AdminUiPhase.AUTHENTICATED && model.userFilter.owner == owner &&
             (model.selected == device || (blockSent && device.isNotEmpty() && model.selected.isEmpty() &&
                 model.cardFilteredOut && model.issuesOnly && model.page?.devices?.any { it.id == device } == true))
         // readResult can publish a body just before finishWorker clears busy.
         // Only poll local status after a finished read. Never retry the read.
         repeat(if (afterRead) 4 else 1) { attempt ->
-            if (attempt > 0) delay(50)
+            if (attempt > 0) {
+                if (!ownsCard()) return false
+                delay(50)
+            }
             if (!ownsCard()) return false
             val observed = status(ticket)
             if (!ownsCard()) return false
@@ -517,19 +520,21 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
 
     // A failed read can arrive after a generation change just like a
     // successful one. Only the local session check may be repeated.
-    suspend fun verifiedFailure(ticket: Long, cause: Exception, blockSent: Boolean = false): AdminUiFailure? {
+    suspend fun verifiedFailure(ticket: Long, cause: Exception, blockSent: Boolean = false,
+                                onScreen: () -> Boolean = { true }): AdminUiFailure? {
         if (cause is CancellationException) throw cause
-        if (!current(ticket, favoriteOwner) || favoriteVisit != foregroundSession) return null
+        if (!onScreen() || !current(ticket, favoriteOwner) || favoriteVisit != foregroundSession) return null
         val error = cause as? AdminUiFailure ?: AdminUiFailure("UNAVAILABLE")
         if (endsAdminVisit(error.code)) throw error
         return try {
-            if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner, blockSent = blockSent)) error else null
+            if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner, blockSent = blockSent,
+                    onScreen = onScreen)) error else null
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (statusFailure: Exception) {
             val code = (statusFailure as? AdminUiFailure)?.code ?: "UNAVAILABLE"
             if (endsAdminVisit(code)) throw statusFailure
-            if (current(ticket, favoriteOwner)) {
+            if (onScreen() && current(ticket, favoriteOwner)) {
                 model = AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE),
                     working = true, message = adminErrorText(code))
             }
@@ -637,15 +642,19 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     }
 
     val displayedReference = model.historyTarget()
+    val displayedPublication = model.configuration?.publicationRef
     val displayedOwner = model.configuration?.owner
-    fun comparePublications() {
-        val reference = displayedReference ?: return
+    fun readPublication(compare: Boolean) {
+        val reference = (if (compare) displayedReference else displayedPublication) ?: return
         val owner = displayedOwner ?: return
         val filter = displayedFilter.owner
-        fun sameReference() = model.historyTarget() == reference && model.configuration?.owner == owner
+        fun sameReference() = reference.device == selectedDevice && model.configuration?.owner == owner &&
+            (filter.isEmpty() || filter == owner) &&
+            (if (compare) model.historyTarget() else model.configuration?.publicationRef) == reference
         if (!cardActionAllowed() || !sameReference()) return
         focusManager.clearFocus()
         execute { ticket ->
+            if (!compare) model = model.copy(publication = null)
             suspend fun verified(afterRead: Boolean = true): Boolean {
                 expireReceipts()
                 return sameReference() && checkCardOwner(ticket, reference.device, filter, afterRead) && sameReference()
@@ -660,6 +669,14 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
             }
             try {
                 if (!verified(afterRead = false) || !inScope()) return@execute
+                if (!compare) {
+                    val facts = bridge.publication(favoriteOwner, reference)
+                    if (!verified()) return@execute
+                    if (facts.reference != reference) throw AdminUiFailure("INVALID_REPLY")
+                    if (!inScope()) return@execute
+                    model = model.copy(publication = facts)
+                    return@execute
+                }
                 val delta = bridge.publicationDelta(favoriteOwner, reference)
                 if (!verified()) return@execute
                 if (!delta.belongsTo(reference, owner)) throw AdminUiFailure("INVALID_REPLY")
@@ -668,6 +685,7 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
             } catch (cause: Exception) {
                 val error = verifiedFailure(ticket, cause) ?: return@execute
                 if (!sameReference()) return@execute
+                if (!compare) throw error
                 if (error.code == "ACCESS_DENIED") {
                     model = AdminUiModel(status = model.status, working = true, userFilter = AdminUserFilter(owner = filter),
                         message = "История недоступна. Проверьте права на обе публикации и их источники.")
@@ -825,6 +843,36 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     val browserVisit = resumedVisit
     fun browserForeground() = browserVisit > 0L && browserVisit == resumedVisit &&
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    fun openInvitedDevice(owner: String, device: String) {
+        val filter = displayedFilter.owner
+        if (!browserForeground() || !inventoryActionAllowed() || model.selected.isNotEmpty() ||
+            displayedFilter !== model.userFilter || (filter.isNotEmpty() && owner != filter)) return
+        execute { ticket ->
+            // The old scope remains in force until the whole new card is verified.
+            // No pending account, page or device is exposed to inventory actions.
+            model = AdminUiModel(status = model.status, working = true, favorites = model.favorites,
+                userFilter = AdminUserFilter(owner = filter))
+            fun onScreen() = browserForeground() && invitationVisit == null && model.editor == null
+            try {
+                bridge.readInvitedDevice(favoriteOwner, owner, device, verified = {
+                    // The preceding invite.get may still be releasing the controller.
+                    checkCardOwner(ticket, "", filter, onScreen = ::onScreen)
+                }) { page, configuration, runtime ->
+                    model = model.copy(userFilter = AdminUserFilter(owner = owner), page = page,
+                        activePrefix = device, searchText = device, selected = device,
+                        configuration = configuration, runtime = runtime).expireReports(readClock())
+                }
+            } catch (cause: Exception) {
+                val failure = verifiedFailure(ticket, cause, onScreen = ::onScreen) ?: return@execute
+                if (failure.code == "ACCESS_DENIED") {
+                    recentInvitation.clear()
+                    model = model.copy(favorites = emptyList())
+                }
+                throw failure
+            }
+        }
+    }
 
     val actions=AdminUiActions(
         invitations = {
@@ -1012,21 +1060,8 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
                 io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN,device=selectedDevice))
             if(current(ticket,favoriteOwner) && model.selected==selectedDevice)model=model.withEditorReply(selectedDevice,next)
         }},
-        comparePublications = ::comparePublications,
-        publication={
-            val reference=model.configuration?.publicationRef
-            val generation=model.status.generation
-            if(cardActionAllowed() && reference!=null && reference.device==selectedDevice)execute {ticket->
-                model=model.copy(publication = null, publicationDelta = null, historyError = "")
-                val next=bridge.publication(generation,reference)
-                val observed=status(ticket)
-                if(current(ticket,generation) && observed.phase==AdminUiPhase.AUTHENTICATED &&
-                    model.selected==reference.device && model.configuration?.publicationRef==reference) {
-                    if(next.reference!=reference)throw AdminUiFailure("INVALID_REPLY")
-                    model=model.copy(publication=next)
-                }
-            }
-        },
+        comparePublications = { readPublication(compare = true) },
+        publication = { readPublication(compare = false) },
     )
     val editor=model.editor
     val comparison=model.comparison
@@ -1070,7 +1105,13 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
             }
             AdminInvitationDialog(favoriteOwner, model.userFilter.owner, bridge,
                 close = { endVisit(false) }, sessionLost = { endVisit(true) },
-                elapsedMs = elapsedMs, recent = recentInvitation)
+                elapsedMs = elapsedMs, recent = recentInvitation,
+                openDevice = { owner, device ->
+                    if (isCurrent()) {
+                        endVisit(false)
+                        openInvitedDevice(owner, device)
+                    }
+                })
         }
     }
     else if(comparison!=null)AdminComparisonScreen(comparison,AdminComparisonActions(
