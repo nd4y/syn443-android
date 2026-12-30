@@ -53,6 +53,12 @@ partial report with the completed results and the remaining peers unprobed.
 The report stays unchanged if a blocked SDK call returns later. Another batch
 can start after all original workers have exited.
 
+A peer result belongs to one diagnostic job and its original VPN instance.
+When that instance is replaced or diagnostic access expires during a probe,
+the returning worker discards both replies and failures. The cancelled job
+cannot advance the cursor into a new peer batch. The worker slot stays
+occupied until outstanding SDK calls have returned.
+
 ## UI cancellation deadline
 
 The peer screen sends the cancellation on an IO worker and shows the request

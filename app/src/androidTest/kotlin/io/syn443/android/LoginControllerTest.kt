@@ -120,6 +120,7 @@ class LoginControllerTest {
         @Volatile var overlayCredentialLifetimeMs=300_000L
         @Volatile var holdOverlayFetch=false
         @Volatile var dropOverlayConsume=false
+        @Volatile var overlayConsumeStatus=200
         var beforeOverlayFetch:(()->Unit)?=null
         val overlayFetchEntered=CountDownLatch(1);val releaseOverlayFetch=CountDownLatch(1)
         var overlayReference=Identity.random()
@@ -144,6 +145,7 @@ class LoginControllerTest {
             if(consume) {
                 overlayConsumeBodies+=request.toString(Charsets.UTF_8)
                 if(dropOverlayConsume)throw java.io.IOException("synthetic lost overlay consumption ACK")
+                if(overlayConsumeStatus!=200)return reply(status=overlayConsumeStatus)
                 return reply(text="""{"consumed":true}""",timeMs=now()+overlayTimeAdvanceMs)
             }
             check(operation.getValue("reference").jsonPrimitive.content==b.reference && operation.getValue("version").jsonPrimitive.long==b.version)
@@ -4404,6 +4406,159 @@ class LoginControllerTest {
         assertFalse(org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0).has("setup_key"))
         assertEquals(1,f.server.overlayFetchBodies.size)
     }
+    @Test fun periodicOverlayErasureRetryPreservesOperationAndBackoffWithoutPolicy() {
+        val advance=AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.policyRefreshAfterMs=600_000
+            f.server.dropOverlayConsume=true
+            val (_,hash)=f.startKeylessOverlay()
+            val login=f.journal.snapshot()
+            val vault=OverlayVault(context,login.overlayNamespaces.single(),{true},{0},f.namespace)
+            val original=checkNotNull(vault.snapshot())
+            assertEquals(OverlayPhase.ERASED,original.phase)
+            val body=original.operation.body()
+            assertEquals(listOf(body),f.server.overlayConsumeBodies)
+            val before=checkNotNull(f.journal.readAssignment(login))
+            f.server.policyStatus=503
+            val start=f.server.paths.size
+            fun tick(ms:Long,expectedCount:Int) {
+                f.server.clockAdvanceMs=advance.addAndGet(ms)
+                f.controller.refreshAssignment(false);f.idle()
+                assertEquals(List(expectedCount){body},f.server.overlayConsumeBodies)
+            }
+            tick(5_000,2) // a second lost ACK
+            f.server.dropOverlayConsume=false
+            f.server.overlayConsumeStatus=429
+            tick(0,2)
+            tick(10_000,3)
+            f.server.overlayConsumeStatus=200
+            tick(20_000,3) // rate limit outlasts the ordinary exponential delay
+            assertEquals(original,vault.snapshot())
+            tick(40_000,4)
+            assertEquals(OverlayPhase.ACKNOWLEDGED,vault.snapshot()!!.phase)
+            tick(60_000,4)
+            assertEquals(listOf(body),f.server.overlayFetchBodies)
+            assertTrue(f.server.paths.drop(start).none{it=="/v1/device/policy" || it=="/v1/device/session/refresh"})
+            assertEquals(login,f.journal.snapshot())
+            val after=checkNotNull(f.journal.readAssignment(login))
+            assertEquals(before.time,after.time);assertEquals(before.journal.active,after.journal.active)
+            assertEquals("keyless",f.controller.overlayLaunchMode(hash));assertFalse(f.controller.overlayHasSetup(hash))
+        }
+    }
+
+    @Test fun coldOverlayErasureRetryYieldsToDuePolicyAndSurvivesItsFailure() {
+        val advance=AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.dropOverlayConsume=true
+            val (_,hash)=f.startKeylessOverlay()
+            val login=f.journal.snapshot()
+            val vault=OverlayVault(context,login.overlayNamespaces.single(),{true},{0},f.namespace)
+            val original=checkNotNull(vault.snapshot())
+            assertEquals(OverlayPhase.ERASED,original.phase)
+            f.server.policyStatus=503;f.server.dropOverlayConsume=false
+            f.restart()
+            assertEquals(original,vault.snapshot())
+            assertEquals("keyless",f.controller.overlayLaunchMode(hash))
+            val policy="/v1/device/policy"
+            val due=f.server.paths.size
+            // The access token has expired. Session renewal and the due policy
+            // read must run before cleanup, even though the ACK is also due.
+            f.server.clockAdvanceMs=advance.addAndGet(601_000)
+            assertTrue(f.controller.refreshAssignment(false));f.idle()
+            val refresh="/v1/device/session/refresh"
+            assertEquals(listOf(refresh,policy),f.server.paths.drop(due).filter{it==policy || it==refresh})
+            assertEquals(login.sessionGeneration+1,f.journal.snapshot().sessionGeneration)
+            assertEquals(listOf(original.operation.body()),f.server.overlayConsumeBodies)
+            assertEquals(original,vault.snapshot())
+            val start=f.server.paths.size
+            assertTrue(f.controller.refreshAssignment(false));f.idle()
+            assertEquals(listOf("/v1/device/overlay/consume"),f.server.paths.drop(start))
+            assertEquals(List(2){original.operation.body()},f.server.overlayConsumeBodies)
+            assertEquals(OverlayPhase.ACKNOWLEDGED,vault.snapshot()!!.phase)
+            assertEquals(original.identityEvidence,vault.snapshot()!!.identityEvidence)
+            assertEquals(1,f.server.overlayFetchBodies.size)
+            val raw=f.controller.assignedRuntime.config(f.journal.snapshot())
+            val outbound=org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace)))
+                .getJSONArray("outbounds").getJSONObject(0)
+            assertFalse(outbound.has("setup_key"))
+        }
+    }
+
+    @Test fun overlayErasureThrottleSurvivesGrantChangeForSamePeer() { verifyErasureThrottle(restart=false) }
+
+    @Test fun coldOverlayErasureWaitsThroughImmediatePolicyRefreshAfterThrottle() { verifyErasureThrottle(restart=true) }
+
+    private fun verifyErasureThrottle(restart:Boolean) {
+        val advance=AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.policyRefreshAfterMs=600_000;f.server.overlayConsumeStatus=429
+            val (_,activeHash)=f.startKeylessOverlay()
+            val login=f.journal.snapshot()
+            val vault=OverlayVault(context,login.overlayNamespaces.single(),{true},{0},f.namespace)
+            val erased=checkNotNull(vault.snapshot())
+            assertEquals(OverlayPhase.ERASED,erased.phase)
+            f.server.overlayConsumeStatus=200
+            if(restart) {
+                f.restart()
+                assertEquals(erased,vault.snapshot())
+                assertEquals(listOf(erased.operation.body()),f.server.overlayConsumeBodies)
+            }
+            f.server.overlayReference=Identity.random();f.server.overlayVersion=2
+            f.server.policyRevision=2;f.server.managedTag="renamed-home"
+            f.server.clockAdvanceMs=advance.addAndGet(5_000)
+            assertTrue(f.controller.refreshAssignment(true));f.idle()
+            val candidate=checkNotNull(f.controller.assignedRuntime.read(f.journal.snapshot()).candidate)
+            assertEquals(2L,candidate.payload.revision);assertNotEquals(activeHash,candidate.payload.contentHash)
+            assertEquals("keyless",f.controller.overlayLaunchMode(candidate.payload.contentHash))
+            assertEquals("keyless",f.controller.overlayLaunchMode(activeHash))
+            assertEquals(erased,vault.snapshot())
+            assertEquals(listOf(erased.operation.body()),f.server.overlayConsumeBodies)
+            f.server.clockAdvanceMs=advance.addAndGet(56_000)
+            assertTrue(f.controller.refreshAssignment(false));f.idle()
+            assertEquals(OverlayPhase.ACKNOWLEDGED,vault.snapshot()!!.phase)
+            assertEquals(List(2){erased.operation.body()},f.server.overlayConsumeBodies)
+            assertEquals(listOf(erased.operation.body()),f.server.overlayFetchBodies)
+        }
+    }
+
+    @Test fun overlayErasureRetryHonorsDenialAndQueuedLogout() {
+        for(code in listOf(401,403,200)) {
+            val advance=AtomicLong()
+            val beforeQueue=AtomicReference<(() -> Unit)?>(null)
+            fixture(beforeQueue={beforeQueue.getAndSet(null)?.invoke()},
+                monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+                f.server.dropOverlayConsume=true
+                val (session,_)=f.startKeylessOverlay()
+                val login=f.journal.snapshot()
+                val body=f.server.overlayConsumeBodies.single()
+                f.server.dropOverlayConsume=false;f.server.overlayConsumeStatus=code
+                f.server.clockAdvanceMs=advance.addAndGet(5_000)
+                if(code==200) {
+                    // Invalidate the admitted retry before the worker gets it.
+                    f.controller.overlayStopped(session)
+                    beforeQueue.set {f.controller.cancel()}
+                }
+                assertTrue(f.controller.refreshAssignment(false));f.idle()
+                assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+                if(code==200) {
+                    assertEquals(LoginPhase.SIGNED_OUT,f.journal.snapshot().phase)
+                    f.server.managedOverlayPolicy=false;f.server.subject="synthetic-other-owner"
+                    f.controller.callback(f.begin());f.idle()
+                    val other=f.journal.snapshot()
+                    assertEquals(LoginPhase.POLICY_CACHED,other.phase)
+                    assertNotEquals(login.ownerTag,other.ownerTag);assertNotEquals(login.generation,other.generation)
+                } else {
+                    assertEquals(LoginPhase.NEEDS_REAUTH,f.journal.snapshot().phase)
+                    assertFalse(f.controller.allowsConnect())
+                }
+                f.server.clockAdvanceMs=advance.addAndGet(10_000)
+                f.controller.refreshAssignment(false);f.idle()
+                assertEquals(List(if(code==200)1 else 2){body},f.server.overlayConsumeBodies)
+                assertEquals(1,f.server.overlayFetchBodies.size)
+            }
+        }
+    }
+
     private fun Fixture.startKeylessOverlay(beforeIdentity:(()->Unit)?=null): Pair<String,String> {
         server.policyReady=true
         server.managedOverlayPolicy=true

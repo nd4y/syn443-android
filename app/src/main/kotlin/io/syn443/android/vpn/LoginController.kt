@@ -225,6 +225,11 @@ class LoginController private constructor(private val context:android.app.Applic
     // conflict is only a hint to read signed policy, never a grant or an ACK.
     private class OverlayConflict(val operation:OverlayOperation,val generation:Long,var pending:Boolean=true)
     private val overlayConflicts=mutableMapOf<String,OverlayConflict>()
+    // RAM-only hints rebuilt from the vault on the identity worker. The
+    // supervisor never reads the ledger or keeps a credential to retry an ACK.
+    private class OverlayAck(val operation:OverlayOperation,val generation:Long,var lastAttempt:Long,
+        var retry:ProvisioningRetry=ProvisioningRetry(),var throttled:Boolean=false)
+    private val overlayAcks=mutableMapOf<String,OverlayAck>() // guarded by commands
     private data class ActivationDelivery(val generation:Long,val hash:String,val retryAt:Long,val done:Boolean)
     private var activationDelivery:ActivationDelivery?=null
     private data class PanelHint(val intent:LoginIntent,val untilElapsed:Long)
@@ -2232,7 +2237,7 @@ class LoginController private constructor(private val context:android.app.Applic
         return accepted
     }
     private fun clearOverlays() {
-        synchronized(commands) { inventoryOffer=null;inventoryObservation=null;overlayConflicts.clear() }
+        synchronized(commands) { inventoryOffer=null;inventoryObservation=null;overlayConflicts.clear();overlayAcks.clear() }
         lastOverlayFetch=0L;overlayRetry=ProvisioningRetry()
         overlayAuthority=null
         overlayOwnership.set(null)
@@ -2256,15 +2261,46 @@ class LoginController private constructor(private val context:android.app.Applic
         ManagedOverlay.namespace(binding.address),{record->overlayAdmitted(binding,hash,generation) &&
             runCatching{OverlayEnrollments.requireIdentity(record,binding,generation)}.isSuccess},
         {overlayWindow(hash,generation).upperMs},if(namespace=="device-login-v1")"managed-overlay-v1" else namespace)
+    private fun trackOverlayAck(s:LoginIntent,namespace:String,record:OverlayEnrollment?,restored:Boolean=false) {
+        synchronized(commands) {
+            val previous=overlayAcks[namespace]
+            if(previous==null && record?.phase!=OverlayPhase.ERASED)return
+            current(s)
+            if(record?.phase!=OverlayPhase.ERASED || record.loginGeneration!=s.generation)overlayAcks.remove(namespace)
+            else if(previous?.operation!=record.operation || previous.generation!=s.generation)
+                // ERASED survives process death, but the last HTTP status does not.
+                // Wait the full throttle interval on recovery, even when a fresh
+                // policy arrives immediately. A newly observed erasure can send now.
+                overlayAcks[namespace]=OverlayAck(record.operation,s.generation,elapsed(),throttled=restored)
+        }
+    }
     private fun overlayProvisioner(s:LoginIntent,p:LoginPayload,binding:OverlayCredentialBinding,hash:String,
-        protocol:AuthProtocol?=null,scope:IdentityScope?=null,network:Boolean=true):ManagedOverlayProvisioner {
+        protocol:AuthProtocol?=null,scope:IdentityScope?=null,network:Boolean=true,ackOnly:OverlayAck?=null):ManagedOverlayProvisioner {
         fun delivery(operation:OverlayOperation,consume:Boolean):OverlayDeliveryReply {
             if(!network)throw AuthException(AuthFailure.TRANSPORT)
             current(s)
-            if(!consume)lastOverlayFetch=elapsed()
+            if(ackOnly!=null)require(consume)
+            val ack=if(!consume) {lastOverlayFetch=elapsed();null} else synchronized(commands) {
+                val pending=overlayAcks[operation.namespace]?.takeIf{it.operation==operation && it.generation==s.generation}
+                if(ackOnly!=null)require(pending===ackOnly)
+                if(pending!=null) {
+                    val now=elapsed()
+                    // A policy read may still proceed while a 429 forbids the
+                    // same acknowledgement, even under a newer grant.
+                    if(ackOnly==null && pending.throttled &&
+                        pending.retry.admit(s.generation,now,pending.lastAttempt,true)==null)
+                        throw AuthException(AuthFailure.THROTTLED)
+                    pending.lastAttempt=now
+                }
+                pending
+            }
             fun request(api:AuthProtocol,child:IdentityScope)=try {
                 api.overlay(operation,consume,binding,checkNotNull(p.session),child)
             } catch(e:AuthException) {
+                if(ack!=null)synchronized(commands) {
+                    ack.throttled=e.reason==AuthFailure.THROTTLED
+                    if(ack.throttled)ack.lastAttempt=elapsed()
+                }
                 if(!consume && e.reason==AuthFailure.CONFLICT)synchronized(commands) {
                     current(s)
                     val prior=overlayConflicts[operation.namespace]
@@ -2276,7 +2312,9 @@ class LoginController private constructor(private val context:android.app.Applic
             }
             val delivered=if(protocol!=null)request(protocol,checkNotNull(scope))
                 else withProtocol(s,p.bootstrap){api,child->request(api,child)}
-            adoptOverlayTime(s,p,binding,hash,delivered.time)
+            // The standalone retry only settles the vault. It cannot refresh
+            // the session or re-anchor the policy's offline permit.
+            if(ackOnly==null)adoptOverlayTime(s,p,binding,hash,delivered.time)
             return delivered
         }
         return ManagedOverlayProvisioner(overlayVault(binding,hash,s.generation),overlaySdkStorage(),binding,s.generation,p.bootstrap.roots,
@@ -2284,7 +2322,13 @@ class LoginController private constructor(private val context:android.app.Applic
             {checkNotNull(delivery(it,false).envelope)},{delivery(it,true);Unit})
     }
     private fun consumeOverlay(provisioner:ManagedOverlayProvisioner) {
-        runCatching{provisioner.acknowledge()}.exceptionOrNull()?.let {e->
+        runCatching{provisioner.acknowledge()}.onSuccess {record->
+            synchronized(commands) {
+                val pending=overlayAcks[record.operation.namespace]
+                if(pending?.operation==record.operation && pending.generation==record.loginGeneration)
+                    overlayAcks.remove(record.operation.namespace)
+            }
+        }.exceptionOrNull()?.let {e->
             if(e is AuthException && e.reason in setOf(AuthFailure.ACCESS_DENIED,AuthFailure.REAUTHENTICATE))throw e
             if(e is LoginStorageException && e.reason==LoginStorageFailure.STALE)throw e
         }
@@ -2360,6 +2404,7 @@ class LoginController private constructor(private val context:android.app.Applic
             }
             overlayAuthority=OverlayAuthority(commandEpoch,s.generation,checkNotNull(assignment.time),bindings.toMap())
             overlayConflicts.keys.retainAll(namespaces)
+            overlayAcks.keys.retainAll(namespaces)
             val keep=overlayMaterials.filter{(hash,material)->bindings[hash]==material.binding && material.authorized() &&
                 (targets!=null && material.namespace !in targets ||
                     material.namespace !in invalid && (material.launchMode!="enrolling" || material.namespace !in recovery) &&
@@ -2374,8 +2419,9 @@ class LoginController private constructor(private val context:android.app.Applic
         // the candidate (versions are ordered candidate, active). Once confirmed,
         // both configs can independently prepare the same keyless SDK identity.
         val confirmed=mutableMapOf<String,String>()
-        val selected=preparing.entries.groupBy{ManagedOverlay.namespace(it.value.address)}.values.flatMap{group->
+        val selected=preparing.entries.groupBy{ManagedOverlay.namespace(it.value.address)}.flatMap{(owned,group)->
             val first=group.first();val record=overlayVault(first.value,first.key,s.generation).snapshot()
+            trackOverlayAck(s,owned,record,restored=true)
             // A candidate and its active predecessor can both probe the same
             // sealed identity without replacing or consuming its pending operation.
             val canProbe=record!=null && record.operation.namespace in recovery && record.phase in setOf(
@@ -2406,10 +2452,12 @@ class LoginController private constructor(private val context:android.app.Applic
                 obsolete.values.forEach{it.close()}
             }
         }
+        val attempted=mutableSetOf<String>()
         for((hash,binding) in bindings) {
             if(hash !in selected)continue
             if(overlayMaterials[hash]?.let{!it.waiting && (it.available() || it.authorized() && overlayOwner?.hash==hash)}==true) {
-                if(network && overlayVault(binding,hash,s.generation).snapshot()?.phase==OverlayPhase.ERASED)
+                if(network && attempted.add(ManagedOverlay.namespace(binding.address)) &&
+                    overlayVault(binding,hash,s.generation).snapshot()?.phase==OverlayPhase.ERASED)
                     consumeOverlay(overlayProvisioner(s,p,binding,hash,protocol,scope))
                 continue
             }
@@ -2423,7 +2471,9 @@ class LoginController private constructor(private val context:android.app.Applic
                     current(s);material.requireCurrent()
                     val old=overlayMaterials[hash];overlayMaterials=(overlayMaterials+(hash to material)).toMap();old?.close();secret=null
                 }}catch(e:Exception){material.close();throw e}
-                if(network && record.phase==OverlayPhase.ERASED)
+                // prepare() can complete interrupted erasure locally.
+                trackOverlayAck(s,material.namespace,record)
+                if(network && record.phase==OverlayPhase.ERASED && attempted.add(material.namespace))
                     consumeOverlay(overlayProvisioner(s,p,binding,hash,protocol,scope))
             } catch(e:AuthException) {
                 if(e.reason !in setOf(AuthFailure.TRANSPORT,AuthFailure.THROTTLED,AuthFailure.UNAVAILABLE,
@@ -2489,6 +2539,7 @@ class LoginController private constructor(private val context:android.app.Applic
             fun text(key:String)=proof.getValue(key).let{require(it is kotlinx.serialization.json.JsonPrimitive && it.isString);it.content}
             val provisioner=overlayProvisioner(s,p,binding,hash)
             val registered=provisioner.registered(text("namespace"),text("identityEvidence"),::owned)
+            trackOverlayAck(s,registered.operation.namespace,registered)
             val material=OverlayRuntimeMaterial(binding,hash,s.generation,registered.identityEvidence,null,
                 {overlayAdmitted(binding,hash,s.generation)},{overlayWindow(hash,s.generation)})
             synchronized(commands) {
@@ -2607,7 +2658,8 @@ class LoginController private constructor(private val context:android.app.Applic
             }
         }
         if(interrupted==null && !assignmentRefreshDue(now-previous,remaining,force))return !force && visibleGeneration==null &&
-            (refreshOverlayCredential() || reportActivation() || syncDeviceSubscription() || syncTechnicalTelemetry() || syncRuntimeObservation())
+            (refreshOverlayCredential() || retryOverlayAck(s) || reportActivation() || syncDeviceSubscription() ||
+                syncTechnicalTelemetry() || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous &&
             (interrupted==null || interruptedRefreshFor(s)===interrupted && !refreshReplayExpired(s))},
@@ -3120,6 +3172,43 @@ class LoginController private constructor(private val context:android.app.Applic
             synchronized(commands) {
                 current(expected)
                 activationDelivery=ActivationDelivery(expected.generation,report.envelopeHash,0,true)
+            }
+        }
+    }
+    /** Only idle supervisor ticks between policy reads may admit one operation.
+     * acknowledge() re-reads ERASED under the current identity and commits by CAS.
+     * Never prepare a grant or refresh a session just to finish this cleanup. */
+    private fun retryOverlayAck(s:LoginIntent):Boolean {
+        lateinit var ack:OverlayAck
+        lateinit var material:OverlayRuntimeMaterial
+        return submitIfIdle(quiet=true,admit={
+            if(overlayAcks.isEmpty() || s.phase!=LoginPhase.POLICY_CACHED)false
+            else overlayMaterials.values.any {candidate->
+                val pending=overlayAcks[candidate.namespace] ?: return@any false
+                if(pending.generation!=s.generation || candidate.loginGeneration!=s.generation ||
+                    candidate.launchMode!="keyless")return@any false
+                val next=pending.retry.admit(s.generation,elapsed(),pending.lastAttempt,pending.throttled) ?: return@any false
+                if(!candidate.available() || runCatching {
+                    val session=checkNotNull(committedPayload(s).session)
+                    session.time.window(session.time.boot,elapsed()).upperMs>=session.session.accessUntilMs ||
+                        assignedRuntime.read(s).state.journal.phase=="applying"
+                }.getOrDefault(true))return@any false
+                ack=pending;material=candidate;pending.retry=next
+                true
+            }
+        }) {
+            current(s)
+            if(!material.available() || overlayMaterials[material.configHash]!==material)return@submitIfIdle
+            val p=committedPayload(s)
+            val session=checkNotNull(p.session)
+            if(session.time.window(boot(),elapsed()).upperMs>=session.session.accessUntilMs)return@submitIfIdle
+            try {
+                consumeOverlay(overlayProvisioner(s,p,material.binding,material.configHash,ackOnly=ack))
+            } catch(e:AuthException) {
+                // Optional cleanup preserves an earlier policy error, but a
+                // definitive server refusal still withdraws shared authority.
+                if(e.reason in setOf(AuthFailure.ACCESS_DENIED,AuthFailure.REAUTHENTICATE))handleSessionFailure(e.reason)
+                throw e
             }
         }
     }

@@ -1397,30 +1397,44 @@ diff --git a/protocol/group/selector.go b/protocol/group/selector.go
 index 1cb8b01..58dad43 100644
 --- a/protocol/group/selector.go
 +++ b/protocol/group/selector.go
-@@ -145,7 +145,10 @@
+@@ -145,7 +145,17 @@
  }
 
  func (s *Selector) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 -	conn, err := s.selected.Load().DialContext(ctx, network, destination)
++	return s.dialWithChoice(ctx, network, destination, nil)
++}
++
++func (s *Selector) dialWithChoice(ctx context.Context, network string, destination M.Socksaddr, choice *string) (net.Conn, error) {
 +	selected := s.selected.Load()
++	if choice != nil {
++		*choice = selected.Tag()
++	}
 +	adapter.ObserveRouteChoice(ctx, s, selected)
 +	observeTCPChoice(ctx, network, s, selected)
 +	conn, err := selected.DialContext(ctx, network, destination)
  	if err != nil {
  		return nil, err
  	}
-@@ -153,7 +156,9 @@
+@@ -153,7 +163,16 @@
  }
 
  func (s *Selector) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 -	conn, err := s.selected.Load().ListenPacket(ctx, destination)
++	return s.listenWithChoice(ctx, destination, nil)
++}
++
++func (s *Selector) listenWithChoice(ctx context.Context, destination M.Socksaddr, choice *string) (net.PacketConn, error) {
 +	selected := s.selected.Load()
++	if choice != nil {
++		*choice = selected.Tag()
++	}
 +	adapter.ObserveRouteChoice(ctx, s, selected)
 +	conn, err := selected.ListenPacket(ctx, destination)
  	if err != nil {
  		return nil, err
  	}
-@@ -163,6 +168,7 @@
+@@ -163,6 +182,7 @@
  func (s *Selector) NewConnectionEx(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
  	ctx = interrupt.ContextWithIsExternalConnection(ctx)
  	selected := s.selected.Load()
@@ -1428,7 +1442,7 @@ index 1cb8b01..58dad43 100644
  	if outboundHandler, isHandler := selected.(adapter.ConnectionHandlerEx); isHandler {
  		outboundHandler.NewConnectionEx(ctx, conn, metadata, onClose)
  	} else {
-@@ -173,6 +179,7 @@
+@@ -173,6 +193,7 @@
  func (s *Selector) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
  	ctx = interrupt.ContextWithIsExternalConnection(ctx)
  	selected := s.selected.Load()
@@ -1529,7 +1543,7 @@ index 730040f..c738a2c 100644
  	}
  	return ""
  }
-@@ -115,47 +130,89 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +130,126 @@ func (s *URLTest) CheckOutbounds() {
  	s.group.CheckOutbounds(true)
  }
  
@@ -1556,7 +1570,14 @@ index 730040f..c738a2c 100644
 +	}
 +}
 +
++// A parent URLTest keys history by the immediate member of a nested
++// group. Return the choice from the actual delegation; a later Now() can
++// name a different exit, or a TCP winner for a failed packet bind.
  func (s *URLTest) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	return s.dialWithChoice(ctx, network, destination, nil)
++}
++
++func (s *URLTest) dialWithChoice(ctx context.Context, network string, destination M.Socksaddr, choice *string) (net.Conn, error) {
  	s.group.Touch()
 -	var outbound adapter.Outbound
 -	switch N.NetworkName(network) {
@@ -1577,13 +1598,27 @@ index 730040f..c738a2c 100644
 +	if err != nil {
 +		return nil, err
  	}
++	if choice != nil {
++		*choice = outbound.Tag()
++	}
 +	adapter.ObserveRouteChoice(ctx, s, outbound)
 +	observeTCPChoice(ctx, network, s, outbound)
 +	var earlyStart time.Time
 +	if earlyTUN(ctx, network, destination) {
 +		earlyStart = time.Now()
 +	}
- 	conn, err := outbound.DialContext(ctx, network, destination)
+-	conn, err := outbound.DialContext(ctx, network, destination)
++	var conn net.Conn
++	var tag string
++	switch member := outbound.(type) {
++	case *Selector:
++		conn, err = member.dialWithChoice(ctx, network, destination, &tag)
++	case *URLTest:
++		conn, err = member.dialWithChoice(ctx, network, destination, &tag)
++	default:
++		tag = outbound.Tag()
++		conn, err = outbound.DialContext(ctx, network, destination)
++	}
  	if err == nil {
 -		return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
 +		external := interrupt.IsExternalConnectionFromContext(ctx)
@@ -1605,11 +1640,15 @@ index 730040f..c738a2c 100644
  	}
  	s.logger.ErrorContext(ctx, err)
 -	s.group.history.DeleteURLTestHistory(outbound.Tag())
-+	s.group.forgetFailedDial(ctx, generation, N.NetworkName(network), RealTag(outbound), err)
++	s.group.forgetFailedDial(ctx, generation, N.NetworkName(network), tag, err)
  	return nil, err
  }
  
  func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	return s.listenWithChoice(ctx, destination, nil)
++}
++
++func (s *URLTest) listenWithChoice(ctx context.Context, destination M.Socksaddr, choice *string) (net.PacketConn, error) {
  	s.group.Touch()
 -	outbound := s.group.selectedOutboundUDP
 -	if outbound == nil {
@@ -1621,8 +1660,22 @@ index 730040f..c738a2c 100644
 +	if err != nil {
 +		return nil, err
  	}
++	if choice != nil {
++		*choice = outbound.Tag()
++	}
 +	adapter.ObserveRouteChoice(ctx, s, outbound)
- 	conn, err := outbound.ListenPacket(ctx, destination)
+-	conn, err := outbound.ListenPacket(ctx, destination)
++	var conn net.PacketConn
++	var tag string
++	switch member := outbound.(type) {
++	case *Selector:
++		conn, err = member.listenWithChoice(ctx, destination, &tag)
++	case *URLTest:
++		conn, err = member.listenWithChoice(ctx, destination, &tag)
++	default:
++		tag = outbound.Tag()
++		conn, err = outbound.ListenPacket(ctx, destination)
++	}
  	if err == nil {
 -		return s.group.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
 +		external := interrupt.IsExternalConnectionFromContext(ctx)
@@ -1637,11 +1690,11 @@ index 730040f..c738a2c 100644
  	}
  	s.logger.ErrorContext(ctx, err)
 -	s.group.history.DeleteURLTestHistory(outbound.Tag())
-+	s.group.forgetFailedDial(ctx, generation, N.NetworkUDP, RealTag(outbound), err)
++	s.group.forgetFailedDial(ctx, generation, N.NetworkUDP, tag, err)
  	return nil, err
  }
  
-@@ -171,12 +228,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -171,12 +265,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
  
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
@@ -1657,7 +1710,7 @@ index 730040f..c738a2c 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +246,25 @@ type URLTestGroup struct {
+@@ -192,14 +283,25 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1683,7 +1736,7 @@ index 730040f..c738a2c 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +294,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +331,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1693,7 +1746,7 @@ index 730040f..c738a2c 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +305,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +342,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1716,7 +1769,7 @@ index 730040f..c738a2c 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +347,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +384,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1724,7 +1777,7 @@ index 730040f..c738a2c 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +362,37 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +399,37 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1764,7 +1817,7 @@ index 730040f..c738a2c 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +402,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +439,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1773,7 +1826,7 @@ index 730040f..c738a2c 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +458,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +495,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1813,7 +1866,7 @@ index 730040f..c738a2c 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +495,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +532,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -2169,7 +2222,7 @@ index 0000000..504e59f
 +// learned by the current network/box from shared storage. Caller cancellation
 +// is also not evidence that a member is unavailable.
 +func (g *URLTestGroup) forgetFailedDial(ctx context.Context, generation uint64, network, tag string, err error) {
-+	if errors.Is(err, C.ErrSOCKS4AddressFamily) {
++	if tag == "" || errors.Is(err, C.ErrSOCKS4AddressFamily) {
 +		return
 +	}
 +	g.selectionAccess.Lock()
@@ -3224,7 +3277,7 @@ new file mode 100644
 index 0000000..39894b6
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1570 @@
+@@ -0,0 +1,1646 @@
 +package group
 +
 +import (
@@ -3497,7 +3550,83 @@ index 0000000..39894b6
 +	}
 +}
 +
++type failedChoiceObserver func(group, member adapter.Outbound)
++
++func (f failedChoiceObserver) Selected(group, member adapter.Outbound) { f(group, member) }
++func (failedChoiceObserver) Reply(int64)                               {}
++
++func testSelectorFailureAttribution(t *testing.T) {
++	for _, operation := range []string{"tcp", "udp", "packet"} {
++		t.Run(operation, func(t *testing.T) {
++			g := newHealthGroup(t, unavailable, unavailable)
++			g.udpLink = "udp://127.0.0.1:53"
++			a, b := g.outbounds[0].(*healthOutbound), g.outbounds[1]
++			pick := &Selector{
++				Adapter:        outbound.NewAdapter("selector", "pick", nil, []string{"a", "b"}),
++				ctx:            t.Context(),
++				outbounds:      map[string]adapter.Outbound{"a": a, "b": b},
++				interruptGroup: interrupt.NewGroup(),
++			}
++			pick.selected.Store(b)
++			g.outbounds[0] = pick
++			for _, history := range []adapter.URLTestHistoryStorage{g.history, g.udpHistory} {
++				history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
++				history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
++			}
++			s := &URLTest{group: g, logger: log.NewNOPFactory().NewLogger("test")}
++			// The parent sees B. Switch to A before the selector loads its
++			// member, then back to B as soon as the selector reports dispatch.
++			// Neither the initial nor the final Now() identifies the failed dial.
++			var choices, tcpChoices []string
++			ctx := adapter.WithRoutedFlow(t.Context(), failedChoiceObserver(func(group, member adapter.Outbound) {
++				choices = append(choices, member.Tag())
++				switch group {
++				case s:
++					if member != pick || !pick.SelectOutbound("a") {
++						t.Fatal("expected the manual branch")
++					}
++				case pick:
++					if member != a || !pick.SelectOutbound("b") {
++						t.Fatal("expected dispatch through the first member")
++					}
++				default:
++					t.Fatal("unexpected nested group")
++				}
++			}))
++			ctx = WithTCPChoiceObserver(ctx, func(_, tag string) { tcpChoices = append(tcpChoices, tag) })
++			failed := errors.New("retired member failed")
++			a.dial = func(context.Context) (net.Conn, error) { return nil, failed }
++			a.udpDial = a.dial
++			a.packet = func(context.Context) (net.PacketConn, error) { return nil, failed }
++			var err error
++			if operation == "packet" {
++				_, err = s.ListenPacket(ctx, M.Socksaddr{})
++			} else {
++				_, err = s.DialContext(ctx, operation, M.Socksaddr{})
++			}
++			if !errors.Is(err, failed) || pick.Now() != "b" || strings.Join(choices, ",") != "pick,a" {
++				t.Fatal("the failing member or the observed path changed")
++			}
++			failedHistory, otherHistory := g.udpHistory, g.history
++			wantTCP := ""
++			if operation == "tcp" {
++				failedHistory, otherHistory = g.history, g.udpHistory
++				wantTCP = "pick,a"
++			}
++			if strings.Join(tcpChoices, ",") != wantTCP || failedHistory.LoadURLTestHistory("a") != nil ||
++				failedHistory.LoadURLTestHistory("b") == nil || otherHistory.LoadURLTestHistory("a") == nil ||
++				otherHistory.LoadURLTestHistory("b") == nil {
++				t.Fatal("the failure must retire only the dispatched member and protocol")
++			}
++			if tcp, udp := s.PassiveSelection(); tcp != "pick" || udp != "pick" || g.checking.Load() {
++				t.Fatal("the fresh manual choice must stay usable without another scan")
++			}
++		})
++	}
++}
++
 +func TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate(t *testing.T) {
++	t.Run("selector", testSelectorFailureAttribution)
 +	g := newHealthGroup(t, unavailable, unavailable)
 +	g.udpLink = "udp://127.0.0.1:53"
 +	s := &URLTest{group: g}

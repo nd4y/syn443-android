@@ -1864,6 +1864,27 @@ report test uses a completed diagnostics page and an open proxy path to
 verify that Stop, owner replacement and generation or network changes
 discard every section in the status response.
 
+## Late network results and registration receipts
+
+The ordinary and race-enabled native jobs require separate TCP, connected
+UDP and packet outcomes for a nested manual selector. Switch the selected
+member from B to A before delegation and back to B before A fails. Only
+A's history for the failed transport may change. Check the observer, the
+other transport and the choice visible before another active test.
+
+During a manual NetBird peer check, block four calls, retire the owner or
+its lease, then release one call. Its result must cancel the job without
+renewing the page cursor, recording a new RTT or starting a fifth probe.
+Late completions and deadline callbacks must leave the final report intact.
+
+After a confirmed peer registration, lose the response to the erasure
+receipt and let the existing supervisor retry the same operation. Exercise
+cold recovery, a due policy refresh, unavailable policy delivery, provider
+throttling, authorization loss and logout. Restart with an unconfirmed
+receipt and a successful policy refresh before the throttle interval ends.
+The first retry still waits a full minute. It cannot fetch another
+key, repeat registration or extend the VPN permit.
+
 ## Interrupted NetBird registration
 
 Exercise setup admission at the real management client call site with an

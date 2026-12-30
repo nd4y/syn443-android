@@ -1539,6 +1539,30 @@ class CoverageEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 exec(gate, {'mode': 'emulator', 'identities': list((cases - {missing}) | {('other', missing[1])})})
 
+    def test_overlay_erasure_requires_each_owner_bound_retry(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        declared, guard = [node for node in ast.parse(source).body
+                           if isinstance(node, (ast.Assign, ast.If)) and
+                           any(isinstance(c, ast.Name) and c.id == 'OVERLAY_ERASURE_REQUIRED'
+                               for c in ast.walk(node))]
+        required = list(ast.literal_eval(declared.value))
+        self.assertEqual(len(required), 5)
+        file = root / 'app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt'
+        methods = re.findall(r'@Test\s+fun\s+(\w+)\s*\(', file.read_text(encoding='utf-8'))
+        gate = compile(ast.Module(body=[declared, guard], type_ignores=[]), '<overlay-erasure>', 'exec')
+        full = required + [('existing', 'baseline')]
+        scope = {'minimum': 1, 'mode': 'emulator', 'identities': full}
+        exec(gate, scope)
+        self.assertEqual(scope['minimum'], len(full))
+        for i, (owner, method) in enumerate(required):
+            self.assertEqual(owner, 'io.syn443.android.LoginControllerTest')
+            self.assertEqual(methods.count(method), 1)
+            for bad in (required, full[:i] + full[i + 1:], full + [(owner, method)],
+                        full[:i] + [('other', method)] + full[i + 1:]):
+                with self.subTest(method=method, records=bad), self.assertRaises(AssertionError):
+                    exec(gate, {'mode': 'emulator', 'minimum': 1, 'identities': bad})
+
     def test_subscription_expiry_requires_each_exact_result_and_source(self):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')

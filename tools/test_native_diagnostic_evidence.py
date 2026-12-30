@@ -67,6 +67,9 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         gates = re.findall(r'for test in ([^;]+); do\n([^\n]+)', script)
         streams = [body for names, body in gates if name in names.split()]
         self.assertEqual(len(streams), 2)
+        for names, _ in gates:
+            if name in names.split():
+                self.assertEqual(names.split().count(name + '/selector/{tcp,udp,packet}'), 1)
         for body, stream in zip(streams, ('early-tcp-tests', 'native-patched-race-tests')):
             self.assertIn(f'"$work/{stream}.jsonl"', body)
             self.assertIn('.Package == "github.com/sagernet/sing-box/protocol/group"', body)
@@ -217,7 +220,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                     verify(others + extra, names, package)
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(27, verify(self.rows()))
+        self.assertEqual(30, verify(self.rows()))
 
     def test_underlay_exit_and_handover_are_required_in_both_streams(self):
         root = Path(__file__).resolve().parents[1]
@@ -242,6 +245,23 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             for result in ([], self.rows({name}, terminal='skip'), self.rows({name}, terminal='fail')):
                 with self.subTest(name=name), self.assertRaises(AssertionError):
                     verify(self.rows(REQUIRED - {name}) + result)
+
+    def test_retired_peer_results_cannot_pass_with_another_package_or_missing_case(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'native/engine-netbird/diagnostic_deadline_test.go').read_text(encoding='utf-8')
+        cases = (
+            'TestDiagnosticPeerReplyCannotOutliveLease',
+            'TestDiagnosticPeerFailureCannotOutliveOwner',
+            'TestDiagnosticTerminalCallbacksCannotAdvanceRetiredCursor',
+        )
+        for name in cases:
+            self.assertIn(name, REQUIRED)
+            self.assertEqual(source.count('func ' + name + '(t *testing.T)'), 1)
+            others = self.rows(REQUIRED - {name})
+            for extra in ([], self.rows({name}, terminal='skip'), self.rows({name}, terminal='fail'),
+                          self.rows({name}, package='io.syn443/bridge'), self.rows({name}) * 2):
+                with self.subTest(case=name, records=extra), self.assertRaises(AssertionError):
+                    verify(others + extra)
 
     def test_epoch_evidence_requires_every_handover_case(self):
         root = Path(__file__).resolve().parents[1]
