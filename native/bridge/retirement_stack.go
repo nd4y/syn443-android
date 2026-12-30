@@ -63,7 +63,7 @@ type stopPath struct {
 
 func (s *stopPath) visit(fn string) int32 {
 	switch fn {
-	case "io.syn443/bridge.(*routeRunner).stop":
+	case "io.syn443/bridge.(*routeRunner).stop", "io.syn443/bridge.(*routeRunner).retire":
 		s.routes = true
 	case "io.syn443/bridge.(*privateAdaptiveOwner).Close":
 		s.adaptive = true

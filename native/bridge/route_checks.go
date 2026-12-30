@@ -85,6 +85,8 @@ type routeRunner struct {
 	assigned       *AssignedRouteCheck
 	ownerEpoch     atomic.Uint64
 	management     atomic.Pointer[context.CancelFunc]
+	trial          atomic.Pointer[TrialServiceCheck]
+	trialReady     bool
 	report         routeReport
 	exits          routeProbeExits
 	nodes          map[string]routeNode       // Immutable once a runtime starts.
@@ -236,6 +238,16 @@ func (r *routeRunner) snapshot() string {
 	}
 	return string(b)
 }
+
+// retire closes admission and revokes existing work in the same critical
+// section. Keep this frame distinct from a lease change for stop diagnostics.
+func (r *routeRunner) retire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.trialReady = false
+	r.stopLocked()
+}
+
 func (r *routeRunner) stop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -518,7 +530,7 @@ func (r *routeRunner) start(raw string) bool {
 	return r.startPlans(q, nil)
 }
 
-// Ordinary and assigned checks share the same worker slot and drain boundary.
+// Ordinary checks, assigned checks and anonymous trials share the same slot and drain boundary.
 func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) bool {
 	for _, p := range q.Routes {
 		if !r.exits.permits(p.Outbound, p.Checks, p.Profile) {
@@ -530,7 +542,7 @@ func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) b
 	}
 	r.mu.Lock()
 	// One batch at a time; a stuck or cancelled dial cannot grow worker count.
-	if r.busy || r.ctx.Err() != nil || assigned != nil && !assigned.current() {
+	if r.busy || r.trial.Load() != nil || r.ctx.Err() != nil || assigned != nil && !assigned.current() {
 		r.mu.Unlock()
 		return false
 	}

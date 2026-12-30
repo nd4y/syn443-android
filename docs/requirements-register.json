@@ -4602,10 +4602,15 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalTrialJournal.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#managementLossRequiresFreshAuthorizedRollbackProof",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#interruptedClaimRestoresOnceWithoutReplayingCandidate"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#interruptedClaimRestoresOnceWithoutReplayingCandidate",
+        "native/bridge/trial_service.go",
+        "native/bridge/trial_service_route.go",
+        "native/bridge/trial_service_https.go",
+        "native/bridge/trial_service_wire_test.go",
+        "tools/check_native_diagnostic_evidence.py"
       ],
-      "implementationScope": "A worker adapter checks the scoped permit and exact candidate, records each handoff once with Android Keystore and requires a fresh health batch after restoration. The hosted scenarios use synthetic signatures, controlled clocks and isolated journals.",
-      "remainingScope": "Production delivery, explicit foreground review, candidate-specific management preflight, native handoff and watchdog, retained diagnostics and physical loss of panel access with automatic restoration remain open."
+      "implementationScope": "A worker adapter checks the scoped permit and exact candidate, records each handoff once with Android Keystore and requires a fresh health batch after restoration. The hosted scenarios use synthetic signatures, controlled clocks and isolated journals. A one-use native check exercises the anonymous service descriptor over a static candidate without changing the baseline. Its loopback cases cover cancellation and elapsed boot time during TLS.",
+      "remainingScope": "Production delivery, foreground review, binding the accepted permit and service proof to the active Android host, a watchdog, retained diagnostics and physical recovery from loss of panel access remain open."
     },
     {
       "id": "AC32",

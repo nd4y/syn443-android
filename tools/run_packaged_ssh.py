@@ -104,7 +104,8 @@ def device_channel(device):
     if len(lines) == 2 and lines[1] == b"INSTRUMENTATION_CODE: 0":
         failure = re.fullmatch(
             rb"INSTRUMENTATION_RESULT: packagedSsh=failed-"
-            rb"(setup|(?:valid|invalid)-(?:entry|header|check|outcome|outbound|inbound|traps))", lines[0])
+            rb"(setup|(?:valid|invalid)-(?:entry|header|check|outcome|close|traps|"
+            rb"(?:outbound|inbound)(?:-(?:prefix|read|write|shutdown))?))", lines[0])
         if failure:
             raise FixtureError("device rejected at " + failure[1].decode("ascii"))
     if len(lines) != 2 or lines[1] != b"INSTRUMENTATION_CODE: -1":

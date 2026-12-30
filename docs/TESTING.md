@@ -2002,6 +2002,19 @@ identity changes, exclusive deadlines and the time and restart budget
 for rolling back. Replacing a named test with an unrelated success fails
 the hosted evidence checks, even when totals match.
 
+For a candidate path, both native jobs require 26 named trial service outcomes
+from the bridge. They include a real loopback TLS request through HTTP CONNECT
+and through SOCKS5 plus CONNECT. The fixtures refuse the test CA under system
+trust, withhold direct fallback, interrupt a partial response and move the
+boot clock to the deadline while TLS is in progress. No HTTP request may
+reach the server after expiry. A successful response must leave the baseline
+outbound unchanged and release the temporary worker before another check starts.
+
+In the packaged SSH check, a valid exchange drains the server response before
+the runtime closes. A refused pin still closes the client first. Both
+directions must transfer SSH identification, payload and EOF before the same
+14-second deadline. Only a fixed set of stage names is available on error.
+
 ## Lost session reply during chat
 
 The emulator drops a refresh response after the synthetic server rotates the

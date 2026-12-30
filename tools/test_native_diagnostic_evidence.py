@@ -9,6 +9,28 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
     def rows(self, names=REQUIRED, terminal='pass', package='io.syn443/engine-netbird'):
         return [json.dumps({'Action': action, 'Package': package, 'Test': name}) for name in sorted(names) for action in ('run', terminal)]
 
+    def test_trial_service_requires_the_actual_owner_and_both_transport_streams(self):
+        from check_native_diagnostic_evidence import TRIAL_SERVICE_REQUIRED as names
+        package = 'io.syn443/bridge'
+        self.assertEqual(26, verify(self.rows(names, package=package), names, package))
+        script = (Path(__file__).resolve().parents[1] / 'native/build_engine.sh').read_text(encoding='utf-8')
+        for stream in ('native', 'native-race'):
+            self.assertIn(f'check_native_diagnostic_evidence.py" "$work/{stream}-tests.jsonl" --trial-service', script)
+        for case in ('TestTrialServiceAdmissionBoundsAndSingleUse',
+                     'TestTrialServiceRouteBindsExactBytesAndBounds',
+                     'TestTrialServiceHTTPSRejectsAmbiguousResponses',
+                     'TestTrialServiceRetirementFailureNeverReleasesReservation',
+                     'TestTrialServiceWireConnectAndTwoHopRetireOnce/socks-http',
+                     'TestTrialServiceWireSuspendBeforeGet/at-deadline',
+                     'TestTrialServiceWireNetworkChangeCancelsBlockedReply/network',
+                     'TestTrialServiceWireRejectsProbeOverlap'):
+            self.assertIn(case, names)
+            missing = self.rows(names - {case}, package=package)
+            for substitute in ([], self.rows({case}), self.rows({case}, 'skip', package),
+                               self.rows({case}, package=package) * 2):
+                with self.assertRaises(AssertionError):
+                    verify(missing + substitute, names, package)
+
     def test_transport_matrix_requires_both_rule_set_paths_and_live_counters(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'

@@ -212,6 +212,35 @@ STOP_REQUIRED = {
     'TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock',
 }
 
+TRIAL_SERVICE_REQUIRED = {
+    'TestTrialServiceAbandonedHandleExpiresWithoutExchange',
+    'TestTrialServiceAdmissionBoundsAndSingleUse',
+    'TestTrialServiceBaselineDoesNotSubstituteDNS',
+    'TestTrialServiceHTTPSExactRequestAndBoundedReply',
+    'TestTrialServiceHTTPSRejectsAmbiguousResponses',
+    'TestTrialServiceHTTPSRejectsUntrustedOrCancelledExchange',
+    'TestTrialServicePreparedHandleCannotOutliveAuthority',
+    'TestTrialServiceRetirementFailureNeverReleasesReservation',
+    'TestTrialServiceRouteBindsExactBytesAndBounds',
+    'TestTrialServiceRouteCompiledDetours',
+    'TestTrialServiceRouteKotlinCandidate',
+    'TestTrialServiceRouteRejectsAmbiguousPaths',
+    'TestTrialServiceRouteRejectsProfileSubstitution',
+    'TestTrialServiceURLBoundToControlOrigin',
+    'TestTrialServiceWireConnectAndTwoHopRetireOnce',
+    'TestTrialServiceWireConnectAndTwoHopRetireOnce/http',
+    'TestTrialServiceWireConnectAndTwoHopRetireOnce/socks-http',
+    'TestTrialServiceWireConnectAndTwoHopRetireOnce/system-trust',
+    'TestTrialServiceWireNetworkChangeCancelsBlockedReply',
+    'TestTrialServiceWireNetworkChangeCancelsBlockedReply/cancel',
+    'TestTrialServiceWireNetworkChangeCancelsBlockedReply/network',
+    'TestTrialServiceWireRefusalsNeverUseDirect',
+    'TestTrialServiceWireRejectsProbeOverlap',
+    'TestTrialServiceWireSuspendBeforeGet',
+    'TestTrialServiceWireSuspendBeforeGet/at-deadline',
+    'TestTrialServiceWireSuspendBeforeGet/just-before',
+}
+
 ASSIGNED_REQUIRED = {
     'TestAssignedRouteWholeApprovedProfileHasSeparateOneShotReport',
     'TestAssignedRouteReferenceDeadlineAndRuntimeBoundariesDenyBeforeIO',
@@ -251,6 +280,7 @@ if __name__ == '__main__':
         ('--transport-matrix',): (TRANSPORT_REQUIRED, 'io.syn443/bridge'),
         ('--path-candidates',): (PATH_REQUIRED, 'io.syn443/bridge'),
         ('--route-graph',): ({'TestPublicCandidateSeparatesDeclaredExitFromGroupIntent'}, 'io.syn443/routegraph'),
+        ('--trial-service',): (TRIAL_SERVICE_REQUIRED, 'io.syn443/bridge'),
         ('--assigned-route',): (ASSIGNED_REQUIRED, 'io.syn443/bridge'),
         ('--retirement-stack',): (STOP_REQUIRED, 'io.syn443/bridge'),
     }

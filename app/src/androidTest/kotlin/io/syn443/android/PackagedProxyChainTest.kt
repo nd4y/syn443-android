@@ -173,7 +173,10 @@ class PackagedProxyChainTest {
         return completedCheck(config, request, listOf("route-2", "route-1"))
     }
 
-    internal fun completedCheck(config: String, request: String, expectedPath: List<String>, wifi: Network? = null): JSONObject {
+    internal fun completedCheck(
+        config: String, request: String, expectedPath: List<String>, wifi: Network? = null,
+        beforeClose: (JSONObject) -> Unit = {},
+    ): JSONObject {
         val protector = object : Protector {
             override fun protect(socket: Int) {
                 check(socket >= 0)
@@ -213,6 +216,7 @@ class PackagedProxyChainTest {
                         assertEquals(expectedPath, row.getJSONArray("path").let { paths ->
                             (0 until paths.length()).map { paths.getString(it) }
                         })
+                        beforeClose(row)
                         return row
                     }
                     SystemClock.sleep(20)

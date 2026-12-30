@@ -55,6 +55,7 @@ type Runtime struct {
 	routeGroups     *localGroupControl
 	activity        *localActivity
 	wifiConnections adapter.ConnectionManager // only local profiles with SSID rules
+	trialBase       bool
 }
 
 func NewRuntime(config, routeSelection string, fd int32, protector Protector, name string, index int32, leaseDeadline int64) (*Runtime, error) {
@@ -195,6 +196,8 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 		return nil, errors.New("missing engine DNS router")
 	}
 	r := &Runtime{box: instance, dnsRouter: router, cancel: cancel, platform: p, routes: routes}
+	r.trialBase = leaseDeadline > 0 && !localRouteSession && routeSelection == "" && adaptiveInput == nil &&
+		trialServiceBaseline(engineConfig)
 	if localRouteSession && leaseDeadline == 0 && routeSelection == "" && adaptiveInput == nil && len(approvedProfiles) == 0 {
 		if exp := options.Experimental; exp != nil && exp.CacheFile != nil && exp.CacheFile.Enabled {
 			// box.New registered the cache. Selectors resolve it lazily at
@@ -281,6 +284,7 @@ func (e *Runtime) Start() error {
 		return err
 	}
 	e.routes.mu.Lock()
+	e.routes.trialReady = e.trialBase && e.routes.ctx.Err() == nil
 	if e.routeGroups != nil && !e.routeGroups.retired {
 		e.routeGroups.ready = true
 	}
@@ -302,10 +306,17 @@ func (e *Runtime) Cancel() {
 	if e.adaptive != nil {
 		e.adaptive.Close()
 	}
-	e.routes.stop()
+	e.routes.retire()
 	e.cancel()
 }
-func (e *Runtime) Close() error { e.Cancel(); return e.box.Close() }
+func (e *Runtime) Close() error {
+	e.Cancel()
+	err := e.box.Close()
+	if e.routes.trial.Load() != nil {
+		return errPrivatePath
+	}
+	return err
+}
 
 // Bounded asynchronous probes never run on the native control/heartbeat worker.
 func (e *Runtime) StartRouteChecks(request string) bool { return e.routes.start(request) }

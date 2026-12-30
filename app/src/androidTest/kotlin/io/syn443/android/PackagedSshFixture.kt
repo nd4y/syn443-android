@@ -13,8 +13,11 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import mockwebserver3.MockWebServer
@@ -233,8 +236,27 @@ internal class PackagedSshFixture {
             "checks":[{"method":"ssh_banner","target":"127.0.0.1:$target"}]}]}"""
         val deadline = SystemClock.elapsedRealtime() + 14_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).also { check(it > 0) }
+        // Only the instrumentation thread publishes a stage. Relay exceptions
+        // can arrive directly or through the successful check's close barrier.
+        fun <T> await(future: Future<T>): T = try {
+            future.get(remaining(), TimeUnit.MILLISECONDS)
+        } catch (failure: ExecutionException) {
+            val inner = failure.cause
+            val cause = if (inner is ExecutionException) inner.cause else inner
+            if (cause is RelayFailure) stage = "$side-${cause.step}"
+            throw failure
+        }
+        val inbound = CompletableFuture<Unit>()
         val result = workers.submit<JSONObject> {
-            chain.completedCheck(config, request, listOf("route-2", "route-1"))
+            chain.completedCheck(config, request, listOf("route-2", "route-1")) { row ->
+                // The valid peer closes its SSH transport after the banner
+                // independently of the client. Keep the runtime alive until
+                // that EOF has reached the client. Never wait here for upload
+                // or for a rejected pin: those can need the client to close.
+                if (correct && row.opt("ok") == true && row.opt("code") == "ok" && !row.has("cause")) {
+                    inbound.get(remaining(), TimeUnit.MILLISECONDS)
+                }
+            }
         }
         entry.soTimeout = 8_000
         entry.accept().use { client ->
@@ -252,40 +274,62 @@ internal class PackagedSshFixture {
                 client.soTimeout = remaining().toInt()
                 server.soTimeout = remaining().toInt()
                 stage = "$side-check"
-                val outbound = workers.submit { relay(client, server) }
-                val inbound = workers.submit { relay(server, client) }
-                val status = result.get(remaining(), TimeUnit.MILLISECONDS)
+                val outbound = workers.submit { relay(client, server, "outbound") }
+                workers.execute {
+                    try {
+                        relay(server, client, "inbound")
+                        inbound.complete(Unit)
+                    } catch (failure: Throwable) {
+                        inbound.completeExceptionally(failure)
+                    }
+                }
+                val status = await(result)
                 stage = "$side-outcome"
                 check(status.opt("ok") == correct)
                 check(status.opt("code") == if (correct) "ok" else "dial_failed")
                 check(!status.has("cause")) // Timeouts and connection refusals do not prove a pin rejection.
                 stage = "$side-outbound"
-                outbound.get(remaining(), TimeUnit.MILLISECONDS)
+                await(outbound)
                 stage = "$side-inbound"
-                inbound.get(remaining(), TimeUnit.MILLISECONDS)
+                await(inbound)
+                stage = "$side-close"
             }
         }
     }
 
+    private class RelayFailure(val step: String, cause: Exception) : Exception(cause)
+
+    private inline fun <T> relayStep(direction: String, step: String, transfer: () -> T): T = try {
+        transfer()
+    } catch (failure: Exception) {
+        throw RelayFailure("$direction-$step", failure)
+    }
+
     // Both endpoints must exchange an SSH identification and key exchange bytes.
     // Forward EOF as a half-close so the server can distinguish rejection from a timeout.
-    private fun relay(source: Socket, sink: Socket) {
-        val input = DataInputStream(source.getInputStream())
-        val output = sink.getOutputStream()
+    private fun relay(source: Socket, sink: Socket, direction: String) {
         val prefix = ByteArray(8)
-        input.readFully(prefix)
-        check(prefix.contentEquals("SSH-2.0-".toByteArray(Charsets.US_ASCII)))
-        output.write(prefix)
+        val input = relayStep(direction, "prefix") {
+            DataInputStream(source.getInputStream()).also {
+                it.readFully(prefix)
+                check(prefix.contentEquals("SSH-2.0-".toByteArray(Charsets.US_ASCII)))
+            }
+        }
+        val output = relayStep(direction, "write") {
+            sink.getOutputStream().also { it.write(prefix) }
+        }
         val buffer = ByteArray(8192)
         var total = 0
         while (true) {
-            val count = input.read(buffer)
+            val count = relayStep(direction, "read") {
+                val read = input.read(buffer)
+                if (read < 0) check(total > 0) else check(total + read <= 256 * 1024)
+                read
+            }
             if (count < 0) break
             total += count
-            check(total <= 256 * 1024)
-            output.write(buffer, 0, count)
+            relayStep(direction, "write") { output.write(buffer, 0, count) }
         }
-        check(total > 0)
-        sink.shutdownOutput()
+        relayStep(direction, "shutdown") { sink.shutdownOutput() }
     }
 }
