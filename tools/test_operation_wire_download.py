@@ -20,20 +20,21 @@ SCRIPT = Path(__file__).with_name("prepare-operation-wire-conformance.sh").read_
 PIN = re.search(r"^SYN443_OPERATION_SOURCE_SHA=([0-9a-f]{40})$", SCRIPT, re.M)[1]
 URL = "https://codeload.github.com/nd4y/syn443-control-plane/tar.gz/" + PIN
 PROGRAM = compile(SCRIPT.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0], "<operation-wire>", "exec")
-CONTRACTS = ("local-trial.schema.json", "local-trial-vectors.json", "control-openapi.json")
+CONTRACTS = ("local-trial.schema.json", "local-trial-vectors.json", "control-openapi.json", "enrollment-openapi.json")
 LIMIT = 16 * 1024 * 1024
 
 
-def specimen(*, drift=False, prefix=PIN):
+def specimen(*, drift=None, prefix=PIN):
     files = {
         "cmd/layer-fixture/operations.go": b"fixture",
         "internal/policy/support_status_interop_test.go": b"fixture",
         "internal/enrollment/runtime_route_selection_test.go": b"fixture",
         "internal/policy/local_trial_interop_test.go": b"fixture",
+        "internal/policy/subscription_expiry_interop_test.go": b"fixture",
         "go.mod": b"module github.com/nd4y/syn443-control-plane\n",
     }
     for name in CONTRACTS:
-        files["contracts/v1/" + name] = b"different" if drift and name == "control-openapi.json" else b"{}"
+        files["contracts/v1/" + name] = b"different" if name == drift else b"{}"
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz") as archive:
         for path, data in files.items():
@@ -146,4 +147,7 @@ class OperationWireDownload(unittest.TestCase):
         self.check_download(reply(specimen(prefix="different")), failure="archive_rejected")
 
     def test_control_openapi_drift_is_not_retried(self):
-        self.check_download(reply(specimen(drift=True)), failure="contract_drift")
+        self.check_download(reply(specimen(drift="control-openapi.json")), failure="contract_drift")
+
+    def test_enrollment_openapi_drift_is_not_retried(self):
+        self.check_download(reply(specimen(drift="enrollment-openapi.json")), failure="contract_drift")

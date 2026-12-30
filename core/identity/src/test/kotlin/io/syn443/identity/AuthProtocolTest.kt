@@ -1001,8 +1001,11 @@ class AuthProtocolTest {
             Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.invalid/generate_204"))),
             keyThumbprint = current.keyThumbprint)
         val payload = if (marked) restrictedAssignmentFixture(base) else base
-        val header = """{"alg":"ES256","kid":"test-root","typ":"syn443-policy+jws"}"""
-        val wire = Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload)))
+        return signPolicyWire(Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload))), "syn443-policy+jws")
+    }
+
+    private fun signPolicyWire(wire: String, type: String): String {
+        val header = """{"alg":"ES256","kid":"test-root","typ":"$type"}"""
         val input = Identity.encode(header.toByteArray()) + "." + Identity.encode(wire.toByteArray())
         return input + "." + Identity.encode(Signature.getInstance("SHA256withECDSAinP1363Format").run {
             initSign(root.private)
@@ -1035,6 +1038,8 @@ class AuthProtocolTest {
         val marked = policyForRestrictedRead(current)
         val ordinary = policyForRestrictedRead(current, marked = false)
         val active = Policy.verifyBound(ordinary, b.roots, current.session.deviceId, current.keyThumbprint, now)
+        val restricted = Policy.verifyRestrictedBound(marked, b.roots, current.session.deviceId, current.keyThumbprint, now)
+        val receipt = subscriptionReceipt(marked, restricted.payload)
         var reply = marked
         var diagnostic = false
         f.handler = { method, url, headers, body, _, limit ->
@@ -1042,24 +1047,30 @@ class AuthProtocolTest {
             assertEquals(b.apiOrigin + "/v1/device/policy", url)
             assertNull(body)
             assertEquals(524_288, limit)
+            assertSubscriptionExpiryOptIn(headers, !diagnostic)
             assertEquals(if (diagnostic) null else "1", headers["X-SYN443-Accept-NetBird-Restricted"])
             assertEquals(if (diagnostic) null else "1", headers["X-SYN443-Accept-Cellular-Detection"])
             assertEquals(if (diagnostic) "1" else null, headers["X-SYN443-Accept-Diagnostic-Window"])
             assertEquals(if (diagnostic) null else "1", headers["X-SYN443-Accept-Measurement-Scope"])
             assertFalse("X-SYN443-Accept-Extended-Capabilities" in headers)
-            json(text = reply, extra = mapOf("content-type" to "application/jose"))
+            json(text = reply, extra = mapOf("content-type" to "application/jose", "x-syn443-subscription-expiry" to receipt))
         }
         fun pull() = f.client.policy(current, IdentityScope(), acceptMeasurementScope = true, cellularApproval = approval)
-        assertEquals(marked, pull().envelope)
+        val accepted = pull()
+        assertEquals(marked, accepted.envelope)
+        assertEquals(restricted.payload.offlineUntilMs, accepted.subscriptionUntilMs)
         reply = policyForRestrictedRead(current.copy(keyThumbprint = Identity.random()))
         error(AuthFailure.INVALID_REPLY) { pull() }
         reply = policyForRestrictedRead(f.current(session(device = Identity.random())))
         error(AuthFailure.INVALID_REPLY) { pull() }
         reply = ordinary
-        assertEquals(ordinary, pull().envelope)
+        val replaced = pull()
+        assertEquals(ordinary, replaced.envelope)
+        assertNull(replaced.subscriptionUntilMs)
         diagnostic = true
         assertNull(f.client.diagnosticWindow(current, active, IdentityScope(), approval))
         f.handler = { method, url, headers, body, _, _ ->
+            assertSubscriptionExpiryOptIn(headers, false)
             assertFalse("X-SYN443-Accept-NetBird-Restricted" in headers)
             assertFalse("X-SYN443-Accept-Cellular-Detection" in headers)
             if (method == "POST") {
@@ -1195,6 +1206,7 @@ class AuthProtocolTest {
             assertEquals(url, proof.getValue("htu").jsonPrimitive.content)
             assertEquals("GET", proof.getValue("htm").jsonPrimitive.content)
             assertFalse(proof.containsKey("req_hash"))
+            assertSubscriptionExpiryOptIn(headers, url.endsWith("/policy"))
             if (url.endsWith("/capabilities")) {
                 assertEquals(8192, maximum)
                 assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
@@ -1228,6 +1240,8 @@ class AuthProtocolTest {
             detectorPolicyRefusal(listOf("18/15, 18/15")), detectorPolicyRefusal(listOf("17/14")),
             detectorPolicyRefusal(code = "configuration_conflict"), exact.copy(headers = exact.headers + ("etag" to listOf("private"))),
             exact.copy(body = """{"code":"client_capability_required","extra":true}""".toByteArray()),
+            exact.copy(headers = exact.headers + ("x-syn443-subscription-expiry" to listOf("private"))),
+            exact.copy(headers = exact.headers + ("X-SYN443-Subscription-Expiry" to listOf("private"))),
             exact.copy(headers = exact.headers - "cache-control"))
         untrusted.forEach { response ->
             f.handler = { method, url, _, _, _, _ ->
@@ -2192,6 +2206,108 @@ class AuthProtocolTest {
         val current=f.current();f.elapsed+=600_000;error(AuthFailure.INVALID_REPLY) {f.client.policy(current,IdentityScope())}
     }
 
+    private fun assertSubscriptionExpiryOptIn(headers: Map<String, String>, enabled: Boolean) {
+        val name = "X-SYN443-Accept-Subscription-Expiry"
+        assertEquals(if (enabled) mapOf(name to "1") else emptyMap(), headers.filterKeys { it.equals(name, true) })
+    }
+
+    private fun subscriptionReceipt(envelope: String, p: Payload, deadline: Long = p.offlineUntilMs): String {
+        val body = buildJsonObject {
+            put("schemaVersion", 1)
+            put("policySha256", Policy.hash(envelope))
+            put("targetDevice", p.targetDevice)
+            put("keyThumbprint", p.keyThumbprint)
+            put("policyRevision", p.revision)
+            put("expiresAtMs", deadline)
+        }
+        return signPolicyWire(Canonical.encode(body), "syn443-subscription-expiry+jws")
+    }
+
+    @Test fun policyAcceptsSubscriptionExpiryOnlyForTheExactVerifiedReply() {
+        val fixture = Fixture()
+        val current = fixture.current()
+        val envelope = policyForRestrictedRead(current, marked = false)
+        val p = Policy.verifyBound(envelope, b.roots, current.session.deviceId, current.keyThumbprint, now).payload
+        val good = subscriptionReceipt(envelope, p)
+        val name = "X-SYN443-Subscription-Expiry"
+        fun pull(values: List<String>, delivered: String = envelope, alias: Boolean = false): PolicyReply {
+            fixture.handler = { method, url, headers, body, _, limit ->
+                assertEquals("GET", method)
+                assertEquals(b.apiOrigin + "/v1/device/policy", url)
+                assertNull(body)
+                assertSubscriptionExpiryOptIn(headers, true)
+                val wire = buildString {
+                    append("HTTP/1.1 200 OK\r\nContent-Type: application/jose\r\nDate: ").append(date()).append("\r\n")
+                    append("X-SYN443-Device-Source-Fetch: 1\r\nX-SYN443-Device-Source-Validators: 1\r\n")
+                    append("X-SYN443-Telemetry: 1\r\nX-SYN443-Runtime-Observation: 2\r\n")
+                    values.forEachIndexed { index, value ->
+                        append(if (index == 0) name else name.lowercase()).append(": ").append(value).append("\r\n")
+                    }
+                    append("Content-Length: ").append(delivered.length).append("\r\n\r\n").append(delivered)
+                }
+                val reply = response(wire.byteInputStream(Charsets.ISO_8859_1), limit)
+                if (alias) reply.copy(headers = reply.headers + (name to listOf(good))) else reply
+            }
+            return fixture.client.policy(current, IdentityScope())
+        }
+        val accepted = pull(listOf(good))
+        assertEquals(p.offlineUntilMs, accepted.subscriptionUntilMs)
+        assertFalse(accepted.toString().contains(good))
+        assertFalse(accepted.toString().contains(p.offlineUntilMs.toString()))
+        assertNull(PolicyReply(envelope, accepted.time).subscriptionUntilMs)
+        val damaged = good.substringBeforeLast('.') + "." + "A".repeat(86)
+        val rejected = listOf(emptyList(), listOf(""), listOf(good, good), listOf("$good, $good"), listOf(damaged),
+            listOf("x".repeat(2049)), listOf(envelope), listOf(subscriptionReceipt(envelope, p, p.offlineUntilMs + 1000)))
+        for (values in rejected) {
+            val reply = pull(values)
+            assertEquals(envelope, reply.envelope)
+            assertTrue(reply.deviceSourceFetch && reply.deviceSourceValidators && reply.technicalTelemetry && reply.runtimeSelection)
+            assertNull(reply.subscriptionUntilMs)
+        }
+        assertNull(pull(listOf(good), alias = true).subscriptionUntilMs)
+        // The policy is valid at the upper time bound but the lower bound is not yet inside the lease.
+        val next = p.copy(notBeforeMs = now + 1)
+        val later = signPolicyWire(Canonical.encode(Canonical.parse(Policy.json.encodeToString(next))), "syn443-policy+jws")
+        assertNull(pull(listOf(subscriptionReceipt(later, next)), later).subscriptionUntilMs)
+        val changed = p.copy(issuedAtMs = p.issuedAtMs - 1)
+        val reissued = signPolicyWire(Canonical.encode(Canonical.parse(Policy.json.encodeToString(changed))), "syn443-policy+jws")
+        assertNull(pull(listOf(good), reissued).subscriptionUntilMs)
+        assertEquals(changed.offlineUntilMs, pull(listOf(subscriptionReceipt(reissued, changed)), reissued).subscriptionUntilMs)
+        error(AuthFailure.INVALID_REPLY) { pull(listOf(good), envelope + ".") }
+        error(AuthFailure.TRANSPORT) { pull(listOf(good + "\u0000")) }
+    }
+
+    @Test fun subscriptionExpiryOptInSurvivesNonceRetryWithoutBorrowingFirstResponse() {
+        val fixture = Fixture()
+        val current = fixture.current()
+        val envelope = policyForRestrictedRead(current, marked = false)
+        val p = Policy.verifyBound(envelope, b.roots, current.session.deviceId, current.keyThumbprint, now).payload
+        val good = subscriptionReceipt(envelope, p)
+        for (onSuccess in listOf(false, true)) {
+            var attempts = 0
+            val nonce = Identity.random()
+            fixture.handler = { method, url, headers, body, _, _ ->
+                assertEquals("GET", method)
+                assertEquals(b.apiOrigin + "/v1/device/policy", url)
+                assertNull(body)
+                assertSubscriptionExpiryOptIn(headers, true)
+                val challenge = attempts++ == 0
+                val expiry = if (onSuccess != challenge) mapOf("x-syn443-subscription-expiry" to good) else emptyMap()
+                if (challenge) {
+                    json(401, """{"code":"use_dpop_nonce"}""", expiry + ("dpop-nonce" to nonce))
+                } else {
+                    val proof = Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+                    assertEquals(nonce, proof.getValue("nonce").jsonPrimitive.content)
+                    json(text = envelope, extra = expiry + ("content-type" to "application/jose"))
+                }
+            }
+            val result = fixture.client.policy(current, IdentityScope())
+            assertEquals(2, attempts)
+            assertEquals(envelope, result.envelope)
+            assertEquals(if (onSuccess) p.offlineUntilMs else null, result.subscriptionUntilMs)
+        }
+    }
+
     @Test fun policyAcceptsOnlyOptedInMeasurementScopeSignedForTheExactEnvelope() {
         val fixture = Fixture()
         val second = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
@@ -2234,6 +2350,7 @@ class AuthProtocolTest {
         val type = "syn443-measurement-scope+jws"
         val good = sign(Canonical.encode(body), type)
         var scopeHeaders = listOf(good)
+        var expiry: String? = subscriptionReceipt(envelope, bundled)
         var optIn = true
         fixture.handler = { method, url, headers, raw, _, _ ->
             assertEquals("GET", method)
@@ -2241,21 +2358,33 @@ class AuthProtocolTest {
             assertNull(raw)
             assertTrue(headers.containsKey("DPoP"))
             assertEquals("1", headers["X-SYN443-Accept-Adaptive-XMux"])
+            assertSubscriptionExpiryOptIn(headers, true)
             assertEquals(if (optIn) "1" else null, headers["X-SYN443-Accept-Measurement-Scope"])
             val wire = buildString {
                 append("HTTP/1.1 200 OK\r\nContent-Type: application/jose\r\nDate: ${date()}\r\n")
                 scopeHeaders.forEach { append("X-SYN443-Measurement-Scope: ").append(it).append("\r\n") }
+                expiry?.let { append("X-SYN443-Subscription-Expiry: ").append(it).append("\r\n") }
                 append("Content-Length: ${envelope.length}\r\n\r\n").append(envelope)
             }
             response(wire.byteInputStream(Charsets.ISO_8859_1), 524_288)
         }
         fun fetch() = client.policy(current, IdentityScope(), acceptMeasurementScope = optIn)
-        val accepted = checkNotNull(fetch().measurementScope)
+        val together = fetch()
+        val accepted = checkNotNull(together.measurementScope)
         assertEquals(expected, accepted.scope)
         assertEquals(envelope, accepted.envelope)
         assertFalse(accepted.toString().contains(expected))
+        assertEquals(bundled.offlineUntilMs, together.subscriptionUntilMs)
+        expiry = "invalid"
+        val retained = fetch()
+        assertEquals(expected, retained.measurementScope?.scope)
+        assertNull(retained.subscriptionUntilMs)
+        expiry = subscriptionReceipt(envelope, bundled)
         optIn = false
-        assertNull(fetch().measurementScope)
+        val withoutScope = fetch()
+        assertNull(withoutScope.measurementScope)
+        assertEquals(bundled.offlineUntilMs, withoutScope.subscriptionUntilMs)
+        expiry = null
         optIn = true
         val damaged = good.substringBeforeLast('.') + "." + "A".repeat(86)
         val rejected = listOf(emptyList(), listOf(good, good), listOf(damaged), listOf("x".repeat(2049)),

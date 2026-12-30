@@ -21,17 +21,22 @@ case " $* " in
   *' :core:policy:localTrialInteropTest '*) ;;
   *) echo 'local_trial_interop_command_required' >&2; exit 1 ;;
 esac
+case " $* " in
+  *' :core:policy:subscriptionExpiryInteropTest '*) ;;
+  *) echo 'subscription_expiry_interop_command_required' >&2; exit 1 ;;
+esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=60990ee1ad9f5868c6a953006cf4d1eab1cbba10
+SYN443_OPERATION_SOURCE_SHA=35e2876afcd5246e0391b10381a98b340bff6cc1
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
 SYN443_SUPPORT_STATUS_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/support-status.json"
 SYN443_LOCAL_TRIAL_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/local-trial.json"
+SYN443_SUBSCRIPTION_EXPIRY_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/subscription-expiry.json"
 export SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
-export SYN443_SUPPORT_STATUS_INTEROP_OUTPUT SYN443_LOCAL_TRIAL_INTEROP_OUTPUT
+export SYN443_SUPPORT_STATUS_INTEROP_OUTPUT SYN443_LOCAL_TRIAL_INTEROP_OUTPUT SYN443_SUBSCRIPTION_EXPIRY_INTEROP_OUTPUT
 readonly SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
-readonly SYN443_SUPPORT_STATUS_INTEROP_OUTPUT SYN443_LOCAL_TRIAL_INTEROP_OUTPUT
+readonly SYN443_SUPPORT_STATUS_INTEROP_OUTPUT SYN443_LOCAL_TRIAL_INTEROP_OUTPUT SYN443_SUBSCRIPTION_EXPIRY_INTEROP_OUTPUT
 cleanup_operation_conformance() {
   local status=$?
   trap - EXIT
@@ -57,7 +62,7 @@ import urllib.error
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-if source != '60990ee1ad9f5868c6a953006cf4d1eab1cbba10':
+if source != '35e2876afcd5246e0391b10381a98b340bff6cc1':
     raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
@@ -166,7 +171,9 @@ try:
         raise ValueError('missing runtime selector fixture')
     if not (destination / 'internal/policy/local_trial_interop_test.go').is_file():
         raise ValueError('missing local trial signer fixture')
-    for name in ('local-trial.schema.json', 'local-trial-vectors.json', 'control-openapi.json'):
+    if not (destination / 'internal/policy/subscription_expiry_interop_test.go').is_file():
+        raise ValueError('missing subscription expiry signer fixture')
+    for name in ('local-trial.schema.json', 'local-trial-vectors.json', 'control-openapi.json', 'enrollment-openapi.json'):
         contract = Path('contracts/v1') / name
         if (destination / contract).read_bytes() != contract.read_bytes():
             raise SystemExit('operation_conformance_contract_drift')
@@ -184,6 +191,7 @@ fi
   GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly bash tools/test_enrollment.sh --measurement-scope
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestSupportStatusGoInteropSpecimen$' ./internal/policy
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestLocalTrialGoInteropSpecimen$' ./internal/policy
+  GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestSubscriptionExpiryGoInteropSpecimen$' ./internal/policy
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestConsoleRevocationApplyBindsConfirmationAndSeparateReview$' ./internal/chatweb
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestRevocationApplySchemaRequiresExactReviewAndConfirmationFields$' ./internal/catalog
 )
@@ -202,6 +210,12 @@ if trial != path.parent / 'local-trial.json' or trial.is_symlink() or not trial.
 info = trial.lstat()
 if not 0 < info.st_size <= 8192 or info.st_nlink != 1 or (info.st_mode & 0o777) != 0o600:
     raise SystemExit('local_trial_fixture_invalid')
+expiry = Path(os.environ['SYN443_SUBSCRIPTION_EXPIRY_INTEROP_OUTPUT'])
+if expiry != path.parent / 'subscription-expiry.json' or expiry.is_symlink() or not expiry.is_file():
+    raise SystemExit('subscription_expiry_fixture_missing_or_foreign')
+info = expiry.lstat()
+if not 0 < info.st_size <= 8192 or info.st_nlink != 1 or (info.st_mode & 0o777) != 0o600:
+    raise SystemExit('subscription_expiry_fixture_invalid')
 PY
 python3 tools/runtime_selector_interop.py generate
 python3 tools/revocation_interop.py generate

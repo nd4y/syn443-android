@@ -105,6 +105,7 @@ class LoginControllerTest {
         @Volatile var holdRevoke=false
         @Volatile var dropRevokeReply=false
         @Volatile var policyReady=false
+        @Volatile var includeSubscriptionExpiry = false
         @Volatile var panelGrant=false
         @Volatile var panelStatus=200
         @Volatile var foreignPolicyKey=false
@@ -211,6 +212,26 @@ class LoginControllerTest {
             val input=Identity.encode("""{"alg":"RS256","kid":"test","typ":"JWT"}""".toByteArray())+"."+Identity.encode(Canonical.encode(claims).toByteArray())
             return input+"."+Identity.encode(Signature.getInstance("SHA256withRSA").run {initSign(rsa.private);update(input.toByteArray());sign()})
         }
+        private fun subscriptionReceipt(envelope: String): String {
+            val p = Policy.json.decodeFromString<Payload>(Policy.utf8(Policy.decode64(envelope.split('.')[1])))
+            val body = buildJsonObject {
+                put("schemaVersion", 1)
+                put("policySha256", Policy.hash(envelope))
+                put("targetDevice", p.targetDevice)
+                put("keyThumbprint", p.keyThumbprint)
+                put("policyRevision", p.revision)
+                put("expiresAtMs", p.offlineUntilMs)
+            }
+            val header = """{"alg":"ES256","kid":"root","typ":"syn443-subscription-expiry+jws"}"""
+            val input = Identity.encode(header.toByteArray()) + "." + Identity.encode(Canonical.encode(body).toByteArray())
+            val signature = Signature.getInstance("SHA256withECDSA").run {
+                initSign(root.private)
+                update(input.toByteArray())
+                sign()
+            }
+            return input + "." + Identity.encode(Identity.derToRaw(signature))
+        }
+
         private fun checkedProof(method:String,url:String,headers:Map<String,String>,body:ByteArray?):String {
             val parts=headers.getValue("DPoP").split('.')
             val header=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[0])));val jwk=header.getValue("jwk").jsonObject
@@ -444,7 +465,10 @@ class LoginControllerTest {
                 val responseHeaders = response.headers+mapOf("content-type" to listOf("application/jose"),
                     "x-syn443-telemetry" to listOf(if(technicalTelemetry)"1" else "0"),
                     "x-syn443-runtime-observation" to listOf(if(runtimeSelection)"2" else "1"))
-                return response.copy(headers=if(detectorEngine!=null || bodyEngine!=null) responseHeaders+schema else responseHeaders)
+                val negotiated = if (detectorEngine != null || bodyEngine != null) responseHeaders + schema else responseHeaders
+                return response.copy(headers = if (includeSubscriptionExpiry && headers["X-SYN443-Accept-Subscription-Expiry"] == "1") {
+                    negotiated + ("x-syn443-subscription-expiry" to listOf(subscriptionReceipt(envelope)))
+                } else negotiated)
             }
             if(url.endsWith("/identity/devices/revoke")) {
                 Identity.objectJSON(checkNotNull(body).toString(Charsets.UTF_8)).getValue("thumbprints").jsonArray.forEach {activeKeys.remove(it.jsonPrimitive.content)}
@@ -1294,6 +1318,123 @@ class LoginControllerTest {
             assertNull(f.read())
         }
     }
+    private fun Fixture.assertSubscriptionNotice(expected: Boolean) {
+        val publicStatus = controller.status()
+        val account = controller.accountStatus()
+        assertFalse(publicStatus.toString().contains("subscriptionExpired"))
+        assertEquals(publicStatus.getString("phase"), account.getString("phase"))
+        assertEquals(expected, account.optBoolean("subscriptionExpired"))
+        if (expected) {
+            assertEquals("POLICY_CACHED", account.getString("phase"))
+            assertFalse(account.getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+            assertFalse(controller.allowsConnect())
+        }
+    }
+
+    private fun Fixture.commitSubscriptionPolicy(lifetimeMs: Long = 120_000L): Long {
+        server.policyReady = true
+        server.includeSubscriptionExpiry = true
+        server.policyLifetimeMs = lifetimeMs
+        controller.callback(begin()); idle()
+        val staged = journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, staged.phase)
+        val received = checkNotNull(journal.readAssignmentWithExpiry(staged))
+        val deadline = checkNotNull(received.subscriptionUntilMs)
+        assertEquals("prepared", received.state.journal.phase)
+        assertSubscriptionNotice(false)
+        val ticket = controller.assignmentTicket()
+        assertTrue(controller.beginAssignment(ticket, listOf(false))); idle()
+        assertTrue(controller.finishAssignment(ticket, listOf(true), true)); idle()
+        val selected = checkNotNull(journal.readAssignmentWithExpiry(journal.snapshot()))
+        val active = selected.state.journal
+        assertEquals("committed", active.phase)
+        assertTrue(active.active != null && active.active == active.desired && active.candidate == null)
+        assertEquals(deadline, selected.subscriptionUntilMs)
+        assertTrue(controller.allowsConnect())
+        assertSubscriptionNotice(false)
+        return deadline
+    }
+
+    // Find the first elapsed millisecond with a certain expiry, including clock drift.
+    private fun subscriptionBoundary(time: TrustedTime, deadline: Long): Long {
+        var before = time.elapsedMs
+        var after = before + (deadline - time.lowerMs) + 60_000L
+        check(time.window(time.boot, before).lowerMs < deadline && time.window(time.boot, after).lowerMs >= deadline)
+        while (after - before > 1L) {
+            val mid = before + (after - before) / 2
+            if (time.window(time.boot, mid).lowerMs >= deadline) after = mid else before = mid
+        }
+        return after
+    }
+
+    @Test fun committedSubscriptionExpiryUsesTrustedLowerBoundAndPrivateStatus() {
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: SystemClock.elapsedRealtime() }) { f ->
+            val deadline = f.commitSubscriptionPolicy()
+            val owner = f.journal.snapshot()
+            val time = checkNotNull(f.journal.readAssignment(owner)?.time)
+            val boundary = subscriptionBoundary(time, deadline)
+            val paths = f.server.paths.toList()
+            at.set(boundary - 1)
+            val uncertain = time.window(time.boot, at.get())
+            assertEquals(deadline - 1, uncertain.lowerMs)
+            assertTrue(uncertain.upperMs >= deadline)
+            assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+            f.assertSubscriptionNotice(false)
+            at.set(boundary)
+            assertEquals(deadline, time.window(time.boot, at.get()).lowerMs)
+            f.assertSubscriptionNotice(true)
+            assertFalse(f.controller.assignedRuntime.subscriptionExpired(owner.copy(generation = owner.generation + 1)))
+            assertEquals(paths, f.server.paths)
+
+            // Recreate the process on the same boot. No policy reply can renew or supply a receipt.
+            f.server.dropPolicyResponse = true
+            f.server.includeSubscriptionExpiry = false
+            f.restart()
+            assertEquals(listOf("/v1/device/policy"), f.server.paths.drop(paths.size))
+            assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+            f.assertSubscriptionNotice(true)
+
+            // Keep the genuine receipt but restore a trusted time anchor from a different boot.
+            val current = f.journal.snapshot()
+            val state = checkNotNull(f.journal.readAssignment(current))
+            val anotherBoot = state.copy(time = time.copy(boot = time.boot + 1))
+            f.journal.prepareAssignment(current, anotherBoot, current, carrySubscriptionExpiry = true).use { prepared ->
+                f.journal.commitAssignment(current, prepared)
+            }
+            assertEquals(deadline, checkNotNull(f.journal.readAssignmentWithExpiry(current)).subscriptionUntilMs)
+            val beforeRestart = f.server.paths.size
+            f.restart()
+            assertEquals(listOf("/v1/device/policy"), f.server.paths.drop(beforeRestart))
+            assertEquals(LoginPhase.POLICY_CACHED, f.journal.snapshot().phase)
+            assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+            assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+            f.assertSubscriptionNotice(false)
+        }
+    }
+
+    @Test fun samePolicyWithoutExpiryReceiptClearsSubscriptionNotice() {
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: SystemClock.elapsedRealtime() }) { f ->
+            val deadline = f.commitSubscriptionPolicy()
+            val owner = f.journal.snapshot()
+            val before = checkNotNull(f.journal.readAssignment(owner))
+            val requests = f.server.paths.size
+            f.server.includeSubscriptionExpiry = false
+            f.controller.retry(owner.generation); f.idle()
+            assertEquals(listOf("/v1/device/policy"), f.server.paths.drop(requests))
+            val current = f.journal.snapshot()
+            assertEquals(LoginPhase.POLICY_CACHED, current.phase)
+            val after = checkNotNull(f.journal.readAssignmentWithExpiry(current))
+            assertTrue(after.state.journal == before.journal)
+            assertNull(after.subscriptionUntilMs)
+            assertTrue(f.controller.allowsConnect())
+            at.set(subscriptionBoundary(checkNotNull(after.state.time), deadline))
+            assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+            f.assertSubscriptionNotice(false)
+        }
+    }
+
     @Test fun failedPolicyFetchPreservesCommittedBytesAndMakesNoAdditionalRequest()=fixture { f ->
         f.server.policyReady=true
         f.controller.callback(f.begin());f.idle()
@@ -1964,11 +2105,14 @@ class LoginControllerTest {
             f.server.policyReady=true
             f.server.shortAccess=true
             f.server.policyLifetimeMs=600_000
+            f.server.includeSubscriptionExpiry = true
             f.controller.callback(f.begin());f.idle()
             val ticket=f.controller.assignmentTicket()
             assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
             assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
             val assigned=f.journal.snapshot()
+            val subscription = checkNotNull(f.journal.readAssignmentWithExpiry(assigned))
+            val providerDeadline = checkNotNull(subscription.subscriptionUntilMs)
             assertTrue(f.controller.allowsConnect())
             f.server.refuseRefreshTransport=true
             f.controller.retry(assigned.generation);f.idle()
@@ -2004,6 +2148,9 @@ class LoginControllerTest {
             assertFalse(f.controller.canRenewForConnect())
             assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
             assertEquals("REFRESH_REPLAY_EXPIRED",f.controller.status().getString("reason"))
+            val time = checkNotNull(subscription.state.time)
+            assertTrue(time.window(time.boot, f.monotonicMillis()).lowerMs >= providerDeadline)
+            f.assertSubscriptionNotice(false)
             assertEquals(requests,f.server.paths)
             assertFalse(f.controller.startReauthentication(assigned.generation,assigned.revision))
             assertTrue(f.controller.startReauthentication(interrupted.generation,interrupted.revision));f.idle()
@@ -3148,21 +3295,28 @@ class LoginControllerTest {
         assertEquals("SESSION_EXPIRED",f.controller.status().getString("reason"))
         assertFalse(f.controller.allowsConnect())
     }
-    @Test fun expiredRefreshFamilyPreservesAnAuthorizedOfflinePolicy()=fixture {f->
-        f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
-        val ticket=f.controller.assignmentTicket()
-        assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
-        assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
-        val before=f.journal.snapshot()
-        val config=f.controller.assignedRuntime.config(before)
-        f.expireRefreshFamily(before)
-        val paths=f.server.paths.toList()
-        f.restart()
-        val after=f.journal.snapshot();assertEquals(LoginPhase.POLICY_CACHED,after.phase)
-        assertEquals(before.deviceId,after.deviceId);assertEquals(before.policyHash,after.policyHash)
-        assertEquals(config,f.controller.assignedRuntime.config(after))
-        assertEquals("SESSION_EXPIRED",f.controller.status().getString("reason"))
-        assertEquals(paths,f.server.paths)
+    @Test fun expiredRefreshFamilyPreservesAnAuthorizedOfflinePolicy() {
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: SystemClock.elapsedRealtime() }) { f ->
+            val deadline = f.commitSubscriptionPolicy(f.server.policyLifetimeMs)
+            val before = f.journal.snapshot()
+            val config = f.controller.assignedRuntime.config(before)
+            f.expireRefreshFamily(before)
+            val paths = f.server.paths.toList()
+            f.restart()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+            assertEquals(before.deviceId, after.deviceId)
+            assertEquals(before.policyHash, after.policyHash)
+            assertEquals(config, f.controller.assignedRuntime.config(after))
+            assertEquals("SESSION_EXPIRED", f.controller.status().getString("reason"))
+            f.assertSubscriptionNotice(false)
+            at.set(subscriptionBoundary(checkNotNull(f.journal.readAssignment(after)?.time), deadline))
+            assertTrue(f.controller.assignedRuntime.subscriptionExpired(after))
+            assertEquals("SESSION_EXPIRED", f.controller.status().getString("reason"))
+            f.assertSubscriptionNotice(false)
+            assertEquals(paths, f.server.paths)
+        }
     }
     @Test fun chatReplyIsPrivateAndDenialDoesNotWithdrawAssignedPolicy()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()

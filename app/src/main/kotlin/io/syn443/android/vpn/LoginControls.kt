@@ -13,14 +13,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.DisableSelection
 import io.syn443.android.EnrollmentActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -401,6 +405,14 @@ internal fun LoginControls(
         val updateOffline = phase == "POLICY_CACHED" && cachedPermit &&
             (reason == "TRANSPORT" || reason == "UNAVAILABLE")
         AccountHeading(status, phase, cachedPermit, updateOffline)
+        // Only the private reply for this visit can explain a missing permit.
+        // Keep no separate remembered value across a pause, failed read or renewal.
+        if (current && generation >= 0 && (phase == "POLICY_CACHED" || phase == "REFRESHING") &&
+            status.opt("reason") is String && policyRenewalRetryable(reason) &&
+            status.opt("subscriptionExpired") == true &&
+            status.optJSONObject("assignedPolicy")?.opt("runtimeAuthorized") == false) {
+            ManagedSubscriptionExpiry()
+        }
         if (current && pairing != null) {
             val owner = pairing.owner
             // An action captured by accessibility must not be rebound to a different recipient.
@@ -620,6 +632,26 @@ private fun AccountHeading(status: JSONObject, phase: String, cachedPermit: Bool
         style = MaterialTheme.typography.titleLargeEmphasized,
     )
     Text(phaseMessage(status, phase, cachedPermit, updateOffline), Modifier.testTag("auth-phase"))
+}
+
+@Composable
+private fun ManagedSubscriptionExpiry() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Срок управляемой подписки истёк",
+                Modifier.testTag("auth-subscription-expired").semantics {
+                    heading()
+                    liveRegion = LiveRegionMode.Polite
+                },
+                style = MaterialTheme.typography.titleMediumEmphasized)
+            Text("Чтобы продлить подписку, обратитесь к администратору.",
+                Modifier.testTag("auth-subscription-renewal"), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
 }
 
 @Composable
