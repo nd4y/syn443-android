@@ -43,21 +43,21 @@ def _mapping(bindings, resolved, rules):
     for i, row in enumerate(rules):
         if "user_id" in row:
             ids = row["user_id"]
-            require(isinstance(ids, list) and ids and len(ids) == len(set(ids)) and
-                    all(type(uid) is int and uid > 0 for uid in ids))
+            require(isinstance(ids, list) and 1 <= len(ids) <= 128 and len(ids) == len(set(ids)) and
+                    all(type(uid) is int and 0 < uid <= 2_147_483_647 for uid in ids))
             source[i] = set(ids)
-    require(isinstance(bindings, list) and isinstance(resolved, dict))
+    require(isinstance(bindings, list) and len(bindings) <= 128 and isinstance(resolved, dict))
     out = []
     packages = set()
     for group in bindings:
-        require(isinstance(group, list) and group and len(set(group)) == len(group))
-        require(all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+", name) for name in group))
+        require(isinstance(group, list) and 1 <= len(group) <= 128 and len(set(group)) == len(group))
+        require(all(len(name) <= 255 and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+", name) for name in group))
         packages.update(group)
         owners = {resolved[name] for name in group if name in resolved}
         match = [i for i in source if owners == source[i]]
         require(len(match) == 1)
         out.append({"index": match[0], "packages": group[:]})
-    require(set(resolved) <= packages and all(type(v) is int and v > 0 for v in resolved.values()))
+    require(set(resolved) <= packages and all(type(v) is int and 0 < v <= 2_147_483_647 for v in resolved.values()))
     require(len(out) == len(source) == len(set(item["index"] for item in out)))
     return sorted(out, key=lambda group: group["index"])
 
@@ -115,6 +115,87 @@ def _subscriptions(values, outputs):
     return copy.deepcopy(values)
 
 
+def _tag(value):
+    require(type(value) is str and value.strip() and len(value.encode()) <= 256)
+    require(all(ord(ch) >= 32 and not 127 <= ord(ch) <= 159 for ch in value))
+    return value
+
+
+def _tun(inbounds):
+    # LocalTun reserves the adjacent /30 address for DNS. IPv4Address.is_private
+    # also includes documentation and other non-routable ranges on some hosts.
+    import ipaddress
+
+    require(type(inbounds) is list and len(inbounds) == 1 and type(inbounds[0]) is dict)
+    tun = inbounds[0].copy()
+    require(set(tun) == {"type", "tag", "mtu", "address", "stack", "auto_route", "strict_route",
+                         "endpoint_independent_nat", "interface_name"})
+    tun.pop("interface_name")
+    _tag(tun["tag"])
+    require(tun["type"] == "tun" and tun["stack"] == "gvisor" and tun["auto_route"] is True and
+            tun["strict_route"] is True and tun["endpoint_independent_nat"] is True)
+    require(type(tun["mtu"]) is int and 1280 <= tun["mtu"] <= 9000)
+    require(type(tun["address"]) is list and len(tun["address"]) == 1)
+    address, prefix = tun["address"][0].split("/")
+    require(re.fullmatch(r"2[4-9]|30", prefix))
+    ip = ipaddress.IPv4Address(address)
+    a, b, _, d = ip.packed
+    require(str(ip) == address and (a == 10 or a == 172 and 16 <= b <= 31 or a == 192 and b == 168))
+    require(d & 3 == 1)
+    return tun
+
+
+def _envelope(document, tun):
+    # Refuse incompatible capture modes before offering a transfer. The app
+    # remains authoritative for engine-specific options and graph validation.
+    route, dns = document["route"], document["dns"]
+    require(set(route) <= {"rules", "rule_set", "final", "auto_detect_interface", "concurrent_dial",
+                           "override_android_vpn"})
+    require(route["auto_detect_interface"] is True and route["concurrent_dial"] is False and
+            route["override_android_vpn"] is True)
+    require(set(dns) == {"final", "independent_cache", "reverse_mapping", "rules", "servers"})
+    require(dns["independent_cache"] is True and dns["reverse_mapping"] is True)
+    for items, minimum, limit in ((route["rules"], 1, 512), (dns["rules"], 1, 256), (dns["servers"], 1, 64),
+                                  (document["outbounds"], 1, 64), (document["endpoints"], 0, 1)):
+        require(type(items) is list and minimum <= len(items) <= limit and all(type(item) is dict for item in items))
+    nodes = document["outbounds"] + document["endpoints"]
+    tags = {_tag(node["tag"]): node["type"] for node in nodes}
+    require(len(nodes) == len(tags) <= 64 and tun["tag"] not in tags)
+    require(all(endpoint["type"] == "wireguard" for endpoint in document["endpoints"]))
+    if "final" in route:
+        require(route["final"] in tags)
+    servers = {_tag(node["tag"]): node for node in dns["servers"]}
+    require(len(servers) == len(dns["servers"]) and dns["final"] in servers)
+    require(servers[dns["final"]].get("address") != "rcode://success")
+    require(all(row["server"] in servers for row in dns["rules"]))
+    for rule in route["rules"]:
+        if "outbound" in rule:
+            require(rule["outbound"] in tags)
+        if rule.get("action") == "sniff":
+            require(rule["inbound"] == [tun["tag"]])
+    for node in document["outbounds"]:
+        require(node["type"] in ("direct", "vless", "urltest", "selector", "netbird"))
+        if node["type"] == "direct":
+            require(set(node) == {"type", "tag"})
+        if node["type"] in ("selector", "urltest"):
+            members = node["outbounds"]
+            require(type(members) is list and 1 <= len(members) <= 64 and len(set(members)) == len(members))
+            require(node["tag"] not in members and all(member in tags for member in members))
+    return tags
+
+
+def _mesh_routes(mesh, rules, tags):
+    require(mesh["connection_mode"] == "routing")
+    flows = [row for row in rules if row.get("protocol") == ["netbird"]]
+    require(len(flows) == 2 and mesh["routing_rules"] == flows)
+    networks = {}
+    for row in flows:
+        require(set(row) == {"network_type", "protocol", "outbound"})
+        require(type(row["network_type"]) is list and len(row["network_type"]) == 1)
+        networks[row["network_type"][0]] = tags[row["outbound"]]
+    require(networks.get("wifi") == "direct" and networks.get("cellular") in ("vless", "urltest"))
+
+
 def prepare(*, render, status, event, selected, groups, resolved, preferences, metered, registration,
             home_mode, proof=None, subscriptions=None, peer_service=None):
     """No network access and no mutation of the caller's input. Return (bytes, safe preview)."""
@@ -129,15 +210,13 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
         require(set(config["experimental"]) <= {"cache_file", "clash_api"})
         cache = config["experimental"]["cache_file"]
         require(set(cache) <= {"enabled", "path", "store_fakeip"} and cache["enabled"] is True)
-        require(len(config["inbounds"]) == 1)
-        tun = dict(config["inbounds"][0])
-        require(tun["type"] == "tun" and tun["stack"] == "gvisor" and tun["strict_route"] is True)
-        tun.pop("interface_name")
-        require(type(metered) is bool and type(tun["mtu"]) is int)
+        tun = _tun(config["inbounds"])
+        require(type(metered) is bool)
         flags = {"bypassLan": False, "proxyApps": False, "ipv6Mode": "0", "mtu": str(tun["mtu"]),
                  "strictRoute": True, "appendHttpProxy": False, "requireProxyInVPN": False}
         require(all(type(preferences[k]) is type(v) and preferences[k] == v for k, v in flags.items()))
         copied = copy.deepcopy({k: config[k] for k in ("outbounds", "endpoints", "route", "dns")})
+        tags = _envelope(copied, tun)
         rules = copied["route"]["rules"]
         outputs = copied["outbounds"]
         require(len(rules) == event["ruleCount"] and len(outputs) == event["outboundCount"] and
@@ -152,6 +231,7 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
         overlays = [node for node in outputs if node["type"] == "netbird"]
         require(len(overlays) == 1 and set(registration) == {"hostname", "setup_key", "management_url"})
         mesh = overlays[0]
+        _mesh_routes(mesh, rules, tags)
         require("local_peer_service" not in mesh and "peer_service" not in mesh)
         require(mesh["management_url"] == registration["management_url"])
         require(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", registration["hostname"]))
@@ -183,8 +263,11 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
         copied["local_routes"] = options
         raw = encode(copied)
         require(0 < len(raw) <= 262144)
+        sizes = [len(source["slots"]) for source in options.get("subscriptions", [])]
         return raw, {
             **({"peerService": True} if peer_service is not None else {}),
+            **({"vlessTotal": sum(node["type"] == "vless" for node in outputs),
+                "vlessCovered": sum(sizes), "vlessPerSource": sizes} if sizes else {}),
             "sha256": hashlib.sha256(raw).hexdigest(),
             "source": sha, "routeRules": len(rules), "dnsRules": len(copied["dns"]["rules"]),
             "dnsServers": len(copied["dns"]["servers"]), "outbounds": len(outputs),

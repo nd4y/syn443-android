@@ -9,6 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
+from local_route_fixture import instrumentation_arguments
 from collect_public_emulator import CLASS, METHOD
 from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_instrumentation
 
@@ -24,10 +25,17 @@ ADMIN_LOGIN_SECONDS = 600
 ADMIN_UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
     'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
-    'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest',
+    'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
 ))
-ADMIN_UI_COUNT = 48
+ADMIN_UI_COUNT = 57
 ADMIN_UI_SECONDS = 360
+# Invitation dialogs and foreground handoffs have a separate invocation on
+# the same installed pair. Account for all methods before producing any XML.
+INVITATION_CLASSES = tuple('io.syn443.android.' + name for name in (
+    'AdminInvitationIpcTest', 'AdminInvitationLinkTest', 'AdminInvitationReturnTest', 'AdminInvitationUiTest',
+))
+INVITATION_COUNT = 23
+INVITATION_SECONDS = 420
 # A separate bounded invocation on the same APK pair. No retries or source
 # exclusions from the final identity inventory. The evidence gate independently
 # checks the exact methods required for every class in this group.
@@ -35,7 +43,7 @@ LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
     'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteActivityTest', 'LocalRouteControlsTest',
     'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
     'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',
-    'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
+    'LocalSubscriptionPreviewTest', 'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
     'LocalWireGuardTest', 'RoutingPlatformTest',
 ))
 LOCAL_ROUTE_SECONDS = 360
@@ -72,7 +80,8 @@ def source_inventory(root):
 
 
 def separate_classes():
-    return (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS, *ADMIN_UI_CLASSES)
+    return (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS,
+            *ADMIN_UI_CLASSES, *INVITATION_CLASSES)
 
 
 def phase_inventory(expected):
@@ -80,6 +89,7 @@ def phase_inventory(expected):
     lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
     admin_login = {identity for identity in expected if identity[0] in ADMIN_LOGIN_CLASSES}
     admin_ui = {identity for identity in expected if identity[0] in ADMIN_UI_CLASSES}
+    invitation = {identity for identity in expected if identity[0] in INVITATION_CLASSES}
     local_routes = {identity for identity in expected if identity[0] in LOCAL_ROUTE_CLASSES}
     chat_storage = {identity for identity in expected if identity[0] == CHAT_STORAGE_CLASS}
     separate = separate_classes()
@@ -87,10 +97,11 @@ def phase_inventory(expected):
     if (not ordinary or len(chat_storage) != CHAT_STORAGE_COUNT or not local_routes or not admin_login or not lifecycle
             or len(set(separate)) != len(separate)
             or len(admin_ui) != ADMIN_UI_COUNT or {owner for owner, _ in admin_ui} != set(ADMIN_UI_CLASSES)
+            or len(invitation) != INVITATION_COUNT or {owner for owner, _ in invitation} != set(INVITATION_CLASSES)
             or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)
             or {owner for owner, _ in local_routes} != set(LOCAL_ROUTE_CLASSES)):
         raise ValueError('Incomplete instrumentation phase inventory')
-    return ordinary, admin_ui, chat_storage, local_routes, admin_login, lifecycle
+    return ordinary, admin_ui, invitation, chat_storage, local_routes, admin_login, lifecycle
 
 
 def verify_phase(suite, expected):
@@ -102,9 +113,9 @@ def verify_phase(suite, expected):
         raise ValueError('Instrumentation phase identity inventory mismatch')
 
 
-def merge_phases(main_suite, admin_ui_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected):
+def merge_phases(main_suite, admin_ui_suite, invitation_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected):
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
-    phases = (main_suite, admin_ui_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite)
+    phases = (main_suite, admin_ui_suite, invitation_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite)
     for phase, identities in zip(phases, phase_inventory(expected), strict=True):
         verify_phase(phase, identities)
         if any(len(case) for case in phase):
@@ -835,6 +846,10 @@ def run_phase(root, command, seconds, expected):
         raise error from None
     except subprocess.CalledProcessError:
         timing.write_failure(root, 'runner_stopped')
+        # CalledProcessError contains every argument. Keep the synthetic
+        # transport document out of the public job log even on a lost AVD.
+        if 'syn443PreparedRoute' in command:
+            raise ValueError('Local route instrumentation did not complete') from None
         raise
     if len(result.stdout) > 8 * 1024 * 1024:
         raise ValueError('Instrumentation result exceeded its output limit')
@@ -863,6 +878,8 @@ def run_phase(root, command, seconds, expected):
         owners = {owner for owner, _ in expected}
         if owners == set(ADMIN_UI_CLASSES):
             phase = 'admin_ui'
+        elif owners == set(INVITATION_CLASSES):
+            phase = 'invitation'
         elif owners == {CHAT_STORAGE_CLASS}:
             phase = 'chat_storage'
         elif owners == set(LOCAL_ROUTE_CLASSES):
@@ -921,21 +938,24 @@ def main():
     path.unlink(missing_ok=True)
     (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
     expected = source_inventory(root)
-    ordinary, admin_ui, chat_storage, local_routes, admin_login, lifecycle = phase_inventory(expected)
+    ordinary, admin_ui, invitation, chat_storage, local_routes, admin_login, lifecycle = phase_inventory(expected)
     excluded = ','.join(separate_classes())
     main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', excluded] + command[-1:],
                            args.timeout_seconds, ordinary)
     admin_ui_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_UI_CLASSES)] + command[-1:],
                                ADMIN_UI_SECONDS, admin_ui)
+    invitation_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(INVITATION_CLASSES)] + command[-1:],
+                                 INVITATION_SECONDS, invitation)
     chat_suite = run_phase(root, command[:-1] + ['-e', 'class', CHAT_STORAGE_CLASS] + command[-1:],
                            CHAT_STORAGE_SECONDS, chat_storage)
-    local_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)] + command[-1:],
+    local_command = command[:-1] + instrumentation_arguments() + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)]
+    local_suite = run_phase(root, local_command + command[-1:],
                             LOCAL_ROUTE_SECONDS, local_routes)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
     lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
                                 LIFECYCLE_SECONDS, lifecycle)
-    suite = merge_phases(main_suite, admin_ui_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
+    suite = merge_phases(main_suite, admin_ui_suite, invitation_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
 

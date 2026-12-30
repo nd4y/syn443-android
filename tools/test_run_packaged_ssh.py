@@ -26,15 +26,23 @@ OFF = dict(desiredOn=False, generation=0, engineStateKnown=True, engineActive=Fa
 
 
 class PackagedSshTest(unittest.TestCase):
-    def test_only_required_api_uses_new_install_and_pinned_fixture(self):
+    def test_each_required_api_uses_new_install_and_pinned_fixture(self):
         fixture.source_pins()
         ci = (fixture.ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("if: matrix.api == 35\n        run: python3 tools/run_packaged_ssh.py prepare", ci)
+        matrix = ci.split("\n  emulator:", 1)[1]
+        self.assertIn("api: [29, 35, '37.0']", matrix)
+        self.assertIn("SYN443_SSH_MATRIX_API: ${{ matrix.api }}", matrix)
+        prep = "run: python3 tools/run_packaged_ssh.py prepare"
+        self.assertEqual(ci.count(prep), 1)
+        actions = matrix.split("uses: actions/setup-go@", 1)[1].split(prep, 1)[0]
+        self.assertNotIn("if:", actions)
+        self.assertIn("Build the loopback SSH peer for the packaged client", actions)
+        self.assertIn("if: matrix.api == 35\n        run: python3 tools/run_ac27_conflict_fixture.py prepare", matrix)
         shell = (fixture.ROOT / "tools" / "run_emulator_tests.sh").read_text()
-        invocation = "  python3 tools/run_packaged_ssh.py run || result=1"
+        invocation = "python3 tools/run_packaged_ssh.py run || result=1"
         self.assertEqual(shell.count(invocation), 1)
-        self.assertIn('install_fresh_vpn_fixture\nif [ "$emulator_sdk" = 35 ]; then\n' +
-                      invocation + '\n  install_fresh_vpn_fixture\n', shell)
+        self.assertIn('install_fresh_vpn_fixture\n' + invocation +
+                      '\ninstall_fresh_vpn_fixture\nif [ "$emulator_sdk" = 35 ]; then\n', shell)
         self.assertLess(shell.index(invocation), shell.index("python3 tools/run_ac27_conflict_fixture.py run"))
 
     def test_exact_emulator_command_carries_only_port_and_public_keys(self):
@@ -79,6 +87,27 @@ class PackagedSshTest(unittest.TestCase):
                 fixture.device_channel(reply)
             self.assertEqual(str(error.exception), message)
 
+    def test_exact_emulator_sdk_is_bound_to_the_ssh_job(self):
+        with patch.object(fixture, "check_target") as check, patch.object(fixture, "adb") as adb, \
+                patch.object(fixture, "call", return_value=OFF) as call, patch.object(fixture, "pid", return_value=""):
+            for name in ("29", "35", "37.0", "37", "035", "35.0", "", None):
+                for device in (b"29", b"35", b"37", b"37.0", b"36", b"", b"35\\n37"):
+                    with self.subTest(api=name, sdk=device), patch.dict(os.environ, {}, clear=True):
+                        if name is not None:
+                            os.environ["SYN443_SSH_MATRIX_API"] = name
+                        adb.return_value = device
+                        call.reset_mock()
+                        check.reset_mock()
+                        if (name, device) in (("29", b"29"), ("35", b"35"), ("37.0", b"37")):
+                            fixture.fresh()
+                            call.assert_called_once_with("status", timeout=12)
+                        else:
+                            with self.assertRaises(fixture.FixtureError):
+                                fixture.fresh()
+                            call.assert_not_called()
+                        check.assert_called_once_with()
+
+    @patch.dict(os.environ, SYN443_SSH_MATRIX_API="35")
     def test_controller_must_be_fresh_and_idle_before_and_after(self):
         with patch.object(fixture, "check_target") as check, patch.object(fixture, "pid", return_value="") as pid, \
                 patch.object(fixture, "adb", return_value=b"35") as adb, patch.object(fixture, "call") as call:

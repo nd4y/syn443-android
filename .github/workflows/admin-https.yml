@@ -1,0 +1,65 @@
+name: Native administrator HTTPS
+on:
+  push:
+    branches: ['test/native-admin-*', 'test/mesh-route-*']
+    paths:
+      - '.github/workflows/admin-https.yml'
+      - 'core/identity/**'
+      - 'core/policy/**'
+      - 'tools/*admin_keycloak*.py'
+      - 'tools/fixtures/mobile_*_test.go.txt'
+      - 'tools/prepare-operation-wire-conformance.sh'
+      - 'tools/*revocation_interop.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: admin-https-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 tools/check_public_data.py --history
+      - run: bash tools/scan_secrets.sh
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/wrapper-validation@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+        with:
+          cache-read-only: true
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '15859902'
+          packages: 'platform-tools platforms;android-37.1 build-tools;36.0.0'
+      - run: python3 -m unittest discover -s tools -p 'test_admin_keycloak_runner.py' -v
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: python3 -m unittest discover -s tools -p 'test_revocation_interop.py' -v
+      - name: Verify the full mobile wire exchange and identity coverage
+        run: |
+          bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:identity:check \
+            :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest \
+            :core:policy:localTrialInteropTest --console=plain
+          python3 tools/check_test_evidence.py identity
+      - name: Check out the tested Control Plane for the isolated mobile API
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: nd4y/syn443-control-plane
+          ref: 7c0ce36655977c777f10adb224659c813b37a69c
+          path: .control-inventory
+          persist-credentials: false
+      - name: Verify native sign-in and scoped reads against temporary Keycloak and PostgreSQL
+        timeout-minutes: 16
+        env:
+          SYN443_RUNNER: ${{ runner.environment }}
+        run: python3 -B tools/run_admin_keycloak.py

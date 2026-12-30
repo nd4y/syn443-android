@@ -330,6 +330,17 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {**context, 'identities': observed})
 
+    def test_route_resume_requires_exact_browser_inventory_and_home_lease_outcomes(self):
+        self.assert_named_outcome_gate('ROUTE_RESUME_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact route resume and scope withdrawal outcomes')
+
+    def test_admin_transfer_requires_profile_expiry_browser_and_layer_numbers(self):
+        self.assert_named_outcome_gate('ADMIN_TRANSFER_REQUIRED', [
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact administrator delivery or inventory cases')
+
     def test_split_dns_requires_the_distinct_device_uid_case(self):
         self.assert_named_outcome_gate('SPLIT_DNS_TUN_REQUIRED', [
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -440,8 +451,8 @@ class CoverageEvidenceTest(unittest.TestCase):
         required = ast.literal_eval(declaration.value)
         self.assertEqual({'identity', 'emulator'}, set(required))
         gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
-        for mode, count, folder in [('identity', 6, 'core/identity/src/test/kotlin/io/syn443/identity'),
-                                    ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android')]:
+        for mode, count, folder in [('identity', 11, 'core/identity/src/test/kotlin/io/syn443/identity'),
+                                    ('emulator', 14, 'app/src/androidTest/kotlin/io/syn443/android')]:
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
@@ -458,6 +469,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 check(set())
         for classname, folder, mode in [
             ('AdminPublicationTest', 'core/identity/src/test/kotlin/io/syn443/identity', 'identity'),
+            ('AdminPublicationDeltaTest', 'core/identity/src/test/kotlin/io/syn443/identity', 'identity'),
             ('AdminPublicationUiTest', 'app/src/androidTest/kotlin/io/syn443/android', 'emulator'),
         ]:
             methods = set(re.findall(r'@Test\s+fun\s+(\w+)', (root / folder / (classname + '.kt')).read_text(encoding='utf-8')))
@@ -810,6 +822,36 @@ class CoverageEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 verify_classes(self.report('<report>' + contents + '</report>'), required)
 
+    def test_selected_service_admin_bootstrap_and_return_keep_all_thirteen_device_receipts(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        declarations = [node for node in ast.parse(source).body if isinstance(node, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == 'ADMIN_SELECTED_SERVICE_REQUIRED' for t in node.targets)]
+        self.assertEqual(1, len(declarations))
+        actual = ast.literal_eval(declarations[0].value)
+        self.assertEqual(13, len(actual))
+        expected = {
+            ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRequiresExactStoredServiceAndNeverRepairsFiles'),
+            ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRejectsUnselectedProfilesAndStaleTrust'),
+            ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceNeverConsumesADeviceLoginOrPublicStatus'),
+            ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceCannotCrossARepeatedSelectionRecoveryOrOrdinaryStart'),
+            ('io.syn443.android.AdminControllerTest', 'selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin'),
+            ('io.syn443.android.AdminControllerTest', 'missingOrChangedServiceCannotBorrowDeviceDiscoveryOrPublishLateResults'),
+            ('io.syn443.android.ServiceAdminEntryTest', 'selectedServiceOpensOnlyItsNativeAdminWithoutStoppingVpn'),
+            ('io.syn443.android.ServiceAdminEntryTest', 'changedSelectionOrVisitRejectsLateNativeAdminActions'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'selectedServiceExtrasBelongOnlyToExplicitAdminLogin'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'selectedServicePortalRequiresTheSameSelectionBeforeAndAfterResolution'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'recreatedAdminScreenUsesOnlyTheControllerSelectedReturnRoute'),
+            ('io.syn443.android.AdminServiceBridgeTest', 'malformedServiceExtrasAndIntentsCannotDowngradeToOrdinaryLogin'),
+            ('io.syn443.android.AdminOperationRouteTest', 'browserAndServicePanelDropLateRepliesAcrossPauseAndResume'),
+        }
+        self.assertEqual(expected, set(actual))
+        self.assertIn('if mode == "emulator":\n    assert set(ADMIN_SELECTED_SERVICE_REQUIRED) <= set(identities)', source)
+        for owner, method in actual:
+            file = root / 'app/src/androidTest/kotlin' / (owner.replace('.', '/') + '.kt')
+            methods = re.findall(r'@Test\s+fun\s+(\w+)\s*\(', file.read_text(encoding='utf-8'))
+            self.assertEqual(1, methods.count(method), (owner, method))
+
     def test_service_refresh_roots_match_eight_jvm_and_six_existing_android_methods(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
@@ -845,11 +887,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             'AdminLayerDiscarded', 'AdminLayerPublishedHead', 'AdminLayerPreview', 'AdminLayerJob',
             'AdminLayerJson', 'AdminLayerJson.Reader', 'AdminLayerJson.Document', 'AdminLayerOwnership',
             'AdminLayerConflict', 'AdminLayerDifference', 'AdminLayerDiff', 'AdminLayerComparison', 'AdminLayerInitial', 'AdminLayerRestore',
+            'AdminPublicationDelta', 'AdminPublicationDelta.Row', 'AdminPublicationDelta.Companion',
             'AdminLayerComparison.Inputs', 'AdminLayerComparison.Row', 'AdminLayerComparison.Companion',
             'AdminLayerProjectionException', 'AdminLayerProjection', 'AdminLayerValues', 'AdminLayerProjector',
         }
         required = {'io.syn443.identity.' + name for name in names}
-        self.assertEqual(32, len(required))
+        self.assertEqual(35, len(required))
         self.assertTrue(required <= IDENTITY_CLASSES)
         gradle = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
         self.assertTrue(required <= set(re.findall(r'"(io\.syn443\.identity\.[\w.]+)"', gradle)))
@@ -928,6 +971,18 @@ class CoverageEvidenceTest(unittest.TestCase):
                 path = root / folder / (class_name.rsplit('.', 1)[1] + '.kt')
                 self.assertIn(method, set(re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8'))))
 
+    def test_mobile_invitation_requires_all_controller_link_ui_and_wire_outcomes(self):
+        self.assert_named_outcome_gate('ADMIN_INVITATION_REQUIRED', [
+            ('identity', 15, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 33, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing mobile invitation outcomes')
+        root = Path(__file__).resolve().parent.parent
+        required = {'io.syn443.identity.' + name for name in (
+            'AdminInvitationRecipient', 'AdminInvitationIssue', 'AdminInvitationSnapshot', 'AdminInvitationWire', 'AdminInvitationResult')}
+        self.assertTrue(required <= IDENTITY_CLASSES)
+        build = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
+        self.assertTrue(required <= set(re.findall(r'"(io\.syn443\.identity\.[\w.]+)"', build)))
+
     def test_operation_reconciliation_classes_keep_complete_independent_ninety_percent_gate(self):
         root = Path(__file__).resolve().parent.parent
         names = {'AdminOperationRequest', 'AdminOperationJob', 'AdminOperationReceipt', 'AdminOperationReconcile',
@@ -969,9 +1024,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
                 'AdminOperationVersionTest': 9, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
-            ('emulator', 47, 562, 'app/src/androidTest/kotlin/io/syn443/android', {
+            ('emulator', 51, 562, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,
-                'AdminOperationWireTest': 3, 'AdminOperationRouteTest': 21, 'AdminEditorOwnerMigrationTest': 5}),
+                'AdminOperationWireTest': 3, 'AdminOperationRouteTest': 25, 'AdminEditorOwnerMigrationTest': 5}),
         ]:
             expected = set()
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -1566,7 +1621,25 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(38, len(methods))
+        self.assertEqual(56, len(methods))
+        self.assertIn('committedJournalChangesNotifyOnlyThePrivateSubscriptionUri', methods)
+        self.assertIn('interruptedDailyReadShowsTheInheritedDeadlineAfterReboot', methods)
+        self.assertIn('unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions', methods)
+        self.assertIn('damagedJournalAllowsOfflineReplacementButNeverARead', methods)
+        self.assertIn('directAdmissionSurvivesReimportWithoutCarryingOverAddresses', methods)
+        self.assertIn('revokedReaderSurvivesReimportInBothSourceModes', methods)
+        self.assertIn('legacyReplacementIsIdempotentAndPreservesCurrentProjection', methods)
+        self.assertIn('readerAndProviderRestrictionsFollowTheirOwnIdentity', methods)
+        self.assertIn('movedProviderKeepsDailyPauseAcrossReplacementAndReboot', methods)
+        self.assertIn('reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses', methods)
+        self.assertIn('currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts', methods)
+        self.assertIn('sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts', methods)
+        self.assertIn('interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines', methods)
+        self.assertIn('legacyAndRebootedAttemptsUseWallWhileNewFailuresUseElapsed', methods)
+        self.assertIn('responseTimePrecedesDecoderContentionAndCancellationClearsTheBody', methods)
+        self.assertIn('delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance', methods)
+        self.assertIn('countersNeverAuthorizeAccessAndOnlyBelongToTheirMeasuredSource', methods)
+        self.assertIn('providerSamplesExpireOnEitherClockWithoutLosingAConfirmedAddress', methods)
         self.assertIn('dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings', methods)
         workers = 'io.syn443.android.LocalSubscriptionWorkTest'
         work_methods = {name for classname, name in observed if classname == workers}
@@ -1575,7 +1648,19 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertIn('delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots', work_methods)
         controls = 'io.syn443.android.LocalSubscriptionControlsTest'
         ui_methods = {name for classname, name in observed if classname == controls}
-        self.assertEqual(8, len(ui_methods))
+        self.assertEqual(13, len(ui_methods))
+        self.assertIn('backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible', ui_methods)
+        self.assertIn('subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus', ui_methods)
+        preview = 'io.syn443.android.LocalSubscriptionPreviewTest'
+        previews = {name for classname, name in observed if classname == preview}
+        self.assertEqual({
+            'twoSourcesCoverOnlyDistinctVlessExits',
+            'partialCoverageAndSourceCountsFitANarrowPreview',
+            'missingOrInconsistentMetadataNeverClaimsCoverage',
+        }, previews)
+        self.assertIn('shortManualReplyRestartsStatusReadsForTheRequestedSlot', ui_methods)
+        self.assertIn('idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges', ui_methods)
+        self.assertIn('providerUsageShowsOnlyFreshConsistentSubscriptionAmounts', ui_methods)
         self.assertIn('manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan', ui_methods)
         self.assertIn('separatesLastAttemptFromSuccessAndShowsEffectiveLimits', ui_methods)
         self.assertTrue({'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
@@ -1595,6 +1680,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
         verify(observed, observed)
         checked = {(owner, m) for m in methods} | {(controls, m) for m in ui_methods}
+        checked.update((preview, m) for m in previews)
         for target, method in sorted(checked | {(workers, m) for m in work_methods}):
             missing = observed - {(target, method)}
             with self.assertRaises(AssertionError):
@@ -1612,11 +1698,11 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(38, len(expected))
+        self.assertEqual(41, len(expected))
         self.assertTrue({'newNetworkReplacesOnlyRetiredPeerPage', 'newNetworkReplacesOnlyRetiredDiagnosticPage'}
                         <= required['io.syn443.android.NetBirdViewBridgeTest'])
-        self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 13, 'io.syn443.android.NetBirdPagingUiTest': 8,
+        self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 6,
+                          'io.syn443.android.NetBirdReportTest': 13, 'io.syn443.android.NetBirdPagingUiTest': 9,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 5}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

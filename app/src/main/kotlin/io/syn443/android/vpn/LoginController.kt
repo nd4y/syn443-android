@@ -96,8 +96,27 @@ class LoginController private constructor(private val context:android.app.Applic
         override fun toString() = "InvitePreview([redacted])"
     }
     private var invitePreview:InvitePreview?=null
-    @Volatile private var invitePair=""
-    @Volatile private var inviteState=""
+    /** One atomic presentation. Neither the comparing code nor the key's
+     * thumbprint belongs in a public or ADB status response. */
+    private class InvitePresentation(val generation: Long, val key: String, reply: InvitationReply) {
+        val state = reply.state.state
+        val code = if (state == "pending_approval" && reply.state.error.isEmpty()) reply.state.pairCode else ""
+        val expiry = reply.state.expires
+        val time = reply.time
+
+        fun untilElapsedMs(boot: Int, now: Long): Long {
+            val upper = time.window(boot, now).upperMs
+            val remaining = Math.subtractExact(Math.multiplyExact(expiry, 1_000L), upper)
+            if (remaining <= 0L) return 0L
+            // The same upper drift bound as TrustedTime, even if the next
+            // controller status read stalls while the code is on screen.
+            val delta = minOf(remaining, 600_000L)
+            return Math.addExact(now, delta - (delta + 4_999L) / 5_000L)
+        }
+
+        override fun toString() = "InvitePresentation([redacted])"
+    }
+    @Volatile private var invitePresentation: InvitePresentation? = null
     internal val assignedRuntime=AssignedPolicyRuntime(::boot,::elapsed,{bootstrapTrust.adaptiveAuthorityFingerprint()}){overlayMaterials[it]}
     private val commands=Any()
     @Volatile private var commandEpoch=0L
@@ -118,7 +137,15 @@ class LoginController private constructor(private val context:android.app.Applic
     private val setup=AtomicFile(File(loginBase,if(namespace=="device-login-v1")"identity-bootstrap.json" else "$namespace-bootstrap.json"))
     private var observedStaleRefresh:Pair<Long,Long>?=null // Login worker only.
     @Volatile private var configured=false
-    private class ServiceEntry(val panel:Boolean,val expires:Long,val ticket:String)
+    private class ServiceEntry(d:ServiceDescriptor,val ticket:String) {
+        val panel=d.controlPanelOrigin.isNotEmpty()
+        val expires=d.expires
+        val admin=d.takeIf {panel && it.adminBootstrap!=null}?.copy(roots=d.roots.toMap())
+        // Deliberately distinct from the profile receipt. On cold start that
+        // receipt is empty, while old administrative launches must be stale.
+        val selection=admin?.let {java.util.UUID.randomUUID().toString().replace("-","")}
+        override fun toString()="ServiceEntry([redacted])"
+    }
     @Volatile private var selectedEntry:ServiceEntry?=null
     private class Portal(val ticket:String,val generation:Long,val until:Long,val origin:String)
     private var portal:Portal?=null
@@ -1105,6 +1132,42 @@ class LoginController private constructor(private val context:android.app.Applic
         activeAdminContext(state) && adminContextBinding(state)==binding && owned!=null &&
             adminContextBinding(owned.first)==binding
     }
+    private fun serviceAdminAvailable(s:LoginIntent,entry:ServiceEntry)=
+        s.phase==LoginPhase.SIGNED_OUT && !s.maybeRegistered && s.deviceId.isEmpty() &&
+        s.keyAlias.isEmpty() && s.thumbprint.isEmpty() && s.ownerTag.isEmpty() &&
+        cancelledGeneration!=s.generation && cached==null && workingAlias.isEmpty() &&
+        configured && selectedEntry===entry && entry.selection!=null &&
+        entry.expires>System.currentTimeMillis()/1000
+
+    /** This alternative source has no device session, bootstrap refresh,
+     * registration or VPN side effect. Never hold the intent lock while
+     * verifying trust, decrypting storage, or reading managed configuration. */
+    internal fun adminServiceContext(service:AdminServiceEntry):AdminDeviceContext? {
+        adminContextWorker()
+        return try {
+            fun matches(entry:ServiceEntry):Boolean {
+                val s=journal.snapshot()
+                return s.generation==service.generation && entry.selection==service.selection &&
+                    serviceAdminAvailable(s,entry)
+            }
+            val (entry,epoch)=synchronized(commands) {
+                val current=selectedEntry ?:return null
+                if(!matches(current))return null
+                current to commandEpoch
+            }
+            if(hasExplicitSetup() || ManagedPolicyStore.get(context).managed())return null
+            val discovery=bootstrapTrust.selectedAdminDiscovery(entry.admin ?:return null) ?:return null
+            val binding=Identity.hash(Canonical.encode(buildJsonObject {
+                put("domain","syn443.admin-selected-service.v1")
+                put("generation",service.generation);put("epoch",epoch)
+                put("selection",service.selection);put("discovery",discovery.binding)
+            }).toByteArray(Charsets.UTF_8))
+            if(hasExplicitSetup())return null
+            synchronized(commands) {
+                if(epoch==commandEpoch && matches(entry))AdminDeviceContext(binding,discovery) else null
+            }
+        } catch(_:Exception){null}
+    }
     /** Worker-only ordinary context. Validation/KeyFactory happens outside the
      * command lock; only public intent fields and copied roots are captured there. */
     internal fun adminBootstrapContext():AdminBootstrapContext? {
@@ -1333,9 +1396,9 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    fun status():JSONObject = status(includeUnlink=false)
-    internal fun accountStatus():JSONObject = status(includeUnlink=true)
-    private fun status(includeUnlink:Boolean):JSONObject = runCatching {
+    fun status():JSONObject = status(privateAccount=false)
+    internal fun accountStatus():JSONObject = status(privateAccount=true)
+    private fun status(privateAccount:Boolean):JSONObject = runCatching {
         val s=journal.snapshot()
         val observation=unlinkObservation?.takeIf { it.generation==s.generation }
         val unlink=when {
@@ -1359,8 +1422,9 @@ class LoginController private constructor(private val context:android.app.Applic
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation)
             .put("configured",configured && (selected==null || available!=null))
             .also {
-                if(includeUnlink && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
+                if(privateAccount && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
                     it.put("profileReady",true).put("profileTicket",available.ticket).put("profilePanel",available.panel)
+                    if(serviceAdminAvailable(s,available))it.put("serviceAdminSelection",available.selection)
                 }
             }
             .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else loginFailure(s))
@@ -1374,13 +1438,27 @@ class LoginController private constructor(private val context:android.app.Applic
             .put("telemetryRouteAvailable", consent != null && telemetry != null &&
                 telemetry.selectionPolicy.isNotEmpty() && telemetry.selectionPolicy == s.policyHash)
             .put("telemetryRouteEnabled", consent?.routeSelection == true)
-            .also { if (includeUnlink && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
-            .put("inviteState",if(s.phase==LoginPhase.INVITING)inviteState else "").put("pairCode",if(s.phase==LoginPhase.INVITING)invitePair else "")
+            .also { if (privateAccount && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
+            .also { result ->
+                val claim = invitePresentation?.takeIf {
+                    s.phase == LoginPhase.INVITING && it.generation == s.generation && it.key == s.thumbprint
+                }
+                result.put("inviteState", claim?.state.orEmpty())
+                if (privateAccount && claim != null && claim.code.isNotEmpty()) {
+                    val now = elapsed()
+                    val deadline = runCatching { claim.untilElapsedMs(boot(), now) }.getOrDefault(0L)
+                    if (now in 0L until deadline && journal.isCurrent(s) && invitePresentation === claim) {
+                        result.put("pairCode", claim.code)
+                        result.put("inviteThumbprint", claim.key)
+                        result.put("inviteUntilElapsedMs", deadline)
+                    }
+                }
+            }
             .put("assignedPolicy",assignedRuntime.status(s))
             .also { result ->
-                val current=(pending>0 || includeUnlink && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
+                val current=(pending>0 || privateAccount && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
                 result.put("cleanupPending",if(current)pending else 0)
-                if(current && includeUnlink && unlink!=null)result.put("unlinkResult",unlink.name)
+                if(current && privateAccount && unlink!=null)result.put("unlinkResult",unlink.name)
             }
     }.getOrElse {JSONObject().put("phase","BLOCKED").put("reason","LOGIN_STORE_UNAVAILABLE")
         .put("busy",pendingCommands.get()>0)}
@@ -1447,7 +1525,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 it.expires>System.currentTimeMillis()/1000 }==true}
     }
     private fun selectEntry(d:ServiceDescriptor,id:String) {
-        selectedEntry=ServiceEntry(d.controlPanelOrigin.isNotEmpty(),d.expires,id)
+        selectedEntry=ServiceEntry(d,id)
         configured=true
     }
     private fun requireNoDeviceKey() {
@@ -2019,7 +2097,10 @@ class LoginController private constructor(private val context:android.app.Applic
                 save(pending.copy(reply=observed,time=observed.time))
             }
             val reply=checkNotNull(pending.reply)
-            synchronized(commands){current(state);invitePair=reply.state.pairCode;inviteState=reply.state.state}
+            synchronized(commands) {
+                current(state)
+                invitePresentation = InvitePresentation(state.generation, state.thumbprint, reply)
+            }
             if(reply.state.error in setOf("authorization_changed","reauthentication_required"))throw AuthException(AuthFailure.REAUTHENTICATE)
             if(reply.state.error=="unsupported_capabilities")throw AuthException(AuthFailure.ACCESS_DENIED)
             if(reply.state.state in setOf("expired","revoked"))throw AuthException(AuthFailure.ACCESS_DENIED)
@@ -2029,7 +2110,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val declared=Identity.objectJSON(pending.claim.body).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content}
             val session=LoginPayload(original.bootstrap,session=completed.session,advertisedCapabilities=CapabilityNegotiation.canonical(declared));val before=state
             val next=protect(before,session){hash->LoginRecovery.invited(before,before.generation,completed,hash)}
-            synchronized(commands){current(next);invitePair="";inviteState=""}
+            synchronized(commands){current(next);invitePresentation=null}
             registered=next to committedPayload(next)
         } finally {scope.cancel();synchronized(commands){if(activeScope===scope)activeScope=null}}
         registered.let {(next,payload)->withProtocol(next,payload.bootstrap){protocol,child->fetchAssignment(next,payload,protocol,child)}}
@@ -3549,7 +3630,7 @@ class LoginController private constructor(private val context:android.app.Applic
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
-        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
+        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePresentation=null;val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
         telemetryAuthority=null;selectionGrant=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
         // Even unreadable storage must not leave an in-memory operation/network request active.
         activeScope?.cancel()

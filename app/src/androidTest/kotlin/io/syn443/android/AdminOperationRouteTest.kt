@@ -92,6 +92,7 @@ class AdminOperationRouteTest {
 
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
             check(generation==status.generation);reads+="devices";searches+=after to prefix
+            if (deny == AdminReadAction.DEVICES) throw AdminUiFailure("ACCESS_DENIED")
             if (prefix == device) {
                 check(after.isEmpty())
                 return favoritePage?.invoke() ?: AdminDevicesPage(listOf(AdminDeviceRow(device, 4, 5, "")), "", 1000)
@@ -1389,6 +1390,219 @@ class AdminOperationRouteTest {
         compose.runOnIdle {assertEquals(listOf(Kind.OPEN,Kind.CHECK_OUTCOME),bridge.commands.map {it.kind})}
         open(bridge);input(bridge.text)
         compose.runOnIdle {assertEquals(listOf(Kind.OPEN,Kind.CHECK_OUTCOME,Kind.OPEN),bridge.commands.map {it.kind})}
+    }
+
+    @Test fun inventoryWithdrawalDiscardsDetailsAndShortcutsWithoutSigningOut() {
+        val bridge = Bridge()
+        val panel = "admin-content"
+        val row = "admin-device-" + bridge.device
+        compose.setContent { MaterialTheme { AdminRoute(bridge) } }
+        for (denied in listOf(false, true)) {
+            if (denied) {
+                bridge.rootPage = null
+                clickInventory("admin-refresh")
+            }
+            clickInventory("admin-favorite-mark-0")
+            waitEnabled(panel, "admin-favorites")
+            clickInventory(row)
+            waitEnabled(panel, "admin-edit-configuration")
+            val previous = bridge.reads.toList()
+            if (denied) bridge.deny = AdminReadAction.DEVICES
+            else bridge.rootPage = AdminDevicesPage(emptyList(), "", 1000)
+            clickInventory("admin-refresh")
+            val result = if (denied) "admin-devices-unknown" else "admin-devices-empty"
+            waitEnabled(panel, result)
+            if (denied) {
+                waitEnabled(panel, "admin-error")
+                compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("ACCESS_DENIED"))
+            }
+            assertCardDataRetired()
+            assertNoInventoryNode(hasTestTag(row) or hasTestTag("admin-selected") or
+                hasTestTag("admin-favorites") or hasTestTag("admin-card-refresh"))
+            waitEnabled(panel, "admin-refresh")
+            waitEnabled(panel, "admin-logout")
+            assertEquals(previous + listOf("status", "devices"), bridge.reads.toList())
+            assertEquals(0, bridge.logins.get())
+            assertEquals(0, bridge.logouts.get())
+            assertTrue(bridge.commands.isEmpty())
+        }
+    }
+
+    @Test fun retiredServiceRequiresAnExplicitReturnInsteadOfRetryingLogin() {
+        val current = mutableStateOf(Bridge())
+        compose.setContent {
+            val bridge = current.value
+            key(bridge) { MaterialTheme { AdminRoute(bridge) } }
+        }
+        // Lose the selection on refresh, before a protected read, or during
+        // recovery after a failed read. None may fall back to another service.
+        for (stage in listOf("refresh", "before", "after")) {
+            val bridge = if (stage == "refresh") current.value else Bridge().also { next ->
+                compose.runOnIdle { current.value = next }
+                compose.waitForIdle()
+            }
+            clickInventory("admin-device-" + bridge.device)
+            waitEnabled("admin-content", "admin-edit-configuration")
+            val previous = bridge.reads.toList()
+            val expected = previous + if (stage == "after") listOf("status", "status") else listOf("status")
+            if (stage == "after") {
+                bridge.readAccess = {
+                    bridge.readStatus = { throw AdminUiFailure("SERVICE_CHANGED") }
+                    throw AdminUiFailure("TRANSPORT")
+                }
+            } else {
+                bridge.readStatus = { throw AdminUiFailure("SERVICE_CHANGED") }
+            }
+            clickInventory(if (stage == "refresh") "admin-refresh" else "admin-card-access")
+            waitNode("admin-reason")
+            val attempted = if (stage == "after") listOf(bridge.device) else emptyList()
+            assertEquals(attempted, bridge.accessReads.toList())
+            assertTrue(bridge.dispatched.isEmpty())
+            compose.onNodeWithTag("admin-status").assertTextEquals("Выбор сервиса устарел")
+            compose.onNodeWithTag("admin-reason").assertTextEquals(adminErrorText("SERVICE_CHANGED"))
+            compose.onNodeWithTag("admin-back").assertIsEnabled()
+            for (tag in listOf("admin-selected", "admin-card-refresh", "admin-refresh", "admin-login",
+                "admin-logout", "admin-browser", "admin-full-web", "admin-invitations", "admin-edit-configuration"))
+                compose.onNodeWithTag(tag).assertDoesNotExist()
+            assertEquals(expected, bridge.reads.toList())
+            assertEquals(0, bridge.logins.get())
+            assertEquals(0, bridge.logouts.get())
+            assertEquals(0, bridge.webCalls.get())
+            assertTrue(bridge.commands.isEmpty())
+        }
+    }
+
+    @Test fun browserResumeWithoutStopRefreshesOnlyPendingLogin() {
+        val bridge = Bridge().apply { status = AdminUiStatus(8, AdminUiPhase.BROWSER) }
+        val browserCalls = AtomicInteger()
+        val guarded = object : AdminUiBridge by bridge {
+            override suspend fun browser(generation: Long): AdminBrowserLaunch {
+                browserCalls.incrementAndGet()
+                error("unexpected_browser")
+            }
+        }
+        compose.setContent { MaterialTheme { AdminRoute(guarded) } }
+        val scenario = compose.activityRule.scenario
+        val panel = "admin-content"
+        val row = "admin-device-${bridge.device}"
+        waitEnabled(panel, "admin-browser")
+        assertEquals(listOf("status"), bridge.reads.toList())
+
+        // An ordinary stop/start already performs a foreground read.
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(5000) { bridge.reads.size >= 2 }
+        waitEnabled(panel, "admin-browser")
+        assertEquals(listOf("status", "status"), bridge.reads.toList())
+
+        // The callback can have been accepted while the token exchange is still running.
+        scenario.moveToState(Lifecycle.State.STARTED)
+        val exchanging = AtomicBoolean(true)
+        bridge.status = AdminUiStatus(8, AdminUiPhase.AUTHENTICATED)
+        bridge.readStatus = {
+            if (exchanging.getAndSet(false)) AdminUiStatus(8, AdminUiPhase.BROWSER, busy = true)
+            else bridge.status
+        }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, row)
+        val complete = listOf("status", "status", "status", "status", "devices")
+        assertEquals(complete, bridge.reads.toList())
+        assertEquals(listOf("" to ""), bridge.searches.toList())
+
+        // Pausing an already authenticated screen must not refresh or reset its inventory.
+        scenario.moveToState(Lifecycle.State.STARTED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, row)
+        assertEquals(complete, bridge.reads.toList())
+
+        // An unrelated successful login cannot inherit this login's automatic read.
+        scenario.moveToState(Lifecycle.State.CREATED)
+        bridge.status = AdminUiStatus(9, AdminUiPhase.BROWSER)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, "admin-browser")
+        scenario.moveToState(Lifecycle.State.STARTED)
+        bridge.status = AdminUiStatus(10, AdminUiPhase.AUTHENTICATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, "admin-devices-unknown")
+        assertEquals(complete + listOf("status", "status"), bridge.reads.toList())
+        assertEquals(0, browserCalls.get())
+        assertEquals(0, bridge.logins.get())
+        assertEquals(0, bridge.logouts.get())
+        assertEquals(0, bridge.webCalls.get())
+        assertTrue(bridge.commands.isEmpty())
+    }
+
+    @Test fun browserAndServicePanelDropLateRepliesAcrossPauseAndResume() {
+        val inventory = Bridge().apply { status = AdminUiStatus(8, AdminUiPhase.BROWSER) }
+        val panelReply = CompletableDeferred<Unit>()
+        val browserReply = CompletableDeferred<Unit>()
+        val panelReturned = AtomicBoolean()
+        val browserReturned = AtomicBoolean()
+        val panelDispatches = AtomicInteger()
+        val browserCalls = AtomicInteger()
+        // Intentionally invalid targets make reaching either real launcher observable
+        // as BROWSER_UNAVAILABLE, without ever starting a browser.
+        val bridge = object : AdminUiBridge by inventory {
+            override val servicePortal: Boolean
+                get() {
+                    panelDispatches.incrementAndGet()
+                    return true
+                }
+
+            override suspend fun webPanel(): String {
+                inventory.webCalls.incrementAndGet()
+                panelReply.await()
+                panelReturned.set(true)
+                return "invalid-origin"
+            }
+
+            override suspend fun browser(generation: Long): AdminBrowserLaunch {
+                check(generation == inventory.status.generation)
+                browserCalls.incrementAndGet()
+                browserReply.await()
+                browserReturned.set(true)
+                return AdminBrowserLaunch("invalid-login", Long.MAX_VALUE)
+            }
+        }
+        compose.setContent { MaterialTheme { AdminRoute(bridge) } }
+        val scenario = compose.activityRule.scenario
+        val panel = "admin-content"
+        clickInventory("admin-full-web")
+        compose.waitUntil(5000) { inventory.webCalls.get() == 1 }
+        scenario.moveToState(Lifecycle.State.STARTED)
+        panelReply.complete(Unit)
+        compose.waitUntil(5000) { panelReturned.get() }
+        scenario.onActivity { assertEquals(Lifecycle.State.STARTED, it.lifecycle.currentState) }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitEnabled(panel, "admin-browser")
+        assertEquals(0, panelDispatches.get())
+        compose.onNodeWithTag("admin-error").assertDoesNotExist()
+
+        clickInventory("admin-browser")
+        compose.waitUntil(5000) { browserCalls.get() == 1 }
+        val reads = inventory.reads.toList()
+        scenario.moveToState(Lifecycle.State.STARTED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        browserReply.complete(Unit)
+        compose.waitUntil(5000) { browserReturned.get() }
+        waitEnabled(panel, "admin-browser")
+        assertEquals(reads, inventory.reads.toList())
+        compose.onNodeWithTag("admin-error").assertDoesNotExist()
+        assertEquals(1, inventory.webCalls.get())
+        assertEquals(1, browserCalls.get())
+
+        // Fresh explicit taps still reach both validators in this visit.
+        clickInventory("admin-browser")
+        waitEnabled(panel, "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("BROWSER_UNAVAILABLE"))
+        assertEquals(2, browserCalls.get())
+        assertEquals(reads + "status", inventory.reads.toList())
+        clickInventory("admin-full-web")
+        waitEnabled(panel, "admin-full-web")
+        assertEquals(2, inventory.webCalls.get())
+        assertEquals(1, panelDispatches.get())
+        waitEnabled(panel, "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("BROWSER_UNAVAILABLE"))
     }
 
     @Test fun failedLookupRetainsLocalTextAndWebFallbackWhileReauthenticationClearsOnlyUiRam() {

@@ -1,0 +1,190 @@
+// An external test avoids catalog -> invitation -> enrollment -> catalog.
+// The production contracts package supplies the same closed action schema.
+package catalog_test
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/nd4y/syn443-control-plane/contracts"
+	"github.com/nd4y/syn443-control-plane/internal/bootstrap"
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+	"github.com/nd4y/syn443-control-plane/internal/invitation"
+	"github.com/nd4y/syn443-control-plane/internal/policy"
+)
+
+// Temporary Actions-only corpus. The bootstrap signer and publication key
+// are newly generated test keys. No private key leaves the Go process.
+func TestMobileInvitationInterop(t *testing.T) {
+	owned := os.Getenv("SYN443_OPERATION_OWNED")
+	wd, err := os.Getwd()
+	if err != nil || os.Getenv("GITHUB_ACTIONS") != "true" || !filepath.IsAbs(owned) ||
+		wd != filepath.Join(owned, "source", "internal", "catalog") {
+		t.Fatal("foreign fixture directory")
+	}
+	at := time.Unix(1_800_000_000, 0)
+	expiry := at.Unix() + 300
+	const issuer = "https://admin-id.example.invalid/realms/control"
+	const service = "mobile-interop"
+	const revision = 5
+	label := func(s string) string { return identity.Hash([]byte("syn443-test-invite-" + s)) }
+	id, owner, grant := label("id"), label("owner"), label("grant")
+	thumb, device := label("thumbprint"), label("device")
+	recipient := invitation.Recipient{
+		Owner: owner, GrantHash: grant, ObservedAt: at.Unix(), MaximumExpires: expiry,
+		ServiceID: service, BootstrapRevision: revision,
+	}
+	switch os.Getenv("SYN443_MOBILE_INVITATION_PHASE") {
+	case "generate":
+		t.Run("signed_link_and_states", func(t *testing.T) {
+			fresh := func() (string, *ecdsa.PrivateKey) {
+				key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal("test signing key")
+				}
+				spki, err := bootstrap.Public(&key.PublicKey)
+				if err != nil {
+					t.Fatal("test public key")
+				}
+				return spki, key
+			}
+			root, key := fresh()
+			online, _ := fresh()
+			anchor := bootstrap.Anchor{ID: "mobile-test-root", SPKI: root, Epoch: 1}
+			desc := bootstrap.Descriptor{
+				SchemaVersion: 1, Audience: "syn443-client-bootstrap", RootEpoch: 1,
+				Revision: revision, ServiceID: service, Issuer: issuer, ClientID: "syn443-android",
+				APIOrigin: "https://device-api.example.invalid", Roots: map[string]string{"mobile-test-publication": online},
+				IssuedAt: at.Unix(), NotBefore: at.Unix(), Expires: at.Add(time.Hour).Unix(),
+				AdminBootstrap: &bootstrap.AdminBootstrap{Issuer: issuer, ClientID: bootstrap.AdminClientID,
+					Audience: bootstrap.AdminAudience, APIOrigin: "https://admin-api.example.invalid",
+					AssuranceACR: bootstrap.AdminAssuranceACR},
+			}
+			manifest, err := bootstrap.SignDescriptor(desc, anchor, key, at)
+			if err != nil {
+				t.Fatal("test descriptor")
+			}
+			link, err := bootstrap.Link(bootstrap.Invitation{ServiceID: service, Origin: desc.APIOrigin,
+				Code: label("code"), Manifest: manifest})
+			if err != nil {
+				t.Fatal("test link")
+			}
+			if _, err := bootstrap.AuthenticateLink(link, anchor, bootstrap.Floor{}, at); err != nil {
+				t.Fatal("test bootstrap authentication")
+			}
+			view := func(state string, v int64, d, reason string) invitation.View {
+				return invitation.View{ID: id, Owner: owner, Version: v, Expires: expiry,
+					State: state, Thumbprint: thumb, Device: d, Error: reason}
+			}
+			vector, err := json.Marshal(map[string]any{
+				"anchor": anchor, "manifest": manifest,
+				"recipient": recipient,
+				"issue":     invitation.Issued{ID: id, Link: link, Expires: expiry, Version: 1},
+				"pending":   view("pending_approval", 2, "", ""),
+				"approve":   view("provisioning", 3, "", ""),
+				"failed":    view("provisioning", 4, "", "temporarily_unavailable"),
+				"ready":     view("ready", 5, device, ""),
+				"revoke":    view("revoked", 6, device, ""),
+			})
+			if err != nil || len(vector) > 32768 {
+				t.Fatal("test vector")
+			}
+			f, err := os.OpenFile(filepath.Join(owned, "mobile-invitation-go.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal("create test vector")
+			}
+			n, err := f.Write(vector)
+			if e := f.Close(); err != nil || e != nil || n != len(vector) {
+				t.Fatal("write test vector")
+			}
+		})
+	case "validate":
+		compiler, err := contracts.NewControlCompiler()
+		if err != nil {
+			t.Fatal("control compiler")
+		}
+		schema, err := compiler.Compile(contracts.ControlSchemaURL + "#/components/schemas/Action")
+		if err != nil {
+			t.Fatal("control schema")
+		}
+		raw, err := os.ReadFile(filepath.Join(owned, "mobile-invitation-kotlin.json"))
+		var requests []json.RawMessage
+		if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &requests) != nil || len(requests) != 7 {
+			t.Fatal("mobile request list")
+		}
+		actions := []string{"recipient.get", "issue", "get", "approve", "get", "get", "revoke"}
+		seen := map[string]bool{}
+		for i, body := range requests {
+			t.Run([]string{"recipient", "issue", "pending", "approve", "failed", "ready", "revoke"}[i], func(t *testing.T) {
+				var value any
+				var req invitation.Envelope
+				canonical, err := policy.Canonical(body)
+				if err != nil || !bytes.Equal(canonical, body) || len(body) > 1024 ||
+					json.Unmarshal(body, &value) != nil || schema.Validate(value) != nil ||
+					identity.Decode(body, &req, true) != nil || req.Version != 1 ||
+					req.Action != "invite."+actions[i] || len(req.RequestID) != 43 || seen[req.RequestID] {
+					t.Fatal("invalid catalog envelope")
+				}
+				seen[req.RequestID] = true
+				switch actions[i] {
+				case "recipient.get":
+					var got invitation.RecipientRequest
+					if identity.Decode(req.Payload, &got, true) != nil || got.Owner != recipient.Owner {
+						t.Fatal("recipient binding changed")
+					}
+				case "issue":
+					var got invitation.IssueRequest
+					expected := invitation.IssueRequest{Owner: recipient.Owner, GrantHash: recipient.GrantHash,
+						ServiceID: recipient.ServiceID, BootstrapRevision: recipient.BootstrapRevision, Expires: recipient.MaximumExpires}
+					if identity.Decode(req.Payload, &got, true) != nil || got != expected {
+						t.Fatal("issue binding changed")
+					}
+				case "approve":
+					var got invitation.Approval
+					expected := invitation.Approval{ID: id, Version: 2, Thumbprint: thumb, PairCode: "000012"}
+					if identity.Decode(req.Payload, &got, true) != nil || got != expected {
+						t.Fatal("phone confirmation changed")
+					}
+				default:
+					version := int64(1)
+					if actions[i] == "revoke" {
+						version = 5
+					}
+					var got invitation.Mutation
+					if identity.Decode(req.Payload, &got, true) != nil || got.ID != id || got.Version != version {
+						t.Fatal("read or revoke version changed")
+					}
+				}
+			})
+		}
+		t.Run("reject_recipient_grant", func(t *testing.T) {
+			var value map[string]any
+			if json.Unmarshal(requests[0], &value) != nil || value["action"] != "invite.recipient.get" {
+				t.Fatal("invalid recipient read")
+			}
+			value["payload"].(map[string]any)["grantHash"] = recipient.GrantHash
+			if schema.Validate(value) == nil {
+				t.Fatal("recipient read accepted caller grant")
+			}
+		})
+		t.Run("reject_zero_read_version", func(t *testing.T) {
+			var value map[string]any
+			if json.Unmarshal(requests[2], &value) != nil || value["action"] != "invite.get" {
+				t.Fatal("invalid status read")
+			}
+			value["payload"].(map[string]any)["version"] = float64(0)
+			if schema.Validate(value) == nil {
+				t.Fatal("zero version accepted")
+			}
+		})
+	default:
+		t.Fatal("unexpected invitation test phase")
+	}
+}

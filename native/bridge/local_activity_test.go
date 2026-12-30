@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,6 +18,25 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	netbird "io.syn443/engine-netbird"
 )
+
+// Strip exactly one canonical final field. Keep the remaining bytes intact for
+// the golden comparisons, including every row key, order and duplicate field.
+func splitActivitySnapshot(raw string) (string, string) {
+	body, tail, found := strings.Cut(raw, `,"window":"`)
+	if !found || len(tail) != 34 || tail[32:] != `"}` {
+		return "", ""
+	}
+	id := tail[:32]
+	if strings.Trim(id, "0123456789abcdef") != "" {
+		return "", ""
+	}
+	return body + "}", id
+}
+
+func activityPayload(r *Runtime) string {
+	payload, _ := splitActivitySnapshot(r.LocalActivity())
+	return payload
+}
 
 func TestLocalActivityTracksTUNRuleIdentityAndDefault(t *testing.T) {
 	const config = `{"log":{"disabled":true},
@@ -35,7 +55,8 @@ func TestLocalActivityTracksTUNRuleIdentityAndDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	const empty = `{"rules":3,"flows":[]}`
-	if r.LocalGroups() != "[]" || r.LocalActivity() != empty {
+	initial, first := splitActivitySnapshot(r.LocalActivity())
+	if r.LocalGroups() != "[]" || initial != empty {
 		t.Fatal("a profile without groups must still expose an empty activity snapshot")
 	}
 	// Use the real router and in-memory input. A cancelled dial context and
@@ -60,7 +81,7 @@ func TestLocalActivityTracksTUNRuleIdentityAndDefault(t *testing.T) {
 	route("other", 443, 20230, false)
 	route("other", 443, 20230, true)
 	route(C.TypeTun, 25, 10001, false)
-	if r.LocalActivity() != empty {
+	if activityPayload(r) != empty {
 		t.Fatal("non-TUN or rejected traffic counted")
 	}
 	route(C.TypeTun, 443, 20230, false)
@@ -70,16 +91,18 @@ func TestLocalActivityTracksTUNRuleIdentityAndDefault(t *testing.T) {
 	// Exact bytes also enforce the privacy boundary, including every row key.
 	const expected = `{"rules":3,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":0},{"rule":0,"outbound":1,"tcp":1,"udp":1},{"rule":1,"outbound":1,"tcp":0,"udp":1}]}`
 	r.RefreshRouteIdentity()
-	if r.LocalActivity() != expected {
+	if payload, id := splitActivitySnapshot(r.LocalActivity()); payload != expected || id != first {
 		t.Fatal("rule order, TUN counts or output schema changed")
 	}
 	source.state = "wifi\nOther"
 	r.RefreshRouteIdentity()
-	if r.LocalActivity() != empty {
-		t.Fatal("same-interface Wi-Fi change retained old decisions")
+	reset, second := splitActivitySnapshot(r.LocalActivity())
+	if reset != empty || second == first {
+		t.Fatal("same-interface Wi-Fi change retained the old window or decisions")
 	}
 	route(C.TypeTun, 443, 20230, false)
-	if r.LocalActivity() != `{"rules":3,"flows":[{"rule":1,"outbound":1,"tcp":1,"udp":0}]}` {
+	payload, current := splitActivitySnapshot(r.LocalActivity())
+	if current != second || payload != `{"rules":3,"flows":[{"rule":1,"outbound":1,"tcp":1,"udp":0}]}` {
 		t.Fatal("stale Wi-Fi exemption after identity change")
 	}
 	if err := r.SetLeaseDeadline(bootMillis() + 60_000); err != nil {
@@ -142,14 +165,14 @@ func TestLocalActivitySkipsWireGuardGuardAndKeepsEndpointIndex(t *testing.T) {
 	a.RoutedConnection(ctx, conn, m, rules[0], exit)
 	a.RoutedConnection(ctx, conn, m, &activityTestRule{}, exit)
 	a.RoutedPacketConnection(ctx, packet, m, rules[2], &activityTestExit{})
-	if r.LocalActivity() != `{"rules":2,"flows":[]}` {
+	if activityPayload(r) != `{"rules":2,"flows":[]}` {
 		t.Fatal("guard, unknown rule or foreign outbound acquired a local position")
 	}
 	if a.RoutedConnection(ctx, conn, m, rules[1], exit) != conn ||
 		a.RoutedPacketConnection(ctx, packet, m, rules[2], other) != packet {
 		t.Fatal("passive observation replaced the input")
 	}
-	if r.LocalActivity() != `{"rules":2,"flows":[{"rule":0,"outbound":2,"tcp":1,"udp":0},{"rule":1,"outbound":1,"tcp":0,"udp":1}]}` {
+	if activityPayload(r) != `{"rules":2,"flows":[{"rule":0,"outbound":2,"tcp":1,"udp":0},{"rule":1,"outbound":1,"tcp":0,"udp":1}]}` {
 		t.Fatal("guard shifted the rendered rules or endpoint replaced an ordinary outbound")
 	}
 }
@@ -181,7 +204,7 @@ func TestLocalActivityOnlyForLiveLocalRuntime(t *testing.T) {
 	if err := r.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if r.LocalActivity() != `{"rules":0,"flows":[]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[]}` {
 		t.Fatal("new session did not start empty")
 	}
 	r.cancel()
@@ -204,14 +227,14 @@ func TestLocalActivityConcurrentAccountingAndRetirement(t *testing.T) {
 			defer workers.Done()
 			for i := range 128 {
 				a.record(nil, exit, i%2 == 0)
-				if i%16 == 0 && !json.Valid([]byte(r.LocalActivity())) {
+				if i%16 == 0 && !json.Valid([]byte(activityPayload(r))) {
 					t.Error("invalid concurrent snapshot")
 				}
 			}
 		}()
 	}
 	workers.Wait()
-	if !r.SelectLocalGroup(2, 0) || r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":2,"tcp":512,"udp":512}]}` {
+	if !r.SelectLocalGroup(2, 0) || activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":2,"tcp":512,"udp":512}]}` {
 		t.Fatal("concurrent accounting lost events or followed a group member")
 	}
 	for range 4 {
@@ -221,7 +244,8 @@ func TestLocalActivityConcurrentAccountingAndRetirement(t *testing.T) {
 			for range 128 {
 				a.record(nil, exit, true)
 				a.reset()
-				if raw := r.LocalActivity(); raw != "" && !json.Valid([]byte(raw)) {
+				raw := r.LocalActivity()
+				if _, id := splitActivitySnapshot(raw); raw != "" && (id == "" || !json.Valid([]byte(raw))) {
 					t.Error("torn snapshot during retirement")
 				}
 			}
@@ -267,7 +291,7 @@ func TestLocalActivityBounds(t *testing.T) {
 		a.record(rules[511], exit, false)
 		a.record(rules[511], exit, true)
 	}
-	if r.LocalActivity() != `{"rules":512,"flows":[{"rule":511,"outbound":63,"tcp":2147483647,"udp":2147483647}]}` {
+	if activityPayload(r) != `{"rules":512,"flows":[{"rule":511,"outbound":63,"tcp":2147483647,"udp":2147483647}]}` {
 		t.Fatal("Android counter overflow or final ordinal lost")
 	}
 	lease.state.Store(&leaseState{expired: true})

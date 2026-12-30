@@ -3,6 +3,8 @@ package bridge
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net"
@@ -27,6 +29,7 @@ type localActivity struct {
 }
 
 type localActivityWindow struct {
+	id   string
 	rows []localActivityCount
 }
 
@@ -72,7 +75,13 @@ func newLocalActivity(rules []adapter.Rule, count int, cfg *routeProbeConfig, ro
 }
 
 func (a *localActivity) freshWindow() *localActivityWindow {
-	return &localActivityWindow{rows: make([]localActivityCount, len(a.rules))}
+	// Generate once per counter window, including same-interface Wi-Fi changes.
+	// The marker has no relationship to a device, network or engine session.
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil
+	}
+	return &localActivityWindow{id: hex.EncodeToString(nonce[:]), rows: make([]localActivityCount, len(a.rules))}
 }
 
 func (a *localActivity) reset() {
@@ -175,9 +184,10 @@ func (e *Runtime) LocalActivity() string {
 		return ""
 	}
 	report := struct {
-		Rules int                 `json:"rules"`
-		Flows []localActivityFlow `json:"flows"`
-	}{len(window.rows) - 1, []localActivityFlow{}}
+		Rules  int                 `json:"rules"`
+		Flows  []localActivityFlow `json:"flows"`
+		Window string              `json:"window"`
+	}{len(window.rows) - 1, []localActivityFlow{}, window.id}
 	for i := range window.rows {
 		row := &window.rows[i]
 		// Each first reply follows its decision. Read the packed pairs

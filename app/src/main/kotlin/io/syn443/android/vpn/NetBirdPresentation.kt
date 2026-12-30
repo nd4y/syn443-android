@@ -48,6 +48,10 @@ internal object NetBirdPresentation {
         override fun toString() = "NetBirdProbePage([redacted])"
     }
 
+    data class EchoTotals(val total: Int, val retained: Int, val replies: Int, val noReply: Int, val unprobed: Int) {
+        override fun toString() = "NetBirdEchoTotals([redacted])"
+    }
+
     const val PEER_SERVICE_NOTICE = "При ручной проверке пиров NetBird приложение также сделает одну попытку " +
         "TCP-подключения к назначенному сервису. Для этого в списке должно быть не больше 1024 пиров."
 
@@ -66,7 +70,7 @@ internal object NetBirdPresentation {
         val diagnosticState: String, val coverage: Coverage?, val diagnosticStale: Boolean?, val failureTruncated: Boolean? = null,
         val cancellableJob: String? = null, val relayStatus: String? = null, val hasMore: Boolean = false,
         val recentSnapshot: Boolean = false, val finishedAt: Instant? = null, val tcpPathLabel: String? = null,
-        val peerService: PeerService? = null) {
+        val peerService: PeerService? = null, val echoTotals: EchoTotals? = null) {
         // A fresh SDK connection sample does not date a diagnostic job.
         // Running checks may outlive the network that started them.
         val diagnosticWarning: String? get() = when {
@@ -380,6 +384,26 @@ internal object NetBirdPresentation {
         return (60_001L - (nowWallMs - finished.toEpochMilli())).coerceAtLeast(0L)
     }
 
+    // Coverage includes the omitted part of the roster. Echo outcomes are
+    // scoped to this job alone and must also explain every reply on this page.
+    private fun echoTotals(job: JSONObject, section: Section, coverage: Coverage?,
+                           finished: Instant?, nowWallMs: Long): EchoTotals? {
+        val view = section.view ?: return null
+        val state = job.opt("state")
+        if (coverage == null || coverage.planned == 0 || state !in setOf("completed", "partial") ||
+            state == "completed" && !coverage.complete || job.opt("stale") != false ||
+            job.opt("metadata_unknown") != false || peerServiceLifetimeMs(finished, nowWallMs) == 0L ||
+            section.rows.any { it.state == "неизвестно" }) return null
+        val data = job.optJSONObject("echo_counts") ?: return null
+        if (data.keys().asSequence().toSet() != setOf("replies", "no_reply")) return null
+        val replies = count(data, "replies") ?: return null
+        val noReply = count(data, "no_reply") ?: return null
+        if (replies > coverage.checked || noReply != coverage.checked - replies ||
+            replies < section.rows.count { it.state == "reply" } ||
+            noReply < section.rows.count { it.state == "no_reply" }) return null
+        return EchoTotals(coverage.total, view.retained, replies, noReply, coverage.unprobed)
+    }
+
     private fun peerService(job: JSONObject, owner: Boolean, controls: Boolean, coverage: Coverage?,
                             finished: Instant?, nowWallMs: Long): PeerService? {
         if (!owner) return null
@@ -480,6 +504,9 @@ internal object NetBirdPresentation {
                 diagnostics?.optString("state") in setOf("preparing", "running") },
             relayStatus = relay, recentSnapshot = recent, finishedAt = finished,
             tcpPathLabel = tcpPath, peerService = service,
+            echoTotals = diagnostics?.takeIf { recent && bool(overlay, "active") == true }?.let {
+                echoTotals(it, results, progress, finished, nowWallMs)
+            },
             hasMore = recent && progress != null && progress.unprobed > 0 && diagnostics?.opt("state") == "partial" &&
                 bool(diagnostics, "stale") == false && bool(diagnostics, "has_more") == true)
     }

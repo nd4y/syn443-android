@@ -13,6 +13,10 @@ class SubscriptionDownloadTest {
     private fun address(vararg parts:Int)=InetAddress.getByAddress(parts.map(Int::toByte).toByteArray())
     private fun prefix(vararg parts:Int)=parts.joinToString(".")+"/24"
     private val source="https://source.example.invalid/list"
+    private val usageHeader="SYN443-Accept-Usage"
+    private val panel=SubscriptionCredential("https://panel.example.invalid/v1/local/addresses",mapOf(
+        "Authorization" to "Bearer ${Identity.hash("synthetic-reader".toByteArray())}",
+        "Accept" to "application/json","User-Agent" to "SYN443-Address/1"))
     private val client=UUID(0x0123456789ab4defL,Long.MIN_VALUE+1).toString()
     private val agent="SYN443-Subscription/1"
     private val route=object:HttpRoute {
@@ -27,7 +31,8 @@ class SubscriptionDownloadTest {
     @Test fun strictSubscriptionAdmitsOnlyTheFirstHttpWrite() {
         val credential=SubscriptionCredential(source,mapOf("Accept" to "*/*"))
         val order=mutableListOf<String>()
-        val download=SubscriptionDownload {_,_,child,_,_,_->
+        val download=SubscriptionDownload {_,headers,child,_,_,_->
+            assertFalse(headers.containsKey(usageHeader))
             order+="transport"
             child.admitRequestWrite()
             child.admitRequestWrite()
@@ -46,6 +51,28 @@ class SubscriptionDownloadTest {
         val response=download.fetch(credential,route,scope,emptySet(),strictOrigin=true,onFirstWrite={ order+="first" })
         assertEquals(200,response.status)
         assertEquals(listOf("transport","first","send"),order)
+
+        // The real emulator fixture uses a non-default TLS port. Neither the
+        // credential nor an ordinary fetch can inherit an earlier opt-in.
+        for (request in listOf(panel,panel.copy(url=panel.url.replace(".invalid/",".invalid:8443/")))) {
+            for (enabled in listOf(false,true,false)) {
+                order.clear()
+                val fetcher=SubscriptionDownload {uri,headers,child,_,_,_->
+                    assertEquals(request.url,uri.toASCIIString())
+                    val expected=if(enabled)panel.headers+(usageHeader to "v1") else panel.headers
+                    assertTrue(expected==headers)
+                    child.admitRequestWrite()
+                    child.admitRequestWrite()
+                    order+="send"
+                    Reply(204,emptyMap(),byteArrayOf())
+                }
+                val result=fetcher.fetch(request,route,IdentityScope(),emptySet(),
+                    strictOrigin=true,requestPanelUsage=enabled) { order+="first" }
+                assertEquals(204,result.status)
+                assertEquals(listOf("first","send"),order)
+                assertFalse(request.headers.containsKey(usageHeader))
+            }
+        }
     }
 
     @Test fun subscriptionByteLimitCannotExceedDeviceBudget() {
@@ -79,6 +106,20 @@ class SubscriptionDownloadTest {
                 assertEquals(1,requests)
                 assertTrue(body.all {it==0.toByte()})
             }
+        }
+        for (location in listOf("/v1/local/addresses", "$mirror/next")) {
+            var requests=0
+            val body="synthetic".toByteArray()
+            val download=SubscriptionDownload {_,headers,_,_,_,_->
+                requests++
+                assertEquals("v1",headers[usageHeader])
+                Reply(307,mapOf("location" to listOf(location)),body)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                download.fetch(panel,route,IdentityScope(),emptySet(),strictOrigin=true,requestPanelUsage=true)
+            }
+            assertEquals(1,requests)
+            assertTrue(body.all {it==0.toByte()})
         }
         val conditional=SubscriptionDownload {_,headers,_,_,_,_->
             assertEquals("synthetic",headers["If-None-Match"])
@@ -150,7 +191,7 @@ class SubscriptionDownloadTest {
             client.replaceRange(35,36,"g"),UUID(0,0).toString())) {
             refused(SubscriptionCredential(source,clientId=value))
         }
-        for (key in listOf("X-HWID","x-hwid","X-HwId","X-HWID ","X-Device-ID")) {
+        for (key in listOf("X-HWID","x-hwid","X-HwId","X-HWID ","X-Device-ID",usageHeader,usageHeader.lowercase())) {
             for (id in listOf("",client)) refused(SubscriptionCredential(source,mapOf(key to client),clientId=id))
         }
         for (headers in listOf(mapOf("uSeR-AgEnT" to "custom"),mapOf("User-Agent" to agent,"user-agent" to agent),
@@ -162,6 +203,30 @@ class SubscriptionDownloadTest {
         lease(credential).validate()
         headers["X-HWID"]=client
         refused(credential)
+
+        fun noUsage(request:SubscriptionCredential=panel,strict:Boolean=true,etag:String="",modified:String="") {
+            val failure=assertThrows(IllegalArgumentException::class.java) {
+                download.fetch(request,route,IdentityScope(),emptySet(),etag,modified,
+                    strictOrigin=strict,requestPanelUsage=true)
+            }
+            assertFalse(failure.toString().contains(panel.headers.getValue("Authorization")))
+        }
+        noUsage(strict=false)
+        noUsage(etag="tag")
+        noUsage(modified="Wed, 21 Oct 2015 07:28:00 GMT")
+        noUsage(panel.copy(redirectOrigins=listOf("https://mirror.example.invalid")))
+        noUsage(panel.copy(clientId=client))
+        for (path in listOf("/source","/v1/local/addresses/","/v1/local/%61ddresses",
+            "/other/../v1/local/addresses","/v1/local/addresses?","/v1/local/addresses?q=1")) {
+            noUsage(panel.copy(url="https://panel.example.invalid$path"))
+        }
+        for (name in panel.headers.keys) noUsage(panel.copy(headers=panel.headers-name))
+        for ((key,value) in listOf("Authorization" to ("Bearer "+"A".repeat(42)),
+            "Authorization" to ("Bearer "+"A".repeat(42)+"B"),
+            "Authorization" to ("bearer "+"A".repeat(43)),
+            "User-Agent" to agent,"Accept" to "*/*","X-Api-Key" to "extra",usageHeader to "v1")) {
+            noUsage(panel.copy(headers=panel.headers+(key to value)))
+        }
 
         // The real HTTP adapter must never bind a socket for a disallowed
         // answer, even with an approved client and an explicit private scope.

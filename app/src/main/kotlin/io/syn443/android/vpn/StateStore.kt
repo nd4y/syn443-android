@@ -109,7 +109,9 @@ class StateStore private constructor(private val application: Application) {
     private val policyStore = RuntimePolicies(application)
     private val state = AtomicFile(File(directory, "vpn-intent.json"))
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
-    private val localAddresses = LocalSubscriptionJournal(directory, ::key)
+    private val localAddresses = LocalSubscriptionJournal(directory, boot = {
+        android.provider.Settings.Global.getInt(application.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+    }, notifications = application.contentResolver, key = ::key)
     private val subscriptionReads = LocalSubscriptionReads()
     private val localSelectorState = LocalSelectorState(directory, ::key)
     @Synchronized fun read(): JSONObject = state.openRouteRecord()?.bufferedReader()?.use { JSONObject(it.readText()) }
@@ -210,9 +212,12 @@ class StateStore private constructor(private val application: Application) {
                 System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
         } catch (_: Exception) { /* The caller already fenced the actual engine session. */ }
     }
-    private fun key(): SecretKey {
+    private fun storedKey(): SecretKey? {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey("syn443-config-v1", null) as? SecretKey)?.let { return it }
+        return store.getKey("syn443-config-v1", null) as? SecretKey
+    }
+    private fun key(): SecretKey {
+        storedKey()?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder("syn443-config-v1", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
@@ -284,17 +289,18 @@ class StateStore private constructor(private val application: Application) {
         return localAddresses.schedule(target.plan, now)
     }
 
-    @Synchronized internal fun subscriptionPoll(target: LocalSubscriptionTarget, source: LocalSubscription, now: Long): LocalSubscriptionPoll? {
+    @Synchronized internal fun subscriptionPoll(target: LocalSubscriptionTarget, source: LocalSubscription): LocalSubscriptionPoll? {
         require(ownsSubscription(target) && source === target.plan.subscriptions[source.index])
         require(target.request == null || target.request.slot == source.index)
-        return localAddresses.poll(source, now)
+        return localAddresses.poll(source, System.currentTimeMillis())
     }
 
     @Synchronized internal fun admitSubscription(target: LocalSubscriptionTarget, index: Int): Boolean {
         if (target.request?.slot != index || !ownsSubscription(target)) return false
         val stored = localMaterial() ?: return false
         val plan = subscriptionReads.forRecord(target, index, checkpoint().generation, stored.document)
-        return localAddresses.admit(plan, index, System.currentTimeMillis())
+        return localAddresses.admit(plan, index, System.currentTimeMillis(),
+            dispatchElapsedMs = android.os.SystemClock.elapsedRealtime())
     }
 
     @Synchronized internal fun finishSubscription(target: LocalSubscriptionTarget) =
@@ -318,18 +324,31 @@ class StateStore private constructor(private val application: Application) {
         val selected = if (update.patch == null) current else try {
             stored.effective(current, localSelectorState::apply)
         } catch (_: LocalMeshMaterial.SelectionUnavailable) { null }
-        localAddresses.record(current, index, update, selected)
+        // Another slot may have committed between response capture and this lock.
+        // Its clock must not be checked against this slot's earlier reply.
+        localAddresses.record(current, index, update, selected, maintenanceAtMs = System.currentTimeMillis())
     }
 
-    @Synchronized internal fun localMeshConflict(candidate: LocalRoutePlan): Boolean =
-        localMaterial()?.conflicts(candidate) == true
+    // Import must not repair configRevision while previewing or rejecting a stale review.
+    @Synchronized internal fun localRouteImportBase(): String? = localMaterial()?.document
+
+    private fun currentRouteBase(previous: String, generation: Long): LocalMeshMaterial? {
+        if (!localRoutesWritable() || checkpoint().generation != generation) throw LocalMeshMaterial.StaleReview()
+        val old = localMaterial()
+        if ((old?.document?.let(::revision) ?: "none") != previous) throw LocalMeshMaterial.StaleReview()
+        return old
+    }
+
+    @Synchronized internal fun previewLocalRegistration(
+        plan: LocalRoutePlan, previous: String, generation: Long,
+    ): LocalMeshMaterial.Registration =
+        LocalMeshMaterial.prepare(plan, currentRouteBase(previous, generation)).registration
 
     @Synchronized internal fun saveLocalRoutes(
         plan: LocalRoutePlan, previous: String, generation: Long, changedSlot: Int? = null,
+        reviewed: LocalMeshMaterial.Registration? = null,
     ): LocalRoutePlan {
-        require(localRoutesWritable() && checkpoint().generation == generation)
-        val old = localMaterial()
-        require((old?.document?.let(::revision) ?: "none") == previous)
+        val old = currentRouteBase(previous, generation)
         if (changedSlot != null) {
             // Derive the only admissible delta under the same lock as the file
             // write. A saved selector may already override the base defaults.
@@ -339,10 +358,17 @@ class StateStore private constructor(private val application: Application) {
             require(current.subscriptions[changedSlot].mode != mode &&
                 current.subscription(changedSlot, mode).raw == plan.raw)
         }
-        val next = LocalMeshMaterial.prepare(plan, old)
+        val next = LocalMeshMaterial.prepare(plan, old, reviewed)
         val base = if (next.document == plan.raw) plan else LocalRoutePlan.parse(next.document)
         require(changedSlot == null || base.raw == plan.raw)
-        if (old?.encoded() != next.encoded()) writeLocalConfig(next.document, next)
+        if (old?.encoded() != next.encoded()) {
+            // Bind legacy timer rows before losing the only document that
+            // identifies them. An interrupted import leaves the old plan valid.
+            if (changedSlot == null && old != null && old.document != next.document &&
+                LocalRoutePlan.isLocal(old.document))
+                localAddresses.prepareReplacement(LocalRoutePlan.parse(old.document), base)
+            writeLocalConfig(next.document, next)
+        }
         require(localMaterial()?.encoded() == next.encoded())
         subscriptionReads.saved(previous, base, changedSlot)
         return base
@@ -428,7 +454,7 @@ class StateStore private constructor(private val application: Application) {
         val size = bytes[0].toInt() and 255
         require(size == 12 && bytes.size > size + 17)
         val plaintext = Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(1, size + 1)))
+            init(Cipher.DECRYPT_MODE, checkNotNull(storedKey()), GCMParameterSpec(128, bytes.copyOfRange(1, size + 1)))
         }.doFinal(bytes, size + 1, bytes.size - size - 1)
         return try { LocalMeshMaterial.fromStorage(plaintext.decodeToString(throwOnInvalidSequence = true)) }
         finally { plaintext.fill(0) }

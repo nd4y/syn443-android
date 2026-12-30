@@ -11,11 +11,14 @@ import org.json.JSONObject
 /** Same-UID, in-memory readback, unrelated to health checks, diagnostics or cloud telemetry. */
 internal class LocalRouteReadback(
     val groups: JSONArray,
-    val flows: JSONArray?,
-    val subscriptions: JSONArray? = null,
+    val activity: LocalRouteActivity.Snapshot?,
+    val subscriptions: JSONArray?,
 ) {
+    constructor(groups: JSONArray, flows: JSONArray?) :
+        this(groups, flows?.let { LocalRouteActivity.Snapshot(it, null) }, null)
+
     // A valid active session can have neither groups nor traffic.
-    val active: Boolean get() = flows != null || groups.length() > 0
+    val active: Boolean get() = activity != null || groups.length() > 0
     override fun toString() = "LocalRouteReadback([redacted])"
 }
 
@@ -24,6 +27,12 @@ internal object LocalRouteActivity {
     // 513 rows with two five-node paths, decisions and confirmed-session counts.
     private const val MAX_WIRE_BYTES = 96 * 1024
     const val MAX_ANSWERED = 536_870_911
+    private val windowId = Regex("[0-9a-f]{32}")
+
+    // Never mix counters from one native read with another read's window.
+    class Snapshot(val flows: JSONArray, val window: String?) {
+        override fun toString() = "LocalRouteActivity.Snapshot([redacted])"
+    }
 
     // Resolve each node once per snapshot, even for many groups sharing the same branches.
     // A group can select a concrete member, never a member's transport prefix.
@@ -91,11 +100,14 @@ internal object LocalRouteActivity {
      * snapshot agrees with the active document, including its endpoint and default.
      */
     fun decode(raw: String, positions: IntArray, rules: JSONArray,
-               exits: Map<String, JSONObject>, fallback: String): JSONArray? {
+               exits: Map<String, JSONObject>, fallback: String): Snapshot? {
         if (raw.isEmpty() || raw.length > MAX_WIRE_BYTES || raw.toByteArray().size > MAX_WIRE_BYTES) return null
         return try {
             val root = LocalRouteDocument.counters(raw)
-            root.fields("rules", "flows")
+            root.fields("rules", "flows", "window")
+            val window = if (root.has("window")) root.text("window", 32).also {
+                require(windowId.matches(it))
+            } else null
             require(root.number("rules", 0..MAX_RULES) == positions.size)
             require(exits.size in 1..64 && rules.length() in 1..MAX_RULES)
             for (i in positions.indices) {
@@ -146,7 +158,7 @@ internal object LocalRouteActivity {
                 copyReply("udpReply", "udpAnswered", udp)
                 result.put(view)
             }
-            result
+            Snapshot(result, window)
         } catch (_: Exception) {
             // A stale or incomplete readback must never break group controls.
             null

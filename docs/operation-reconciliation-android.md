@@ -70,6 +70,19 @@ floors remain opaque; a stable hash cannot search old owners, restore expired
 credentials or revive a session. Closed tombstones retain the existing explicit
 new-create rules. This is not a device-key or VPN-identity migration.
 
+## Administrative wire compatibility
+
+The source pin below also covers the invitation controller and the
+registration withdrawal receipt. The Actions wrapper installs the two
+synthetic test files only in its private source copy. Before Gradle it
+produces signed bootstrap and response samples, then validates actual
+Kotlin requests after the JVM tests succeed. The first request resolves
+only the target owner. A distinct request must carry the resulting grant
+and limited expiration. The negative cases add a grant to the read and
+send a zero version on inspection. Each Go subtest must run
+and pass exactly once. Enrollment requests are independent of editor
+outbox reconciliation.
+
 ## Mandatory source evidence
 
 The exact root registry adds49 identity JVM outcomes:18 reconciliation codec,
@@ -100,8 +113,17 @@ Seven new production types join the same90% per-class gate:
 `AdminOperationJobState`. Independent class-presence/coverage and exact
 source-name self-tests prevent optional or substituted evidence.
 
+The archive reader admits only the pinned source. A timeout, interrupted
+download, temporary DNS error or HTTP 502, 503 or 504 allows up to two
+additional attempts. A redirect, certificate error, rejected archive or
+contract mismatch stops immediately. `operation_conformance_contract_drift`
+means that the producer and Android must agree on all three contract files
+before the Go fixtures can run. When changing a shared contract, update
+the exact producer revision here, in the downloader and in
+`AdminOperationGoConformanceTest` together.
+
 Actions uses the exact Go source
-`abc4d0121e0a778b2c116ad94c6150f0834b0447` to regenerate eight original
+`60990ee1ad9f5868c6a953006cf4d1eab1cbba10` to regenerate eight original
 envelopes and 36 outcomes. It also generates the signed runtime status
 specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
 exact POLICY permit, its command binding and its deadline, and rejects CONFIG

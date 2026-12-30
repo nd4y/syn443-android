@@ -104,6 +104,10 @@ internal class LocalSubscription private constructor(
     }
 
     val id get() = binding
+    // These identities follow the same boundaries as in-flight reservations.
+    // They never participate in a projection, public status or scheduled job.
+    val providerRef by lazy { "provider/" + LocalRoutePlan.sha256(direct.url) }
+    val readerRef by lazy { "reader/" + LocalRoutePlan.sha256(panel.headers.getValue("Authorization")) }
     val isPanel get() = mode == PANEL
     val credential get() = if (isPanel) panel else direct
     val expected: Set<String> get() = slots.keys.toSet()

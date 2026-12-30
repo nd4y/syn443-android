@@ -123,9 +123,20 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         retainAdminDescriptor(profile.service,descriptor,floor)
         return committed
     }
-    private fun readRecord():TrustRecord? {
-        if(!file.baseFile.exists() && !File(file.baseFile.path+".bak").exists() && !File(file.baseFile.path+".new").exists())return null
-        val bytes=bounded(file.openRead(),65_536);require(bytes.size>=30 && bytes[0]==1.toByte())
+    private fun storedBytes(target:AtomicFile,limit:Int,readOnly:Boolean):ByteArray? {
+        val base=target.baseFile
+        if(readOnly) {
+            // AtomicFile.openRead may restore a backup or delete an interrupted write.
+            // Only ordinary trust operations may recover either file.
+            if(!base.isFile || File(base.path+".bak").exists() || File(base.path+".new").exists())return null
+            return bounded(base.inputStream(),limit)
+        }
+        if(!base.exists() && !File(base.path+".bak").exists() && !File(base.path+".new").exists())return null
+        return bounded(target.openRead(),limit)
+    }
+    private fun readRecord(readOnly:Boolean=false):TrustRecord? {
+        val bytes=storedBytes(file,65_536,readOnly) ?: return null
+        require(bytes.size>=30 && bytes[0]==1.toByte())
         val plain=try {Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes.copyOfRange(1,13)));updateAAD(aad());doFinal(bytes.copyOfRange(13,bytes.size))
         }}finally {bytes.fill(0)}
@@ -173,10 +184,8 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             // full signed projection. An old/partial cache is never a fallback.
         }
     }
-    private fun readAdminDescriptor(service:String):RetainedAdminDescriptor? {
-        val file=adminFile(service)
-        if(!file.baseFile.exists() && !File(file.baseFile.path+".bak").exists() && !File(file.baseFile.path+".new").exists())return null
-        val bytes=bounded(file.openRead(),adminCacheLimit)
+    private fun readAdminDescriptor(service:String,readOnly:Boolean=false):RetainedAdminDescriptor? {
+        val bytes=storedBytes(adminFile(service),adminCacheLimit,readOnly) ?: return null
         val plain=try {
             require(bytes.size>=30 && bytes[0]==1.toByte())
             Cipher.getInstance("AES/GCM/NoPadding").run {
@@ -253,9 +262,9 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             .toByteArray(Charsets.UTF_8))
     }
     private fun profileNow(state:TrustRecord)=maxOf(testAdminNow?.invoke() ?: (System.currentTimeMillis()/1000),state.timeFloor)
-    private fun checkedService(raw:String,state:TrustRecord):Pair<ServiceDescriptor,ServiceFloor> {
+    private fun checkedService(raw:String,state:TrustRecord,now:Long=profileNow(state)):Pair<ServiceDescriptor,ServiceFloor> {
         require(installationProfile==null)
-        val result=defaultDescriptor(raw,state,profileNow(state))
+        val result=defaultDescriptor(raw,state,now)
         require(state.selectedAuthority.isEmpty() || state.selectedAuthority==authority(result.first))
         return result
     }
@@ -315,6 +324,24 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             retainAdminDescriptor(raw,next,change.floor)
             next
         }
+    }
+    /** No ordinary session is required. Only the exact saved selection can
+     * supply metadata, never a default profile, a preview or a newer cache. */
+    internal fun selectedAdminDiscovery(expected:ServiceDescriptor):AdminDiscovery? {
+        worker()
+        return synchronized(lock) {try {
+            require(installationProfile==null)
+            val state=readRecord(readOnly=true) ?: return@synchronized null
+            validate(state,installed())
+            require(state.selectedService.isNotEmpty() && state.selectedAuthority.isNotEmpty())
+            val now=profileNow(state)
+            val (selected,floor)=checkedService(state.selectedService,state,now)
+            require(selected==expected && selected.controlPanelOrigin.isNotEmpty() && selected.adminBootstrap!=null)
+            require(state.floors[selected.serviceId]==floor)
+            val retained=readAdminDescriptor(selected.serviceId,readOnly=true) ?: return@synchronized null
+            require(retained.floor==floor && retained.manifest==state.selectedService)
+            BootstrapTrust.adminDiscovery(retained.manifest,state.anchor,floor,deviceBootstrap(selected),now)
+        }catch(_:Exception){null}}
     }
     internal fun selectedService():ServiceDescriptor {
         worker()

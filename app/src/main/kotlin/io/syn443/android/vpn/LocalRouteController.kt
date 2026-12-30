@@ -28,7 +28,10 @@ internal fun LocalSubscriptionTarget.editSubscriptionMode(
 /** Only called by the same UID through the controller. No secret-bearing exception crosses Binder. */
 internal class LocalRouteController(private val context: Context) {
     private class Failure(val reason: String) : Exception()
-    private class Preview(val digest: String, val base: String, val generation: Long, val at: Long)
+    private class Preview(
+        val digest: String, val base: String, val generation: Long, val at: Long,
+        val registration: LocalMeshMaterial.Registration,
+    )
     private var review: Preview? = null
     private val store = StateStore.get(context)
     private val policies = RuntimePolicies(context)
@@ -40,6 +43,10 @@ internal class LocalRouteController(private val context: Context) {
             execute(action, extras)
         } catch (_: LocalRoutePlan.PackageMismatch) {
             failed("package_mismatch")
+        } catch (_: LocalMeshMaterial.IdentityConflict) {
+            failed("mesh_identity_conflict")
+        } catch (_: LocalMeshMaterial.StaleReview) {
+            failed("stale")
         } catch (e: Failure) {
             failed(e.reason)
         } catch (_: Exception) {
@@ -72,7 +79,8 @@ internal class LocalRouteController(private val context: Context) {
             if (policies.managed()) throw Failure("managed")
             val state = store.read()
             val checkpoint = store.checkpoint(state)
-            Triple(checkpoint, store.originalConfig(), store.localRoutesWritable())
+            val base = if (action == "preview" || action == "install") store.localRouteImportBase() else store.originalConfig()
+            Triple(checkpoint, base, store.localRoutesWritable())
         }
         val generation = cp.generation
         val owner = if (cp.desiredOn) LifecycleAccess.localRouteOwner(generation) else null
@@ -90,9 +98,10 @@ internal class LocalRouteController(private val context: Context) {
             val snapshot = if (running) readback?.groups ?: JSONArray() else null
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
             val description = plan?.describe(snapshot) ?: JSONObject()
-            readback?.flows?.let { flows ->
-                description.put("activity", flows)
-                val labels = requireNotNull(plan).activityLabels(flows)
+            readback?.activity?.let { activity ->
+                description.put("activity", activity.flows)
+                activity.window?.let { description.put("activityWindow", it) }
+                val labels = requireNotNull(plan).activityLabels(activity.flows)
                 if (labels.length() > 0) description.put("activityLabels", labels)
             }
             if (plan != null && !pending && plan.overlayTags.isNotEmpty()) {
@@ -137,7 +146,7 @@ internal class LocalRouteController(private val context: Context) {
                 if (target.generation != generation || target.plan.digest != previous) throw Failure("stale")
                 val selected = target.plan.subscriptions.getOrNull(index) ?: throw Failure("stale")
                 if (selected.id != source.id || selected.mode != source.mode) throw Failure("stale")
-                if (store.subscriptionPoll(target, selected, System.currentTimeMillis()) == null) {
+                if (store.subscriptionPoll(target, selected) == null) {
                     throw Failure("subscription_revoked")
                 }
             }
@@ -165,18 +174,20 @@ internal class LocalRouteController(private val context: Context) {
             } catch (_: Exception) {
                 throw Failure("invalid_document")
             }
-            if (store.localMeshConflict(candidate)) throw Failure("mesh_identity_conflict")
             candidate.resolve(LocalRoutePlan.packages(context), importing = true)
             if (candidate.subscriptions.any { !it.isPanel }) throw Failure("invalid_document")
             val now = SystemClock.elapsedRealtime()
             if (action == "preview") {
-                review = Preview(candidate.digest, previous, generation, now)
-                return response(candidate, pending = true)
+                val registration = store.previewLocalRegistration(candidate, previous, generation)
+                val result = response(candidate, pending = true)
+                candidate.meshPreview(registration)?.let { result.put("meshPreview", it) }
+                review = Preview(candidate.digest, previous, generation, now, registration)
+                return result
             }
             if (accepted == null || accepted.base != previous || accepted.generation != generation ||
                 now - accepted.at !in 0L..600_000L || accepted.digest != candidate.digest ||
                 args.getString("digest") != accepted.digest) throw Failure("stale")
-            val installed = store.saveLocalRoutes(candidate, previous, generation)
+            val installed = store.saveLocalRoutes(candidate, previous, generation, reviewed = accepted.registration)
             if (candidate.subscriptions.isEmpty()) LocalSubscriptionWork.cancel(context)
             else LocalSubscriptionWork.schedule(context)
             RouteSnapshot.configure(installed.raw, installed.digest)
@@ -191,7 +202,7 @@ internal class LocalRouteController(private val context: Context) {
                 val target = store.subscriptionTarget() ?: throw Failure("stale")
                 if (target.generation != generation || target.plan.digest != previous) throw Failure("stale")
                 target.editSubscriptionMode(current, slot, mode,
-                    poll = { store.subscriptionPoll(target, it, System.currentTimeMillis()) },
+                    poll = { store.subscriptionPoll(target, it) },
                     save = { store.saveLocalRoutes(it, previous, generation, changedSlot = slot) })
                     ?: throw Failure("subscription_revoked")
             }

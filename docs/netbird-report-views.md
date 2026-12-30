@@ -17,12 +17,19 @@ observation leaves the field unknown.
 
 ## Peer probe results on Android
 
-The total checked count includes replies and unanswered ICMP requests. The
-Android panel separates those outcomes from rows without a result. It labels
-the breakdown as a whole-roster summary only when the visible rows cover the
-entire roster. Otherwise the displayed range includes the current page offset
-and the start of the retained window. Results from other pages or jobs are
-never inferred. The assigned resource has its own route check.
+The latest manual check appears above the roster. The engine includes optional
+`diagnostics.echo_counts` with exactly `replies` and `no_reply` from the same
+bounded job. They must add up to `coverage.checked` and account for every
+visible outcome. Unchecked peers include invalid targets and peers outside
+the retained window. A continuation captures another roster, so its counts
+replace the previous job. The app never adds results from different jobs.
+
+Only a finished, current job with planned checks can supply the summary.
+It expires 60 seconds after the recorded finish, even if a different page
+or a fresh connection sample arrives. A known zero differs from missing data.
+Older engines and contradictory totals leave valid page evidence available.
+The page breakdown includes its range within the roster. A missing ICMP reply
+does not establish a service outage. The assigned resource has its own check.
 
 An unknown or retired network, a controller snapshot older than 25 seconds,
 contradictory coverage or unknown row states suppress the breakdown. A stale
@@ -32,7 +39,7 @@ timestamps are ordered, plausible and present. A newly received report can
 still describe an old job. Refreshing the list never refreshes its finish time.
 No new command, poll or provider request is needed.
 
-The emulator gate requires four NetBirdProbeEvidenceTest cases covering
+The emulator gate requires six NetBirdProbeEvidenceTest cases covering
 partial and complete rosters, continuation offsets, age boundaries, malformed
 data, timestamp order and the transition to stale results in the dark UI.
 Live Cloud and physical network acceptance remain separate.

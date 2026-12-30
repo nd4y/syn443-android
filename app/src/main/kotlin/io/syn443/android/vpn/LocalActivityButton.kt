@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -12,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,9 +29,54 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 
+private fun measured(value: Long?) = value?.let { "+$it" } ?: "предел счётчика"
+
+private fun LocalActivityPeriod.Delta.text() = "TCP ${measured(tcp)} · UDP ${measured(udp)}"
+
+@Composable
+private fun ActivityMark(period: LocalActivityPeriod, start: () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        when (period.phase) {
+            LocalActivityPeriod.Phase.REQUESTED ->
+                Text("Обновляю данные для отметки…", Modifier.testTag("local-activity-mark-pending"))
+            LocalActivityPeriod.Phase.COUNTING -> {
+                period.change?.total?.let { delta ->
+                    Text("С отметки · ${delta.text()}", Modifier.testTag("local-activity-delta-totals"),
+                        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                Text("Откройте новое соединение, вернитесь и нажмите «Обновить». " +
+                    "Прирост включает трафик других приложений. Отметка действует 5 минут.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            LocalActivityPeriod.Phase.RESET ->
+                Text("Счётчики изменились. Поставьте новую отметку.", Modifier.testTag("local-activity-mark-reset"))
+            LocalActivityPeriod.Phase.EXPIRED ->
+                Text("Срок отметки истёк. Поставьте новую отметку.", Modifier.testTag("local-activity-mark-expired"))
+            LocalActivityPeriod.Phase.NONE ->
+                Text("Сравните, какие правила сработали после отметки. Она действует 5 минут.",
+                    style = MaterialTheme.typography.bodySmall)
+        }
+        if (period.phase == LocalActivityPeriod.Phase.COUNTING ||
+            period.phase == LocalActivityPeriod.Phase.REQUESTED) {
+            TextButton(onClick = period::clear, shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.fillMaxWidth().testTag("local-activity-clear")) {
+                Text("Сбросить отметку")
+            }
+        } else {
+            FilledTonalButton(onClick = start, shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.fillMaxWidth().testTag("local-activity-mark")) {
+                Text("Поставить отметку")
+            }
+        }
+    }
+}
+
 /** Only a visible, unlocked local controller view can supply these cumulative decisions. */
 @Composable
-internal fun LocalActivityButton(flows: JSONArray, labels: JSONObject? = null, refresh: () -> Unit) {
+internal fun LocalActivityButton(
+    flows: JSONArray, labels: JSONObject? = null, period: LocalActivityPeriod? = null,
+    start: () -> Unit = {}, refresh: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     FilledTonalButton(onClick = { open = true }, shapes = ButtonDefaults.shapes(),
         modifier = Modifier.fillMaxWidth().testTag("local-activity-open")) {
@@ -62,8 +109,16 @@ internal fun LocalActivityButton(flows: JSONArray, labels: JSONObject? = null, r
             }
         },
         text = {
+            val list = rememberLazyListState()
+            val phase = period?.phase
+            // A retained rule key can keep the explanation above the viewport.
+            // Reveal it once when the mark is lost, never on a routine refresh.
+            if (phase == LocalActivityPeriod.Phase.RESET || phase == LocalActivityPeriod.Phase.EXPIRED) {
+                LaunchedEffect(phase) { list.scrollToItem(0) }
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("local-activity-list"),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                state = list, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (period != null) item { ActivityMark(period, start) }
                 item {
                     Text("Счётчики TCP и UDP показывают выбор выхода для новых соединений и сеансов. " +
                         "Они не подтверждают доставку и не учитывают перехват DNS и блокировки.",
@@ -86,7 +141,8 @@ internal fun LocalActivityButton(flows: JSONArray, labels: JSONObject? = null, r
                     }
                 }
                 items(flows.length(), key = { flows.getJSONObject(it).getInt("rule") }) { i ->
-                    LocalActivityRow(flows.getJSONObject(i), if (showNames) labels else null)
+                    val row = flows.getJSONObject(i)
+                    LocalActivityRow(row, if (showNames) labels else null, period?.change?.byRule?.get(row.getInt("rule")))
                 }
                 item {
                     Text("При смене сети или перезапуске движка счётчики обнуляются. " +
@@ -138,7 +194,7 @@ private fun LocalReplyPath(flow: JSONObject, protocol: String, rule: Int, labels
 }
 
 @Composable
-private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?) {
+private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?, delta: LocalActivityPeriod.Delta?) {
     val rule = flow.getInt("rule")
     val type = flow.getString("kind")
     val kind = when (type) {
@@ -165,6 +221,10 @@ private fun LocalActivityRow(flow: JSONObject, labels: JSONObject?) {
         val destination = if (type == "selector" || type == "urltest") "Группа" else "Выход"
         Text("$destination №${flow.getInt("outbound") + 1} · $kind", style = MaterialTheme.typography.bodyMedium)
         Text("TCP ${flow.getInt("tcp")} · UDP ${flow.getInt("udp")}", style = MaterialTheme.typography.labelLarge)
+        if (delta != null) {
+            Text("С отметки · ${delta.text()}", Modifier.testTag("local-activity-delta-$rule"),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
         LocalReplyPath(flow, "TCP", rule, labels)
         LocalReplyPath(flow, "UDP", rule, labels)
     }
