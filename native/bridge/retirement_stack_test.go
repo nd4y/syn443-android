@@ -19,6 +19,9 @@ func TestRetirementStackClassifiesOnlyAStopOnTheSameStack(t *testing.T) {
 		{0, []string{"untrusted." + closeBox}},
 		{1, []string{grpc, cancel}},
 		{2, []string{"io.syn443/bridge.(*routeRunner).stop", cancel}},
+		{2, []string{"io.syn443/bridge.(*routeRunner).retire", cancel}},
+		{0, []string{"io.syn443/bridge.(*routeRunner).retire"}},
+		{1, []string{"unrelated.(*routeRunner).retire", cancel}},
 		{3, []string{"io.syn443/bridge.(*privateAdaptiveOwner).Close", cancel}},
 		{4, []string{"unknown", closeBox}},
 		{5, []string{"github.com/sagernet/sing-box.(*Box).Close", closeBox}},
@@ -42,7 +45,7 @@ func TestRetirementStackClassifiesOnlyAStopOnTheSameStack(t *testing.T) {
 
 func TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock(t *testing.T) {
 	_, cancel := context.WithCancel(context.Background())
-	e := &Runtime{routes: &routeRunner{}, cancel: cancel, finalTCP: &finalTCPBinding{}}
+	e := &Runtime{routes: &routeRunner{trialReady: true}, cancel: cancel, finalTCP: &finalTCPBinding{}}
 	if e.RetirementStack() != stopUnknown {
 		t.Fatal("unexpected initial stop")
 	}
@@ -53,6 +56,9 @@ func TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock(t *testi
 		e.routes.mu.Unlock()
 		select {
 		case <-done:
+			if e.routes.trialReady {
+				t.Fatal("trial admission survived runtime retirement")
+			}
 		case <-time.After(time.Second):
 			t.Fatal("cancellation did not retire")
 		}

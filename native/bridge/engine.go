@@ -306,10 +306,7 @@ func (e *Runtime) Cancel() {
 	if e.adaptive != nil {
 		e.adaptive.Close()
 	}
-	e.routes.mu.Lock()
-	e.routes.trialReady = false
-	e.routes.stopLocked()
-	e.routes.mu.Unlock()
+	e.routes.retire()
 	e.cancel()
 }
 func (e *Runtime) Close() error {

@@ -238,6 +238,16 @@ func (r *routeRunner) snapshot() string {
 	}
 	return string(b)
 }
+
+// retire closes admission and revokes existing work in the same critical
+// section. Keep this frame distinct from a lease change for stop diagnostics.
+func (r *routeRunner) retire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.trialReady = false
+	r.stopLocked()
+}
+
 func (r *routeRunner) stop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
