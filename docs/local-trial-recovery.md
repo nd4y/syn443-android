@@ -249,6 +249,25 @@ can receive the signal when the kernel next runs. This mechanism neither
 starts a baseline nor proves recovery. The controller must see retirement,
 validate its journal and check the restored connection independently.
 
+## Reading the baseline after engine retirement
+
+The login worker can verify an ordinary assignment after its previous
+engine exits. It checks the current login generation, binding, activation
+receipt, granted VPN permission and the original Connect on both sides
+of the durable assignment read. A changed publication, including one
+with identical contents, invalidates the read. The returned snapshot
+contains only a ticket, public commitments, deadlines and a checkpoint.
+It contains no account secret, route document, engine handle or callback.
+
+The ordinary assignment must remain valid beyond the full recovery
+deadline. The time check requires overlap between the assignment, the
+durable bounds and any current confirmation. It projects the retained
+bounds using the same drift allowance as the original clock and keeps
+the largest upper bound. An expired trial may still permit rollback.
+An invalid ordinary assignment cannot. A snapshot alone cannot start a
+tunnel or replace a missing claim, independent owner check or traffic
+probe. The controller must revalidate at every handoff.
+
 ## Starting a separate engine
 
 API 9 appends a private one-way startTrial call. The same application

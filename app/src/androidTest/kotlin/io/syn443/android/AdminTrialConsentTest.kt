@@ -1,5 +1,9 @@
 package io.syn443.android
 
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -8,7 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -17,6 +21,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.admin.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -125,9 +130,30 @@ class AdminTrialConsentTest {
         compose.onNodeWithTag("editor-trial-recovery").performScrollTo().assertIsDisplayed()
             .assertTextContains("45 с", substring = true).assertTextContains("VPN может остаться выключенным", substring = true)
         compose.runOnIdle { assertEquals(0, confirmed) }
-        confirm.performKeyInput { pressKey(Key.Tab) }
-        confirm.performSemanticsAction(SemanticsActions.RequestFocus) { request -> request() }
-        confirm.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        // Compose key injection bypasses the window's touch-mode transition.
+        // Verify real keyboard traversal after touch scrolling, including the
+        // dialog's own window. Never activate an unfocused or substituted node.
+        fun dialog(view: View): Boolean =
+            if (view is DialogWindowProvider) view.isAttachedToWindow && view.isShown && view.hasWindowFocus()
+            else view is ViewGroup && (0 until view.childCount).any { dialog(view.getChildAt(it)) }
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        fun key(code: Int) {
+            compose.runOnIdle {
+                check(!compose.activity.hasWindowFocus() &&
+                    WindowInspector.getGlobalWindowViews().count(::dialog) == 1)
+                assertEquals(0, confirmed)
+                assertEquals(0, published)
+            }
+            instrument.sendKeyDownUpSync(code)
+            compose.waitForIdle()
+        }
+        val focused = hasTestTag("editor-trial-confirm") and isFocused() and isEnabled()
+        for (step in 1..6) {
+            key(KeyEvent.KEYCODE_TAB)
+            if (compose.onAllNodes(focused).fetchSemanticsNodes().size == 1) break
+        }
+        confirm.assertIsDisplayed().assertIsEnabled().assertIsFocused()
+        key(KeyEvent.KEYCODE_ENTER)
         compose.onNodeWithTag("editor-trial-dialog").assertDoesNotExist()
         editor("editor-publish").assertIsNotEnabled()
         compose.runOnIdle { assertEquals(1, confirmed); assertEquals(0, published) }
