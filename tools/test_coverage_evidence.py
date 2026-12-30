@@ -364,7 +364,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('recovery', 13, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
-            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 17, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing verified trial lifecycle outcomes')
 
     def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):

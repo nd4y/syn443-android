@@ -18,6 +18,7 @@ from run_packaged_instrumentation import (
     AC21_IDENTITY, ADMIN_LOGIN_CLASSES, ADMIN_UI_CLASSES, ADMIN_UI_COUNT, ADMIN_UI_SECONDS,
     CHAT_STORAGE_CLASS, CHAT_STORAGE_SECONDS, INVITATION_CLASSES, INVITATION_COUNT, INVITATION_SECONDS,
     LOCAL_ROUTE_CLASSES, LOCAL_ROUTE_SECONDS, STATE_UI_CLASSES, STATE_UI_SECONDS, InstrumentationInterrupted,
+    TRIAL_HOST_CLASS, TRIAL_HOST_SECONDS,
     deadline_failure, main, parse_run, phase_inventory, run_phase, source_inventory,
 )
 
@@ -263,8 +264,13 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual(INVITATION_COUNT, len(invitation))
         self.assertEqual(set(invitation_classes), {owner for owner, _ in invitation})
         self.assertEqual(invitation, phase_inventory(observed)[3])
+        self.assertEqual('io.syn443.android.TrialEngineHostTest', TRIAL_HOST_CLASS)
+        self.assertEqual(90, TRIAL_HOST_SECONDS)
+        trial_host = {identity for identity in observed if identity[0] == TRIAL_HOST_CLASS}
+        self.assertEqual(2, len(trial_host))
+        self.assertEqual(trial_host, phase_inventory(observed)[-2])
         excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS,
-                    *ADMIN_UI_CLASSES, *invitation_classes, *state_classes)
+                    *ADMIN_UI_CLASSES, *invitation_classes, *state_classes, TRIAL_HOST_CLASS)
         # Report in reverse filter order. Neither receipts nor XML depend on set iteration.
         phases = (
             ('ordinary', 'notClass', ','.join(excluded), (('io.syn443.android.ExampleTest', 'firstCase'),)),
@@ -278,6 +284,7 @@ class InstrumentationTimingTest(unittest.TestCase):
              tuple((owner, 'localCase') for owner in reversed(LOCAL_ROUTE_CLASSES))),
             ('admin_login', 'class', ','.join(ADMIN_LOGIN_CLASSES),
              tuple((owner, 'adminCase') for owner in reversed(ADMIN_LOGIN_CLASSES))),
+            ('trial_host', 'class', TRIAL_HOST_CLASS, tuple(sorted(trial_host, reverse=True))),
             ('lifecycle', 'class', LIFECYCLE_CLASS, ((LIFECYCLE_CLASS, METHOD),)),
         )
         inventory = frozenset(identity for _, _, _, cases in phases for identity in cases)
@@ -287,7 +294,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         scenarios.extend((1500, index, False) for index in range(len(phases)))
         for seconds, stop, invalid in scenarios:
             with self.subTest(seconds=seconds, stop=stop, invalid=invalid), tempfile.TemporaryDirectory() as temp:
-                budgets = (seconds, 300, 360, 420, 240, 360, 600, 600)
+                budgets = (seconds, 300, 360, 420, 240, 360, 600, 90, 600)
                 argv = ['run_packaged_instrumentation.py', 'run']
                 if seconds != 1200:
                     argv.extend(['--timeout-seconds', str(seconds)])
@@ -308,6 +315,10 @@ class InstrumentationTimingTest(unittest.TestCase):
                     self.assertEqual(budgets[index], timeout)
                     self.assertEqual(timeout * 1000, timing.budget_ms)
                     self.assertIn('api29-open', command)
+                    self.assertEqual(int(name == 'trial_host'), command.count('syn443CiTrialHost'))
+                    if name == 'trial_host':
+                        self.assertEqual(['-e', 'syn443CiFixtureWifi', 'api29-open',
+                                          '-e', 'syn443CiTrialHost', 'disposable'], command[-10:-4])
                     for key in ('tunSshPort', 'tunSshHost', 'tunSshOther'):
                         self.assertEqual(int(name == 'lifecycle'), command.count(key))
                     if name == 'lifecycle':
@@ -338,7 +349,7 @@ class InstrumentationTimingTest(unittest.TestCase):
                     if invalid:
                         # A valid suite can outlive an unusable diagnostic clock.
                         timing.valid = index != 0
-                        timing.elapsed_ms = (5, 5.0, '5', None, True, False, -1, MAX_RECEIPT_MS + 1)[index]
+                        timing.elapsed_ms = (5, 5.0, '5', None, True, False, -1, -0.5, MAX_RECEIPT_MS + 1)[index]
                     if index == stop:
                         raise subprocess.TimeoutExpired(command, timeout, output=observed)
                     return subprocess.CompletedProcess(command, 0, stdout=observed)

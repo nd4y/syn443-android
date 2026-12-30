@@ -1135,6 +1135,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn('INVITATION_SECONDS, invitation)', runner)
         self.assertIn('LOCAL_ROUTE_SECONDS, local_routes)', runner)
         self.assertIn('ADMIN_LOGIN_SECONDS, admin_login)', runner)
+        self.assertIn('TRIAL_HOST_SECONDS, trial_host)', runner)
         self.assertIn('LIFECYCLE_SECONDS, lifecycle)', runner)
 
     def test_kotlin_lambda_reports_only_the_current_source_line(self):
@@ -1349,6 +1350,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
                         main()
                     if admitted:
                         command = dispatch.call_args.args[0]
+                        self.assertNotIn('syn443CiTrialHost', command)
                         index = command.index('syn443CiFixtureWifi')
                         self.assertEqual(command[index - 1:index + 2], ['-e', 'syn443CiFixtureWifi', 'api29-open'])
                     else:

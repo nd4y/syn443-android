@@ -8,7 +8,7 @@ import org.junit.Test
 
 class EngineCompatibilityTest {
     private companion object {
-        const val TESTED_API = 8
+        const val TESTED_API = 9
     }
 
     @Test fun packagedEngineMatchesCurrentHostBeforeOpeningATunnel() {

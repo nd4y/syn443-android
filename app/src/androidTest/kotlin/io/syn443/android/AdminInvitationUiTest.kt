@@ -128,7 +128,7 @@ class AdminInvitationUiTest {
     private val screenOwner = mutableStateOf(owner)
     private val opened = mutableStateOf(true)
     private val lost = AtomicInteger()
-    private lateinit var finishPairInput: () -> Unit
+    private lateinit var finishInput: () -> Unit
     private lateinit var inputReady: () -> Boolean
     private lateinit var dialogReady: () -> Boolean
 
@@ -168,13 +168,16 @@ class AdminInvitationUiTest {
     }
 
     @OptIn(ExperimentalLayoutApi::class)
-    private fun open(narrow: Boolean = false, openDevice: ((String, String) -> Unit)? = null) {
+    private fun open(narrow: Boolean = false, observeInput: Boolean = false,
+                     openDevice: ((String, String) -> Unit)? = null) {
         compose.setContent {
             MaterialTheme {
                 if (opened.value) {
                     val close = { opened.value = false }
                     val expire = { lost.incrementAndGet(); opened.value = false }
-                    if (narrow) {
+                    if (narrow || observeInput) {
+                        // Same route and secure frame as AdminInvitationDialog. Observe the
+                        // dialog's own focus and insets, including at the regular font size.
                         AdminInvitationRoute(9, screenOwner.value, bridge, close, expire, now::get,
                             openDevice = openDevice) { dismiss, content ->
                             AdminAccessFrame(true, dismiss) {
@@ -184,16 +187,18 @@ class AdminInvitationUiTest {
                                 val ime = WindowInsets.ime
                                 val target = WindowInsets.imeAnimationTarget
                                 SideEffect {
-                                    finishPairInput = { focus.clearFocus(force = true) }
+                                    finishInput = { focus.clearFocus(force = true) }
                                     inputReady = {
                                         dialog.isAttachedToWindow && dialog.isShown && dialog.hasWindowFocus() &&
                                             !dialog.isLayoutRequested && ime.getBottom(density) == target.getBottom(density)
                                     }
                                     dialogReady = { inputReady() && ime.getBottom(density) == 0 }
                                 }
-                                CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
-                                    Box(Modifier.width(280.dp)) { content() }
-                                }
+                                if (narrow) {
+                                    CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                                        Box(Modifier.width(280.dp)) { content() }
+                                    }
+                                } else content()
                             }
                         }
                     } else AdminInvitationDialog(9, screenOwner.value, bridge, close, expire, now::get,
@@ -224,6 +229,24 @@ class AdminInvitationUiTest {
         // and check the new form is ready before changing the grant.
         click("manual")
         compose.invitationField(compose.activity, "grant", "")
+    }
+
+    private fun prepare(minutes: Int = 10, next: String = "issue") {
+        val before = actions()
+        input("owner", owner)
+        input("grant", grant)
+        input("minutes", minutes.toString())
+        // A multiline grant can move the button as the keyboard closes.
+        // Wait within the existing touch budget and never replay a command.
+        compose.runOnIdle { finishInput() }
+        node("grant").assertIsNotFocused()
+        node("minutes").assertIsNotFocused()
+        assertEquals(before, actions())
+        compose.clickInvitationButton("prepare", dialogReady)
+        waitFor(next)
+        assertEquals(before + "prepare", actions())
+        val sent = bridge.commands.last()
+        assertTrue(sent.owner == owner && sent.grant == grant && sent.minutes == minutes)
     }
 
     private fun inspect() {
@@ -303,8 +326,7 @@ class AdminInvitationUiTest {
             node("prepare").assertIsNotEnabled()
         }
         type("minutes", "1")
-        click("prepare")
-        waitFor("issue")
+        prepare(minutes = 1)
         val prepared = bridge.commands.single()
         assertTrue(prepared.action == "prepare" && prepared.owner == owner && prepared.grant == grant && prepared.minutes == 1)
         text("source", "вручную")
@@ -411,20 +433,18 @@ class AdminInvitationUiTest {
         // Both replies are individually valid on IPC. Each is invalid for the other action.
         val replies = listOf(review, checked, review, checked)
         bridge.reply = { replies[bridge.commands.lastIndex] }
-        open()
+        open(observeInput = true)
         click("resolve")
         waitFor("notice")
         node("issue").assertDoesNotExist()
         node("grant").assertDoesNotExist()
         manual()
         type("grant", grant)
-        click("prepare")
-        waitFor("notice")
+        prepare(next = "notice")
         node("issue").assertDoesNotExist()
         node("hash").assertDoesNotExist()
         input("grant", grant)
-        click("prepare")
-        waitFor("issue")
+        prepare()
         text("hash", grant)
         text("source", "вручную")
         val issue = checkNotNull(node("issue").performScrollTo().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
@@ -545,7 +565,7 @@ class AdminInvitationUiTest {
         // The withdrawal above keeps the keyboard path. On return, let the
         // secure dialog finish editing and settle before the single approval tap.
         node("approve").assertIsEnabled()
-        compose.runOnIdle { finishPairInput() }
+        compose.runOnIdle { finishInput() }
         node("pair").assertIsNotFocused()
         assertEquals(listOf("get"), actions())
         compose.clickInvitationButton("approve", dialogReady)
@@ -656,11 +676,10 @@ class AdminInvitationUiTest {
 
     @Test fun expiredConfirmationAndChangedOwnerCannotReuseAReview() {
         bridge.reply = { if (it.action == "prepare") review else approval }
-        open()
+        open(observeInput = true)
         manual()
         type("grant", grant)
-        click("prepare")
-        waitFor("issue")
+        prepare()
         click("edit")
         compose.invitationField(compose.activity, "grant", grant)
         node("issue").assertDoesNotExist()
@@ -669,8 +688,7 @@ class AdminInvitationUiTest {
         node("prepare").assertIsNotEnabled()
         type("owner", owner)
         type("grant", grant)
-        click("prepare")
-        waitFor("issue")
+        prepare()
         assertEquals(listOf("prepare", "prepare"), actions())
         text("recipient", owner)
         text("hash", grant)

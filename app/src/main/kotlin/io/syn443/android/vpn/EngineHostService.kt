@@ -237,6 +237,70 @@ class EngineHostService : Service() {
             else runCatching { perform(current) }.getOrDefault(denied)
         }
 
+    // A temporary engine receives a single verified candidate, never a
+    // rendered engine config or a controller-selected lease extension.
+    @Volatile private var temporary = false
+
+    private fun protector(platform: IPlatform, session: String) = object : Protector {
+        override fun protect(socket: Int) {
+            ParcelFileDescriptor.fromFd(socket).use {
+                if (!platform.protect(it, session)) error("socket protection rejected")
+            }
+        }
+        override fun exchangeDNS(query: ByteArray): ByteArray = platform.exchangeDNS(query, session)
+        override fun physicalInterfaces(): String = platform.physicalInterfaces(session)
+    }
+
+    private fun trialWindow(now: Long, deadline: Long): Boolean =
+        now > 0 && deadline in 2L..9_007_199_254_740_991L && deadline - now in 1L..120_000L
+
+    private fun runTemporary(
+        fd: ParcelFileDescriptor, bytes: ByteArray, hash: String, session: String, name: String, index: Int,
+        deadline: Long, acceptedAt: Long, platform: IPlatform,
+    ) {
+        fun current(): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            return temporary && session == token && desiredLease == deadline && now >= acceptedAt &&
+                trialWindow(now, deadline) && platform.asBinder().isBinderAlive
+        }
+        var owned = false
+        var event = INVALID
+        try {
+            check(current() && EngineCompatibility.verify { Bridge.engineCompatibility() })
+            lockFile = RandomAccessFile(File(noBackupFilesDir, "engine-owner.lock"), "rw")
+            lock = checkNotNull(lockFile!!.channel.tryLock())
+            check(current())
+            tun = fd
+            owned = true
+            val created = try {
+                Bridge.newTrialRuntime(bytes, hash, fd.fd, protector(platform, session), name, index, deadline)
+            } finally {
+                bytes.fill(0)
+            }
+            event = FAILED
+            synchronized(controlLock) {
+                engine = created
+                // A stop or network invalidation while constructing must precede Start.
+                if (!current()) {
+                    created.setLeaseDeadline(1L)
+                    return
+                }
+            }
+            created.start()
+            if (current()) event = READY
+        } catch (_: Exception) {
+            // No second attempt. Only the controller may claim a baseline restore.
+        } finally {
+            bytes.fill(0)
+            if (!owned) runCatching { fd.close() }
+            if (event != READY || !current()) {
+                runCatching { engine?.setLeaseDeadline(1L) }
+                if (event == READY) event = FAILED
+            }
+            runCatching { platform.event(session, event) }
+        }
+    }
+
     private val binder = object : IEngineHost.Stub() {
         override fun localGroups(session: String): String =
             localGroupOperation(session, "[]") { it.localGroups() }
@@ -250,6 +314,10 @@ class EngineHostService : Service() {
         override fun pid() = Process.myPid()
         override fun invalidateAdaptiveContext(session:String):Long {
             if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid())return -1L
+            if (temporary) {
+                leaseDeadline(session, 1L)
+                return -1L
+            }
             invalidateAssignedOwner(session)
             return synchronized(controlLock) {
                 if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid())return@synchronized -1L
@@ -267,6 +335,54 @@ class EngineHostService : Service() {
                 }.getOrDefault(-1L)
             }
         }
+        override fun startTrial(
+            fd: ParcelFileDescriptor?, candidate: ByteArray?, candidateHash: String?, session: String?, name: String?,
+            index: Int, deadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform?,
+        ) {
+            val caller = android.os.Binder.getCallingUid() == Process.myUid()
+            // Binder supplies a private array for a remote transaction. A local
+            // invocation could share an array with its caller, so copy it first.
+            var received = if (android.os.Binder.getCallingPid() != Process.myPid()) candidate else null
+            var posted = false
+            var failure = INVALID
+            try {
+                val now = SystemClock.elapsedRealtime()
+                if (!caller || fd == null || !fd.fileDescriptor.valid() || platform == null ||
+                    !platform.asBinder().isBinderAlive || candidate == null || candidate.size !in 1..262_144 ||
+                    candidateHash == null || candidateHash.length != 64 || session == null ||
+                    !session.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) ||
+                    name == null || !name.matches(Regex("[a-zA-Z0-9_.-]{1,15}")) || name == "." || name == ".." ||
+                    index <= 0 || initialGeneration <= 0 || initialEpoch <= 0 || !trialWindow(now, deadline)) return
+                val bytes = received ?: candidate.copyOf().also { received = it }
+                if (!matchesCandidate(bytes, candidateHash)) return
+                failure = FAILED
+                synchronized(controlLock) {
+                    if (token != null || !launch.acceptStart(this@EngineHostService)) return
+                    temporary = true
+                    desiredLease = deadline
+                    callback = platform
+                    token = session
+                }
+                try {
+                    platform.asBinder().linkToDeath({ stop(session) }, 0)
+                } catch (_: android.os.RemoteException) {
+                    stop(session)
+                    return
+                }
+                posted = worker.post {
+                    runTemporary(fd, bytes, candidateHash, session, name, index, deadline, now, platform)
+                }
+            } finally {
+                if (!posted) {
+                    received?.fill(0)
+                    runCatching { fd?.close() }
+                    if (caller && session != null && session.length == 36 && platform != null) {
+                        runCatching { platform.event(session, failure) }
+                    }
+                }
+            }
+        }
+
         override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, localRouteSession: Boolean, platform: IPlatform) {
             synchronized(controlLock) {
                 if (token != null || !launch.acceptStart(this@EngineHostService)) {
@@ -336,13 +452,7 @@ class EngineHostService : Service() {
                         }
                     }
                     routingPlatform = routing
-                    val created = Bridge.newRoutedRuntime(config, routeSelection, fd.fd, object : Protector {
-                        override fun protect(socket: Int) {
-                            ParcelFileDescriptor.fromFd(socket).use { if (!platform.protect(it, session)) error("socket protection rejected") }
-                        }
-                        override fun exchangeDNS(query: ByteArray): ByteArray = platform.exchangeDNS(query, session)
-                        override fun physicalInterfaces(): String = platform.physicalInterfaces(session)
-                    }, object : RoutingPlatform {
+                    val created = Bridge.newRoutedRuntime(config, routeSelection, fd.fd, protector(platform, session), object : RoutingPlatform {
                         override fun ownerUid(protocol: Int, source: String, sourcePort: Int, destination: String, destinationPort: Int) =
                             routing.ownerUid(protocol, source, sourcePort, destination, destinationPort)
                         override fun networkState(name: String, index: Int, includeWifi: Boolean) =
@@ -379,6 +489,8 @@ class EngineHostService : Service() {
         override fun leaseDeadline(session: String, deadline: Long) {
             val previous = synchronized(controlLock) {
                 if (session != token) return
+                // No network migration or mutable lease in a temporary process.
+                if (temporary && deadline != 1L) return
                 // Native trial ownership changes on every lease update, even
                 // when a replacement has the same numerical deadline.
                 val previous = if (desiredLease != deadline || assignedOwner is TrialServiceHost) {
@@ -406,6 +518,7 @@ class EngineHostService : Service() {
             if (session != token) return
             worker.post { if (session == token && engine?.pulse() == 1L) {
                 callback?.event(session, PULSE)
+                if (temporary) return@post
                 // Permission and location-service changes do not always
                 // deliver a network callback. Recheck only SSID-aware rules.
                 if (!assignedNetworkPending) engine?.refreshRouteIdentity()
@@ -464,6 +577,12 @@ class EngineHostService : Service() {
         }
         override fun networkChanged(session: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) {
             if (session != token) return
+            if (temporary) {
+                // A trial cannot move to an unreviewed physical network.
+                leaseDeadline(session, 1L)
+                runCatching { callback?.event(session, FAILED) }
+                return
+            }
             val update = NetworkUpdate(session, name, index, generation, epoch, measure)
             invalidateAssignedOwner(session, update = update)
             // Revoke path authority before a possibly blocked SDK worker runs.
@@ -599,6 +718,11 @@ class EngineHostService : Service() {
                 if (!transferred) runCatching { retained?.close() }
             }
         }
+        private fun matchesCandidate(bytes: ByteArray, hash: String): Boolean =
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
+                (it.toInt() and 255).toString(16).padStart(2, '0')
+            } == hash
+
         // Match the fixed bootstrap endpoint and hash the exact candidate bytes.
         // The controller separately binds this target to its installed authority.
         private fun validTrialRequest(target: String, candidateHash: String, candidate: ByteArray): Boolean {
@@ -608,9 +732,7 @@ class EngineHostService : Service() {
                 val origin = Identity.controlOrigin("https://" + url.rawAuthority)
                 target == origin.toString() + url.rawPath &&
                     url.rawPath.matches(Regex("/\\.well-known/syn443/bootstrap/[A-Za-z0-9_-]{1,64}")) &&
-                    MessageDigest.getInstance("SHA-256").digest(candidate).joinToString("") {
-                        (it.toInt() and 255).toString(16).padStart(2, '0')
-                    } == candidateHash
+                    matchesCandidate(candidate, candidateHash)
             } catch (_: Exception) {
                 false
             }
@@ -697,6 +819,7 @@ class EngineHostService : Service() {
         override fun netBirdView(session: String, request: String) {
             val runtime = engine ?: return
             if (session != token || android.os.Binder.getCallingUid() != Process.myUid()) return
+            if (temporary) return
             val view = OverlayViewRequest.parse(request) ?: return
             val network = latestNetwork
             overlayViews.enqueue(view,
@@ -710,7 +833,7 @@ class EngineHostService : Service() {
         }
         override fun checkRoutes(session:String,request:String) {
             if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid() ||
-                request.length>AddressedStaticHandoff.MAX_FRAME)return
+                temporary || request.length>AddressedStaticHandoff.MAX_FRAME)return
             val receivedAt = SystemClock.elapsedRealtime()
             val ordinaryEpoch: Long
             val authorityEpoch: Long
@@ -795,7 +918,7 @@ class EngineHostService : Service() {
         }
         override fun selectVerifiedRoute(session:String,receipt:String,checkId:String,group:String,previous:String,candidate:String) {
             if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid() ||
-                listOf(receipt,checkId,group,previous,candidate).any {it.length !in 1..64})return
+                temporary || listOf(receipt,checkId,group,previous,candidate).any {it.length !in 1..64})return
             worker.post {if(session==token) {
                 // Only an explicit native false proves rejection. An IPC loss or
                 // exception leaves the controller's switch interval in force.
@@ -813,6 +936,10 @@ class EngineHostService : Service() {
         override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, token: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, localRouteSession: Boolean, platform: IPlatform) {
             binder.start(fd, config, routeSelection, token, name, index, leaseDeadline, initialGeneration, initialEpoch, localRouteSession, platform)
         }
+        override fun startTrial(
+            fd: ParcelFileDescriptor?, candidate: ByteArray?, candidateHash: String?, token: String?, name: String?,
+            index: Int, deadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform?,
+        ) = binder.startTrial(fd, candidate, candidateHash, token, name, index, deadline, initialGeneration, initialEpoch, platform)
         override fun localGroups(session: String) = binder.localGroups(session)
         override fun localActivity(session: String) = binder.localActivity(session)
         override fun selectLocalGroup(session: String, index: Int, member: Int) = binder.selectLocalGroup(session, index, member)

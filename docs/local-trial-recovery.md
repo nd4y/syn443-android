@@ -171,7 +171,7 @@ close keeps the reservation until host retirement. These restrictions apply
 to the preflight alone and leave existing VPN routing unchanged.
 
 The native response is untrusted until the controller verifies the signature
-and the exact installed service identity. Engine API 8 adds one private Binder
+and the exact installed service identity. Engine API 8 introduced a private Binder
 handle to the existing VPN process. The service rechecks the signed baseline,
 the live dispatch receipt, the same validated network and the same lease.
 The worker may wait up to one second for the first durable budget read.
@@ -249,6 +249,24 @@ can receive the signal when the kernel next runs. This mechanism neither
 starts a baseline nor proves recovery. The controller must see retirement,
 validate its journal and check the restored connection independently.
 
+## Starting a separate engine
+
+API 9 appends a private one-way startTrial call. The same application
+UID must supply a valid descriptor, a fresh session, the current interface,
+positive generation and network epoch, the compiled candidate and its
+lowercase SHA-256 digest. The engine accepts at most 262,144 candidate
+bytes. It checks the elapsed deadline and the digest before claiming the
+process. Bad input closes the descriptor. Duplicate starts leave the
+first process owner in place. The engine clears the received buffer on
+rejection, after construction and on worker failure.
+
+Once admitted, the temporary host takes the ordinary engine identity lock
+and keeps it until retirement. Its lease can be revoked. A different
+physical network requires a return to the controller. No renewal,
+ordinary route selection or nested preview is enabled for this session.
+The controller remains responsible for authorization, journal readback
+and retiring the previous owner before this call.
+
 ## Verification still required
 
 `LocalTrialRestoreCheckTest` covers stale and replayed callbacks, owner identity,
@@ -257,6 +275,7 @@ exclusive deadline, incomplete batches and failed checks. The hosted gates also 
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
 The installation owner still needs to enable the complete server path.
-The Android service does not yet invoke the native trial constructor.
-A distinct confirmation, native handoff, one-time baseline restoration
-and recovery while disconnected still need integration and device checks.
+The engine service can invoke the temporary constructor. The VPN
+controller still needs a distinct confirmation, safe native handoff,
+one-time baseline restoration and recovery while disconnected. None of
+these is proven by a process exit in an emulator.
