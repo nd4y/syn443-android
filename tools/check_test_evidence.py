@@ -499,6 +499,8 @@ if mode=="emulator":
         ("io.syn443.android.PrototypeTest", "darkThemeByDefault"),
         ("io.syn443.android.PrototypeTest", "launchWindowUsesTheSameDarkSurfaceInBothSystemModes"),
         ("io.syn443.android.VpnPrimaryActionTest", "startRequiresKnownReadyStateAndStopDoesNotRequireReadiness"),
+        ("io.syn443.android.VpnPrimaryActionTest", "foregroundPollRejectsThePriorReplyWhenStopAndStartShareAFrame"),
+        ("io.syn443.android.VpnPrimaryActionTest", "foregroundPollStopsWithoutFramesAndDiscardsAnOldOpen"),
         ("io.syn443.android.VpnPrimaryActionTest", "homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess"),
@@ -3330,6 +3332,8 @@ if mode == 'emulator':
         'LocalRouteControlsTest': {
             'localActivityWithoutWindowKeepsOnlyCumulativeCounts',
             'localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals',
+            'localActivityExpiredMarkReturnsToExplanationFromLastRule',
+            'localActivityMarkRejectsLateBaselineAcrossForegroundVisits',
             'localActivityMarkResumesFromFreshStateAndResetsOnNewWindow',
             'meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall',
             'meshPreviewFitsNarrowViewportAtDoubleFontScale',

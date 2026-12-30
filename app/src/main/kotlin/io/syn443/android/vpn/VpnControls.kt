@@ -125,6 +125,55 @@ internal class VpnConsentHandoff(restored: Long = -1L, receiverId: Long = 0L) {
     }
 }
 
+private class VpnPollResult(val value: JSONObject?, val history: Any?)
+
+// STOP and START can both arrive while Compose has no frames. A Boolean key
+// can then reuse a finished effect, or accept a reply from the last visit.
+@Composable
+internal fun <T> rememberVpnForegroundPoll(
+    lifecycle: Lifecycle,
+    hidden: () -> Unit,
+    opened: suspend (current: () -> Boolean) -> Unit,
+    read: suspend () -> T,
+    accept: (T) -> Unit,
+): () -> Boolean {
+    var window by remember(lifecycle) {
+        mutableStateOf<Any?>(if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) Any() else null)
+    }
+    val onHidden by rememberUpdatedState(hidden)
+    val onOpen by rememberUpdatedState(opened)
+    val sample by rememberUpdatedState(read)
+    val onReply by rememberUpdatedState(accept)
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (started && window == null) window = Any()
+            if (!started && window != null) {
+                window = null
+                onHidden()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            window = null
+        }
+    }
+    val owner = window
+    val current = remember(lifecycle, owner) { { owner != null && window === owner } }
+    LaunchedEffect(owner) {
+        if (!current()) return@LaunchedEffect
+        onOpen(current)
+        while (current()) {
+            val reply = sample()
+            if (!current()) break
+            onReply(reply)
+            delay(1_000)
+        }
+    }
+    return current
+}
+
 @Composable
 fun VpnControls(
     consentGeneration: Long = -1,
@@ -144,16 +193,6 @@ fun VpnControls(
     var exitsBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val lifecycle = (context as LifecycleOwner).lifecycle
-    var visible by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, _ ->
-            val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if (visible && !started) homeStatus = homeStatus.awaitingPoll()
-            visible = started
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
     val displayedCheckContext=status.optJSONObject("routeHealth")?.optString("checkContext").orEmpty()
     val netBirdPages = rememberNetBirdPages(status)
     val displayedNetBird = if (detailsOpen && statusAvailable == true) NetBirdCommandOwner.read(status) else null
@@ -269,20 +308,26 @@ fun VpnControls(
             else -> askNotifications()
         }
     }
-    LaunchedEffect(visible) {
-        // Opening UI is never Connect, including after an Android Force stop.
-        if (visible) withContext(Dispatchers.IO) { runCatching {
-            readStatus()?.vpnIntentGeneration()?.let { generation ->
-                context.contentResolver.call(controlUri, "foreground-open", generation.toString(), null)
+    val inView = rememberVpnForegroundPoll(
+        lifecycle,
+        hidden = { homeStatus = homeStatus.awaitingPoll() },
+        opened = { current ->
+            // Opening UI is never Connect, including after an Android Force stop.
+            val generation = withContext(Dispatchers.IO) { readStatus()?.vpnIntentGeneration() }
+            if (generation != null && current()) withContext(Dispatchers.IO) {
+                if (current()) runCatching { context.contentResolver.call(controlUri, "foreground-open", generation.toString(), null) }
+                Unit
             }
-        } }
-        while (visible) {
-            val includeHistory = detailsOpen
-            val readHistoryView = historyView
-            val retryHistory = includeHistory && currentHistoryView !== readHistoryView
-            val current = withContext(Dispatchers.IO) { readStatus(includeHistory, retryHistory) }
-            homeStatus = homeStatus.afterPoll(current)
-            currentHistoryView = readHistoryView.takeIf { includeHistory && detailsOpen && historyView === it }
+        },
+        read = {
+            val history = historyView.takeIf { detailsOpen }
+            val retryHistory = history != null && currentHistoryView !== history
+            val reply = withContext(Dispatchers.IO) { readStatus(history != null, retryHistory) }
+            VpnPollResult(reply, history)
+        },
+        accept = { reply ->
+            homeStatus = homeStatus.afterPoll(reply.value)
+            currentHistoryView = reply.history?.takeIf { detailsOpen && historyView === it }
             val foreground = isForeground()
             // An ordinary status read has no effect without the unconsumed
             // receipt from a tap and a current permit. The Activity owns start.
@@ -296,9 +341,9 @@ fun VpnControls(
                 homeStatus.status.optString("phase") == "NeedsPermission" && requestConsent(consentGeneration)) {
                 tileConsentHandled = consentGeneration
             }
-            delay(1_000)
-        }
-    }
+        },
+    )
+    val visible = inView()
     fun requestConnect() {
         val accepted = command("connect")
         if (accepted == null) {
@@ -385,7 +430,7 @@ fun VpnControls(
             if (policy?.opt("managed") == false && phase != "NeedsUnlock") {
                 LocalRouteControls(controlUri, visible && statusAvailable == true, status.vpnIntentGeneration(),
                     desiredOn == true, status.optString("configRevision"), status.optLong("networkEpoch"),
-                    status.opt("engineStateKnown") == true && status.opt("engineActive") == true) {
+                    status.opt("engineStateKnown") == true && status.opt("engineActive") == true, inView = inView) {
                     runCatching { importer.launch(arrayOf("application/json", "text/plain")) }
                         .onFailure { message = "Не удалось открыть выбор файла конфигурации." }
                 }
@@ -406,7 +451,7 @@ fun VpnControls(
             }
             val view = historyView
             key(view) {
-                ResourceSnapshotControls(resources, current = { visible && detailsOpen && view === historyView }) {
+                ResourceSnapshotControls(resources, current = { inView() && detailsOpen && view === historyView }) {
                     message = "Не удалось получить показатели ресурсов"
                 }
             }

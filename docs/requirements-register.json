@@ -715,6 +715,7 @@
       "text": "Системные разрешения, приватный ключ идентичности NetBird, ключ устройства, счётчики, кэши и живые результаты проверок являются локальным состоянием, а не переносимым конфигом. Панель задаёт политику их использования и показывает соответствие, но не выдаёт разрешение Android от имени пользователя.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#localActivityMarkRejectsLateBaselineAcrossForegroundVisits",
         "docs/managed-overlay.md#stable-default-peer-hostname",
         "native/engine-netbird/hostname_test.go",
         "docs/local-route-migration.md",
@@ -722,7 +723,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalRouteActivityTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt"
       ],
-      "implementationScope": "Local route decisions, the five-minute comparison and the engine window stay on the device. The baseline uses only the visible app control surface and survives a temporary switch between apps in memory.",
+      "implementationScope": "Only a confirmed baseline can survive an app switch. Late reads from the previous visit cannot set a new mark. Local route decisions, the five-minute comparison and the engine window stay on the device. The baseline uses only the visible app control surface and survives a temporary switch between apps in memory.",
       "remainingScope": "Full per-field portability boundaries and server reporting for all device-local capabilities remain open."
     },
     {
@@ -2431,6 +2432,7 @@
       "text": "Подробность не равна записи каждого пользовательского соединения. Допускаются счётчики по непрозрачному профилю/правилу и классу ошибки. Чтобы искать единичный баг, включается диагностическое окно с явным сроком, фильтром устройства и дополнительной очисткой.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#localActivityExpiredMarkReturnsToExplanationFromLastRule",
         "docs/technical-telemetry.md#review-a-signed-diagnostics-request",
         "docs/local-route-migration.md",
         "native/bridge/local_activity_test.go",
@@ -2442,7 +2444,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowCountersTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt"
       ],
-      "implementationScope": "Local route comparison uses in-memory per-rule counts without recording individual connections or including the window in uploads. Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
+      "implementationScope": "The comparison shows the reason for a lost or expired mark even after scrolling to the last rule. Local route comparison uses in-memory per-rule counts without recording individual connections or including the window in uploads. Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
       "remainingScope": "Hosted execution, live device delivery and authorized support readback with operational abuse and retention checks remain open."
     },
     {
@@ -2730,12 +2732,14 @@
       "text": "Пользователь видит одно короткое объяснение, доступность нужных функций и действие: повторить, войти в Wi-Fi/аккаунт, разблокировать, обновить, создать incident. Технические детали доступны отдельно. Status Online не показывается только потому, что VpnService запущен; неизвестная/устаревшая диагностика и partial access не скрываются.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#foregroundPollRejectsThePriorReplyWhenStopAndStartShareAFrame",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#foregroundPollStopsWithoutFramesAndDiscardsAnOldOpen",
         "docs/device-runtime-observations.md",
         "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
         "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off"
       ],
-      "implementationScope": "Home status distinguishes unconfirmed, limited, recovering and stopping states. An explicit connection awaiting valid policy displays an option to cancel, and a rejected Android foreground start shows an explicit retry.",
+      "implementationScope": "A fresh status poll owns each foreground visit, even when STOP and START share a frame. Late controller replies cannot restore the previous screen's controls. Home status distinguishes unconfirmed, limited, recovering and stopping states. An explicit connection awaiting valid policy displays an option to cancel, and a rejected Android foreground start shows an explicit retry.",
       "remainingScope": "Physical acceptance of the complete one-button flow and coverage of all incident and update actions remain open."
     },
     {

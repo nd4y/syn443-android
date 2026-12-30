@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -237,12 +238,19 @@ class AdminInvitationReturnTest {
         enter()
         completedStatus()
         val replaced = handler("open-device")
-        click("other")
-        await("id")
-        compose.runOnIdle { replaced() }
+        // Navigate once on the live button after scrolling away from the captured action.
+        node("other").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        compose.invitationField(compose.activity, "id", "")
+        node("open-device").assertDoesNotExist()
+        compose.runOnIdle {
+            assertFalse(taps.containsKey("admin-invite-open-device"))
+            replaced()
+        }
+        assertActions("get")
         assertTrue(reads.isEmpty())
         click("new")
-        await("owner")
+        compose.invitationField(compose.activity, "owner", "")
         completedStatus()
         val open = handler("open-device")
         compose.runOnIdle {

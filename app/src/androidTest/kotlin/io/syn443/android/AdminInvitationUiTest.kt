@@ -68,10 +68,20 @@ internal fun ComposeTestRule.clickInvitationButton(tag: String) {
     // editing. Observe the layout across frames, then send just one real tap.
     var previous: Rect? = null
     waitUntil(10_000) {
-        val bounds = button.fetchSemanticsNode().boundsInWindow
-        val steady = !bounds.isEmpty && bounds == previous
-        previous = bounds
-        steady
+        val node = button.fetchSemanticsNode()
+        val bounds = node.boundsInWindow
+        // A clipped edge can appear steady while focus scrolls the field
+        // back above the keyboard. Reveal the button, never retry a tap.
+        if (bounds.isEmpty || bounds.height + 1f < node.size.height ||
+            bounds.width + 1f < node.size.width) {
+            previous = null
+            button.performScrollTo()
+            false
+        } else {
+            val steady = bounds == previous
+            previous = bounds
+            steady
+        }
     }
     button.assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
 }
@@ -525,8 +535,13 @@ class AdminInvitationUiTest {
         click("inspect")
         waitFor("pair")
         type("pair", "000052")
-        click("approve")
+        val preceding = actions()
+        // The first approval above uses a touch. Also exercise the live
+        // accessibility action with large text after entering another code.
+        node("approve").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         waitFor("notice")
+        assertEquals(preceding + "approve", actions())
         text("notice", "Код принят")
         input("id", nextId)
         node("revoke").assertDoesNotExist()

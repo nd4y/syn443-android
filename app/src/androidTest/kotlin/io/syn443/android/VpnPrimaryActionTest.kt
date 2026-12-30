@@ -22,6 +22,9 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import io.syn443.android.vpn.rememberVpnForegroundPoll
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.android.vpn.SignInEntry
 import io.syn443.android.vpn.vpnStoppedForAccount
@@ -52,6 +55,96 @@ import org.junit.Test
 
 class VpnPrimaryActionTest {
     @get:Rule val compose = createComposeRule()
+
+    private class Foreground : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry(this)
+        fun start() { lifecycle.currentState = Lifecycle.State.RESUMED }
+        fun stop() { lifecycle.currentState = Lifecycle.State.CREATED }
+    }
+
+    @Test fun foregroundPollRejectsThePriorReplyWhenStopAndStartShareAFrame() {
+        val foreground = compose.runOnIdle { Foreground().apply { start() } }
+        val owners = mutableListOf<() -> Boolean>()
+        val delivered = mutableListOf<Int>()
+        var hidden = 0
+        var reads = 0
+        compose.setContent {
+            rememberVpnForegroundPoll<Int>(
+                foreground.lifecycle,
+                hidden = { hidden++ },
+                opened = { owners.add(it) },
+                read = {
+                    val value = ++reads
+                    // A suspended controller call can finish before the next
+                    // frame cancels its effect. Both events land in one turn.
+                    if (value == 1) {
+                        foreground.stop()
+                        foreground.start()
+                    }
+                    value
+                },
+                accept = { delivered.add(it) },
+            )
+        }
+        compose.runOnIdle {
+            assertEquals(2, owners.size)
+            assertFalse(owners.first()())
+            assertTrue(owners.last()())
+            assertEquals(1, hidden)
+            assertEquals(2, delivered.first())
+            foreground.stop()
+            assertFalse(owners.last()())
+        }
+        val stopped = compose.runOnIdle { reads }
+        compose.mainClock.advanceTimeBy(2_100L)
+        compose.runOnIdle {
+            assertEquals(stopped, reads)
+            assertEquals(2, hidden)
+            foreground.start()
+        }
+        compose.runOnIdle {
+            assertEquals(3, owners.size)
+            assertTrue(owners.last()())
+            assertEquals(stopped + 1, delivered.last())
+        }
+    }
+
+    @Test fun foregroundPollStopsWithoutFramesAndDiscardsAnOldOpen() {
+        val foreground = compose.runOnIdle { Foreground().apply { start() } }
+        val owners = mutableListOf<() -> Boolean>()
+        val delivered = mutableListOf<Int>()
+        var hidden = 0
+        compose.setContent {
+            rememberVpnForegroundPoll<Int>(
+                foreground.lifecycle,
+                hidden = { hidden++ },
+                opened = { current ->
+                    owners.add(current)
+                    if (owners.size == 1) {
+                        foreground.stop()
+                        assertFalse(current())
+                        foreground.start()
+                        assertFalse(current())
+                    }
+                },
+                read = { owners.size },
+                accept = { delivered.add(it) },
+            )
+        }
+        compose.runOnIdle {
+            assertEquals(1, hidden)
+            assertEquals(2, owners.size)
+            assertEquals(listOf(2), delivered)
+            foreground.lifecycle.currentState = Lifecycle.State.STARTED
+            foreground.start()
+        }
+        compose.mainClock.advanceTimeBy(1_100L)
+        compose.runOnIdle {
+            assertEquals(1, hidden)
+            assertEquals(2, owners.size)
+            assertEquals(listOf(2, 2), delivered)
+        }
+    }
 
     @Test fun publicAccountPollShowsSetupBeforeConnectWithoutStartingAuthorization() {
         compose.setContent {
