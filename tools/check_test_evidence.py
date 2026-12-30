@@ -3449,6 +3449,7 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'preparedTransferReachesPackagedEngineOnBothNetworks',
             'importedMeshSelectorWarnsAcrossManualSelections',
             'nestedMeshSelectorPreservesFirstMatchForLaterMesh',
             'nonMeshSelectorOnlyShieldsItsDeclaredPrefix',

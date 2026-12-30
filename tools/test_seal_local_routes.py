@@ -50,7 +50,7 @@ class SealLocalRoutesTest(unittest.TestCase):
         self.assertEqual(MAX_BLOB_BYTES, 262_564)
 
     def test_recipient_document_requires_valid_spki_and_checked_destination(self):
-        from test_prepare_local_routes import example
+        from local_route_fixture import example
         from prepare_local_routes import prepare
 
         def invoke(*args, source=b""):
