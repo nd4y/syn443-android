@@ -19,6 +19,12 @@ from admin_keycloak_realm import configure
 import run_admin_keycloak as runner
 
 
+def synthetic_device():
+    return (base64.b64encode(b"key-only-for-client"), base64.b64encode(b"p" * 91),
+            *(base64.urlsafe_b64encode(bytes([n]) * 32).rstrip(b"=") for n in range(1, 4)),
+            b"1800000000", base64.b64encode(b"s" * 91))
+
+
 class AdminKeycloakRunnerTest(unittest.TestCase):
     env = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "SYN443_RUNNER": "github-hosted"}
 
@@ -71,7 +77,7 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
         body = fixture.read_bytes().split(b"private enum class Stage {", 1)[1].split(b"}", 1)[0]
         stages = [word.strip().lower() for word in body.split(b",") if word.strip()]
         self.assertEqual(len(stages), len(set(stages)))
-        self.assertEqual(84, len(stages))
+        self.assertEqual(90, len(stages))
         self.assertEqual(runner.STAGES, set(stages))
         for marker in (b"discovery_rs256", b"discovery_width", b"jwks_keys", b"refresh_cnf"):
             with self.assertRaises(RuntimeError) as failure:
@@ -102,18 +108,26 @@ class AdminKeycloakRunnerTest(unittest.TestCase):
                     raise RuntimeError("synthetic failure")
             self.assertEqual(("docker", "rm", "-f", expected.decode()), calls.call_args.args)
 
-    def test_eight_fields_disallow_an_appended_line(self):
+    def test_fifteen_fields_disallow_an_appended_line(self):
         issuer = runner.origin(37731) + "/realms/syn443-test"
         values = ("user", "subject", "p" * 30, "t" * 32)
-        api = runner.origin(37732), b"control-root"
+        api = runner.origin(37732), b"control-root", synthetic_device()
         payload = runner.fixture_input(issuer, b"ca", values, api)
-        self.assertEqual(8, len(payload.splitlines()))
-        self.assertEqual([api[0].encode(), base64.b64encode(api[1])], payload.splitlines()[-2:])
+        self.assertEqual(15, len(payload.splitlines()))
+        self.assertEqual([api[0].encode(), base64.b64encode(api[1])], payload.splitlines()[6:8])
+        self.assertEqual(list(api[2]), payload.splitlines()[8:])
         for destination in [(runner.origin(37731), api[1]), (api[0], b"ca"),
                             (api[0] + "/redirect", api[1]), (api[0] + "\nextra", api[1]),
                             (api[0], b""), (api[0], b"a" * 4097)]:
             with self.assertRaises(ValueError):
-                runner.fixture_input(issuer, b"ca", values, destination)
+                runner.fixture_input(issuer, b"ca", values, (*destination, api[2]))
+        for index in range(7):
+            malformed = list(api[2])
+            malformed[index] += b"\nextra"
+            with self.assertRaises(ValueError):
+                runner.fixture_input(issuer, b"ca", values, (*api[:2], malformed))
+        with self.assertRaises(ValueError):
+            runner.fixture_input(issuer, b"ca", values, (*api[:2], (*api[2][:6], api[2][1])))
         for index in range(len(values)):
             invalid = list(values)
             invalid[index] += "\nseventh"
@@ -126,11 +140,17 @@ class AdminControlFixtureTest(unittest.TestCase):
     subject = "a13d4248-5556-4199-bbcd-afd5367ffe6f"
     credentials = ("fiction", subject, "w" * 24, "z" * 32)
 
-    def test_api_receives_only_disposable_public_issuer_data(self):
-        value = runner.control.control_input(self.issuer, 37482, self.subject, b"issuer-cert")
+    def test_api_receives_no_administrator_secrets_or_device_key(self):
+        device = synthetic_device()[:6]
+        value = runner.control.control_input(self.issuer, 37482, self.subject, b"issuer-cert", device)
+        self.assertNotIn(device[0], value)
+        with self.assertRaisesRegex(RuntimeError, "^control_device_input$"):
+            runner.control.control_input(self.issuer, 37482, self.subject, b"issuer-cert", (*device[:4], *device[3:4], device[5]))
         record = json.loads(value)
         self.assertEqual({"issuer": self.issuer, "backend": 37482, "subject": self.subject,
-                          "ca": base64.b64encode(b"issuer-cert").decode()}, record)
+                          "ca": base64.b64encode(b"issuer-cert").decode(),
+                          "device": dict(spki=device[1].decode(), access=device[2].decode(),
+                                         refresh=device[3].decode(), nonce=device[4].decode(), issued=int(device[5]))}, record)
         self.assertEqual(1, value.count(b"\n"))
         for text in (self.credentials[0], *self.credentials[2:]):
             self.assertNotIn(text.encode(), value)
@@ -142,18 +162,21 @@ class AdminControlFixtureTest(unittest.TestCase):
             (self.issuer, 37482, "not-an-id"), (self.issuer, 37482, self.subject + "\nmore"),
         ]:
             with self.assertRaises((ValueError, RuntimeError)):
-                runner.control.control_input(address, port, sub, b"issuer-cert")
+                runner.control.control_input(address, port, sub, b"issuer-cert", device)
 
     def test_test_api_requires_exact_port_fresh_ca_and_no_more_lines(self):
         control = runner.control
-        good = b"READY 37483 " + base64.b64encode(b"separate") + b"\n"
-        self.assertEqual((runner.origin(37483), b"separate"),
+        signer = synthetic_device()[-1]
+        good = b"READY 37483 " + base64.b64encode(b"separate") + b" " + signer + b"\n"
+        self.assertEqual((runner.origin(37483), b"separate", signer),
                          control.parse_start(good, self.issuer, 37482, b"issuer-cert"))
         for bad in [good + b"extra", good * 2, good.replace(b"READY", b"OTHER"),
                     good.replace(b"37483", b"37481"), good.replace(b"37483", b"37482"),
                     good.replace(b"37483", b"65536"), good.replace(b"37483", b"443"),
-                    b"READY 37483 AAA\n", b"READY 37483 " + base64.b64encode(b"issuer-cert") + b"\n",
-                    b"READY 37483 " + base64.b64encode(b"a" * 4097) + b"\n"]:
+                    good.replace(signer, b""), good.replace(signer, b"not-spki"), good.replace(signer, signer + signer),
+                    good.replace(base64.b64encode(b"separate"), b"AAA"),
+                    good.replace(base64.b64encode(b"separate"), base64.b64encode(b"issuer-cert")),
+                    good.replace(base64.b64encode(b"separate"), base64.b64encode(b"a" * 4097))]:
             with self.assertRaisesRegex(RuntimeError, "^control_ready$"):
                 control.parse_start(bad, self.issuer, 37482, b"issuer-cert")
 
@@ -171,11 +194,12 @@ class AdminControlFixtureTest(unittest.TestCase):
 
     def test_no_missing_or_duplicate_results_or_unredacted_child_errors(self):
         check = runner.control.checked_completion
-        good = b"CONTROL_OK 52 3\nPASS\n"
+        good = b"CONTROL_OK 54 3 6\nPASS\n"
         check(0, good, b"")
         for code, out, err in [(0, b"PASS\n", b""), (0, good * 2, b""), (0, b"CONTROL_OK\n", b""),
-                               (0, b"CONTROL_OK\nPASS\n", b""), (0, b"CONTROL_OK 52 2\nPASS\n", b""),
-                               (0, b"CONTROL_OK 51 3\nPASS\n", b""),
+                               (0, b"CONTROL_OK\nPASS\n", b""), (0, b"CONTROL_OK 54 2 6\nPASS\n", b""),
+                               (0, b"CONTROL_OK 52 3\nPASS\n", b""), (0, b"CONTROL_OK 54 3 5\nPASS\n", b""),
+                               (0, b"CONTROL_OK 53 3 6\nPASS\n", b""),
                                (0, good, b"private detail"), (1, good, b""), (0, b"private" + good, b"")]:
             with self.assertRaises(RuntimeError) as failure:
                 check(code, out, err)
@@ -188,7 +212,7 @@ class AdminControlFixtureTest(unittest.TestCase):
         self.assertIn(ctrl.failure_marker(good), runner.ADMITTED)
         first = b"    android_signer_test.go:83: control_signer_setup\n"
         self.assertEqual("control_signer_setup", ctrl.failure_marker(first))
-        for bad in (good * 2, good + first, good.replace(b"44", b"53"), good.replace(b"44", b"00"),
+        for bad in (good * 2, good + first, good.replace(b"44", b"55"), good.replace(b"44", b"00"),
                     good.replace(b"preview", b"secret"), good.replace(b"preview", b"preview detail"),
                     good.replace(b"android_inventory", b"other"), b"control_signer_preview\n"):
             self.assertIsNone(ctrl.failure_marker(bad))
@@ -485,7 +509,7 @@ class AdminKeycloakGatewayTest(unittest.TestCase):
                 patch.object(runner.control, "serve") as control, \
                 patch.object(runner, "configure", return_value=credentials) as setup, \
                 patch.object(runner.subprocess, "run", return_value=Mock(returncode=0, stdout=runner.OK)) as run:
-            control.return_value.__enter__.return_value = (runner.origin(37733), b"control-root")
+            control.return_value.__enter__.return_value = (runner.origin(37733), b"control-root", synthetic_device())
             runner.verify(self.backend, context, b"ca", "fixture", server, binary, database)
             control.assert_called_once_with(binary, database, runner.origin(self.public) + ingress.REALM,
                                             self.backend, credentials[1], b"ca")
@@ -497,7 +521,8 @@ class AdminKeycloakGatewayTest(unittest.TestCase):
             fields = run.call_args.kwargs["input"].splitlines()
             self.assertEqual((runner.origin(self.public) + ingress.REALM).encode(), fields[0])
             self.assertEqual(base64.b64encode(b"ca"), fields[1])
-            self.assertEqual([runner.origin(37733).encode(), base64.b64encode(b"control-root")], fields[6:])
+            self.assertEqual([runner.origin(37733).encode(), base64.b64encode(b"control-root")], fields[6:8])
+            self.assertEqual(list(synthetic_device()), fields[8:])
 
     def test_gateway_does_not_log_or_retry_negative_tls_or_upstream_failure(self):
         server = MagicMock(port=self.public, backend=self.backend, failure=None)

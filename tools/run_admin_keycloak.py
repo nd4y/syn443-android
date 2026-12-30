@@ -31,7 +31,8 @@ STAGES = frozenset(
     b"input certificate negative_tls descriptor discovery authorization browser "
     b"exchange assurance refresh rotation retirement control_tls control_list control_card control_refreshed control_revoked "
     b"control_card_denied control_scope_denied policy policy_inventory policy_protocol policy_save "
-    b"policy_drafts policy_draft policy_preview policy_poll policy_publish policy_history".split()
+    b"policy_drafts policy_draft policy_preview policy_poll policy_publish policy_history "
+    b"device_setup device_fetch device_receive device_activate device_report device_final".split()
     + [prefix + b"_" + label for prefix, extra in (
         (b"discovery", b"width issuer auth token jwks rs256 es256 s256".split()),
         (b"jwks", [b"keys"]), (b"exchange", _TOKEN), (b"refresh", _TOKEN),
@@ -153,7 +154,11 @@ def local_issuer(folder, port, password, public):
 
 def fixture_input(issuer, der, credentials, api):
     user, subject, password, otp = credentials
-    endpoint, root = api
+    endpoint, root, device = api
+    if not (len(device) == 7 and control.validate_device(device[:6]) and
+            re.fullmatch(rb"[A-Za-z0-9+/]{122}==", device[6]) and device[6] != device[1] and
+            base64.b64encode(base64.b64decode(device[6], validate=True)) == device[6]):
+        raise ValueError("Invalid fixture device")
     port = re.fullmatch(r"https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})", endpoint)
     keycloak = re.fullmatch(r"https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})" + REALM, issuer)
     if not (port and keycloak and endpoint == origin(int(port[1])) and issuer == origin(int(keycloak[1])) + REALM
@@ -165,7 +170,7 @@ def fixture_input(issuer, der, credentials, api):
         raise ValueError("Invalid fixture input")
     fields = [issuer.encode("ascii"), base64.b64encode(der), user.encode("ascii"),
               subject.encode("ascii"), password.encode("ascii"), otp.encode("ascii"),
-              endpoint.encode("ascii"), base64.b64encode(root)]
+              endpoint.encode("ascii"), base64.b64encode(root), *device]
     return b"\n".join(fields) + b"\n"
 
 
@@ -232,6 +237,7 @@ def main():
     print(OK.decode("ascii"))
     print(control.PROOF.decode("ascii"))
     print(control.PUBLICATION_PROOF.decode("ascii"))
+    print(control.DEVICE_PROOF.decode("ascii"))
 
 
 if __name__ == "__main__":
