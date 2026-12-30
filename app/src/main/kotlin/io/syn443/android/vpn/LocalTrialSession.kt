@@ -168,6 +168,37 @@ internal class LocalTrialSession<O : Any> private constructor(
         retireIfTerminal()
     }
 
+    /** Read-only. A verified path is evidence for a later explicit confirmation,
+     * never permission to claim the journal or replace the running VPN. */
+    fun runPreflight(
+        candidate: ByteArray, service: TunnelService, attached: () -> Boolean,
+    ): LocalTrialPreflight.Proof? = runOnCandidate(candidate) { request, bytes ->
+        LocalTrialPreflight.Response.fromEngine(request, bytes, service, attached)
+    }
+
+    internal fun runPreflightForTest(
+        candidate: ByteArray, dispatch: TrialServiceDispatch, attached: () -> Boolean = { true },
+        elapsed: () -> Long, pause: (Long) -> Unit = { Thread.sleep(it) },
+    ): LocalTrialPreflight.Proof? = runOnCandidate(candidate) { request, bytes ->
+        LocalTrialPreflight.Response.exchangeForTest(request, bytes, dispatch, attached, elapsed, pause)
+    }
+
+    private fun runOnCandidate(
+        candidate: ByteArray, send: (LocalTrialPreflight.Request, ByteArray) -> LocalTrialPreflight.Response?,
+    ): LocalTrialPreflight.Proof? {
+        LocalTrialPreflight.worker()
+        if (permit == null || candidate.size !in 1..262_144) return null
+        val copy = candidate.copyOf()
+        try {
+            if (!permit.matchesCandidate(copy)) return null
+            val request = beginPreflight() ?: return null
+            val response = send(request, copy) ?: return null
+            return try { verifyPreflight(response) } finally { response.reply.body.fill(0) }
+        } finally {
+            copy.fill(0)
+        }
+    }
+
     fun beginPreflight(): LocalTrialPreflight.Request? = transition {
         if (phase != Phase.REVIEW) return@transition null
         val frame = sample()

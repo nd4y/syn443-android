@@ -1094,6 +1094,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn("choices=(1200, 1500), default=1200", runner)
         self.assertIn('collect_instrumentation(command, timeout=seconds, timing=timing)', runner)
         self.assertIn('args.timeout_seconds, ordinary)', runner)
+        self.assertIn('STATE_UI_SECONDS, state_ui)', runner)
         self.assertIn('INVITATION_SECONDS, invitation)', runner)
         self.assertIn('LOCAL_ROUTE_SECONDS, local_routes)', runner)
         self.assertIn('ADMIN_LOGIN_SECONDS, admin_login)', runner)

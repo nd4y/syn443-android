@@ -757,7 +757,7 @@ The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
 outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
 Four Python gate tests protect that inventory and one actual-host handshake
 retirement case on every emulator API (minimum536). Ordinary bind/start/retire now
-carry a pending receipt; the trial executor and candidate preflight remain off.
+carry a pending receipt. Automatic trial execution remains disabled.
 
 The [current check-condition explanation](route-check-profiles-v2.md#read-only-explanation-in-routes)
 adds two exact `RouteCheckProfileTest` roots and one `RouteCheckPlanTest` Compose
@@ -927,12 +927,15 @@ each failure. A cold read rejects both a backward time step and an attempt
 one millisecond before the deadline. The exact deadline permits a retry.
 
 The packaged view test uses the actual public Runtime constructor without
-starting it. Each emulator runs seven bounded instrumentation phases on the
+starting it. Each emulator runs eight bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
-A slow API 37 run reached the 25-minute limit with 1,159 of 1,179 ordinary
-cases completed. The 57 administration UI methods in eleven classes now run
-in their own mandatory 6-minute phase immediately after the ordinary suite.
-A later API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
+An API 37 run reached its limit after 1,133 of 1,170 ordinary methods.
+Three completed classes accounted for 196 seconds of host observations.
+The runner now checks the 27 methods from AccountNavigationTest,
+NetBirdProfileStateTest and PackagedSharedIngressTest immediately afterward,
+in the mandatory five-minute state_ui phase. The 57 administration UI
+methods in eleven classes have their own six-minute phase.
+An earlier API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
 The invitation UI and return classes took 157 and 89 seconds respectively.
 All 23 invitation tests in four classes now follow the administration UI
 in a mandatory 7-minute phase. The outer deadline has not changed. The
@@ -952,7 +955,7 @@ The 16 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case
-stops the run. Only the exact union of all seven source inventories can
+stops the run. Only the exact union of all eight source inventories can
 produce the final JUnit report. There is no retry of an interrupted phase.
 Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.
@@ -1097,24 +1100,24 @@ instrumentation parser can confirm timings, and only checked-in
 `VpnLifecycleTest` methods are retained. This distinguishes an observed late
 case start from a long observed active interval without inventing old timestamps.
 The main invocation keeps its 1200/1500-second budget and 8 MiB raw bound.
-All 22 `VpnLifecycleTest` methods run in a separate 600-second invocation.
-The complete job allows 80 minutes for API 29, 100 for API 35 and 110 for
-API 37. All three APIs remain required. On API 35 the former 80-minute job
-ended after the support status receipt and before the remaining checks.
-The added time covers the full suite and report processing. Individual VPN
-deadlines and the recovery targets are unchanged.
+All 30 `VpnLifecycleTest` methods run in a separate 600-second invocation.
+All eight phases share the same shell deadline of 2,880 seconds on API 29
+and 35 or 3,180 seconds on API 37. The complete job allows 90 minutes on
+API 29, 110 on API 35 and 120 on API 37. All three APIs remain mandatory.
+These limits include report processing. The individual VPN deadlines and
+recovery targets are unchanged.
 
 In a 791-case API 37 run, the lifecycle class began at 1249 seconds. The
 runner reached 1500 seconds after 18 completions and only six observed
 seconds in the active method. These offsets measure receipt times.
 The main uses `notClass` and the lifecycle phase uses the exact `class` filter.
-Only two complete, passing, disjoint results matching every current source
+Only eight complete, passing, disjoint results matching every current source
 identity can produce the aggregate XML. Missing, duplicate, foreign, interrupted
-or nonpassing outcomes cannot satisfy it; a stale aggregate is removed before
+or nonpassing outcomes cannot satisfy it. The runner removes stale XML before
 dispatch. Existing final evidence gates and external scenarios remain required.
 Each invocation has its own receipt-clock origin. A fully parsed, source-matched
-failing phase is retained separately as `instrumentation-phase-failure.xml`;
-an interrupted prefix never becomes a passing XML outcome.
+failing phase is retained separately as `instrumentation-phase-failure.xml`.
+An interrupted prefix never becomes a passing XML outcome.
 The
 collector has no reader threads; cancellation/timeout kills and reaps only its
 owned child, closes its pipe/selector and never admits post-deadline bytes.
@@ -2001,6 +2004,14 @@ Six additional tests exercise trial admission, signed service verification,
 identity changes, exclusive deadlines and the time and restart budget
 for rolling back. Replacing a named test with an unrelated success fails
 the hosted evidence checks, even when totals match.
+
+The same gate requires 24 more outcomes on every emulator. Thirteen cover
+the single-use service handle, including client death, cancellation while a
+worker starts and concurrent retirement. Ten connect a verified trial session
+to an isolated Binder and check signature verification, expiry, lease changes,
+detachment and buffer cleanup. The remaining test holds the first persistent
+budget write, checks that no attempt was spent, and exercises failed storage.
+These tests do not switch a physical device to a trial policy.
 
 For a candidate path, both native jobs require 26 named trial service outcomes
 from the bridge. They include a real loopback TLS request through HTTP CONNECT

@@ -36,6 +36,7 @@ internal class DurableAdaptiveProbeBudget private constructor(
     init {require(mainHandler.looper==Looper.getMainLooper())}
     private val guard=Any()
     private val requests=ArrayBlockingQueue<Request>(1)
+    private val initialized=java.util.concurrent.CountDownLatch(1)
     @Volatile private var preview=Preview()
     @Volatile private var busy=true
     @Volatile private var closing=false
@@ -96,6 +97,20 @@ internal class DurableAdaptiveProbeBudget private constructor(
         return (test?.bootCount?.invoke() ?: Settings.Global.getInt(context.contentResolver,Settings.Global.BOOT_COUNT,-1))
             .also {require(it>=0)}
     }
+    /** Bound only the initial load. Never wait for another reservation,
+     * retry a write, or grant an attempt on account of this signal. */
+    internal fun awaitInitial(timeoutMs:Long):Boolean {
+        workerOnly()
+        if(timeoutMs !in 1L..1_000L || closing || Thread.currentThread()===worker)return false
+        return try {
+            initialized.await(timeoutMs,java.util.concurrent.TimeUnit.MILLISECONDS) &&
+                !closing && !preview.storageFailed && preview.checkpoint!=null
+        } catch(_:InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     override fun canStart(nowMs:Long,routine:Boolean):Boolean {
         val saved=preview
         if(closing || busy || saved.storageFailed || saved.checkpoint==null)return false
@@ -133,6 +148,7 @@ internal class DurableAdaptiveProbeBudget private constructor(
             if(saved==null || saved.bootCount!=boot || cp.clockSealed && !saved.checkpoint.clockSealed)
                 storage.write(Envelope(boot,cp))
             synchronized(guard) {busy=false}
+            initialized.countDown()
             while(!closing) {
                 val request=try {requests.take()}catch(_:InterruptedException) {if(closing)break else continue}
                 var allowed=false;var observed=0L;var latest=0L
@@ -155,6 +171,7 @@ internal class DurableAdaptiveProbeBudget private constructor(
             }
         }catch(_:Exception) {preview=Preview(budget?.checkpoint() ?: preview.checkpoint,true)}
         finally {
+            initialized.countDown()
             try {storage?.close()}finally {synchronized(guard) {busy=false}}
         }
     }

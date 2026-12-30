@@ -88,6 +88,40 @@ class AdaptiveProbeStoreTest {
         }
     }
 
+    @Test fun trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt() {
+        Fixture().use {f->
+            val writing=CountDownLatch(1)
+            val release=CountDownLatch(1)
+            val actor=f.create {stage->
+                if(stage==DurableAdaptiveProbeBudget.IoStage.BEFORE_READBACK) {
+                    writing.countDown()
+                    awaitIgnoringInterrupt(release)
+                }
+            }
+            try {
+                assertTrue(writing.await(10,TimeUnit.SECONDS))
+                assertFalse(actor.awaitInitial(1))
+                assertFalse(actor.canStart(f.now.get(),false))
+                assertFalse(actor.request(f.now.get(),false) {fail("unexpected admission")})
+            }finally {release.countDown()}
+            f.ready(actor)
+            assertFalse(actor.awaitInitial(0))
+            assertFalse(actor.awaitInitial(1_001))
+            assertTrue(actor.awaitInitial(1_000))
+            assertTrue(actor.canStart(f.now.get(),false))
+            assertTrue(entries(f.file).isEmpty())
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertTrue(runCatching {actor.awaitInitial(1_000)}.exceptionOrNull() is IllegalStateException)
+            }
+        }
+        Fixture().use {f->
+            val actor=f.create {throw java.io.IOException("storage")}
+            f.ready(actor)
+            assertFalse(actor.awaitInitial(1_000))
+            assertFalse(actor.canStart(f.now.get(),false))
+        }
+    }
+
     @Test fun firstLoadAndAdmissionAreDurableBeforeOneBoundedMainCallback() {
         Fixture().use {f->
             val syncs=AtomicInteger();val reads=AtomicInteger()

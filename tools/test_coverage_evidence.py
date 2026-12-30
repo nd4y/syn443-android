@@ -405,7 +405,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_trial_preflight_required_rejects_substitution(self):
         self.assert_named_outcome_gate('TRIAL_PREFLIGHT_REQUIRED', [
-            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 30, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
     def test_native_handover_and_managed_client_require_exact_evidence(self):

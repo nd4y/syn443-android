@@ -22,9 +22,8 @@ import java.util.Collections
 
 /**
  * One attempt per review. A descriptor proves the identity of the service,
- * never which adapter actually delivered it. Only the eventual transport
- * owner may attach a TLS exchange on the exact candidate path to this request.
- * There is intentionally no production response constructor until then.
+ * never which adapter actually delivered it. Only the captured tunnel owner
+ * may attach the response from this exact candidate path.
  */
 internal class LocalTrialPreflight(
     private val owner: Any,
@@ -43,6 +42,7 @@ internal class LocalTrialPreflight(
 
     class Request internal constructor(
         val owner: Any, val boot: Int, val networkEpoch: Long, val generation: Long, val activation: Long,
+        val baselineHash: String, val leaseDeadlineMs: Long,
         val candidateHash: String, val trialHash: String, val permitHash: String, val intentHash: String,
         val url: String, val startedMs: Long, val deadlineMs: Long, internal val authority: String,
     ) {
@@ -54,7 +54,7 @@ internal class LocalTrialPreflight(
     }
 
     /** Never accept a caller-supplied URL, body, selected route or flag as
-     * native evidence. A future producer must pin the original dispatch, boot
+     * native evidence. The engine path must pin the original dispatch, boot
      * and network through the final byte and account for cleanup before return. */
     class Response private constructor(
         val request: Request, val owner: Any, val networkEpoch: Long, val candidateHash: String,
@@ -62,6 +62,38 @@ internal class LocalTrialPreflight(
         val hasBody: Boolean, val redirects: Int, val reply: Reply,
     ) {
         companion object {
+            /** Production accepts only the captured live tunnel service. The
+             * native HTTPS reader checks status, headers, framing and EOF. It
+             * returns a bounded descriptor, never a route chosen by the caller. */
+            internal fun fromEngine(
+                request: Request, candidate: ByteArray, service: TunnelService, attached: () -> Boolean,
+            ): Response? {
+                worker()
+                val dispatch = try { service.prepareTrialService(request, attached) }
+                    catch (_: Exception) { null } ?: return null
+                return exchange(request, candidate, dispatch, attached, android.os.SystemClock::elapsedRealtime) {
+                    Thread.sleep(it)
+                }
+            }
+
+            internal fun exchangeForTest(
+                request: Request, candidate: ByteArray, dispatch: TrialServiceDispatch,
+                attached: () -> Boolean, elapsed: () -> Long, pause: (Long) -> Unit,
+            ): Response? {
+                require(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
+                return exchange(request, candidate, dispatch, attached, elapsed, pause)
+            }
+
+            private fun exchange(
+                request: Request, candidate: ByteArray, dispatch: TrialServiceDispatch,
+                attached: () -> Boolean, elapsed: () -> Long, pause: (Long) -> Unit,
+            ): Response? {
+                val body = dispatch.exchange(request, candidate, attached, elapsed, pause) ?: return null
+                return Response(request, request.owner, request.networkEpoch, request.candidateHash,
+                    request.method, request.url, request.headers, false, 0,
+                    Reply(200, mapOf("content-type" to listOf("application/jose")), body))
+            }
+
             internal fun isolatedForTest(
                 request: Request, reply: Reply, owner: Any = request.owner, networkEpoch: Long = request.networkEpoch,
                 candidateHash: String = request.candidateHash, method: String = request.method, url: String = request.url,
@@ -134,6 +166,7 @@ internal class LocalTrialPreflight(
             Policy.internetChecks(true, verified, saved.baselineContentHash).size == window.baselineRequiredCount)
         if (previous == null) {
             Request(owner, frame.boot, frame.networkEpoch, evidence.generation, state.activationGeneration,
+                permit.baselineContentHash, evidence.leaseDeadlineMs,
                 permit.candidateContentHash, saved.trialHash, saved.permitHash, saved.intentHash,
                 bootstrap.apiOrigin + "/.well-known/syn443/bootstrap/" + bootstrap.serviceId,
                 frame.elapsedMs, minOf(window.trialDeadlineMs, frame.elapsedMs + REQUEST_MS,
@@ -141,6 +174,8 @@ internal class LocalTrialPreflight(
         } else {
             require(frame.elapsedMs in previous.startedMs until previous.deadlineMs &&
                 evidence.generation == previous.generation && state.activationGeneration == previous.activation &&
+                previous.baselineHash == permit.baselineContentHash &&
+                (handoff || evidence.leaseDeadlineMs == previous.leaseDeadlineMs) &&
                 authority == previous.authority)
             previous
         }

@@ -6,6 +6,8 @@ import re
 
 
 COMPONENTS = ("engineApi", "orchestrator", "proxyAdapter", "netBirdAdapter")
+# API 8 introduced the private trial service check on IEngineHost.
+MIN_ENGINE_API = 8
 MATRIX = Path("native/engine-compatibility.json")
 HOST = Path("app/src/main/kotlin/io/syn443/android/vpn/EngineCompatibility.kt")
 AIDL = Path("app/src/main/aidl")
@@ -58,6 +60,8 @@ def verify(root):
                 or any(not isinstance(row[k], str) or not re.fullmatch("[0-9a-f]{64}", row[k])
                        for k in ("aidlSha256", "engineLockSha256"))):
             raise ValueError("Malformed engine compatibility row")
+        if row["engineApi"] < MIN_ENGINE_API:
+            raise ValueError("Retired engine API in compatibility matrix")
         identity = "/".join(["syn443", *(str(row[k]) for k in COMPONENTS), row["engineLockSha256"]])
         # The JNI response does not expose an AIDL hash. Never allow two
         # distinct Binder surfaces to use the same runtime identity.

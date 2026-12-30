@@ -1,13 +1,16 @@
 package io.syn443.android
 
+import android.os.RemoteException
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.LocalTrialSessionTest.Fixture
+import io.syn443.android.vpn.ITrialServiceCheck
 import io.syn443.android.vpn.LocalTrialJournalException
 import io.syn443.android.vpn.LocalTrialJournalFailure
 import io.syn443.android.vpn.LocalTrialPreflight
 import io.syn443.android.vpn.LocalTrialPreflight.Request
 import io.syn443.android.vpn.LocalTrialPreflight.Response
 import io.syn443.android.vpn.LocalTrialSession
+import io.syn443.android.vpn.TrialServiceDispatch
 import io.syn443.identity.AdminBootstrap
 import io.syn443.identity.Bootstrap
 import io.syn443.identity.BootstrapTrust
@@ -97,6 +100,217 @@ internal class TrialService(private val created: Long, adminOrigin: String, pane
 }
 
 class LocalTrialPreflightTest {
+    /** Same-process Binder keeps the exact buffers visible for cleanup assertions. */
+    private class ServiceCheck(private val f: Fixture) : ITrialServiceCheck.Stub() {
+        val session = checkNotNull(f.review())
+        val pauses = mutableListOf<Long>()
+        var attached = true
+        var live = true
+        var confirmed = true
+        var now = f.elapsed
+        var start: () -> ITrialServiceCheck? = { this }
+        var receive: (Int) -> ByteArray? = { f.service.reply().body }
+        var onPause: () -> Unit = {}
+        var onCancel: () -> Unit = {}
+        private val original = f.candidate.copyOf()
+        private var starts = 0
+        private var takes = 0
+        private var cancels = 0
+        private var exactCopy = false
+        private var sent: ByteArray? = null
+        private var returned: ByteArray? = null
+        private val dispatch = TrialServiceDispatch(
+            current = { live },
+            begin = { owner, bytes ->
+                starts++
+                exactCopy = owner.isBinderAlive && bytes !== f.candidate && bytes.contentEquals(original)
+                sent = bytes
+                start()
+            },
+            confirmed = { confirmed },
+        )
+
+        override fun take(): ByteArray? {
+            takes++
+            check(takes <= 240)
+            return receive(takes).also { returned = it }
+        }
+
+        override fun cancel() {
+            cancels++
+            onCancel()
+        }
+
+        fun exchange(bytes: ByteArray = f.candidate) = session.runPreflightForTest(
+            bytes, dispatch, attached = { attached }, elapsed = { now },
+            pause = { pauses.add(it); onPause() },
+        )
+
+        fun checkCalls(expectedTakes: Int, expectedStarts: Int = 1, expectedCancels: Int = expectedStarts) {
+            assertEquals(expectedStarts, starts)
+            assertEquals(expectedTakes, takes)
+            assertEquals(expectedCancels, cancels)
+            assertTrue(pauses.all { it in 1L..100L })
+            assertTrue(f.candidate.contentEquals(original))
+            if (expectedStarts > 0) {
+                assertTrue(exactCopy)
+                assertTrue(checkNotNull(sent).all { it == 0.toByte() })
+            }
+            returned?.let { body -> assertTrue(body.all { it == 0.toByte() }) }
+            assertNull(f.journal().read())
+        }
+
+        fun reject(expectedTakes: Int = 1, expectedCancels: Int = 1) {
+            assertNull(exchange())
+            checkCalls(expectedTakes, expectedCancels = expectedCancels)
+            assertNull(session.beginPreflight())
+        }
+    }
+
+    @Test fun workerVerifiesSignedManifestBeforeConsent() {
+        Fixture().use { f ->
+            val check = ServiceCheck(f)
+            check.receive = { if (it == 1) null else f.service.reply().body }
+            check.onPause = { check.now++; f.elapsed++ }
+            val proof = checkNotNull(check.exchange())
+            assertEquals(1, check.pauses.size)
+            check.checkCalls(2)
+            assertEquals(Phase.REVIEW, check.session.phase)
+            assertNull(check.exchange())
+            check.checkCalls(2)
+            assertTrue(check.session.confirm(true, proof))
+            assertEquals(Record.CANDIDATE_CLAIMED, f.journal().read()?.record)
+            assertFalse(check.session.confirm(true, proof))
+            assertTrue(check.session.stop())
+        }
+    }
+
+    @Test fun workerRejectsChangedCandidateBeforeDispatch() {
+        Fixture().use { f ->
+            val check = ServiceCheck(f)
+            val changed = f.candidate.copyOf().also { it[0] = 0 }
+            val before = changed.copyOf()
+            assertNull(check.exchange(changed))
+            assertTrue(changed.contentEquals(before))
+            check.checkCalls(0, expectedStarts = 0)
+            assertNotNull(check.session.beginPreflight())
+        }
+    }
+
+    @Test fun workerCancelsOnTerminalReplyOrTransportFailure() {
+        Fixture().use { f ->
+            ServiceCheck(f).apply { start = { null } }.reject(0, 0)
+            ServiceCheck(f).apply { start = { throw RemoteException() } }.reject(0, 0)
+            ServiceCheck(f).apply { receive = { byteArrayOf() } }.reject()
+            ServiceCheck(f).apply { receive = { ByteArray(BootstrapTrust.MAX_MANIFEST + 1) { 1 } } }.reject()
+            ServiceCheck(f).apply { receive = { throw RemoteException() } }.reject()
+            ServiceCheck(f).apply { onCancel = { throw RemoteException() } }.reject()
+        }
+    }
+
+    @Test fun workerRejectsAnotherSignedManifest() {
+        Fixture().use { f ->
+            ServiceCheck(f).apply { receive = { f.service.otherRevision().body } }.reject()
+            ServiceCheck(f).apply { receive = { f.service.reply().body.also { it[0] = 0 } } }.reject()
+        }
+    }
+
+    @Test fun workerDropsReplyAfterOwnerOrDispatchLoss() {
+        Fixture().use { f ->
+            ServiceCheck(f).apply {
+                receive = { f.owner = null; f.service.reply().body }
+            }.reject()
+            f.owner = f.original
+            ServiceCheck(f).apply {
+                receive = { f.owner = f.original.copy(); f.service.reply().body }
+            }.reject()
+            f.owner = f.original
+            ServiceCheck(f).apply {
+                receive = { live = false; f.service.reply().body }
+            }.reject()
+            ServiceCheck(f).apply {
+                receive = { attached = false; f.service.reply().body }
+            }.reject()
+            ServiceCheck(f).apply {
+                receive = { session.cancel(); f.service.reply().body }
+            }.reject()
+        }
+    }
+
+    @Test fun workerStopsAtDeadlineOrPollLimit() {
+        Fixture().use { f ->
+            // The fresh session frame still says 10 s. The worker's own clock must fence take().
+            ServiceCheck(f).apply {
+                receive = { now = 30_000; f.service.reply().body }
+            }.reject()
+            ServiceCheck(f).apply {
+                receive = { now--; f.service.reply().body }
+            }.reject()
+            val expiring = ServiceCheck(f).apply {
+                receive = { now = 29_999; null }
+                onPause = { now = 30_000 }
+            }
+            expiring.reject()
+            assertEquals(listOf(1L), expiring.pauses)
+            val pending = ServiceCheck(f).apply { receive = { null } }
+            pending.reject(240)
+            assertEquals(239, pending.pauses.size)
+        }
+    }
+
+    @Test fun workerCancelsWhenDetachedDuringPause() {
+        Fixture().use { f ->
+            val check = ServiceCheck(f)
+            check.receive = { if (it == 1) null else f.service.reply().body }
+            check.onPause = { check.attached = false }
+            check.reject()
+            assertEquals(1, check.pauses.size)
+        }
+    }
+
+    @Test fun workerRechecksLeaseDuringExchangeAndAtConsent() {
+        Fixture().use { f ->
+            // Both deadlines still cover restoration. A new lease cannot authorize this attempt.
+            ServiceCheck(f).apply {
+                receive = { f.service.leaseDeadline--; f.service.reply().body }
+            }.reject()
+            val check = ServiceCheck(f)
+            val proof = checkNotNull(check.exchange())
+            check.checkCalls(1)
+            f.service.leaseDeadline--
+            assertFalse(check.session.confirm(true, proof))
+            assertNull(f.journal().read())
+        }
+    }
+
+    @Test fun workerRejectsRevokedConfirmation() {
+        Fixture().use { f ->
+            ServiceCheck(f).apply {
+                onCancel = { confirmed = false }
+            }.reject()
+        }
+    }
+
+    @Test fun workerForbidsMainAndBinderBeforeDispatch() {
+        Fixture().use { f ->
+            val check = ServiceCheck(f)
+            fun reject() {
+                val failure = assertThrows(LocalTrialJournalException::class.java) { check.exchange() }
+                assertEquals(LocalTrialJournalFailure.WRONG_THREAD, failure.reason)
+            }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { reject() }
+            val thread = Thread.currentThread()
+            val original = thread.name
+            try {
+                thread.name = "Binder:trial-worker-test"
+                reject()
+            } finally {
+                thread.name = original
+            }
+            check.checkCalls(0, expectedStarts = 0)
+        }
+    }
+
     @Test fun exactAnonymousGetRequiresTheCurrentSignedService() {
         Fixture().use { f ->
             fun reject(change: (Request, Reply) -> Response) {
