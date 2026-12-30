@@ -2046,6 +2046,15 @@ detachment and buffer cleanup. The remaining test holds the first persistent
 budget write, checks that no attempt was spent, and exercises failed storage.
 These tests do not switch a physical device to a trial policy.
 
+Both native streams also require 14 trial runtime checks. They use the
+same signed candidate shape as the Android renderer, construct an SDK
+instance without opening a device TUN, and revoke its lease before start.
+The Linux timer test runs two disposable copies of its own test binary.
+One child sleeps and the other stops itself. The parent must observe
+the correct exit signal at the boot-time deadline in both cases. A test
+timeout cannot count as success. These checks do not claim device sleep
+or baseline restoration on a phone.
+
 For a candidate path, both native jobs require 26 named trial service outcomes
 from the bridge. They include a real loopback TLS request through HTTP CONNECT
 and through SOCKS5 plus CONNECT. The fixtures refuse the test CA under system

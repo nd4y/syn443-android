@@ -227,6 +227,28 @@ Leaving the foreground closes the pipe. A reply for an expired review or
 different login cannot update the screen. Checking a path cannot publish
 an edit or give consent to replace the running connection.
 
+## A hard stop in the engine process
+
+The native trial constructor accepts the original candidate bytes, their
+verified digest and one absolute boot-time deadline. It admits the same
+static route shapes as the path check. It builds the TUN and DNS policy
+internally and refuses caller-provided engine settings. The Android caller
+must authenticate the permit and the device before invoking this boundary.
+
+The constructor checks the dedicated engine process name. A process used
+for ordinary connections cannot host a trial. A process reserved for a
+trial cannot be reused even when startup fails. Before constructing the
+SDK, the engine must arm a process-local kernel timer for the original
+deadline, at most 120 seconds away. No renewal is allowed. Revocation is
+terminal. The packet guard also checks the lease around I/O and checks
+the clock around calls to the platform service.
+
+The timer uses absolute CLOCK_BOOTTIME. Time spent asleep counts against
+the deadline. It does not wake the device. A process that is suspended
+can receive the signal when the kernel next runs. This mechanism neither
+starts a baseline nor proves recovery. The controller must see retirement,
+validate its journal and check the restored connection independently.
+
 ## Verification still required
 
 `LocalTrialRestoreCheckTest` covers stale and replayed callbacks, owner identity,
@@ -235,6 +257,6 @@ exclusive deadline, incomplete batches and failed checks. The hosted gates also 
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
 The installation owner still needs to enable the complete server path.
-A separate confirmation step remains necessary before a local switch. Starting the candidate, enforcing a rollback deadline outside that
-runtime and restoring a disconnected phone still require integration and
-physical acceptance.
+The Android service does not yet invoke the native trial constructor.
+A distinct confirmation, native handoff, one-time baseline restoration
+and recovery while disconnected still need integration and device checks.

@@ -72,6 +72,17 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 	if err := guard.set(leaseDeadline); err != nil {
 		return nil, err
 	}
+	if !engineProcess.ordinary() {
+		return nil, errTrialHost
+	}
+	return newGuardedRuntime(config, routeSelection, fd, protector, routing, name, index, leaseDeadline, localRouteSession, guard)
+}
+
+func newGuardedRuntime(config, routeSelection string, fd int32, protector Protector, routing RoutingPlatform,
+	name string, index int32, leaseDeadline int64, localRouteSession bool, guard *leaseGuard) (*Runtime, error) {
+	if guard == nil || !guard.trialCurrent() {
+		return nil, errLeaseExpired
+	}
 	profileConfig, approvedProfiles, err := routeProfileMetadata(config)
 	if err != nil || len(approvedProfiles) > 0 && leaseDeadline <= 0 {
 		return nil, errors.New("invalid managed route profiles")
@@ -183,6 +194,10 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 		cleanup()
 		return nil, errors.New("invalid route selection plan")
 	}
+	if !guard.trialCurrent() {
+		cleanup()
+		return nil, errLeaseExpired
+	}
 	instance, err := box.New(box.Options{Options: options, Context: ctx})
 	if err != nil {
 		cleanup()
@@ -196,7 +211,7 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 		return nil, errors.New("missing engine DNS router")
 	}
 	r := &Runtime{box: instance, dnsRouter: router, cancel: cancel, platform: p, routes: routes}
-	r.trialBase = leaseDeadline > 0 && !localRouteSession && routeSelection == "" && adaptiveInput == nil &&
+	r.trialBase = !guard.trial && leaseDeadline > 0 && !localRouteSession && routeSelection == "" && adaptiveInput == nil &&
 		trialServiceBaseline(engineConfig)
 	if localRouteSession && leaseDeadline == 0 && routeSelection == "" && adaptiveInput == nil && len(approvedProfiles) == 0 {
 		if exp := options.Experimental; exp != nil && exp.CacheFile != nil && exp.CacheFile.Enabled {
@@ -280,7 +295,7 @@ func NewRoutedRuntime(config, routeSelection string, fd int32, protector Protect
 	return r, nil
 }
 func (e *Runtime) Start() error {
-	if err := e.box.Start(); err != nil {
+	if err := startGuardedSDK(e.platform.lease, e.box.Start); err != nil {
 		return err
 	}
 	e.routes.mu.Lock()
@@ -295,10 +310,16 @@ func (e *Runtime) Start() error {
 		e.finalTCP.target, _ = e.box.Outbound().Default().(*group.URLTest)
 	}
 	e.routes.mu.Unlock()
+	if !e.platform.lease.trialCurrent() {
+		return errLeaseExpired
+	}
 	return nil
 }
 
 func (e *Runtime) Cancel() {
+	if e.platform != nil && e.platform.lease != nil && e.platform.lease.trial {
+		_ = e.platform.lease.set(1)
+	}
 	e.retireLocalGroups()
 	if e.finalTCP != nil {
 		e.finalTCP.retired.Store(true)
@@ -434,9 +455,16 @@ func (p *platform) UsePlatformAutoDetectInterfaceControl() bool { return true }
 func (p *platform) AutoDetectInterfaceControl(fd int) error     { return p.protector.Protect(int32(fd)) }
 func (p *platform) UsePlatformInterface() bool                  { return true }
 func (p *platform) OpenInterface(o *tun.Options, _ option.TunPlatformOptions) (tun.Tun, error) {
+	if !p.lease.trialCurrent() {
+		return nil, errLeaseExpired
+	}
 	fd, err := syscall.Dup(p.fd)
 	if err != nil {
 		return nil, err
+	}
+	if !p.lease.trialCurrent() {
+		_ = syscall.Close(fd)
+		return nil, errLeaseExpired
 	}
 	o.FileDescriptor = fd
 	for _, a := range o.Inet4Address {
@@ -451,6 +479,10 @@ func (p *platform) OpenInterface(o *tun.Options, _ option.TunPlatformOptions) (t
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !p.lease.trialCurrent() {
+		_ = t.Close()
+		return nil, errLeaseExpired
 	}
 	return protectTun(t, p.lease), nil
 }
