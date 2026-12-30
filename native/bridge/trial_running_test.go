@@ -50,7 +50,7 @@ func TestRunningTrialRefusesCrossedExchangeModes(t *testing.T) {
 		t.Fatal("accepted replacement candidate")
 	}
 	w.reject(t, w.hash)
-	w.retired(t, live, 0, 0)
+	w.neverDialed(t, live)
 }
 
 func TestRunningTrialRefusesStaleAuthority(t *testing.T) {
@@ -78,7 +78,7 @@ func TestRunningTrialRefusesStaleAuthority(t *testing.T) {
 		t.Fatal("idle proof not released")
 	}
 	other.reject(t, other.hash)
-	other.retired(t, held, 0, 0)
+	other.neverDialed(t, held)
 }
 
 func TestRunningTrialFailsOnRevocationBeforeDial(t *testing.T) {
@@ -90,7 +90,7 @@ func TestRunningTrialFailsOnRevocationBeforeDial(t *testing.T) {
 	if handle.exchangeRunning(w.peer.roots) != nil {
 		t.Fatal("stale descriptor")
 	}
-	w.retired(t, handle, 0, 0)
+	w.neverDialed(t, handle)
 }
 
 func TestTrialCloseWaitsForTheSameSocket(t *testing.T) {
@@ -130,5 +130,20 @@ func TestTrialCloseWaitsForTheSameSocket(t *testing.T) {
 	crashed := trialCloseOnce(func() error { panic("synthetic close error") })
 	if crashed() == nil || crashed() == nil {
 		t.Fatal("panic during close was treated as clean")
+	}
+}
+
+// A pre-dial refusal differs from a CONNECT refusal. The latter must see
+// both proxies once, while this path must not reach either proxy at all.
+func (w *runningTrialWire) neverDialed(t *testing.T, c *TrialServiceCheck) {
+	t.Helper()
+	if !c.Retired() || w.host.routes.trial.Load() != nil || c.exchangeRunning(w.peer.roots) != nil {
+		t.Fatal("pre-dial refusal retained or replayed a check")
+	}
+	w.reject(t, w.hash)
+	w.peer.traffic(t, 0, 0)
+	if w.entry.calls.Load() != 0 || w.exit.calls.Load() != 0 || w.direct.calls.Load() != 0 ||
+		w.host.box.Outbound().Default() != w.host.runningTrial.outbound {
+		t.Fatal("pre-dial refusal used or replaced an outbound")
 	}
 }
