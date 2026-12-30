@@ -74,6 +74,14 @@ class StateStore private constructor(private val application: Application) {
             return event
         }
 
+        internal fun acceptsLifecycleEvent(value: JSONObject, phase: String, code: String, generation: Long): Boolean {
+            if (value.optLong("generation", -1) != generation || value.opt("desiredOn") != (phase != "Off")) return false
+            // Completing the drain after onRevoke is not a second user action.
+            // No late status or cleanup may replace the cause on that Off intent.
+            val revoked = io.syn443.observability.EventCode.VPN_PERMISSION_REVOKED.wire
+            return phase != "Off" || value.opt("phase") != "Off" || value.opt("reason") != revoked || code == revoked
+        }
+
         // An OS marker lookup can span Stop and a replacement Connect on Binder.
         // A denial belongs only to the intent that started the lookup.
         internal fun markResumeRequired(value: JSONObject, generation: Long): Boolean {
@@ -155,6 +163,12 @@ class StateStore private constructor(private val application: Application) {
         value.optJSONArray("heavyWallMs")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
     )
     fun put(value: JSONObject, cp: Checkpoint) {
+        // A revocation explains one durable Off intent only. Even a Stop
+        // followed by a crash before service dispatch must supersede it.
+        if (value.optLong("generation") != cp.generation &&
+            value.opt("reason") == io.syn443.observability.EventCode.VPN_PERMISSION_REVOKED.wire) {
+            value.remove("reason")
+        }
         value.put("desiredOn", cp.desiredOn).put("generation", cp.generation).put("attempt", cp.attempt)
             .put("nextWallMs", cp.nextWallMs).put("lastEarlyWallMs", cp.lastEarlyWallMs).put("heavyWallMs", JSONArray(cp.heavyWallMs))
     }
@@ -164,14 +178,10 @@ class StateStore private constructor(private val application: Application) {
     }
 
     @Synchronized internal fun event(
-        phase: String, code: String, epoch: Long, generation: Long? = null, decision: RouteDecisionStamp? = null,
+        phase: String, code: String, epoch: Long, generation: Long, decision: RouteDecisionStamp? = null,
         requireExplicitResume: Boolean = false, measurement: ProbeMeasurement? = null,
     ): Boolean {
-        if (generation != null) {
-            val cp = checkpoint()
-            if (cp.generation != generation) return false
-            if ((phase == "Off" && cp.desiredOn) || (phase != "Off" && !cp.desiredOn)) return false
-        }
+        if (!acceptsLifecycleEvent(read(), phase, code, generation)) return false
         var recorded: JSONObject? = null
         update { value ->
             if (requireExplicitResume) value.put("resumeRequired", true)

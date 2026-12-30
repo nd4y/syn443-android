@@ -1,6 +1,6 @@
 import ast
 import copy
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from itertools import combinations
 from pathlib import Path
 import subprocess
@@ -33,7 +33,7 @@ def registered_cases():
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(29)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(30)}
 LOCAL_REGISTRY, INVITATION_REGISTRY = registered_cases()
 LOCAL_CLASSES = tuple(LOCAL_REGISTRY)
 LOCAL_ROUTES = {(owner, method) for owner in LOCAL_CLASSES for method in ('firstCase', 'secondCase')}
@@ -99,9 +99,10 @@ def all_sources(root, missing=None):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(29, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(30, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
         self.assertIn((LIFECYCLE_CLASS, "secondUidAccountsConcurrentTcpUdpAcrossBothSwitches"), observed)
         self.assertIn((LIFECYCLE_CLASS, "packagedXhttpCarriesSecondUidIpv6ThroughTun"), observed)
+        self.assertIn((LIFECYCLE_CLASS, "packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin"), observed)
         self.assertIn((LIFECYCLE_CLASS, "repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)
@@ -258,6 +259,8 @@ class InstrumentationSplitTest(unittest.TestCase):
             stack.enter_context(mock.patch('run_packaged_instrumentation.verify_apks'))
             stack.enter_context(mock.patch('run_packaged_instrumentation.subprocess.check_output',
                                           side_effect=['a' * 40, b'emulator-5554\n', b'syn443-ci\nOK\n']))
+            ssh = ['-e', 'tunSshPort', '12345', '-e', 'tunSshHost', 'one', '-e', 'tunSshOther', 'two']
+            stack.enter_context(mock.patch('run_packaged_instrumentation.tun_peer', return_value=nullcontext(ssh)))
             stack.enter_context(mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=dispatch))
             main()
 
@@ -290,6 +293,9 @@ class InstrumentationSplitTest(unittest.TestCase):
                     self.assertEqual('io.syn443.android.test/io.syn443.android.EnrollmentDriver', command[-1])
                     self.assertNotIn('log', command)
                     self.assertNotIn('syn443RequireLockdown', command)
+                    for key in ('tunSshPort', 'tunSshHost', 'tunSshOther'):
+                        self.assertEqual(int(value == LIFECYCLE_CLASS), command.count(key))
+                    self.assertFalse(any(arg.startswith('packagedSsh') for arg in command))
                     for argument in ('syn443PreparedRoute', 'syn443PreparedRouteDigest'):
                         self.assertEqual(int(value == ','.join(LOCAL_CLASSES)), command.count(argument))
 

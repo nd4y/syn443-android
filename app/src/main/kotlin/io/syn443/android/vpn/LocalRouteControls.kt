@@ -302,9 +302,9 @@ internal fun LocalRouteControls(
     val scope = rememberCoroutineScope()
     // Retire only the readback on handover. The SAF picker and transfer must
     // survive temporary loss of visibility while importing with VPN off.
-    var state by remember(uri, current, inView, generation, desiredOn, revision, networkEpoch, engineActive) {
-        mutableStateOf<JSONObject?>(null)
-    }
+    val routeOwner = remember(uri, current, inView, generation, desiredOn, revision, networkEpoch, engineActive) { Any() }
+    val currentOwner by rememberUpdatedState(routeOwner)
+    var state by remember(routeOwner) { mutableStateOf<JSONObject?>(null) }
     // Only numeric baselines can span a trip to another app. Names and
     // snapshots leave composition when the screen is no longer visible.
     val period = remember { LocalActivityPeriod() }
@@ -323,13 +323,13 @@ internal fun LocalRouteControls(
     }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf("") }
+    var notice by remember(routeOwner) { mutableStateOf("") }
     // Only the interruption hint survives Activity or process recreation.
     var unfinished by rememberSaveable { mutableStateOf(false) }
     var transfer by remember { mutableStateOf<LocalRouteTransfer?>(null) }
 
     fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
-    suspend fun subscription(action: String, extras: Bundle? = null): JSONObject =
+    suspend fun routeRequest(action: String, extras: Bundle? = null): JSONObject =
         subscriptionCall?.invoke(action, extras) ?: withContext(Dispatchers.IO) { resolver.localRoutes(uri, action, extras) }
     val readVersion = refresh
     LaunchedEffect(current, inView, periodOwner, readVersion, busy) {
@@ -350,7 +350,7 @@ internal fun LocalRouteControls(
             try {
                 val started = wallMs()
                 val ticket = period.ticket
-                val reply = subscription("state")
+                val reply = routeRequest("state")
                 currentCoroutineContext().ensureActive()
                 if (!stillVisible() || busy || refresh != readVersion) break
                 if (period.phase == LocalActivityPeriod.Phase.REQUESTED && ticket !== period.ticket) break
@@ -402,14 +402,14 @@ internal fun LocalRouteControls(
     val installed = snapshot?.opt("installed") == true
     val digest = snapshot?.optString("digest")?.takeIf(routeDigest::matches)
 
-    fun runOnce(block: suspend () -> Unit) {
-        if (busy || transfer != null) return
+    fun runOnce(accept: () -> Boolean = { true }, block: suspend () -> Unit) {
+        if (busy || transfer != null || !accept()) return
         busy = true
         notice = ""
         scope.launch {
-            try { block() }
+            try { if (accept()) block() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { notice = localRouteError("operation_failed") }
+            catch (_: Exception) { if (accept()) notice = localRouteError("operation_failed") }
             finally { busy = false }
         }
     }
@@ -466,19 +466,23 @@ internal fun LocalRouteControls(
                         completed(reply, "Способ определения домашней сети сохранён.")
                     }
                 }
-                val canSelect = writable || current && !busy && snapshot.opt("active") == true
+                val live = current && desiredOn && engineActive && snapshot.opt("active") == true
+                val canSelect = generation != null && generation >= 0L && (writable || live) && !busy && transfer == null
                 snapshot.optJSONArray("groups")?.let { groups ->
-                    key(digest) {
+                    key(digest, routeOwner) {
+                        // Old lambdas retain their own state slot. Check the current
+                        // owner too, even if this profile has since been reopened.
+                        fun ownsSelection() = current && inView() && currentOwner === routeOwner && state === snapshot
                         LocalRouteGroups(groups, canSelect) { index, member ->
-                            if (canSelect) runOnce {
-                                val reply = withContext(Dispatchers.IO) {
-                                    call("select", Bundle().apply {
-                                        putString("digest", digest)
-                                        putInt("index", index)
-                                        putInt("member", member)
-                                    })
-                                }
-                                completed(reply, "Выбор маршрута сохранён.")
+                            if (canSelect && generation != null) runOnce(::ownsSelection) {
+                                val reply = routeRequest("select", Bundle().apply {
+                                    putString("digest", digest)
+                                    putInt("index", index)
+                                    putInt("member", member)
+                                    putLong("generation", generation)
+                                })
+                                currentCoroutineContext().ensureActive()
+                                if (ownsSelection()) completed(reply, "Выбор маршрута сохранён.")
                             }
                         }
                     }
@@ -500,13 +504,12 @@ internal fun LocalRouteControls(
                     }
                 }
                 snapshot.optJSONArray("subscriptions")?.let { sources ->
-                    val live = current && desiredOn && engineActive && snapshot.opt("active") == true
                     val request: ((Bundle) -> Unit)? =
                         if (generation == null || (!writable && !live) || busy || transfer != null) null
                         else { selection ->
                             if (state === snapshot) runOnce {
                                 selection.putLong("generation", generation)
-                                val reply = subscription("refresh-subscription", selection)
+                                val reply = routeRequest("refresh-subscription", selection)
                                 // A short Binder call can set and clear busy between two
                                 // frames. Always restart the local read, never the download.
                                 completed(reply, "")

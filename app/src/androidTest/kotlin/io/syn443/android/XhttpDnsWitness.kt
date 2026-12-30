@@ -7,6 +7,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -21,17 +22,19 @@ import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Exact AAAA questions go to a documentation IPv6 resolver inside VLESS.
+// Exact AAAA questions go to an IPv6 resolver inside VLESS.
 // An independent loopback resolver handles all other traffic. Two different
 // controls bracket the tunnel probes and prove that the observer was live.
-internal class XhttpDnsWitness : Closeable {
+internal class XhttpDnsWitness(trapDirectDns: Boolean = false) : Closeable {
     private fun token() = UUID.randomUUID().toString().replace("-", "").take(16)
     val before = token()
     val allowed = token()
     val rejected = token()
     val after = token()
     private val wrong = UUID.randomUUID()
-    private val resolver = "2001:db8::53"
+    private val resolver = if (trapDirectDns) "::1" else "2001:db8::53"
+    private val direct = if (trapDirectDns) DatagramSocket(0, android.net.InetAddresses.parseNumericAddress(resolver)) else null
+    private val resolverPort = direct?.localPort ?: 53
     private val backup = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
     private val worker = Executors.newSingleThreadExecutor()
     private val fallbackHits = AtomicInteger()
@@ -77,7 +80,7 @@ internal class XhttpDnsWitness : Closeable {
                     check(input.readUnsignedByte() == 0)
                     check(UUID(input.readLong(), input.readLong()) == expected)
                     check(input.readUnsignedByte() == 0 && input.readUnsignedByte() == 2) // No flow, UDP.
-                    check(input.readUnsignedShort() == 53 && input.readUnsignedByte() == 3)
+                    check(input.readUnsignedShort() == resolverPort && input.readUnsignedByte() == 3)
                     val address = android.net.InetAddresses.parseNumericAddress(resolver).address
                     check(ByteArray(16).also(input::readFully).contentEquals(address))
                     phase.set("udp_aaaa")
@@ -115,17 +118,27 @@ internal class XhttpDnsWitness : Closeable {
         }).build()
     }
 
-    fun configure(raw: String, server: MockWebServer, identity: UUID): String {
+    fun configure(raw: String, server: MockWebServer, identity: UUID, rejectedSshEntry: String? = null): String {
         check(wrong != identity && setOf(before, allowed, rejected, after).size == 4)
+        check((rejectedSshEntry != null) == (direct != null))
         val root = JSONObject(raw)
         val exits = root.getJSONArray("outbounds")
         val exit = exits.getJSONObject(1)
         check(exit.getString("tag") == "exit" && exit.getString("uuid") == identity.toString())
         // An omitted encoding defaults to XUDP. Select VLESS UDP framing.
         exit.put("packet_encoding", "")
-        exits.put(JSONObject(exit.toString()).put("tag", "refused").put("uuid", wrong.toString()))
+        val rejectedExit = JSONObject(exit.toString()).put("tag", "refused")
+        if (rejectedSshEntry == null) {
+            rejectedExit.put("uuid", wrong.toString())
+        } else {
+            // Keep the VLESS identity, endpoint and TLS options identical. Only
+            // the entry's expected host key is different in the SSH trial.
+            check(exit.getString("detour") != rejectedSshEntry)
+            rejectedExit.put("detour", rejectedSshEntry)
+        }
+        exits.put(rejectedExit)
         fun udp(tag: String) = JSONObject().put("type", "udp").put("tag", "dns-$tag").put("server", resolver)
-            .put("server_port", 53).put("detour", tag)
+            .put("server_port", resolverPort).put("detour", tag)
         fun route(label: String, tag: String) = JSONObject()
             .put("domain", JSONArray().put("${label}.example.invalid")).put("action", "route").put("server", "dns-$tag")
         val fallback = JSONObject().put("type", "udp").put("tag", "fallback").put("server", "127.0.0.1")
@@ -134,12 +147,19 @@ internal class XhttpDnsWitness : Closeable {
             .put("rules", JSONArray().put(route(allowed, "exit")).put(route(rejected, "refused")))
             .put("final", "fallback"))
         server.enqueue(response(identity, allowed, true))
-        server.enqueue(response(wrong, rejected, false))
+        if (rejectedSshEntry == null) server.enqueue(response(wrong, rejected, false))
         server.enqueue(MockResponse(code = 403))
         return root.toString()
     }
 
     fun stage(): String = phase.get()
+
+    fun verifySshAnswer(server: MockWebServer) {
+        check(sent.get(2, TimeUnit.SECONDS) && !refused.isDone)
+        val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        check(request.version == "HTTP/2" && request.method == "POST" && request.handshake != null)
+        check(request.url.encodedPath.trimEnd('/') == "/fixture" && server.requestCount == 1)
+    }
 
     fun finishRejection() {
         // Both HTTP/2 streams must have carried the expected question.
@@ -151,10 +171,22 @@ internal class XhttpDnsWitness : Closeable {
 
     fun verify() {
         check(answerMask.get() == 3 && fallbackHits.get() == 0)
+        direct?.let { trap ->
+            // The authorized answer was constructed inside VLESS. A packet to
+            // the actual IPv6 socket, even one received at shutdown, is a leak.
+            trap.soTimeout = 150
+            try {
+                trap.receive(DatagramPacket(ByteArray(1), 1))
+                error("unexpected direct DNS datagram")
+            } catch (_: SocketTimeoutException) {
+                // No datagram queued during the VPN session.
+            }
+        }
     }
 
     override fun close() {
         release.countDown()
+        direct?.close()
         backup.close()
         worker.shutdown()
         listen.get(2, TimeUnit.SECONDS)

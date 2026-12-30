@@ -4,15 +4,22 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import mockwebserver3.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 
 /** Disposable Actions AVD, API 29, 35 or 37. The local VLESS entry has exactly one permitted upstream. */
@@ -35,16 +42,26 @@ internal class PackagedSshFixture {
         return encoded
     }
 
-    fun run(args: Bundle): Int {
+    private class Peer(val port: Int, val host: String, val other: String)
+
+    private fun peer(args: Bundle, prefix: String): Peer {
         check(BuildConfig.DEBUG && Build.VERSION.SDK_INT in setOf(29, 35, 37) &&
             Build.HARDWARE in setOf("ranchu", "goldfish"))
-        check(args.keySet() == setOf("packagedSshPort", "packagedSshHost", "packagedSshOther"))
-        val rawPort = checkNotNull(args.getString("packagedSshPort"))
+        val rawPort = checkNotNull(args.getString("${prefix}Port"))
         val port = rawPort.toInt()
         check(port in 1024..65535 && rawPort == port.toString())
-        val host = pin(args, "packagedSshHost")
-        val other = pin(args, "packagedSshOther")
+        val host = pin(args, "${prefix}Host")
+        val other = pin(args, "${prefix}Other")
         check(other != host)
+        return Peer(port, host, other)
+    }
+
+    fun run(args: Bundle): Int {
+        check(args.keySet() == setOf("packagedSshPort", "packagedSshHost", "packagedSshOther"))
+        val peer = peer(args, "packagedSsh")
+        val port = peer.port
+        val host = peer.host
+        val other = peer.other
 
         // Reserve both apparent destinations for the entire trial. A direct dial
         // to either one remains queued even if the native caller closes it.
@@ -74,6 +91,131 @@ internal class PackagedSshFixture {
                 }
             }
         }
+    }
+
+    enum class Trial { CONTROL, ALLOWED, DENIED }
+
+    fun verifyTunDns(
+        args: Bundle, health: Int, start: (String) -> Unit,
+        question: (String, Trial) -> Unit, stop: () -> Unit,
+    ) {
+        // EnrollmentDriver reserves packagedSsh* for its standalone diagnostic.
+        check(args.keySet().filter { it.startsWith("tunSsh") || it.startsWith("packagedSsh") }.toSet() ==
+            setOf("tunSshPort", "tunSshHost", "tunSshOther"))
+        val peer = peer(args, "tunSsh")
+        val name = "wire.example.invalid"
+        val identity = HeldCertificate.Builder().addSubjectAlternativeName(name).build()
+        val tls = HandshakeCertificates.Builder().heldCertificate(identity).build()
+        val uuid = UUID.randomUUID()
+        ServerSocket(0, 2, loopback).use { trap ->
+            MockWebServer().use { server ->
+                server.useHttps(tls.sslSocketFactory())
+                server.start(loopback, 0)
+                check(trap.localPort >= 1024 && setOf(trap.localPort, server.port, peer.port, health).size == 4)
+                val cert = JSONObject.quote(identity.certificatePem())
+                // Both SSH entries use the same test password and fixed loopback
+                // peer. No part of the client config contains the real h2 port.
+                fun entry(tag: String, key: String) = """{"type":"ssh","tag":"$tag",
+                    "server":"127.0.0.1","server_port":${peer.port},"user":"fixture",
+                    "password":"${peer.host}","host_key":["ssh-ed25519 $key"]}"""
+                val raw = """{"outbounds":[
+                    {"type":"http","tag":"health","server":"127.0.0.1","server_port":$health},
+                    {"type":"vless","tag":"exit","server":"127.0.0.1","server_port":${trap.localPort},
+                     "uuid":"$uuid","detour":"pinned",
+                     "tls":{"enabled":true,"server_name":"$name","certificate":[$cert],"alpn":["h2"]},
+                     "transport":{"type":"xhttp","mode":"stream-one","path":"/fixture"}},
+                    ${entry("pinned", peer.host)},${entry("other", peer.other)}],
+                    "route":{"final":"health"}}"""
+                XhttpDnsWitness(trapDirectDns = true).use { dns ->
+                    start(dns.configure(raw, server, uuid, rejectedSshEntry = "other"))
+                    question(dns.before, Trial.CONTROL)
+                    withReturnLink(peer.port, trap.localPort, server.port) { retiring ->
+                        question(dns.allowed, Trial.ALLOWED)
+                        dns.verifySshAnswer(server)
+                        barrier(peer.port, "PIN2")
+                        question(dns.rejected, Trial.DENIED)
+                        // A timeout alone cannot pass. The peer must have sent a signed
+                        // handshake and seen a disconnect before any authentication.
+                        barrier(peer.port, "BAD2")
+                        question(dns.after, Trial.CONTROL)
+                        retiring.set(true)
+                        stop()
+                        dns.verify()
+                        barrier(peer.port, "STOP")
+                    }
+                    check(server.requestCount == 1)
+                    trap.soTimeout = 150
+                    try {
+                        trap.accept().use { error("unexpected direct XHTTP connection") }
+                    } catch (_: SocketTimeoutException) {
+                        // A bypass would remain queued even after the engine stopped.
+                    }
+                }
+            }
+        }
+    }
+
+    private fun barrier(port: Int, marker: String) {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(loopback, port), 2_000)
+            socket.soTimeout = 5_000
+            DataOutputStream(socket.getOutputStream()).writeBytes(marker)
+            val input = socket.getInputStream()
+            check(input.read() == 1 && input.read() == -1) { "SSH barrier $marker" }
+        }
+    }
+
+    // The host accepts an opaque TLS stream only on this link. Its other end
+    // is always the MockWebServer just created in this process, never an address
+    // supplied by the SSH client. The proxy destination remains a passive trap.
+    private fun withReturnLink(port: Int, trap: Int, tls: Int, exercise: (AtomicBoolean) -> Unit) {
+        val workers = Executors.newFixedThreadPool(2)
+        val retiring = AtomicBoolean()
+        try {
+            Socket().use { back ->
+                back.connect(InetSocketAddress(loopback, port), 2_000)
+                back.soTimeout = 5_000
+                DataOutputStream(back.getOutputStream()).apply {
+                    writeBytes("DNS1")
+                    writeShort(trap)
+                }
+                check(back.getInputStream().read() == 1)
+                back.soTimeout = 75_000
+                Socket().use { endpoint ->
+                    endpoint.connect(InetSocketAddress(loopback, tls), 2_000)
+                    endpoint.soTimeout = 75_000
+                    val upload = workers.submit { relayTls(back, endpoint, retiring) }
+                    val download = workers.submit { relayTls(endpoint, back, retiring) }
+                    exercise(retiring)
+                    back.close()
+                    endpoint.close()
+                    upload.get(2, TimeUnit.SECONDS)
+                    download.get(2, TimeUnit.SECONDS)
+                }
+            }
+        } finally {
+            workers.shutdownNow()
+            check(workers.awaitTermination(2, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun relayTls(source: Socket, destination: Socket, retiring: AtomicBoolean) {
+        val buffer = ByteArray(8192)
+        var total = 0
+        try {
+            val input = source.getInputStream()
+            val out = destination.getOutputStream()
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                check(total <= 256 * 1024)
+                out.write(buffer, 0, count)
+            }
+        } catch (e: SocketException) {
+            if (!retiring.get()) throw e
+        }
+        check(total > 0)
     }
 
     private fun attempt(workers: ExecutorService, entry: ServerSocket, ssh: Int, target: Int,
