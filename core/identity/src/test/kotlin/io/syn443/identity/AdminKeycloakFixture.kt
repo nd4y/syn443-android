@@ -23,11 +23,11 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import kotlin.system.exitProcess
 
-/** Explicit Actions-only JavaExec. No JUnit report, device credentials or persistent trust. */
+/** Explicit Actions-only JavaExec. No JUnit report, real credentials or persistent trust. */
 object AdminKeycloakFixture {
     private const val BOOT = 1
     private const val GENERATION = 1L
-    private const val PUBLICATION_CALLS = 46
+    private const val PUBLICATION_CALLS = 48
     private enum class Stage {
         INPUT, CERTIFICATE, NEGATIVE_TLS, DESCRIPTOR, DISCOVERY, AUTHORIZATION, BROWSER, EXCHANGE,
         ASSURANCE, REFRESH, ROTATION, RETIREMENT,
@@ -35,6 +35,7 @@ object AdminKeycloakFixture {
         CONTROL_CARD_DENIED, CONTROL_SCOPE_DENIED, POLICY,
         POLICY_INVENTORY, POLICY_PROTOCOL, POLICY_SAVE, POLICY_DRAFTS, POLICY_DRAFT,
         POLICY_PREVIEW, POLICY_POLL, POLICY_PUBLISH, POLICY_HISTORY,
+        DEVICE_SETUP, DEVICE_FETCH, DEVICE_RECEIVE, DEVICE_ACTIVATE, DEVICE_REPORT, DEVICE_FINAL,
         DISCOVERY_HTTP, DISCOVERY_TYPE, DISCOVERY_JSON, DISCOVERY_NO_DATE, DISCOVERY_DATE,
         DISCOVERY_CLOCK, DISCOVERY_WIDTH, DISCOVERY_ISSUER, DISCOVERY_AUTH, DISCOVERY_TOKEN,
         DISCOVERY_JWKS, DISCOVERY_RS256, DISCOVERY_ES256, DISCOVERY_S256, JWKS_HTTP, JWKS_TYPE,
@@ -77,7 +78,8 @@ object AdminKeycloakFixture {
 
     private class Input(
         val issuer: String, val caDer: ByteArray, val username: String, val userId: String,
-        val password: String, val otpSecret: String, val controlOrigin: String, val controlDer: ByteArray
+        val password: String, val otpSecret: String, val controlOrigin: String, val controlDer: ByteArray,
+        val device: List<String>
     )
 
     private fun input(): Input {
@@ -88,7 +90,7 @@ object AdminKeycloakFixture {
         } finally {
             raw.fill(0)
         }
-        require(fields.size == 8)
+        require(fields.size == 15)
         val issuer = fields[0]
         val match = checkNotNull(Regex("""https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})/realms/syn443-test""").matchEntire(issuer))
         require(match.groupValues[1].toInt() in 1024..65535)
@@ -102,7 +104,7 @@ object AdminKeycloakFixture {
         val controlDer = Base64.getDecoder().decode(fields[7])
         require(controlDer.size in 1..4096 && Base64.getEncoder().encodeToString(controlDer) == fields[7])
         require(!controlDer.contentEquals(ca))
-        return Input(issuer, ca, fields[2], fields[3], fields[4], fields[5], fields[6], controlDer)
+        return Input(issuer, ca, fields[2], fields[3], fields[4], fields[5], fields[6], controlDer, fields.drop(8))
     }
 
     private fun trust(caDer: ByteArray): SSLSocketFactory {
@@ -382,13 +384,24 @@ object AdminKeycloakFixture {
         stage = Stage.CONTROL_LIST
         checkInventory(client, first, available = true)
         stage = Stage.CONTROL_CARD
-        val card = client.deviceConfiguration("fixture-visible", first, IdentityScope(), includeReportExpiry = true)
-        check(card.device == "fixture-visible" && card.state == "unassigned" && card.revision == 0L)
+        val card = client.deviceConfiguration(AdminKeycloakPublication.DEVICE, first, IdentityScope(), includeReportExpiry = true)
+        check(card.device == AdminKeycloakPublication.DEVICE && card.state == "unassigned" && card.revision == 0L)
         check(card.policyRevision == 0L && card.activation?.state == "not_issued")
         check(controlCalls == 2)
 
         stage = Stage.POLICY
-        AdminKeycloakPublication.exercise(client, first, input.controlOrigin, ::elapsed) { action ->
+        val device = AdminDeviceDelivery(input.issuer, input.controlOrigin, controlFactory, ::elapsed, input.device) { step ->
+            stage = when (step) {
+                "device_setup" -> Stage.DEVICE_SETUP
+                "device_fetch" -> Stage.DEVICE_FETCH
+                "device_receive" -> Stage.DEVICE_RECEIVE
+                "device_activate" -> Stage.DEVICE_ACTIVATE
+                "device_report" -> Stage.DEVICE_REPORT
+                "device_final" -> Stage.DEVICE_FINAL
+                else -> error("unexpected device stage")
+            }
+        }
+        AdminKeycloakPublication.exercise(client, first, input.controlOrigin, ::elapsed, device) { action ->
             check(expectedAction == null)
             stage = when (action) {
                 "configuration.inventory.get" -> Stage.POLICY_INVENTORY
@@ -405,6 +418,7 @@ object AdminKeycloakFixture {
             expectedAction = action
         }
         check(policyCalls == PUBLICATION_CALLS && expectedAction == null && controlCalls == 2)
+        device.verifyComplete()
         stage = Stage.REFRESH
         trace.previous = first
         trace.clock = first.time
@@ -426,7 +440,7 @@ object AdminKeycloakFixture {
         // must immediately disappear, including when requested by its exact ID.
         stage = Stage.CONTROL_CARD_DENIED
         val deniedCard = runCatching {
-            client.deviceConfiguration("fixture-visible", next, IdentityScope(), includeReportExpiry = true)
+            client.deviceConfiguration(AdminKeycloakPublication.DEVICE, next, IdentityScope(), includeReportExpiry = true)
         }.exceptionOrNull()
         check(deniedCard is AdminException && deniedCard.reason == AdminFailure.ACCESS_DENIED)
         check(controlCalls == 5 && next.available())
@@ -458,8 +472,16 @@ object AdminKeycloakFixture {
             return
         }
         val only = page.devices.single()
-        check(only.device == "fixture-visible" && only.policyRevision == 0L && only.desiredRevision == desiredRevision)
-        check(only.report.state == "not_issued" && only.reportValidUntilMs == null)
+        check(only.device == AdminKeycloakPublication.DEVICE && only.policyRevision == desiredRevision)
+        check(only.desiredRevision == desiredRevision)
+        if (desiredRevision == 0L) {
+            check(only.report.state == "not_issued" && only.reportValidUntilMs == null)
+        } else {
+            check(only.report.state == "reported" && only.report.outcome == "committed")
+            check(only.report.activePolicyRevision == desiredRevision && only.report.policyRevision == desiredRevision)
+            check(only.report.receivedAtMs in 1..page.observedAtMs)
+            check(checkNotNull(only.reportValidUntilMs) > page.observedAtMs)
+        }
     }
 
     /** Independently verify the signature before checking the Keycloak-specific assurance claims. */

@@ -131,7 +131,7 @@ the publication exercise. The hidden device never receives an assignment.
 ## Publishing and restoring a policy over HTTPS
 
 The first two requests list the visible device and open its unassigned card.
-The Android JVM then makes exactly 46 signed requests before refreshing its
+The administrator then makes 48 more signed requests before refreshing its
 session. It reads the initial state, makes 14 requests per publication, and
 reads the linked pair of history entries and current head before restoring.
 
@@ -150,22 +150,42 @@ A fresh, in-memory test key signs previews. The verifier checks the signed
 preview, the recipient, the base revision, the job and the published head.
 No phone or external service receives the synthetic policies.
 
-After the eight extra grants are removed, the token rotates on the same
-DPoP key. The next list must show desired revision three and issued policy
-revision zero. This confirms publication only. The remaining requests
-check withdrawal in order.
+## Delivering to a separate client
+
+After each publication the regular policy publisher issues a device-bound
+envelope. A second client in the test JVM has its own disposable P-256 key,
+synthetic device session and pinned policy signing root. It fetches the
+envelope over HTTPS, verifies the assignment, persists and reloads the
+journal in memory and reports the committed revision through the device API.
+The server must observe one authenticated fetch and one activation report
+per revision, with distinct proofs. The administrator checks the reported
+result and the issued and desired revisions on the same device card.
+
+With a failed health check on a copy of the second journal, the client must
+return to revision one. It sends no report for this isolated branch. The
+test supplies synthetic health outcomes and never starts a VPN engine.
+
+## Withdrawing grants during a live session
+
+The fourth draft targets revision three. After the protocol version is
+negotiated, the fixture removes only the permission to write drafts.
+The server must refuse this save with HTTP 403 while the original token
+is still valid. No additional drafts, receipts or publications may appear.
+After the other seven extra grants are removed, the token rotates on the
+same DPoP key. The next list must show desired and issued revision three
+and an unexpired committed report. The remaining requests check scope.
 
 1. With only the template grant left, the device list must be empty.
 2. Reading the previous card by exact ID must return HTTP 403.
 3. After the template grant is withdrawn, the list must also return HTTP 403.
 
-Both denials must have exactly the catalog denial response. The test verifies
-consumption of each of the first 51 unique proofs immediately at the API.
+All three denials must have exactly the catalog denial response. The test verifies
+consumption of the first 53 unique administrator proofs at the API.
 The final proof is verified and refused before insertion because the actor
 has no active grants. The fixture checks three successful list audit entries,
-a valid mobile session and both unchanged device records.
+a valid mobile session, stable device bindings and an unchanged hidden device.
 
-The workflow checks all 52 server interactions and the JVM outcome
+The workflow checks 54 administrator and six device requests and the JVM outcome
 independently. A skipped Go case or a missing completion marker fails the
-job. A platform browser, hardware key, actual deployment, policy delivery
-and on-device VPN still require separate acceptance.
+job. A platform browser, hardware key, actual deployment and
+on-device VPN still require separate acceptance.

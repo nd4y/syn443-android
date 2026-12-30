@@ -94,6 +94,10 @@ func (s *mobileSigner) scope(ctx context.Context, add bool) bool {
 		query = `INSERT INTO catalog_acl(actor,action,target_kind,target_id,expires) VALUES($1,$2,$3,$4,$5)`
 	}
 	for _, action := range []string{"drafts.write", "requests.read", "preview", "publish", "assignments.write", "layers.read", "layers.create"} {
+		if !add && action == "drafts.write" {
+			// Already withdrawn in isolation right before the rejected save.
+			continue
+		}
 		if !s.changeGrant(ctx, tx, query, action, "device", mobileVisible) {
 			return false
 		}
@@ -113,6 +117,27 @@ func (s *mobileSigner) scope(ctx context.Context, add bool) bool {
 	return err == nil && total == want && original == 2 && tx.Commit() == nil
 }
 
+func (s *mobileSigner) withdrawDraftWrite(ctx context.Context) bool {
+	if s.steps != 6 || !s.checkHead(ctx, 3) {
+		return false
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	const withdraw = `DELETE FROM catalog_acl WHERE actor=$1 AND action=$2 AND target_kind=$3 AND target_id=$4 AND expires=$5`
+	if !s.changeGrant(ctx, tx, withdraw, "drafts.write", "device", mobileVisible) {
+		return false
+	}
+	var count, writes, reads int
+	err = tx.QueryRowContext(ctx, `SELECT count(*),
+        count(*) FILTER (WHERE action='configuration.drafts.write'),
+        count(*) FILTER (WHERE action='configuration.drafts.read' AND target_kind='device' AND target_id=$2)
+        FROM catalog_acl WHERE actor=$1 AND expires=$3`, s.actor, mobileVisible, s.until).Scan(&count, &writes, &reads)
+	return err == nil && count == 9 && writes == 0 && reads == 1 && tx.Commit() == nil
+}
+
 func (s *mobileSigner) changeGrant(ctx context.Context, tx *sql.Tx, query, action, kind, target string) bool {
 	result, err := tx.ExecContext(ctx, query, s.actor, "configuration."+action, kind, target, s.until)
 	if err != nil {
@@ -124,9 +149,11 @@ func (s *mobileSigner) changeGrant(ctx context.Context, tx *sql.Tx, query, actio
 
 func (s *mobileSigner) deviceSnapshot(ctx context.Context) string {
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id)::text
-		FROM identity_devices d WHERE d.id IN ($1,'fixture-hidden') AND d.owner=$2
-		AND d.active AND d.approved AND d.revision=0 AND d.publication IS NULL
+	err := s.db.QueryRowContext(ctx, `SELECT jsonb_agg(CASE WHEN d.id=$1 THEN
+        jsonb_build_array(d.id,d.owner,d.jkt,d.active,d.request_body,d.receipt,d.approved)
+        ELSE to_jsonb(d) END ORDER BY d.id)::text
+        FROM identity_devices d WHERE d.id IN ($1,'fixture-hidden') AND d.owner=$2
+        AND d.active AND d.approved AND (d.id=$1 OR (d.revision=0 AND d.publication IS NULL))
 		HAVING count(*)=2 AND count(DISTINCT jkt)=2`, mobileVisible, s.owner).Scan(&raw)
 	if err != nil {
 		return ""
