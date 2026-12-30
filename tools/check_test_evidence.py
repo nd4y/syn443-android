@@ -2792,6 +2792,8 @@ DURABLE_BUDGET_REQUIRED = {'jvm': [('io.syn443.decision.AdaptiveProbeCheckpointT
  'emulator': [('io.syn443.android.AdaptiveProbeStoreTest',
                'firstLoadAndAdmissionAreDurableBeforeOneBoundedMainCallback'),
               ('io.syn443.android.AdaptiveProbeStoreTest',
+               'trialWaitsOnlyForDurableInitializationWithoutSpendingAnAttempt'),
+              ('io.syn443.android.AdaptiveProbeStoreTest',
                'sameBootReopenKeepsSpacingMinuteAndHourDebtAndNewBootCarriesAges'),
               ('io.syn443.android.AdaptiveProbeStoreTest',
                'sameBootRollbackPersistsClockSealAndRebootPreservesReservedDebt'),
@@ -2837,7 +2839,7 @@ DURABLE_BUDGET_REQUIRED = {'jvm': [('io.syn443.decision.AdaptiveProbeCheckpointT
                'sixteenGroupsRetainFairProgressRoutineReserveAndHourlyDebtAcrossRebind')]}
 if mode in DURABLE_BUDGET_REQUIRED:
     required = set(DURABLE_BUDGET_REQUIRED[mode])
-    assert len(required) == len(DURABLE_BUDGET_REQUIRED[mode]) == (7 if mode == "jvm" else 23), "Duplicate durable budget requirement"
+    assert len(required) == len(DURABLE_BUDGET_REQUIRED[mode]) == (7 if mode == "jvm" else 24), "Duplicate durable budget requirement"
     assert required <= set(identities), "Missing exact durable adaptive budget checkpoint or storage outcomes"
     for classname in {classname for classname, _ in required}:
         folder = "core/decision/src/test/kotlin/io/syn443/decision" if mode == "jvm" else "app/src/androidTest/kotlin/io/syn443/android"

@@ -1240,7 +1240,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         for mode, floor, folder, classes in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', {'io.syn443.decision.AdaptiveProbeCheckpointTest': 7}),
             ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {
-                'io.syn443.android.AdaptiveProbeStoreTest': 10, 'io.syn443.android.AdaptiveAdmissionCoordinatorTest': 13}),
+                'io.syn443.android.AdaptiveProbeStoreTest': 11, 'io.syn443.android.AdaptiveAdmissionCoordinatorTest': 13}),
         ]:
             originals = {}
             expected = set()
