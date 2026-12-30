@@ -1,37 +1,8 @@
 import copy
 import json
 import unittest
-from uuid import UUID
-
+from local_route_fixture import example
 from prepare_local_routes import distinct, fingerprint, prepare
-
-
-def example():
-    group = {"type": "selector", "tag": "pick", "outbounds": ["path", "lan"], "default": "path"}
-    mesh = {"type": "netbird", "tag": "mesh", "hostname": "old-peer", "state_directory": "old-path",
-            "management_url": "https://management.example.invalid", "setup_key": ""}
-    config = {
-        "inbounds": [{"type": "tun", "stack": "gvisor", "strict_route": True, "interface_name": "t0", "mtu": 1500}],
-        "outbounds": [group, {"type": "direct", "tag": "lan"}, {"type": "direct", "tag": "path"}, mesh],
-        "endpoints": [], "log": {"disabled": True},
-        "experimental": {"cache_file": {"enabled": True}, "clash_api": {"secret": "excluded"}},
-        "route": {"rules": [{"domain": ["test.example.invalid"], "outbound": "path"},
-                            {"user_id": [12000, 12001], "outbound": "pick"}]},
-        "dns": {"servers": [{"address": "local"}], "rules": []},
-    }
-    return {
-        "render": {"revision": "reference", "profileId": 4, "config": config},
-        "status": {"state": "Connected", "desiredConnected": True, "runningRevision": "reference",
-                   "savedRevision": "unrelated", "runningProfile": 4},
-        "event": {"profileId": 4, "revision": "reference", "configSha256": fingerprint(config),
-                  "ruleCount": 2, "outboundCount": 4, "dnsServerCount": 1},
-        "selected": {"pick": "lan"}, "groups": [["example.app", "example.game", "example.absent"]],
-        "resolved": {"example.app": 12000, "example.game": 12001},
-        "preferences": {"strictRoute": True, "ipv6Mode": "0", "proxyApps": False, "bypassLan": False,
-                        "mtu": "1500", "appendHttpProxy": False, "requireProxyInVPN": False},
-        "registration": {"hostname": "new-peer", "setup_key": str(UUID(int=1)), "management_url": mesh["management_url"]},
-        "metered": False, "home_mode": "ssid",
-    }
 
 
 class PreparedTransfer(unittest.TestCase):
@@ -43,9 +14,10 @@ class PreparedTransfer(unittest.TestCase):
         migrated = json.loads(raw)
         for key in ("route", "dns", "endpoints"):
             self.assertEqual(migrated[key], value["render"]["config"][key])
-        self.assertEqual(migrated["outbounds"][0]["default"], "lan")
-        self.assertEqual(migrated["outbounds"][-1]["hostname"], "new-peer")
-        self.assertEqual(migrated["local_routes"]["applications"], [{"index": 1, "packages": value["groups"][0]}])
+        self.assertEqual(migrated["outbounds"][6]["default"], "lan")
+        self.assertEqual(migrated["outbounds"][7]["default"], "pick")
+        self.assertEqual(migrated["outbounds"][4]["hostname"], "new-peer")
+        self.assertEqual(migrated["local_routes"]["applications"], [{"index": 6, "packages": value["groups"][0]}])
         self.assertFalse(any(word in raw for word in (b"old-peer", b"old-path", b"excluded", b"interface_name", b"clash_api")))
         self.assertFalse(any(word in json.dumps(preview) for word in ("example", "new-peer", value["registration"]["setup_key"])))
         self.assertEqual((preview["apps"], preview["installed"]), (3, 2))
@@ -70,6 +42,75 @@ class PreparedTransfer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^unverified local route input$") as caught:
                 prepare(**value)
             self.assertIsNone(caught.exception.__context__)
+
+    def test_invalid_engine_envelopes_fail_even_with_a_matching_live_digest(self):
+        def rejects(mutate):
+            value = example()
+            config = value["render"]["config"]
+            mutate(config)
+            value["event"].update(configSha256=fingerprint(config), ruleCount=len(config["route"]["rules"]),
+                                  dnsServerCount=len(config["dns"]["servers"]), outboundCount=len(config["outbounds"]))
+            with self.assertRaisesRegex(ValueError, "^unverified local route input$") as caught:
+                prepare(**value)
+            self.assertIsNone(caught.exception.__context__)
+
+        for field in ("tag", "address", "mtu", "type", "stack", "strict_route", "auto_route",
+                      "endpoint_independent_nat", "interface_name"):
+            rejects(lambda c: c["inbounds"][0].pop(field))
+        for key, wrong in (("tag", "lan"), ("tag", " "), ("tag", "a" * 257), ("tag", "a\nb"),
+                           ("type", "mixed"), ("stack", "system"), ("extra", True), ("strict_route", 1),
+                           ("auto_route", False), ("endpoint_independent_nat", 1), ("mtu", "1500"),
+                           ("mtu", True), ("mtu", 1279), ("mtu", 9001)):
+            rejects(lambda c: c["inbounds"][0].update({key: wrong}))
+
+        def cidr(a, b, d, length):
+            return ".".join(map(str, (a, b, 0, d))) + "/" + str(length)
+
+        for bad in ([], "x", ["::1/28"], [cidr(10, 0, 1, 24)] * 2, ["198.51.100.1/28"],
+                    [cidr(10, 0, 1, prefix) for prefix in (24, 28)],
+                    *([cidr(*parts)] for parts in ((10, 0, 1, 23), (10, 0, 1, 31), (10, 0, 0, 28), (10, 0, 2, 28),
+                                                   (10, 0, 3, 28), (10, 0, 1, "024"), (10, 0, "01", 28),
+                                                   (172, 15, 1, 28), (172, 32, 1, 28), (192, 169, 1, 28)))):
+            rejects(lambda c: c["inbounds"][0].update(address=bad))
+        for parts, mtu in (((10, 0, 1, 24), 1280), ((172, 16, 5, 28), 1500), ((172, 31, 1, 30), 9000),
+                           ((192, 168, 253, 30), 9000)):
+            value = example()
+            config = value["render"]["config"]
+            config["inbounds"][0].update(address=[cidr(*parts)], mtu=mtu)
+            value["preferences"]["mtu"] = str(mtu)
+            value["event"]["configSha256"] = fingerprint(config)
+            raw, _ = prepare(**value)
+            self.assertEqual(json.loads(raw)["local_routes"]["tun"]["address"], [cidr(*parts)])
+        for section, flags in (("route", {"auto_detect_interface": True, "override_android_vpn": True,
+                                           "concurrent_dial": False}),
+                               ("dns", {"reverse_mapping": True, "independent_cache": True})):
+            for field, expected in flags.items():
+                rejects(lambda c: c[section].pop(field))
+                for wrong in (not expected, int(expected)):
+                    rejects(lambda c: c[section].update({field: wrong}))
+        for invalid in (
+            lambda c: c["route"].update(final="missing"),
+            lambda c: c["route"]["rules"][0].update(inbound=["foreign"]),
+            lambda c: c["route"]["rules"][3].update(outbound="hop2"),
+            lambda c: c["outbounds"][4]["routing_rules"].reverse(),
+            lambda c: c["outbounds"][4].update(connection_mode="direct"),
+            lambda c: c["outbounds"][4]["routing_rules"][0].update(outbound="pick"),
+            lambda c: c["outbounds"][7]["outbounds"].append("exit"),
+            lambda c: c["outbounds"][1]["outbounds"].append("missing"),
+            lambda c: c["outbounds"][1]["outbounds"].append("hop2"),
+            lambda c: c["outbounds"][3].update(tag="hop2"),
+            lambda c: c["dns"]["servers"][0].update(tag="inner"),
+            lambda c: c["dns"]["rules"][0].update(server="missing"),
+            lambda c: c["dns"]["rules"].clear(),
+            lambda c: c["dns"].update(final="missing"),
+            lambda c: c["endpoints"].append(c["endpoints"][0]),
+        ):
+            rejects(invalid)
+        for network, outbound in ((0, "pick"), (1, "lan")):
+            def divert(config):
+                config["route"]["rules"][network + 2].update(outbound=outbound)
+                config["outbounds"][4]["routing_rules"][network].update(outbound=outbound)
+            rejects(divert)
 
     def test_one_peer_service_has_explicit_consent_and_no_public_target(self):
         value = example()
@@ -103,7 +144,7 @@ class PreparedTransfer(unittest.TestCase):
         for key in ("peer_service", "local_peer_service"):
             value = example()
             config = value["render"]["config"]
-            config["outbounds"][-1][key] = "192.0.2.1:1"
+            config["outbounds"][4][key] = "192.0.2.1:1"
             value["event"]["configSha256"] = fingerprint(config)
             with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
                 prepare(**value)
@@ -111,8 +152,7 @@ class PreparedTransfer(unittest.TestCase):
     def test_address_sources_are_panel_first_scoped_and_hidden_from_report(self):
         value = example()
         config = value["render"]["config"]
-        config["outbounds"][2]["type"] = "vless"
-        value["event"]["configSha256"] = fingerprint(config)
+        self.assertEqual(config["outbounds"][2]["type"], "vless")
         row = {"panel": {"url": "https://panel.example/v1/local/addresses", "token": "A" * 43},
                "direct": {"url": "https://source.example/test", "clientId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
                "minutes": 60, "slots": [{"index": 2, "key": "b" * 64}]}
