@@ -1,0 +1,387 @@
+//go:build keycloak && nativepublication
+
+package keycloak_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/nd4y/syn443-control-plane/internal/catalog"
+	"github.com/nd4y/syn443-control-plane/internal/configuration"
+	"github.com/nd4y/syn443-control-plane/internal/deviceprovisioning"
+	"github.com/nd4y/syn443-control-plane/internal/enrollment"
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+	"github.com/nd4y/syn443-control-plane/internal/policy"
+)
+
+const mobileTemplate = "fixture-template"
+
+// The caller serializes the six worker steps and final check.
+type mobileSigner struct {
+	db                         *sql.DB
+	worker                     deviceprovisioning.ConfigurationPublisher
+	actor, owner, thumb, grant string
+	devices, caps              string
+	until, approval            int64
+	steps                      int
+	rounds                     [3]mobileSignerRound
+}
+
+type mobileSignerRound struct {
+	preview, hash, effective string
+	template, device         string
+}
+
+func makeMobileSigner(t *testing.T, db, signerDB *sql.DB, provider *identity.Provider, origin, actor, owner string, sourceKey, layerKey []byte) *mobileSigner {
+	t.Helper()
+	ctx := t.Context()
+	sources, err := catalog.NewStore(signerDB, sourceKey)
+	if err != nil || sources.PublicationRole(ctx) != nil {
+		t.Fatal("control_signer_setup")
+	}
+	store, err := enrollment.NewStore(signerDB, layerKey)
+	if err != nil || deviceprovisioning.ConfigurationRuntimeRole(ctx, signerDB, true) != nil {
+		t.Fatal("control_signer_setup")
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal("control_signer_setup")
+	}
+	const kid = "mobile-test-publisher"
+	s := &mobileSigner{db: db, actor: actor, owner: owner, worker: deviceprovisioning.ConfigurationPublisher{
+		Store: store, Sources: sources, Verifier: provider, Origin: origin, AssuranceACR: "2",
+		KeyID: kid, Key: key, Roots: map[string]*ecdsa.PublicKey{kid: &key.PublicKey},
+	}}
+	var raw []byte
+	err = db.QueryRowContext(ctx, `SELECT d.jkt,d.request_body,a.grant_hash,a.valid_until
+		FROM identity_devices d JOIN identity_accounts a ON a.owner=d.owner
+		WHERE d.id=$1 AND d.owner=$2 AND a.enabled`, mobileVisible, owner).Scan(&s.thumb, &raw, &s.grant, &s.until)
+	var request enrollment.Request
+	if err != nil || actor == owner || identity.Decode(raw, &request, true) != nil {
+		t.Fatal("control_signer_devices")
+	}
+	s.caps, err = configuration.PreviewCapabilitiesHash(request.Capabilities)
+	s.devices = s.deviceSnapshot(ctx)
+	if err != nil || s.devices == "" {
+		t.Fatal("control_signer_devices")
+	}
+	if !s.scope(ctx, true) {
+		t.Fatal("control_signer_acl")
+	}
+	return s
+}
+
+// Leave both original grants for the withdrawal scenario.
+func (s *mobileSigner) scope(ctx context.Context, add bool) bool {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	query := `DELETE FROM catalog_acl WHERE actor=$1 AND action=$2 AND target_kind=$3 AND target_id=$4 AND expires=$5`
+	if add {
+		query = `INSERT INTO catalog_acl(actor,action,target_kind,target_id,expires) VALUES($1,$2,$3,$4,$5)`
+	}
+	for _, action := range []string{"drafts.write", "requests.read", "preview", "publish", "assignments.write", "layers.read", "layers.create"} {
+		if !s.changeGrant(ctx, tx, query, action, "device", mobileVisible) {
+			return false
+		}
+	}
+	if !s.changeGrant(ctx, tx, query, "layers.create", "template", mobileTemplate) {
+		return false
+	}
+	want := 2
+	if add {
+		want = 10
+	}
+	var total, original int
+	err = tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE expires=$3 AND
+		((action='configuration.drafts.read' AND target_kind='device' AND target_id=$2) OR
+		 (action='configuration.layers.read' AND target_kind='template' AND target_id=$4)))
+		FROM catalog_acl WHERE actor=$1`, s.actor, mobileVisible, s.until, mobileTemplate).Scan(&total, &original)
+	return err == nil && total == want && original == 2 && tx.Commit() == nil
+}
+
+func (s *mobileSigner) changeGrant(ctx context.Context, tx *sql.Tx, query, action, kind, target string) bool {
+	result, err := tx.ExecContext(ctx, query, s.actor, "configuration."+action, kind, target, s.until)
+	if err != nil {
+		return false
+	}
+	n, err := result.RowsAffected()
+	return err == nil && n == 1
+}
+
+func (s *mobileSigner) deviceSnapshot(ctx context.Context) string {
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id)::text
+		FROM identity_devices d WHERE d.id IN ($1,'fixture-hidden') AND d.owner=$2
+		AND d.active AND d.approved AND d.revision=0 AND d.publication IS NULL
+		HAVING count(*)=2 AND count(DISTINCT jkt)=2`, mobileVisible, s.owner).Scan(&raw)
+	if err != nil {
+		return ""
+	}
+	return identity.Hash(raw)
+}
+
+func (s *mobileSigner) run(ctx context.Context) string {
+	if s.steps >= 6 {
+		return "control_signer_order"
+	}
+	i := s.steps / 2
+	action, state := "configuration.preview.request", "ready"
+	if s.steps%2 == 1 {
+		action, state = "configuration.publish", "published"
+	}
+	var id, request string
+	err := s.db.QueryRowContext(ctx, `SELECT id,request_id FROM managed_configuration_requests
+		WHERE actor=$1 AND target_kind='device' AND target_id=$2 AND action=$3 AND state='queued' AND attempts=0
+		AND (SELECT count(*) FROM managed_configuration_requests)=$4`, s.actor, mobileVisible, action, s.steps+1).Scan(&id, &request)
+	if err != nil || id != identity.Hash([]byte(s.actor+"\x00"+request)) {
+		return "control_signer_order"
+	}
+	if s.worker.RunOnce(ctx, time.Now()) != nil {
+		return "control_signer_worker"
+	}
+	var result []byte
+	err = s.db.QueryRowContext(ctx, `SELECT result FROM managed_configuration_requests
+		WHERE id=$1 AND state=$2 AND attempts=1 AND lease='' AND error_code=''`, id, state).Scan(&result)
+	if err != nil || len(result) == 0 {
+		return "control_signer_worker"
+	}
+	if state == "ready" {
+		if code := s.preview(ctx, i, id, request, result); code != "" {
+			return code
+		}
+	} else {
+		var published struct {
+			Heads []deviceprovisioning.ConfigurationPublishedHead `json:"heads"`
+		}
+		if json.Unmarshal(result, &published) != nil || len(published.Heads) != 1 ||
+			published.Heads[0] != (deviceprovisioning.ConfigurationPublishedHead{
+				Device: mobileVisible, Revision: int64(i + 1), Hash: s.rounds[i].hash,
+			}) {
+			return "control_signer_head"
+		}
+	}
+	if !s.checkHead(ctx, (s.steps+1)/2) {
+		return "control_signer_head"
+	}
+	s.steps++
+	return ""
+}
+
+func mobileSignerHash(raw []byte) string {
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:])
+}
+
+func (s *mobileSigner) preview(ctx context.Context, i int, id, request string, result []byte) string {
+	var response deviceprovisioning.ConfigurationPreviewResult
+	if json.Unmarshal(result, &response) != nil || response.PreviewID != id {
+		return "control_signer_preview"
+	}
+	p, err := configuration.VerifyPreview(ctx, response.Ticket, s.worker.Roots, s.worker.Origin, s.actor, time.Now())
+	draftID := "mobile-round-" + strconv.Itoa(i+1)
+	recipient := configuration.PreviewRecipient{
+		Owner: s.owner, Device: mobileVisible, Thumbprint: s.thumb, GrantHash: s.grant,
+		CapabilitiesHash: s.caps, BaseRevision: int64(i),
+	}
+	if i > 0 {
+		recipient.BaseHash = s.rounds[i-1].hash
+	}
+	if err != nil || !reflect.DeepEqual(p, response.Preview) || p.RequestID != request ||
+		p.DraftID != draftID || p.DraftRevision != 1 || p.Mode != "wifi" ||
+		p.TargetKind != "device" || p.TargetID != mobileVisible || len(p.Recipients) != 1 || p.Recipients[0] != recipient {
+		return "control_signer_preview"
+	}
+
+	// The draft and preview are independent encrypted records. Bind the actual
+	// saved draft to the signed portable proposal, including its original base.
+	var sealedDraft, sealedProposal []byte
+	var draftHash string
+	var saved int64
+	err = s.db.QueryRowContext(ctx, `SELECT d.body,d.body_hash,d.saved_ms,p.body
+		FROM managed_configuration_drafts d JOIN managed_configuration_previews p ON p.actor=d.actor
+		WHERE d.actor=$1 AND d.id=$2 AND d.revision=1 AND NOT d.discarded AND d.target_kind='device' AND d.target_id=$3
+		AND p.id=$4 AND p.request_id=$5 AND p.ticket=$6 AND p.body_hash=$7 AND p.issued_at_ms=$8 AND p.expires_at_ms=$9`,
+		s.actor, draftID, mobileVisible, id, request, response.Ticket, p.DraftHash, p.IssuedAtMs, p.ExpiresAtMs).
+		Scan(&sealedDraft, &draftHash, &saved, &sealedProposal)
+	if err != nil {
+		return "control_signer_records"
+	}
+	raw, err := s.worker.Store.Open(sealedDraft, "configuration-draft/v1/"+s.actor+"/"+draftID+"/1")
+	var draft deviceprovisioning.ConfigurationDraft
+	if err != nil || mobileSignerHash(raw) != draftHash || json.Unmarshal(raw, &draft) != nil ||
+		draft.ID != draftID || draft.Revision != 1 || draft.SavedAtMs != saved {
+		return "control_signer_records"
+	}
+	proposal := draft.Proposal
+	raw, err = s.worker.Store.Open(sealedProposal, "configuration-preview/v1/"+id)
+	expected, encodeErr := json.Marshal(proposal)
+	if err != nil || encodeErr != nil || !bytes.Equal(raw, expected) || mobileSignerHash(raw) != p.DraftHash ||
+		proposal.DraftID != draftID || proposal.DraftRevision != 1 || proposal.Mode != p.Mode ||
+		proposal.TargetKind != p.TargetKind || proposal.TargetID != p.TargetID || len(proposal.Bundles) != 1 ||
+		proposal.ApprovalUntilMs < p.ExpiresAtMs || i > 0 && proposal.ApprovalUntilMs != s.approval {
+		return "control_signer_plan"
+	}
+	bundle := proposal.Bundles[0]
+	if bundle.Device != mobileVisible || bundle.BaseRevision != recipient.BaseRevision || bundle.BaseHash != recipient.BaseHash {
+		return "control_signer_plan"
+	}
+	digest, err := configuration.EffectiveNetworkPlanHash(ctx, proposal.Bundles)
+	if err != nil || digest != p.EffectiveHash || !mobileSignerPlan(ctx, i, bundle.Layers) ||
+		i > 0 && (digest == s.rounds[0].effective) != (i == 2) {
+		return "control_signer_plan"
+	}
+	record := mobileSignerRound{preview: id, hash: p.DraftHash, effective: digest}
+	for n, layer := range bundle.Layers {
+		body, err := json.Marshal(layer)
+		if err != nil {
+			return "control_signer_plan"
+		}
+		if n == 0 {
+			record.template = mobileSignerHash(body)
+			if i > 0 && record.template != s.rounds[0].template {
+				return "control_signer_plan"
+			}
+		} else {
+			record.device = mobileSignerHash(body)
+		}
+	}
+	s.approval, s.rounds[i] = proposal.ApprovalUntilMs, record
+	return ""
+}
+
+func mobileSignerPlan(ctx context.Context, i int, layers []configuration.Layer) bool {
+	if len(layers) != min(i+1, 2) {
+		return false
+	}
+	base := layers[0]
+	if base.Kind != "template" || base.ID != mobileTemplate || base.Revision != 1 || base.Priority != 0 ||
+		len(base.Permissions) != 0 || len(base.Changes) != 4 {
+		return false
+	}
+	paths := map[string]bool{"/schemaVersion": true, "/graph": true, "/network": true, "/activation": true}
+	for _, c := range base.Changes {
+		if c.Operation != "set" || !paths[c.Path] {
+			return false
+		}
+		delete(paths, c.Path)
+	}
+	if i > 0 {
+		device := layers[1]
+		if device.Kind != "device" || device.ID != mobileVisible || device.Priority != 0 ||
+			device.Revision != int64(i) || len(device.Permissions) != 0 || len(device.Changes) != 2-i {
+			return false
+		}
+		if i == 1 {
+			change := device.Changes[0]
+			if change.Path != "/activation/timeoutSeconds" || change.Operation != "set" || string(change.Value) != "31" {
+				return false
+			}
+		}
+	}
+	want := configuration.NetworkPlan{
+		SchemaVersion: 1,
+		Graph: configuration.Graph{Profiles: map[string]configuration.ProfileReference{}, Chains: map[string]configuration.Chain{},
+			Balancers: map[string]configuration.Balancer{}, Final: "direct"},
+		Network: configuration.NetworkSettings{SchemaVersion: 1, RequiredNetworks: []string{"tcp"}, DNSFinal: "system", DNSStrategy: "prefer_ipv4"},
+		Activation: policy.Gate{TimeoutSeconds: 30, Checks: []policy.Check{{
+			ID: "internet", Type: "https_204", Target: "https://health.example.invalid/generate_204", Required: true,
+		}}},
+	}
+	origin := configuration.Origin{Kind: "template", LayerID: mobileTemplate, Revision: 1}
+	if i == 1 {
+		want.Activation.TimeoutSeconds = 31
+		origin = configuration.Origin{Kind: "device", LayerID: mobileVisible, Revision: 1}
+	}
+	effective, plan, err := configuration.MergeNetworkPlan(ctx, layers)
+	return err == nil && reflect.DeepEqual(plan, want) && effective.Fields["/activation/timeoutSeconds"] == origin
+}
+
+// Check immediately after each worker step: a preview cannot advance any
+// assignment, and publication must replace the exact prior head.
+func (s *mobileSigner) checkHead(ctx context.Context, n int) bool {
+	var heads, versions, assignments int
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM managed_configuration_heads),
+		(SELECT count(*) FROM managed_configuration_versions),
+		(SELECT count(*) FROM managed_configuration_assignments)`).Scan(&heads, &versions, &assignments)
+	if err != nil || heads != min(n, 1) || versions != n || assignments != min(n, 2) {
+		return false
+	}
+	if n == 0 {
+		return true
+	}
+	last := s.rounds[n-1]
+	var matched int
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM managed_configuration_heads h
+		JOIN managed_configuration_versions v ON v.device=h.device AND v.revision=h.revision AND v.body_hash=h.body_hash
+		JOIN managed_configuration_assignments a ON a.device=h.device AND a.configuration_revision=h.revision
+		JOIN managed_configuration_layer_heads l ON l.kind=a.kind AND l.id=a.id AND l.revision=a.revision AND l.body_hash=a.body_hash
+		WHERE h.device=$1 AND h.revision=$2 AND h.body_hash=$3 AND v.preview=$4 AND
+		((a.position=0 AND a.kind='template' AND a.id=$5 AND a.revision=1 AND a.body_hash=$6) OR
+		 (a.position=1 AND a.kind='device' AND a.id=h.device AND a.revision=h.revision-1 AND a.body_hash=$7))`,
+		mobileVisible, n, last.hash, last.preview, mobileTemplate, last.template, last.device).Scan(&matched)
+	return err == nil && matched == assignments
+}
+
+func (s *mobileSigner) complete(ctx context.Context) string {
+	if s.steps != 6 {
+		return "control_signer_order"
+	}
+	if s.deviceSnapshot(ctx) != s.devices {
+		return "control_signer_devices"
+	}
+	if !s.checkHead(ctx, 3) {
+		return "control_signer_head"
+	}
+	// Recheck all three immutable versions and their original receipts.
+	for i, round := range s.rounds {
+		var ok bool
+		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM managed_configuration_versions v
+			JOIN managed_configuration_previews p ON p.id=v.preview AND p.actor=v.actor AND p.body_hash=v.body_hash
+			JOIN managed_configuration_requests q ON q.receipt=v.approval_receipt AND q.actor=v.actor AND q.state='published'
+			WHERE v.device=$1 AND v.revision=$2 AND v.actor=$3 AND v.owner=$4 AND v.jkt=$5 AND v.grant_hash=$6
+			AND v.preview=$7 AND v.body_hash=$8 AND v.approved_at_ms>=p.issued_at_ms AND v.approved_at_ms<p.expires_at_ms)`,
+			mobileVisible, i+1, s.actor, s.owner, s.thumb, s.grant, round.preview, round.hash).Scan(&ok)
+		if err != nil || !ok {
+			return "control_signer_records"
+		}
+	}
+	var consistent bool
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM managed_configuration_drafts)=3 AND
+		(SELECT count(*) FROM managed_configuration_previews)=3 AND
+		(SELECT count(*) FROM managed_configuration_layer_heads)=2 AND
+		(SELECT count(*) FROM managed_configuration_layer_versions)=3 AND
+		(SELECT count(*) FROM managed_configuration_requests)=6 AND
+		(SELECT count(*) FROM managed_configuration_operations)=9 AND
+		(SELECT count(DISTINCT request_id) FROM managed_configuration_operations
+		  WHERE actor=$1 AND target_kind='device' AND target_id=$2 AND disposition='recorded' AND protocol_version=2)=9 AND
+		(SELECT count(*) FROM managed_configuration_requests q JOIN managed_configuration_operations o
+		  ON q.actor=o.actor AND q.request_id=o.request_id AND q.id=o.effect_id AND q.action=o.action AND q.body_hash=o.body_hash
+		  WHERE q.attempts=1 AND q.lease='' AND q.error_code='' AND
+		  ((q.action='configuration.preview.request' AND q.state='ready') OR
+		   (q.action='configuration.publish' AND q.state='published')))=6`, s.actor, mobileVisible).Scan(&consistent)
+	if err != nil || !consistent {
+		return "control_signer_records"
+	}
+	if !s.scope(ctx, false) {
+		return "control_signer_acl"
+	}
+	s.steps++
+	return ""
+}

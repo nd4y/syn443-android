@@ -6,18 +6,25 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 
-private class AdminPanelRequest(val generation:Long, val visit:Long)
+private class AdminPanelRequest(val generation: Long, val visit: Long, val choosing: Boolean = false)
 
 internal class AdminPanelShortcut(val enabled: Boolean, val open: () -> Unit)
 
+internal class AdminPanelChoice(val native: () -> Unit, val web: () -> Unit, val cancel: () -> Unit)
+
 internal class AdminPanelActions(
     val shortcut: AdminPanelShortcut?,
+    val choice: AdminPanelChoice?,
+    private val generation: Long,
     private val provisioned: Boolean,
-    private val separateLogin: () -> Unit,
+    val separateLogin: AdminPanelShortcut,
 ) {
     @Composable fun AccountLinks() {
-        AdminEntryControls(provisioned, shortcut != null, shortcut?.enabled != true,
-            onOpenPanel = { shortcut?.open?.invoke() }, onSeparateLogin = separateLogin)
+        key(generation) {
+            AdminEntryControls(provisioned, shortcut != null, shortcut?.enabled != true,
+                onOpenPanel = { shortcut?.open?.invoke() }, separateLogin = separateLogin)
+        }
+        if (choice != null) key(choice) { AdminPanelChoiceDialog(choice) }
     }
 }
 
@@ -31,19 +38,26 @@ internal class AdminPanelActions(
     val owner = rememberCoroutineScope()
     // A rapid pause/resume may leave foreground true on the next frame.
     // Retire only the pending navigation, not the account options below it.
-    var requested by remember(generation, visit, allowed) {mutableStateOf<AdminPanelRequest?>(null)}
+    var requested by remember(generation, visit, allowed, provisioned) { mutableStateOf<AdminPanelRequest?>(null) }
     val currentGeneration by rememberUpdatedState(generation)
     val currentVisit by rememberUpdatedState(visit)
     val isLive by rememberUpdatedState(liveVisit)
     val currentAllowed by rememberUpdatedState(allowed)
     val lookup by rememberUpdatedState(requestPanel)
     val launch by rememberUpdatedState(openPanel)
+    val separate by rememberUpdatedState(onSeparateLogin)
     val failed by rememberUpdatedState(onFailure)
     val captured = requested
+    // Both shortcuts and the dialog share one admission. A callback from a
+    // previous window cannot act on a later grant, even in the same visit.
+    val frame = remember(generation, visit, foreground, provisioned, visible, allowed, captured) { Any() }
+    val displayed by rememberUpdatedState(frame)
+    fun ownsFrame() = owner.isActive && displayed === frame && requested === captured &&
+        currentGeneration == generation && currentVisit == visit
     LaunchedEffect(captured) {
-        if (captured == null) return@LaunchedEffect
-        fun current() = requested === captured && currentAllowed && currentGeneration == captured.generation &&
-            currentVisit == captured.visit && isLive()
+        if (captured == null || captured.choosing) return@LaunchedEffect
+        fun current() = ownsFrame() && currentGeneration == captured.generation &&
+            currentVisit == captured.visit && currentAllowed && isLive()
         try {
             if(!current())return@LaunchedEffect
             val target=lookup(captured.generation)
@@ -58,20 +72,32 @@ internal class AdminPanelActions(
         }
         finally {if(requested===captured)requested=null}
     }
-    // A cached click from a different visit or an earlier permission window
-    // cannot submit a second lookup, even if the same account becomes eligible again.
-    val frame = remember(generation, visit, visible, allowed, captured) { Any() }
-    val displayed by rememberUpdatedState(frame)
     val shortcut = if (!visible) null else AdminPanelShortcut(allowed && captured == null) {
-        if (owner.isActive && displayed === frame && captured == null && currentAllowed &&
-            currentGeneration == generation && currentVisit == visit && requested == null && isLive()) {
-            requested = AdminPanelRequest(generation, visit)
+        if (captured == null && ownsFrame() && currentAllowed && isLive()) {
+            requested = AdminPanelRequest(generation, visit, choosing = provisioned)
         }
     }
-    return AdminPanelActions(shortcut, provisioned) {
-        if (owner.isActive && displayed === frame && foreground && provisioned) {
+    val choice = if (captured?.choosing == true) remember(frame) {
+        fun consume(): Boolean {
+            if (!ownsFrame()) return false
+            // Withdraw before handing off, even when a live check has just failed.
             requested = null
-            onSeparateLogin()
+            return currentAllowed && isLive()
+        }
+        AdminPanelChoice(
+            native = { if (consume()) separate() },
+            web = { if (consume()) requested = AdminPanelRequest(generation, visit) },
+            cancel = { if (ownsFrame()) requested = null },
+        )
+    } else null
+    // The separate sign-in needs a current foreground snapshot, even without
+    // a web grant. It may also replace a pending browser lookup.
+    val separateEnabled = foreground && provisioned && generation >= 0 && captured?.choosing != true
+    val separateLogin = AdminPanelShortcut(separateEnabled) {
+        if (separateEnabled && ownsFrame()) {
+            requested = null
+            separate()
         }
     }
+    return AdminPanelActions(shortcut, choice, generation, provisioned, separateLogin)
 }

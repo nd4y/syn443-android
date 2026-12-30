@@ -87,7 +87,9 @@ fence, stay in controller RAM and are excluded from durable logs. UI status show
 the actual mode and selected proxy. It distinguishes a started SDK, Cloud/signal
 state and peer state from data-path proof. Manual peer diagnostics use at most four
 workers and a two-minute job deadline; they do not run on the heartbeat loop.
-UI exposes cache freshness; a stale sample cannot establish connectivity.
+The status panel shows [one recent job](netbird-report-views.md) above the
+roster, with separate ICMP replies, missing replies and unchecked peers.
+Opening a page sends no new probes. Stale data cannot establish connectivity.
 
 The M1 [signed policy coordinator](managed-policy.md) adds authenticated scoped
 delivery, encrypted activation journal, baseline/candidate checks and offline

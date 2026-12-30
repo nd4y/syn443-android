@@ -46,6 +46,7 @@ class AdminNativeUiTest {
             AdminScreen(AdminUiModel(status=signedOut),AdminUiActions(login={commands+="login"},web={commands+="web"}))
         }}
         compose.onNodeWithTag("admin-title").assertTextEquals("Администрирование")
+        compose.onNodeWithTag("admin-invitations").assertDoesNotExist()
         compose.onNodeWithTag("admin-login").assertIsEnabled().performClick()
         compose.onNodeWithTag("admin-full-web").performClick()
         compose.onNodeWithTag("vpn-connect").assertDoesNotExist()
@@ -54,11 +55,15 @@ class AdminNativeUiTest {
     }
     @Test fun authorizedPageUsesExplicitNextCursorAndReadOnlyDeviceSelection() {
         val selected=mutableListOf<String>();val pages=mutableListOf<String>()
+        var invitations = 0
         val rows=(0 until 32).map {AdminDeviceRow("device-%02d".format(it),2,3,"Получен отчёт о применении")}
         val model=AdminUiModel(status=authenticated,page=AdminDevicesPage(rows,"device-31",1000))
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {
-            AdminScreen(model,AdminUiActions(select={selected+=it},page={pages+=it}))
+            AdminScreen(model,AdminUiActions(select={selected+=it},page={pages+=it},invitations={invitations++}))
         }}
+        scroll("admin-invitations")
+        compose.onNodeWithTag("admin-invitations").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, invitations); assertTrue(selected.isEmpty() && pages.isEmpty()) }
         scroll("admin-device-device-00")
         compose.onNodeWithTag("admin-device-device-00").performClick()
         scroll("admin-devices-next")
@@ -98,6 +103,7 @@ class AdminNativeUiTest {
         scroll("admin-device-device-a");compose.onNodeWithTag("admin-device-device-a").assertIsNotEnabled()
         scroll("admin-runtime-unknown");compose.onNodeWithTag("admin-runtime-unknown")
             .assertTextEquals("Текущее состояние неизвестно: отчёт ещё не получен.")
+        scroll("admin-invitations");compose.onNodeWithTag("admin-invitations").assertIsNotEnabled()
         scroll("admin-issues-only");compose.onNodeWithTag("admin-issues-only").assertIsNotEnabled()
         scroll("admin-logout");compose.onNodeWithTag("admin-logout").assertIsEnabled().performClick()
         compose.runOnIdle {assertEquals(1,logout)}
@@ -119,6 +125,11 @@ class AdminNativeUiTest {
     }
     @Test fun documentDecoderBoundsUtf8AndSplitsFullTextOffMainWithoutBreakingSurrogates():Unit=runBlocking(Dispatchers.IO) {
         val prefix="{\"device\":\"device-a\",\"data\":\"";val suffix="\"}"
+        val owner = io.syn443.identity.Identity.hash("inventory-test".toByteArray())
+        val wire = """{"device":"device-a","owner":"$owner","layers":[{"changes":[{"value":1e0},{"value":30.125}],"permissions":[{"choices":[1e-308]}]}]}"""
+        val layered = AdminWire.document(wire.toByteArray(), AdminReadAction.CONFIGURATION, "device-a")
+        assertEquals(owner, layered.owner)
+        assertEquals(wire, layered.chunks.joinToString(""))
         val nearBoundary=prefix+"x".repeat(2047-prefix.length)+"\uD83D\uDE00"+"tail"+suffix
         val unicode=AdminWire.document(nearBoundary.toByteArray(),AdminReadAction.CONFIGURATION,"device-a")
         assertEquals(nearBoundary,unicode.chunks.joinToString(""))

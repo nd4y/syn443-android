@@ -51,6 +51,128 @@ class NetBirdProbeEvidenceTest {
         assertNull(read(NetBirdReportFixture.overlay(total = 0)).probePage)
     }
 
+    private fun finishedEcho(source: JSONObject, replies: Int, noReply: Int, ageMs: Long = 0L): JSONObject {
+        val finish = Instant.ofEpochMilli(now - ageMs)
+        source.getJSONObject("diagnostics").put("started", finish.minusSeconds(1).toString())
+            .put("finished", finish.toString())
+            .put("echo_counts", JSONObject().put("replies", replies).put("no_reply", noReply.toLong()))
+        return source
+    }
+
+    @Test fun echoTotalsCoverAllRetainedPagesAndPartialTail() {
+        fun totals(report: NetBirdPresentation.Report, total: Int, retained: Int,
+                   replies: Int, noReply: Int, unprobed: Int) {
+            val result = checkNotNull(report.echoTotals)
+            assertEquals(total, result.total)
+            assertEquals(retained, result.retained)
+            assertEquals(replies, result.replies)
+            assertEquals(noReply, result.noReply)
+            assertEquals(unprobed, result.unprobed)
+        }
+
+        for (page in 0..1) {
+            val source = NetBirdReportFixture.overlay(total = 17, diagnosticPage = page)
+                .put("snapshotAgeMs", 25_000)
+            val job = source.getJSONObject("diagnostics")
+            if (page == 0) job.getJSONArray("results").getJSONObject(0).put("state", "no_reply")
+            // Job evidence has its own receipt, even without a current SDK connection sample.
+            if (page == 1) source.remove("peer_state")
+            finishedEcho(source, 16, 1, if (page == 0) 0L else 60_000L)
+            val report = read(source)
+            totals(report, 17, 17, 16, 1, 0)
+            val visible = if (page == 0) NetBirdPresentation.ProbePage(1, 16, 17, 15, 1, 0)
+                else NetBirdPresentation.ProbePage(17, 17, 17, 1, 0, 0)
+            assertEquals(visible, report.probePage)
+            job.remove("echo_counts")
+            val legacy = read(source)
+            assertNull(legacy.echoTotals)
+            assertEquals(visible, legacy.probePage)
+            assertEquals(report.coverage, legacy.coverage)
+        }
+
+        val tail = NetBirdReportFixture.overlay(total = 1027, retained = 3)
+        val job = tail.getJSONObject("diagnostics")
+        job.getJSONObject("view").put("start", 1024)
+        val rows = job.getJSONArray("results")
+        rows.getJSONObject(1).put("state", "no_reply")
+        rows.getJSONObject(2).put("state", "not_sent")
+        val coverage = job.getJSONObject("coverage").put("checked", 2).put("unprobed", 1025)
+        val partial = read(finishedEcho(tail, 1, 1))
+        totals(partial, 1027, 3, 1, 1, 1025)
+        assertEquals(NetBirdPresentation.ProbePage(1025, 1027, 1027, 1, 1, 1), partial.probePage)
+        for (index in 0..1) rows.getJSONObject(index).put("state", "not_sent")
+        coverage.put("checked", 0).put("unprobed", 1027)
+        totals(read(finishedEcho(tail, 0, 0)), 1027, 3, 0, 0, 1027)
+        coverage.put("planned", 0)
+        assertNull(read(tail).echoTotals)
+    }
+
+    @Test fun inconsistentEchoTotalsNeverReplaceVisibleEvidence() {
+        fun source() = finishedEcho(mixed(), 1, 1)
+        val valid = read(source())
+        assertNotNull(valid.echoTotals)
+        assertNotNull(valid.probePage)
+        fun invalidCounts(edit: (JSONObject) -> Unit) {
+            val overlay = source()
+            edit(overlay.getJSONObject("diagnostics"))
+            val result = read(overlay)
+            assertNull(result.echoTotals)
+            assertEquals(valid.probePage, result.probePage)
+            assertEquals(valid.coverage, result.coverage)
+            assertEquals(valid.diagnostics.rows, result.diagnostics.rows)
+        }
+        for (key in listOf("replies", "no_reply")) {
+            invalidCounts { it.getJSONObject("echo_counts").remove(key) }
+            for (bad in listOf(-1, 0, 2, Int.MAX_VALUE, 4_294_967_297L, 1.0, 1.5, "1", true, JSONObject.NULL)) {
+                invalidCounts { it.getJSONObject("echo_counts").put(key, bad) }
+            }
+        }
+        invalidCounts { it.getJSONObject("echo_counts").put("extra", 0) }
+        for (bad in listOf("1", 1, true, JSONObject.NULL)) invalidCounts { it.put("echo_counts", bad) }
+
+        // The global sum is correct, but it excludes the only result visible on the second page.
+        for (reply in listOf(true, false)) {
+            val overlay = NetBirdReportFixture.overlay(total = 17, diagnosticPage = 1)
+            if (!reply) overlay.getJSONObject("diagnostics").getJSONArray("results")
+                .getJSONObject(0).put("state", "no_reply")
+            val page = checkNotNull(read(overlay).probePage)
+            val rejected = read(if (reply) finishedEcho(overlay, 0, 17) else finishedEcho(overlay, 17, 0))
+            assertNull(rejected.echoTotals)
+            assertEquals(page, rejected.probePage)
+        }
+
+        fun invalidJob(edit: (JSONObject) -> Unit) {
+            val overlay = source()
+            edit(overlay.getJSONObject("diagnostics"))
+            assertNull(read(overlay).echoTotals)
+        }
+        for (state in listOf("preparing", "running", "completed", "cancelled", "no_peers", "unavailable", "unknown"))
+            invalidJob { it.put("state", state) }
+        for (flag in listOf("stale", "metadata_unknown")) {
+            invalidJob { it.remove(flag) }
+            for (bad in listOf(true, "false", 0, JSONObject.NULL)) invalidJob { it.put(flag, bad) }
+        }
+        for (field in listOf("started", "finished")) {
+            invalidJob { it.remove(field) }
+            invalidJob { it.put(field, Instant.ofEpochMilli(now + 1L).toString()) }
+            invalidJob { it.put(field, now) }
+        }
+        invalidJob { it.put("finished", Instant.ofEpochMilli(now - 1001L).toString()) }
+        invalidJob { it.getJSONObject("coverage").put("unprobed", 0) }
+        invalidJob { it.getJSONObject("view").put("shown", 2) }
+        invalidJob { it.getJSONArray("results").getJSONObject(0).put("ip_valid", false) }
+        invalidJob { it.getJSONArray("results").getJSONObject(2).put("state", "unknown") }
+        val old = read(finishedEcho(mixed(), 1, 1, 60_001L))
+        assertNull(old.echoTotals)
+        assertEquals(valid.probePage, old.probePage)
+        assertNull(NetBirdPresentation.read(source(), now, snapshotExpired = true).echoTotals)
+        assertNull(read(source().put("snapshotAgeMs", 25_001)).echoTotals)
+        assertNull(read(source().also { it.remove("active") }).echoTotals)
+        for (bad in listOf(false, "true", 1, JSONObject.NULL))
+            assertNull(read(source().put("active", bad)).echoTotals)
+        assertNull(read(finishedEcho(NetBirdReportFixture.overlay(total = 0), 0, 0)).echoTotals)
+    }
+
     @Test fun malformedOrRetiredJobsNeverPublishCurrentReplyTotals() {
         val source = mixed().put("snapshotAgeMs", 25_000)
         val job = source.getJSONObject("diagnostics").put("has_more", true)

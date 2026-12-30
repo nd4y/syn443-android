@@ -102,6 +102,309 @@ class LocalSubscriptionJournalTest {
                                               update: LocalSubscriptionRefresh.Observation) =
         record(base, source.index, update)
 
+    private fun Reply.withUsage(value: String) =
+        copy(headers = headers + ("SYN443-Feed-Usage" to listOf(value)))
+
+    @Test fun countersNeverAuthorizeAccessAndOnlyBelongToTheirMeasuredSource() {
+        val panel = twoSources(60, 1440)
+        val feed = panel.subscriptions[0]
+        val sibling = panel.subscriptions[1]
+        val at = 1_000_523L
+        val began = at - 400L
+        val seen = began - 123L
+        val base = accessReply("v1;quota=ok;expires=4000").withAge("123")
+        val numbers = "v1;used=18446744073709551614;total=18446744073709551615;ageMs=123"
+        val backup = panel.withAddresses(mapOf(0 to mapOf(key to address())))
+        fun read(r: Reply) = LocalSubscriptionRefresh.observe(panel, feed, r, at, 0, began)
+        val confirmed = read(base.withUsage(numbers))
+        assertEquals("ok", confirmed.result)
+        assertTrue(confirmed.quotaVerified)
+        assertEquals(seen, checkNotNull(confirmed.usage).observedAtMs)
+        for (r in listOf(
+            base, base.withUsage(numbers + ";other=1"), base.withUsage(numbers.replace("123", "124")),
+            base.withUsage("v1;used=10;total=9;ageMs=123"),
+            base.copy(headers = base.headers + ("SYN443-Feed-Usage" to listOf(numbers, numbers))),
+            base.withUsage(numbers).copy(headers = base.withUsage(numbers).headers - "SYN443-Feed-Age-Ms"),
+            accessReply("v1;quota=unknown;expires=4000").withAge("123").withUsage(numbers),
+        )) {
+            val result = read(r)
+            assertEquals("ok", result.result)
+            assertEquals(confirmed.patch, result.patch)
+            assertEquals(confirmed.expiry, result.expiry)
+            assertNull(result.usage)
+        }
+        // Untrusted optional numbers never clear a block or authorize an address.
+        val blocked = accessReply("v1;quota=spent;expires=0", 204).withAge("123")
+        val unchanged = read(blocked.withUsage(numbers))
+        assertEquals("exhausted", unchanged.result)
+        assertNull(unchanged.usage)
+        assertNull(unchanged.patch)
+        val siblingKey = sibling.expected.single()
+        journal().save(panel, feed, confirmed)
+        val switched = panel.subscription(0, LocalSubscription.DIRECT)
+        val row = journal().describeAt(switched, at).getJSONObject(0)
+        val sample = row.getJSONObject("usage")
+        assertEquals("18446744073709551614", sample.get("used"))
+        assertEquals("18446744073709551615", sample.get("total"))
+        assertEquals(seen, sample.getLong("observedAtMs"))
+        assertEquals(at, sample.getLong("receivedAtMs"))
+        assertEquals(4_000_000L, sample.getLong("validUntilMs"))
+        assertEquals(setOf("used", "total", "observedAtMs", "receivedAtMs", "validUntilMs", "validUntilElapsedMs"),
+            sample.keys().asSequence().toSet())
+        assertFalse(journal().describeAt(switched, at).getJSONObject(1).has("usage"))
+        assertEquals(backup.digest, journal().project(panel, 1001L).digest)
+        val prior = 1_001_000L
+        journal().record(panel, 1, "ok", prior, patch = mapOf(siblingKey to address()), evidenceTimeMs = prior)
+        // The expiry is older than the active subscription. The exhaustion
+        // is newer and belongs to the second source only.
+        val dual = accessReply("v1;quota=spent;expires=2000", 204, siblingKey).withAge("3000")
+            .withUsage("v1;used=11;total=10;ageMs=100")
+            .let { it.copy(headers = it.headers + ("SYN443-Feed-Bounds-Ms" to listOf("v1;quota=100;expires=3000"))) }
+        val update = LocalSubscriptionRefresh.observe(panel, sibling, dual, prior + 1000, 0)
+        journal().save(panel, sibling, update)
+        val result = journal().describeAt(panel, prior + 1001)
+        assertEquals(sample.getString("used"), result.getJSONObject(0).getJSONObject("usage").get("used"))
+        val second = result.getJSONObject(1)
+        assertTrue(second.getBoolean("quotaBlocked"))
+        assertFalse(second.has("effectiveUntilSeconds"))
+        assertEquals("11", second.getJSONObject("usage").getString("used"))
+        assertEquals(prior + 900, second.getJSONObject("usage").getLong("observedAtMs"))
+        assertEquals(backup.digest, journal().project(panel, 1003L).digest)
+        assertFalse(File(folder.root, "vpn-local-addresses.enc").readBytes().decodeToString().contains("18446744073709551614"))
+        assertFalse(panel.describe().toString().contains("18446744073709551614"))
+        journal().record(panel, 0, "denied", prior + 3000)
+        val denied = journal().describeAt(panel, prior + 3000)
+        assertFalse(denied.getJSONObject(0).has("usage"))
+        assertTrue(denied.getJSONObject(1).getBoolean("quotaBlocked"))
+        assertEquals(panel.digest, journal().project(panel, 1004L).digest)
+    }
+
+    @Test fun providerSamplesExpireOnEitherClockWithoutLosingAConfirmedAddress() {
+        val base = plan()
+        val feed = base.subscriptions.single()
+        val at = 1_000_123L
+        val measured = at - 20_000L
+        val until = measured + 3_600_000L
+        val cutoff = 7_000_000L + until - at
+        val reply = accessReply("v1;quota=ok;expires=0").withAge("20000")
+            .withUsage("v1;used=0;total=0;ageMs=20000")
+        val update = LocalSubscriptionRefresh.observe(base, feed, reply, at, 0)
+        val digest = base.withAddresses(mapOf(0 to mapOf(key to address()))).digest
+        var tick = 7_000_000L
+        var boot = 13
+        fun open(dir: File) = LocalSubscriptionJournal(dir, { boot }, { tick }) { secret }
+        fun fresh(): File {
+            tick = 7_000_000L
+            boot = 13
+            val dir = folder.newFolder()
+            open(dir).save(base, feed, update)
+            return dir
+        }
+        fun shown(dir: File, ms: Long) = open(dir).describeAt(base, ms).getJSONObject(0).has("usage")
+        for (case in 0..5) {
+            val dir = fresh()
+            val sample = open(dir).describeAt(base, at).getJSONObject(0).getJSONObject("usage")
+            assertEquals("0", sample.get("total"))
+            assertEquals(until, sample.getLong("validUntilMs"))
+            assertEquals(cutoff, sample.getLong("validUntilElapsedMs"))
+            assertTrue(shown(dir, until - 1L))
+            when (case) {
+                0 -> assertFalse(shown(dir, until))
+                1 -> assertFalse(shown(dir, at - 1L))
+                2 -> { tick = cutoff - 1L; assertTrue(shown(dir, at + 1000)); tick++; assertFalse(shown(dir, at + 1000)) }
+                3 -> { boot++; assertFalse(shown(dir, at + 1L)) }
+                4 -> { tick--; assertFalse(shown(dir, at + 1L)) }
+                5 -> { boot = -1; assertFalse(shown(dir, at + 1L)) }
+            }
+            boot = 13
+            tick = 7_000_000L
+            assertFalse(shown(dir, at))
+            assertEquals(digest, open(dir).project(base, 1001L).digest)
+        }
+        val dir = fresh()
+        val unknown = LocalSubscriptionRefresh.observe(base, feed,
+            accessReply("v1;quota=ok;expires=0").withAge("0"), at + 1L, 0)
+        open(dir).save(base, feed, unknown)
+        assertFalse(shown(dir, at + 1L))
+        assertEquals(digest, open(dir).project(base, 1001L).digest)
+    }
+
+    @Test fun responseTimePrecedesDecoderContentionAndCancellationClearsTheBody(): Unit = runBlocking {
+        val panel = plan()
+        val source = panel.subscriptions.single()
+        val receivedAt = 4_000_000L
+        val receivedTick = 7_000_000L
+        val started = receivedAt - 100L
+        var wall = receivedAt
+        var tick = receivedTick
+        var checks = 0
+        val route = object : HttpRoute by TestNetwork() {
+            override fun check() {
+                checks++
+                if (checks == 1) {
+                    // Revalidating ownership can itself wait for the journal lock.
+                    wall += 5L
+                    tick += 500L
+                }
+            }
+        }
+        // At receipt, exactly one second of this hourly measurement remains.
+        fun reply() = accessReply("v1;quota=ok;expires=7200").withAge("3598900")
+            .withUsage("v1;used=2;total=10;ageMs=3598900")
+        val response = reply()
+        val decoder = kotlinx.coroutines.sync.Mutex(locked = true)
+        val stamped = CompletableDeferred<Unit>()
+        var fetchThread: Thread? = null
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            LocalSubscriptionRefresh.fetchAndObserve(panel, source, 0L, started, route, decoder,
+                elapsedMs = { assertSame(fetchThread, Thread.currentThread()); tick },
+                wallMs = {
+                    assertSame(fetchThread, Thread.currentThread())
+                    wall.also { stamped.complete(Unit) }
+                }) {
+                fetchThread = Thread.currentThread()
+                response
+            }
+        }
+        try {
+            kotlinx.coroutines.withTimeout(5_000L) { stamped.await() }
+            assertFalse(pending.isCompleted)
+            assertEquals(0, checks)
+            wall += 5L
+            tick += 1_500L
+        } finally { decoder.unlock() }
+        val update = pending.await()
+        assertTrue(response.body.isNotEmpty() && response.body.all { it == 0.toByte() })
+        assertEquals(2, checks)
+        assertEquals("ok", update.result)
+        assertEquals(receivedAt, update.at)
+        val usage = checkNotNull(update.usage)
+        assertEquals(receivedTick, checkNotNull(usage.receivedElapsedMs))
+        assertEquals(receivedAt + 1_000L, usage.observedAtMs + 3_600_000L)
+        assertEquals(10L, wall - receivedAt)
+        assertEquals(2_000L, tick - receivedTick)
+        fun open() = LocalSubscriptionJournal(folder.root, { 13 }, { tick }) { secret }
+        open().record(panel, 0, update, maintenanceAtMs = wall)
+        val row = open().describeAt(panel, wall).getJSONObject(0)
+        assertEquals(receivedAt, row.getLong("updatedAt"))
+        assertEquals(receivedAt, row.getLong("attemptedAtMs"))
+        assertEquals(7200L, row.getLong("effectiveUntilSeconds"))
+        assertFalse(row.has("usage"))
+        assertEquals(panel.withAddresses(mapOf(0 to mapOf(key to address()))).digest,
+            open().project(panel, 4_001L).digest)
+
+        // Cancellation may win either before IO hands off the reply or while decoding is queued.
+        for (atHandoff in listOf(true, false)) {
+            val late = reply()
+            val blocked = kotlinx.coroutines.sync.Mutex(locked = true)
+            val captured = CompletableDeferred<Unit>()
+            val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+                val job = checkNotNull(coroutineContext[kotlinx.coroutines.Job])
+                LocalSubscriptionRefresh.fetchAndObserve(panel, source, 0L, started, route, blocked,
+                    elapsedMs = { receivedTick }, wallMs = { captured.complete(Unit); receivedAt }) {
+                    if (atHandoff) job.cancel()
+                    late
+                }
+            }
+            try {
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    if (!atHandoff) {
+                        captured.await()
+                        cancelled.cancel()
+                    }
+                    cancelled.join()
+                }
+                assertTrue(cancelled.isCancelled)
+                assertTrue(late.body.isNotEmpty() && late.body.all { it == 0.toByte() })
+                assertEquals(2, checks)
+            } finally { blocked.unlock() }
+        }
+    }
+
+    @Test fun delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance() {
+        val panel = twoSources(60, 1440)
+        val other = listOf(8, 8, 8, 8).joinToString(".")
+        val firstPatch = mapOf(0 to mapOf(key to address()))
+        val both = panel.withAddresses(firstPatch + (1 to mapOf(panel.subscriptions[1].expected.single() to other)))
+        val boot = 13
+        val firstTick = 7_000_001L
+        var tick = firstTick
+        fun open(dir: File) = LocalSubscriptionJournal(dir, { boot }, { tick }) { secret }
+        fun response(index: Int, at: Long, age: Long, expiry: Long, receivedTick: Long? = null): LocalSubscriptionRefresh.Observation {
+            val source = panel.subscriptions[index]
+            val reply = accessReply("v1;quota=ok;expires=$expiry", slot = source.expected.single())
+                .withPanelServer(if (index == 0) address() else other).withAge(age.toString())
+                .withUsage("v1;used=${index + 1};total=10;ageMs=$age")
+            return LocalSubscriptionRefresh.observe(panel, source, reply, at, 0,
+                receivedElapsedMs = receivedTick).also {
+                assertEquals("ok", it.result)
+                assertEquals(at - age, checkNotNull(it.usage).observedAtMs)
+            }
+        }
+
+        // Both replies arrived before the first source acquired the journal lock.
+        // With a measured receipt, a longer monotonic pause cannot extend the counter's lifetime.
+        for (extraPause in listOf(0L, 240L)) {
+            val dir = folder.newFolder()
+            val first = response(0, 100_001L, 11L, 4000L, if (extraPause == 0L) null else firstTick)
+            val second = response(1, 100_002L, 17L, 7200L)
+            tick = firstTick + 1L
+            open(dir).record(panel, 1, second)
+            val committed = 100_010L
+            tick = firstTick + (committed - first.at) + extraPause
+            open(dir).record(panel, 0, first, maintenanceAtMs = committed)
+
+            fun verify(wall: Long, visible: Boolean) {
+                val rows = open(dir).describeAt(panel, wall, running = true, activePlan = both)
+                for ((index, update) in listOf(first, second).withIndex()) {
+                    val row = rows.getJSONObject(index)
+                    assertEquals("ok", row.getString("result"))
+                    assertEquals("current", row.getString("vpnAddresses"))
+                    assertEquals(update.at, row.getLong("updatedAt"))
+                    assertEquals(update.at, row.getLong("attemptedAtMs"))
+                    assertEquals(update.expiry, row.getLong("effectiveUntilSeconds"))
+                    assertEquals(visible, row.has("usage"))
+                    if (!visible) continue
+                    val usage = row.getJSONObject("usage")
+                    val observed = checkNotNull(update.usage).observedAtMs
+                    val until = if (index == 0) observed + 3_600_000L else 7_200_000L
+                    val receivedTick = firstTick + index
+                    assertEquals((index + 1).toString(), usage.get("used"))
+                    assertEquals("10", usage.get("total"))
+                    assertEquals(observed, usage.getLong("observedAtMs"))
+                    assertEquals(update.at, usage.getLong("receivedAtMs"))
+                    assertEquals(until, usage.getLong("validUntilMs"))
+                    assertEquals(receivedTick + until - update.at, usage.getLong("validUntilElapsedMs"))
+                }
+            }
+            verify(committed, true)
+            tick++
+            verify(first.at - 1L, false)
+            tick++
+            verify(committed + 1L, false)
+            assertEquals(both.digest, open(dir).project(panel, 101L).digest)
+        }
+
+        // The first read after a delayed commit already sees corrected wall time.
+        // Neither the counter period nor a retired address lease can restart on that read.
+        for (leaseExpired in listOf(false, true)) {
+            val dir = folder.newFolder()
+            val late = response(0, 3_700_999L, if (leaseExpired) 0L else 3_599_999L,
+                if (leaseExpired) 3701L else 4000L)
+            tick = 10_601_001L
+            open(dir).record(panel, 0, late.result, late.at, late.expiry, late.patch, late.quotaVerified,
+                late.evidenceTimeMs, reportedExpiry = late.reportedExpiry, usage = late.usage,
+                maintenanceAtMs = 3_701_001L)
+            val row = open(dir).describeAt(panel, late.at).getJSONObject(0)
+            assertFalse(row.has("usage"))
+            assertEquals(late.at, row.getLong("attemptedAtMs"))
+            assertEquals(late.expiry, row.getLong("effectiveUntilSeconds"))
+            assertEquals(if (leaseExpired) "expired" else "ok", row.getString("result"))
+            val expected = if (leaseExpired) panel else panel.withAddresses(firstPatch)
+            assertEquals(expected.digest, open(dir).project(panel, 3701L).digest)
+        }
+    }
+
     @Test fun panelFirstAndDirectAreExplicitAndPrivate() {
         val base = plan()
         val feed = base.subscriptions.single()
@@ -1148,6 +1451,225 @@ class LocalSubscriptionJournalTest {
             "expired", "expired", inherited = true)
     }
 
+    @Test fun sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts() {
+        val panel = twoSources(60, 1440)
+        val hour = 3_600_000L
+        val day = 24 * hour
+        val start = 1_800_000_000_123L
+        val firstTick = 7_000_000L
+        var tick = firstTick
+        fun open() = LocalSubscriptionJournal(folder.root, { 17 }, { tick }) { secret }
+
+        val update = LocalSubscriptionRefresh.observe(panel, panel.subscriptions[0], panelReply(key),
+            start, 0L, receivedElapsedMs = tick)
+        assertEquals("ok", update.result)
+        assertNull(update.usage)
+        assertEquals(firstTick, checkNotNull(update.attemptElapsedMs))
+        open().record(panel, 0, update)
+        assertEquals(hour, checkNotNull(open().poll(panel.subscriptions[0], start + day)).timing.delayMs)
+        tick += 375L
+        open().record(panel, 1, "failed", start + 375L, attemptElapsedMs = tick)
+
+        fun verify(wall: Long, hourly: Long, daily: Long) {
+            val schedule = open().schedule(panel, wall)
+            val rows = open().describeAt(panel, wall)
+            assertEquals(start, rows.getJSONObject(0).getLong("updatedAt"))
+            for ((index, remaining) in listOf(hourly, daily).withIndex()) {
+                val source = panel.subscriptions[index]
+                val expected = LocalSubscriptionTiming(index, source.minutes.toLong(), remaining, false)
+                assertEquals(expected, schedule[index])
+                assertEquals(expected, checkNotNull(open().poll(source, wall)).timing)
+                val row = rows.getJSONObject(index)
+                if (remaining > 0) {
+                    assertEquals(wall + remaining, row.getLong("nextAttemptAtMs"))
+                    assertFalse(open().admit(panel, index, wall, dispatchElapsedMs = tick))
+                } else assertEquals(0L, row.getLong("nextAttemptAtMs"))
+            }
+        }
+
+        // Reopening never restarts either interval, even if the device date is corrected twice.
+        verify(start + 3 * day, hour - 375L, day)
+        tick = firstTick + hour - 1
+        verify(start + 3 * day, 1L, day - hour + 376L)
+        tick++
+        verify(start - day, 0L, day - hour + 375L)
+        tick++
+        verify(start - day + 1, 0L, day - hour + 374L)
+        tick = firstTick + 375L + day - 1
+        verify(start + 4 * day, 0L, 1L)
+        tick++
+        verify(start - day, 0L, 0L)
+        assertTrue(open().admit(panel, 1, start - day, dispatchElapsedMs = tick))
+    }
+
+    @Test fun interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines() {
+        val panel = plan()
+        val direct = panel.subscription(0, LocalSubscription.DIRECT)
+        val provider = direct.subscriptions.single()
+        val cache = panel.subscriptions.single()
+        val hour = 3_600_000L
+        val start = 1_800_000_000_123L
+        val firstTick = 7_000_000L
+        var tick = firstTick
+        fun open() = LocalSubscriptionJournal(folder.root, { 19 }, { tick }) { secret }
+        fun status(wall: Long) = open().describeAt(direct, wall).getJSONObject(0)
+
+        // The direct request was sent, then the process died before recording its result.
+        assertTrue(open().admit(direct, 0, start, dispatchElapsedMs = tick))
+        tick += 60_000L
+        assertTrue(checkNotNull(open().poll(cache, start + 60_000L)).timing.firstAttempt)
+        open().record(panel, 0, "failed", start + 60_000L, attemptElapsedMs = tick)
+        tick = firstTick + hour - 1
+        val ahead = start + 5 * hour
+        val pending = status(ahead)
+        assertEquals(start, pending.getLong("unconfirmedAtMs"))
+        assertEquals(ahead + 1L, pending.getLong("nextAttemptAtMs"))
+        assertFalse(pending.has("attemptedAtMs"))
+        assertFalse(open().admit(direct, 0, ahead, dispatchElapsedMs = tick))
+
+        // A new dispatch succeeds exactly at its own deadline. Its response is received
+        // after another wall-clock correction, while elapsed time keeps increasing.
+        tick++
+        assertTrue(open().admit(direct, 0, ahead, dispatchElapsedMs = tick))
+        val completed = start - hour
+        tick += 250L
+        val completedTick = tick
+        open().record(direct, 0, "failed", completed, attemptElapsedMs = tick)
+        val received = status(completed)
+        assertFalse(received.has("unconfirmedAtMs"))
+        assertEquals(completed, received.getLong("attemptedAtMs"))
+        assertEquals(completed + hour, received.getLong("nextAttemptAtMs"))
+        assertEquals(hour, checkNotNull(open().poll(provider, completed)).timing.delayMs)
+
+        // The panel is immediately eligible after a completed direct request.
+        // Its response must not erase the provider's independent deadline.
+        tick += 10L
+        assertTrue(checkNotNull(open().poll(cache, completed + 10L)).timing.firstAttempt)
+        assertTrue(open().admit(panel, 0, completed + 10L, dispatchElapsedMs = tick))
+        open().record(panel, 0, "failed", completed + 10L, attemptElapsedMs = tick)
+        val waiting = status(ahead)
+        assertFalse(waiting.has("unconfirmedAtMs"))
+        assertFalse(waiting.has("attemptedAtMs"))
+        assertEquals(ahead + hour - 10L, waiting.getLong("directAllowedAtMs"))
+        assertEquals(waiting.getLong("directAllowedAtMs"), waiting.getLong("nextAttemptAtMs"))
+        tick = completedTick + hour - 1L
+        assertEquals(1L, checkNotNull(open().poll(provider, ahead)).timing.delayMs)
+        assertFalse(open().admit(direct, 0, ahead, dispatchElapsedMs = tick))
+        tick++
+        val due = status(completed)
+        assertFalse(due.has("directAllowedAtMs"))
+        assertEquals(0L, due.getLong("nextAttemptAtMs"))
+        assertTrue(open().admit(direct, 0, completed, dispatchElapsedMs = tick))
+    }
+
+    @Test fun legacyAndRebootedAttemptsUseWallWhileNewFailuresUseElapsed(): Unit = runBlocking {
+        val panel = twoSources(60, 1440)
+        val source = panel.subscriptions.first()
+        val hour = 3_600_000L
+        val day = 24 * hour
+        val start = 1_800_000_000_123L
+        var boot = 20
+        var tick = 7_000_000L
+        fun open() = LocalSubscriptionJournal(folder.root, { boot }, { tick }) { secret }
+
+        // The original journal had only wall times for completed and interrupted attempts.
+        open().record(panel, 0, "failed", start)
+        assertTrue(open().admit(panel, 1, start))
+        tick += 2 * day
+        val legacy = open().schedule(panel, start + hour - 1)
+        assertEquals(listOf(1L, day - hour + 1L), legacy.map { it.delayMs })
+        val rows = open().describeAt(panel, start + hour - 1)
+        for (i in 0..1) assertFalse(rows.getJSONObject(i).has("nextAttemptAtMs"))
+        assertEquals(start, rows.getJSONObject(1).getLong("unconfirmedAtMs"))
+
+        // A transport failure before HTTP dispatch still has its own completion time.
+        val failureAt = start + hour + 250L
+        val failureTick = tick + 250L
+        val completed = LocalSubscriptionRefresh.refreshDue(source, { true },
+            { open().poll(source, start + hour) },
+            { slot, update ->
+                assertEquals("failed", update.result)
+                assertEquals(failureAt, update.at)
+                assertEquals(failureTick, checkNotNull(update.attemptElapsedMs))
+                open().save(panel, slot, update)
+            }, { throw AssertionError("Legacy interval did not end") }, { emptySet() },
+            failureTimeMs = { failureAt }, failureElapsedMs = { tick },
+        ) { _, _, _ ->
+            tick = failureTick
+            throw DeliveryException(DeliveryFailure.TLS)
+        }
+        assertEquals(true, completed)
+        val forward = failureAt + day
+        tick += hour - 1
+        assertEquals(1L, checkNotNull(open().poll(source, forward)).timing.delayMs)
+        assertEquals(forward + 1L, open().describeAt(panel, forward).getJSONObject(0).getLong("nextAttemptAtMs"))
+        assertTrue(open().admit(panel, 1, forward, dispatchElapsedMs = tick))
+
+        // Elapsed values from another boot are incomparable, even if the new uptime is greater.
+        boot++
+        tick += 2 * day
+        val wall = failureAt + hour - 1
+        assertEquals(listOf(1L, day), open().schedule(panel, wall).map { it.delayMs })
+        val rebooted = open().describeAt(panel, wall)
+        for (i in 0..1) assertFalse(rebooted.getJSONObject(i).has("nextAttemptAtMs"))
+        assertEquals(forward, rebooted.getJSONObject(1).getLong("unconfirmedAtMs"))
+        assertEquals(0L, checkNotNull(open().poll(source, wall + 1)).timing.delayMs)
+        assertFalse(open().admit(panel, 1, forward + day - 1, dispatchElapsedMs = tick))
+        assertTrue(open().admit(panel, 1, forward + day, dispatchElapsedMs = tick))
+    }
+
+    @Test fun currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts() {
+        val panel = plan()
+        val hour = 3_600_000L
+        val old = 1_800_000_000_123L
+        val sent = old + hour
+        for (legacy in listOf(true, false)) for (direct in listOf(false, true)) {
+            val directory = folder.newFolder()
+            val active = if (direct) panel.subscription(0, LocalSubscription.DIRECT) else panel
+            val source = active.subscriptions.single()
+            var boot = 21
+            var tick = 2 * hour
+            fun open() = LocalSubscriptionJournal(directory, { boot }, { tick }) { secret }
+
+            open().record(active, 0, "failed", old, attemptElapsedMs = if (legacy) null else tick)
+            if (direct) {
+                // A panel result hides the previous direct attempt but keeps its provider interval.
+                tick += 10L
+                open().record(panel, 0, "failed", old + 10L, attemptElapsedMs = if (legacy) null else tick)
+            }
+            if (!legacy) boot++
+            val dispatchedTick = if (legacy) 3 * hour else 60_000L
+            tick = dispatchedTick - 1
+            assertEquals(1L, checkNotNull(open().poll(source, sent - 1)).timing.delayMs)
+            assertFalse(open().admit(active, 0, sent - 1, dispatchElapsedMs = tick))
+            tick++
+            assertTrue(open().admit(active, 0, sent, dispatchElapsedMs = tick))
+
+            // No response survived the process. The older wall-only attempt was
+            // already due at dispatch, even if the date now precedes that attempt.
+            val rewound = old - 2 * hour
+            fun verify(age: Long, remaining: Long) {
+                tick = dispatchedTick + age
+                val wall = rewound + age
+                val expected = LocalSubscriptionTiming(0, 60L, remaining, false)
+                assertEquals(expected, checkNotNull(open().poll(source, wall)).timing)
+                assertEquals(expected, open().schedule(active, wall).single())
+                val row = open().describeAt(active, wall).getJSONObject(0)
+                assertEquals(sent, row.getLong("unconfirmedAtMs"))
+                assertEquals(if (remaining > 0) wall + remaining else 0L, row.getLong("nextAttemptAtMs"))
+                if (direct && remaining > 0) {
+                    assertEquals(row.getLong("nextAttemptAtMs"), row.getLong("directAllowedAtMs"))
+                } else assertFalse(row.has("directAllowedAtMs"))
+            }
+            verify(0L, hour)
+            verify(hour - 1, 1L)
+            assertFalse(open().admit(active, 0, rewound + hour - 1, dispatchElapsedMs = tick))
+            verify(hour, 0L)
+            verify(hour + 1, 0L)
+            assertTrue(open().admit(active, 0, rewound + hour + 1, dispatchElapsedMs = tick))
+        }
+    }
+
     @Test fun dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings() {
         val panel = twoSources(60, 1440)
         val direct = panel.subscription(0, LocalSubscription.DIRECT)
@@ -1542,7 +2064,7 @@ class LocalSubscriptionJournalTest {
                 assertNull(recorded)
                 journal().save(plan, current, update)
                 recorded = update
-            }, { throw AssertionError("Source was not due") }, { emptySet() }
+            }, { throw AssertionError("Source was not due") }, { emptySet() }, failureElapsedMs = { null },
         ) { _, _, _ -> LocalSubscriptionRefresh.onPhysicalNetwork(select, request) }
         return completed to recorded
     }
@@ -1846,7 +2368,7 @@ class LocalSubscriptionJournalTest {
                     { throw AssertionError("A full source interval has passed") }, { emptySet() },
                     // Failed responses and transport errors must use the same
                     // clock as both the poll and the next interval boundary.
-                    failureTimeMs = { at },
+                    failureTimeMs = { at }, failureElapsedMs = { null },
                 ) { source, previous, _ ->
                     attempts += source.index
                     val reply = if (source.index == 0) {

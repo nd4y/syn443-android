@@ -6,6 +6,100 @@ bridge. It requires the independently integrated manifest/controller/API gates.
 No live login, mobile client registration, MFA, server ACL, physical UI or
 configuration publication is established by preparing these files.
 
+## Открыть управление
+
+На настроенном телефоне с доступом к панели нажмите «Администрирование»
+на главном экране или в меню. Выберите «Управление в приложении» для
+быстрой работы с устройствами. Если приложение запросит вход, используйте
+учётную запись администратора. Для остальных настроек выберите «Полная
+веб-панель». Кнопка «Отмена» закрывает окно без запроса к серверу.
+
+Если текущая учётная запись не показывает эти кнопки, после получения
+конфигурации откройте «Дополнительные настройки аккаунта» и выберите
+«Войти как администратор». Права этой учётной записи проверяет сервер.
+
+На телефоне без привязки откройте подписанный файл сервиса. Сверьте сервис
+и нажмите «Сохранить сервис». В разделе «Управление» выберите нужный вход.
+
+- «Панель администратора» открывает веб-панель по адресу из подписанного файла.
+- «Войти как администратор в приложении» открывает экран управления устройствами.
+  Эта кнопка появляется, если файл содержит и адрес панели, и настройки
+  мобильного входа. На экране входа нажмите «Войти как администратор».
+  Когда вход будет подготовлен, нажмите «Продолжить вход в браузере».
+
+Завершите вход в Keycloak и вернитесь в приложение. После сообщения
+«Административный вход подтверждён» загрузится список. Если приложение
+показало «Выбор сервиса устарел», нажмите «Назад» и повторно откройте вход
+в разделе «Управление». Если кнопки нет, откройте действующий файл сервиса.
+
+Если доступ остался только к другим ресурсам, полный список устройств
+будет пустым. Если сервер запретил просмотр списка, приложение уберёт
+карточку и избранное и покажет сообщение о нехватке прав. При частичном
+поиске отсутствие строки само по себе не удаляет её из избранного.
+
+Для выхода из мобильной сессии нажмите «Выйти из административной сессии».
+Сеанс веб-панели завершается отдельно.
+
+## Сравнить опубликованные настройки
+
+1. Откройте нужное устройство. Перед действием проверьте его идентификатор.
+2. Выберите «Сведения о публикации», чтобы узнать автора и время публикации.
+   Сравнение можно запросить отдельно кнопкой «Сравнить с предыдущей версией».
+   У первой публикации нет предыдущей версии.
+3. Проверьте номера версий. Сводка показывает изменения полей, их источников
+   и ограничений, отдельно режим сети и срок действия. В ней видны до восьми
+   строк и общее число изменений. Одно поле и его ограничение могут занять
+   две строки. В списке разрешённых вариантов важна точная запись числа.
+   Например, замена `60` на `60.0` меняет ограничение, даже если текущее
+   значение не изменилось. Значения самих полей сводка не показывает.
+4. Чтобы узнать, применил ли телефон настройки, посмотрите отчёт устройства.
+   Сравнение не запускает публикацию, откат или переключение VPN.
+
+После «Обновить карточку» сравнение нужно запросить заново. Если версия успела
+смениться, обновите карточку и ещё раз проверьте адресата. Для просмотра
+истории нужны права на обе публикации и их источники.
+
+## Пригласить устройство
+
+1. Войдите как администратор. Откройте список устройств и выберите
+   «Приглашения устройств». Если в списке уже выбран пользователь,
+   приложение подставит его ID. Перед выпуском проверьте получателя.
+2. Для первого телефона введите ID получателя из 43 символов. Выберите
+   срок от 1 до 10 минут и нажмите «Проверить назначение». Приложение
+   запросит у сервера действующие права. Ссылка ещё не создана.
+3. Сверьте получателя, отпечаток прав, сервис, версию и фактический срок
+   в UTC. Сервер может сократить срок. Если проверка на старом сервере
+   недоступна, нажмите «Ввести отпечаток вручную», укажите действующий
+   отпечаток прав и выберите «Проверить перед выпуском». Отпечаток ключа
+   телефона понадобится позже для подтверждения привязки.
+4. Нажмите «Выпустить приглашение». Покажите получателю QR-код на экране.
+   Если код не помещается, скопируйте ссылку отдельной кнопкой и передайте
+   её по приватному каналу. Ссылка одноразовая. Приложение не отправляет
+   её в чат. При сворачивании ссылка исчезает. Скопированная ссылка может
+   остаться в системном буфере обмена.
+5. На телефоне получателя проверьте сервис и подтвердите привязку.
+   Нажмите «Показать код и отпечаток ключа». При сворачивании приложения
+   или по истечении срока окно закроется. Если подтверждение ещё доступно,
+   после возврата нажмите кнопку снова.
+   В административном окне нажмите «Проверить состояние». Сравните отпечаток
+   ключа с экраном получателя. Введите все шесть цифр с его телефона,
+   включая начальные нули, и подтвердите привязку. Проверьте состояние
+   ещё раз. Готовность конфигурации предшествует завершению регистрации.
+6. Если для отправки ссылки вы открывали другое приложение, вернитесь
+   в «Приглашения устройств» и выберите «Проверить последнее приглашение».
+   Кнопка доступна в той же сессии, пока действует приглашение и выбранный
+   пользователь совпадает с получателем или фильтр снят. Приложение запросит
+   состояние только после нажатия. Ссылка и QR-код повторно не появятся.
+   Если кнопки нет, выберите «Проверить приглашение по ID» и введите ID
+   приглашения. Для отзыва перечитайте текущее состояние, нажмите «Отозвать
+   приглашение» и подтвердите действие. Для блокировки уже привязанного
+   устройства откройте его карточку отдельно.
+
+Если сервер не подтвердил выпуск, повторите тот же запрос в открытом окне.
+При потере ответа на подтверждение или отзыв сначала проверьте состояние.
+Если права изменились или нужен новый вход, закройте старое окно, обновите
+настройки сервиса при необходимости и заново войдите в административную сессию.
+
 ## Find a user and their devices
 
 Open **Найти пользователя** and enter the start of an account ID or leave
@@ -145,23 +239,31 @@ active policy facts; leaving the selected review discards that RAM-only result.
 
 The bridge dispatches `admin-status`, `admin-login`, `admin-logout` and
 `admin-callback` through `content://io.syn443.control`.
-Reads use a fresh32-hex operation ID plus captured administrative generation:
+Reads use a fresh 32-hex operation ID and the captured administrative generation.
 `admin-read-start` carries generation/action/target; `admin-read-result` returns
 finite state JSON and a UTF-8 `body` byte array; `admin-read-cancel` addresses only
 that operation/generation. The controller retains its own single-worker,
 authority and cancellation guarantees. UI polling exists only while foreground
-and an operation is pending, at one-second intervals with a60-second bound.
+and an operation is pending, at one-second intervals with a 60-second bound.
 Leaving the foreground cancels that UI job and clears RAM device/documents.
 No body is logged, automatically copied, saved in state or passed as an Intent
 extra. An explicit text-selection gesture is the only configuration copy path.
 
-The full web-panel shortcut captures the ordinary device login generation,
+On a phone with an enrolled VPN, the full web-panel shortcut captures
+the ordinary device login generation,
 checks `auth-admin-panel` and requests at most one `auth-admin-poll`, then polls
 only that captured generation while foreground. It does not borrow the native
 administrative generation or session. Origins are never carried in status.
 
-An explicit browser tap starts one fresh32-hex `admin-browser-start` handoff,
-then polls `admin-browser-result` at one-second intervals for at most30 seconds
+Before enrollment the native screen uses the selected service instead.
+It compares the current service generation and selection on each status
+read, and again before and after the portal lookup. A retired selection
+leaves only the Back action. A pause without a stop during an idle browser
+handoff causes a single status refresh on resume. It can load a list only
+for that same login. An ordinary stop and start already refresh the screen.
+
+An explicit browser tap starts one fresh 32-hex `admin-browser-start` handoff,
+then polls `admin-browser-result` at one-second intervals for at most 30 seconds
 while foreground. The controller revalidates current signed discovery and
 authorization on its worker before exposing the one-use URL. There is no cached
 `admin-browser` fallback. The UI carries the controller's original

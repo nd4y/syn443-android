@@ -35,6 +35,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.AdminControl", "io.syn443.identity.AdminControl.Read", "io.syn443.identity.AdminActivation", "io.syn443.identity.AdminDeviceSummary", "io.syn443.identity.AdminDevicePage", "io.syn443.identity.AdminUserPage",
             "io.syn443.identity.AdminDiagnosticWindow", "io.syn443.identity.AdminDiagnosticResult", "io.syn443.identity.AdminDiagnostics",
             "io.syn443.identity.AdminRevocationStatus", "io.syn443.identity.AdminRevocationReview", "io.syn443.identity.AdminRevocationReceipt",
+            "io.syn443.identity.AdminInvitationRecipient", "io.syn443.identity.AdminInvitationIssue", "io.syn443.identity.AdminInvitationSnapshot", "io.syn443.identity.AdminInvitationWire", "io.syn443.identity.AdminInvitationResult",
             "io.syn443.identity.AdminDeviceConfiguration", "io.syn443.identity.AdminRuntimeReport", "io.syn443.identity.AdminDeviceRuntime",
             "io.syn443.identity.AdminControlJson", "io.syn443.identity.AdminControlJson.Reader",
             "io.syn443.identity.AdminServiceDiscovery", "io.syn443.identity.AdminServiceDiscovery.Companion", "io.syn443.identity.AdminServiceManifest",
@@ -44,6 +45,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.AdminLayerDiscarded", "io.syn443.identity.AdminLayerPublishedHead", "io.syn443.identity.AdminLayerPreview", "io.syn443.identity.AdminLayerJob",
             "io.syn443.identity.AdminLayerJson", "io.syn443.identity.AdminLayerJson.Reader", "io.syn443.identity.AdminLayerJson.Document", "io.syn443.identity.AdminLayerOwnership",
             "io.syn443.identity.AdminLayerConflict", "io.syn443.identity.AdminLayerDifference", "io.syn443.identity.AdminLayerDiff", "io.syn443.identity.AdminLayerComparison", "io.syn443.identity.AdminLayerInitial", "io.syn443.identity.AdminLayerRestore",
+            "io.syn443.identity.AdminPublicationDelta", "io.syn443.identity.AdminPublicationDelta.Row", "io.syn443.identity.AdminPublicationDelta.Companion",
             "io.syn443.identity.AdminLayerComparison.Inputs", "io.syn443.identity.AdminLayerComparison.Row", "io.syn443.identity.AdminLayerComparison.Companion",
             "io.syn443.identity.AdminLayerProjectionException", "io.syn443.identity.AdminLayerProjection", "io.syn443.identity.AdminLayerValues", "io.syn443.identity.AdminLayerProjector",
             "io.syn443.identity.AdminOperationRequest", "io.syn443.identity.AdminOperationJob", "io.syn443.identity.AdminOperationReceipt", "io.syn443.identity.AdminOperationReconcile",
@@ -73,4 +75,16 @@ tasks.register<JavaExec>("verifyReleaseDelivery") {
     classpath = sourceSets["test"].runtimeClasspath
     doFirst { environment("SYN443_RELEASE_FIXTURE_DIR", providers.environmentVariable("SYN443_RELEASE_FIXTURE_DIR").get()) }
     mainClass.set("io.syn443.identity.ReleaseDeliveryFixture")
+}
+
+// Run only with an isolated, temporary HTTPS issuer on an Actions runner.
+// The six-line input is delivered in memory and never becomes a task argument.
+tasks.register<JavaExec>("verifyAdminKeycloak") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("io.syn443.identity.AdminKeycloakFixture")
+    standardInput = System.`in`
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("SYN443_RUNNER") == "github-hosted")
+    }
 }

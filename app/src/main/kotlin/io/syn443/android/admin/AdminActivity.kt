@@ -2,8 +2,10 @@ package io.syn443.android.admin
 
 import io.syn443.android.Syn443Theme
 import io.syn443.android.Syn443BackButton
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -36,6 +38,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import io.syn443.android.vpn.AdminPanelBrowser
+import io.syn443.android.vpn.AdminReturnRoute
+import io.syn443.android.vpn.AdminServiceEntry
+import io.syn443.identity.AdminPublicationDelta
 import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -43,13 +48,53 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AdminActivity:ComponentActivity() {
+    private var entry: AdminReturnRoute? = null
+
+    // Both paths are internal explicit launches. A malformed service request
+    // must not be interpreted as a request for the ordinary device route.
+    private fun route(source: Intent): AdminReturnRoute? = try {
+        when {
+            source.component != componentName || source.data != null || source.type != null ||
+                source.clipData != null || source.selector != null -> null
+            source.action == null && source.extras?.isEmpty != false -> AdminReturnRoute(null)
+            else -> AdminServiceEntry.fromIntent(source)?.let(::AdminReturnRoute)
+        }
+    } catch (_: Exception) { null }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        val current = route(intent) ?: run { finish(); return }
+        entry = current
         setContent {Syn443Theme {Surface(Modifier.fillMaxSize()) {
-            val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver)}
+            val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver,current.service)}
             val advisory=remember {ResolverAdvisoryReset(applicationContext.contentResolver)}
             AdminRoute(bridge, advisory)
         }}}
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val previous = entry ?: return
+        if (isFinishing || isDestroyed) return
+        val next = route(intent)
+        if (next != null && previous.service?.generation == next.service?.generation &&
+            previous.service?.selection == next.service?.selection) return
+
+        // Detach the old composition and cancel its reads before the next owner
+        // can render. A fresh launch also gives Android the right original intent
+        // for recreation, without saving a selection or privileged UI state.
+        entry = null
+        setContentView(FrameLayout(this))
+        try {
+            if (next != null) {
+                val fresh = next.service?.intent(this) ?: Intent(this, AdminActivity::class.java)
+                startActivity(fresh)
+            }
+        } catch (_: Exception) {
+            // A failed handoff must leave neither the old route nor a fallback open.
+        } finally {
+            finish()
+        }
     }
 }
 
@@ -63,7 +108,8 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false,
     val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false, val cardFilteredOut:Boolean=false,
     val userFilter:AdminUserFilter=AdminUserFilter(), val diagnostics:AdminDiagnosticView?=null,
-    val diagnosticError:String="",val access:AdminAccessNotice?=null,val blockNotice:AdminBlockNotice?=null) {
+    val diagnosticError:String="",val access:AdminAccessNotice?=null,val blockNotice:AdminBlockNotice?=null,
+    val publicationDelta: AdminPublicationDelta? = null, val historyError: String = "") {
     override fun toString()="AdminUiModel([redacted])"
 }
 
@@ -80,7 +126,7 @@ private fun AdminUiModel.withEditorReply(device: String, reply: AdminEditorModel
         if (row == null) current else current.withRow(row.withoutReport())
     }
     if (selected != device) return next.copy(page = updated)
-    return next.copy(page = updated, configuration = null, runtime = null, publication = null,
+    return next.copy(page = updated, configuration = null, runtime = null, publication = null, publicationDelta = null, historyError = "",
         showConfiguration = false, showRuntime = false)
 }
 
@@ -93,11 +139,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val closeSelection:()->Unit={},val refreshCard:()->Unit={},val users:AdminUserActions=AdminUserActions(),
     val restoreDevice:(String)->Unit={}, val loadDiagnostics:(String)->Unit={},
     val checkAccess:(String,Boolean)->Unit={_,_->}, val clearAccess:()->Unit={},
-    val blockAccess:(String)->Unit={}, val verifyBlock:()->Unit={}, val clearBlock:()->Unit={})
+    val blockAccess:(String)->Unit={}, val verifyBlock:()->Unit={}, val clearBlock:()->Unit={},
+    val invitations:()->Unit={}, val comparePublications:()->Unit={})
+
+// Partial read and promotion errors may keep their screen open. A different
+// service or session ends the whole visit and is handled by execute.
+private fun endsAdminVisit(code: String): Boolean = when (code) {
+    "REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED", "SERVICE_CHANGED" -> true
+    else -> false
+}
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null,
     elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
     val context=LocalContext.current
+    val host=androidx.activity.compose.LocalActivity.current
     val focusManager = LocalFocusManager.current
     val lifecycle=(context as LifecycleOwner).lifecycle
     val scope=rememberCoroutineScope()
@@ -106,6 +161,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     var model by remember {mutableStateOf(AdminUiModel())}
     var visible by remember(lifecycle, bridge) { mutableStateOf(false) }
     var foregroundSession by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
+    var invitationVisit by remember(lifecycle, bridge) { mutableStateOf<Any?>(null) }
+    val recentInvitation = remember(lifecycle, bridge, model.status.generation, model.status.phase) {
+        RecentInvitation()
+    }
+    DisposableEffect(recentInvitation) {
+        onDispose { recentInvitation.clear() }
+    }
+    recentInvitation.reference?.let { reference ->
+        LaunchedEffect(reference) {
+            val now = elapsedMs()
+            if (reference.valid(now)) delay(reference.untilElapsedMs - now)
+            if (recentInvitation.reference === reference) recentInvitation.clear()
+        }
+    }
     var operation by remember {mutableStateOf<Job?>(null)}
     var sequence by remember {mutableStateOf(0L)}
     var resumedVisit by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
@@ -142,17 +211,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     fun current(ticket:Long,generation:Long?=null)=visible && sequence==ticket &&
         (generation==null || model.status.generation==generation)
     fun execute(cancelExisting:Boolean=false,block:suspend (Long)->Unit) {
-        if (!visible || (operation?.isActive == true && !cancelExisting)) return
+        if (!visible || invitationVisit != null || (operation?.isActive == true && !cancelExisting)) return
         if(cancelExisting)operation?.cancel()
         sequence++
         val ticket=sequence
         operation=scope.launch {
-            model=model.copy(working=true,message="",cardFilteredOut=false,access=null,blockNotice=null,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
+            model=model.copy(working=true,message="",cardFilteredOut=false,publicationDelta=null,historyError="",access=null,blockNotice=null,diagnostics=null,diagnosticError="",promotionSealBinding="",editor=model.editor?.withBusy(true),comparison=model.comparison?.withBusy(true))
             try {block(ticket)}
             catch(e:CancellationException){throw e}
             catch(e:Exception) {if(current(ticket)) {
                 val code=(e as? AdminUiFailure)?.code?:"UNAVAILABLE"
-                model=if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"))
+                model=if (code == "SERVICE_CHANGED") {
+                    recentInvitation.clear()
+                    AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE, reason = code))
+                } else if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"))
                     AdminUiModel(status=model.status.copy(phase=AdminUiPhase.REAUTHENTICATE,busy=false,reason=code),
                         working=true,message=adminErrorText(code))
                 else if(model.status.phase==AdminUiPhase.INITIALIZING)
@@ -184,14 +256,37 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
 
     suspend fun loadPage(ticket:Long,generation:Long,after:String,prefix:String) {
         val owner = model.userFilter.owner
-        model = if (owner.isEmpty()) model.copy(publication = null) else model.copy(
-            publication = null, page = null, selected = "", configuration = null, runtime = null,
+        model = if (owner.isEmpty()) model.copy(publication = null, publicationDelta = null, historyError = "") else model.copy(
+            publication = null, publicationDelta = null, historyError = "", page = null, selected = "", configuration = null, runtime = null,
             showConfiguration = false, showRuntime = false, favoritesOpen = false,
         )
-        val page = devicesFor(generation, owner, after, prefix)
-        if(current(ticket,generation) && model.status.phase==AdminUiPhase.AUTHENTICATED && owner==model.userFilter.owner)
-            model=model.copy(page=page.expireReports(readClock()),after=after,activePrefix=prefix,selected="",configuration=null,runtime=null,
-                showConfiguration=false,showRuntime=false,publication=null)
+        fun ownsPage() = current(ticket, generation) && model.status.phase == AdminUiPhase.AUTHENTICATED &&
+            owner == model.userFilter.owner
+        val page = try {
+            devicesFor(generation, owner, after, prefix)
+        } catch (failure: AdminUiFailure) {
+            // Access to the list was withdrawn. A transport failure or a
+            // rejected individual report is not evidence about the directory.
+            if (failure.code == "ACCESS_DENIED" && ownsPage()) {
+                recentInvitation.clear()
+                model = AdminUiModel(status = model.status, working = true)
+            }
+            throw failure
+        }
+        if (!ownsPage()) return
+        val complete = owner.isEmpty() && prefix.isEmpty() && after.isEmpty() && page.next.isEmpty()
+        if (complete && page.devices.isEmpty()) {
+            // Other scopes may still exist. Retire only inventory state, and
+            // keep the current session available for its permitted actions.
+            model = AdminUiModel(status = model.status, working = true, page = page)
+            return
+        }
+        val remaining = if (complete) model.favorites.filter { id -> page.devices.any { it.id == id } }
+            else model.favorites
+        model = model.copy(page = page.expireReports(readClock()), after = after, activePrefix = prefix,
+            selected = "", configuration = null, runtime = null, showConfiguration = false, showRuntime = false,
+            publication = null, publicationDelta = null, historyError = "", favorites = remaining,
+            favoritesOpen = model.favoritesOpen && remaining.isNotEmpty())
     }
     suspend fun refresh(ticket:Long,load:Boolean=true) {
         val originalScope = model.userFilter.owner
@@ -210,9 +305,15 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         if(load && next.phase==AdminUiPhase.AUTHENTICATED)loadPage(ticket,next.generation,"",model.activePrefix)
     }
     DisposableEffect(lifecycle, bridge) {
+        // A browser can leave this activity STARTED. Only resume the idle login
+        // we paused with. A full stop already schedules a fresh foreground read.
+        var pausedBrowser: AdminUiStatus? = null
+        var pausedSequence = 0L
         fun retireVisibleSession() {
+            pausedBrowser = null
             discardReview(model.access?.view, model.status.generation)
             visible = false
+            invitationVisit = null
             sequence++
             operation?.cancel()
             operation = null
@@ -227,9 +328,25 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     // Reopen the inventory even when STOP and START occur between frames.
                     execute { ticket -> refresh(ticket) }
                 }
+                Lifecycle.Event.ON_PAUSE -> {
+                    pausedBrowser = model.status.takeIf {
+                        visible && it.phase == AdminUiPhase.BROWSER && !it.busy &&
+                            !model.working && operation?.isActive != true
+                    }
+                    pausedSequence = sequence
+                }
                 Lifecycle.Event.ON_RESUME -> if (visible) {
                     resumedVisit++
                     expireReceipts()
+                    val pending = pausedBrowser
+                    pausedBrowser = null
+                    if (pending != null && pending === model.status && pausedSequence == sequence) {
+                        execute { ticket ->
+                            refresh(ticket, load = false)
+                            if (current(ticket, pending.generation) && model.status.phase == AdminUiPhase.AUTHENTICATED)
+                                loadPage(ticket, pending.generation, "", "")
+                        }
+                    }
                 }
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> if (visible) retireVisibleSession()
                 else -> Unit
@@ -278,7 +395,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 throw error
             } catch (error: Exception) {
                 val code = (error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
-                if (code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+                if (endsAdminVisit(code)) throw error
                 if (samePromotionSource(ticket, generation, source))
                     model = model.copy(promotionError = adminEditorErrorText(code))
             }
@@ -306,7 +423,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 throw error
             } catch(error:Exception) {
                 val code=(error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
-                if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"))throw error
+                if (endsAdminVisit(code)) throw error
                 if(samePromotionSource(ticket,generation,source))model=model.copy(promotionError=adminEditorErrorText(code),promotionSealBinding="",
                     promotionDraftStatus=if(save)AdminPromotionDraftStatus.UNKNOWN else model.promotionDraftStatus)
             }
@@ -330,7 +447,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     // foreground restart, even if an old composable callback is still queued.
     val favoriteOwner = model.status.generation
     val favoriteVisit = foregroundSession
-    fun inventoryActionAllowed() = visible && favoriteVisit == foregroundSession &&
+    fun inventoryActionAllowed() = visible && invitationVisit == null && favoriteVisit == foregroundSession &&
         favoriteOwner == model.status.generation && model.status.phase == AdminUiPhase.AUTHENTICATED &&
         !model.status.busy && !model.working && model.editor == null && model.access == null && model.blockNotice == null
 
@@ -404,14 +521,14 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         if (cause is CancellationException) throw cause
         if (!current(ticket, favoriteOwner) || favoriteVisit != foregroundSession) return null
         val error = cause as? AdminUiFailure ?: AdminUiFailure("UNAVAILABLE")
-        if (error.code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
+        if (endsAdminVisit(error.code)) throw error
         return try {
             if (checkCardOwner(ticket, selectedDevice, displayedFilter.owner, blockSent = blockSent)) error else null
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (statusFailure: Exception) {
             val code = (statusFailure as? AdminUiFailure)?.code ?: "UNAVAILABLE"
-            if (code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw statusFailure
+            if (endsAdminVisit(code)) throw statusFailure
             if (current(ticket, favoriteOwner)) {
                 model = AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE),
                     working = true, message = adminErrorText(code))
@@ -432,17 +549,14 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             // Discard both documents and any publication before the first
             // suspension. The rest of the page, its cursor and its search stay put.
             model = model.copy(page = page.withRow(row.withoutReport()).expireReports(readClock()), selected = device,
-                configuration = null, runtime = null, showConfiguration = false, showRuntime = false, publication = null)
+                configuration = null, runtime = null, showConfiguration = false, showRuntime = false, publication = null, publicationDelta = null, historyError = "")
             suspend fun stillOwned(afterRead: Boolean = true) = checkCardOwner(ticket, device, owner, afterRead)
             try {
                 val verified = if (owner.isNotEmpty() || refreshRow || row.needsRefresh || selectedDevice == device) {
                     if (!stillOwned(afterRead = false)) return@execute
                     val result = devicesFor(favoriteOwner, owner, after = "", prefix = device)
                     if (!stillOwned()) return@execute
-                    // A case-insensitive prefix can include neighbours or even
-                    // fill a whole page. Only the exact ID can update this row.
-                    result.devices.singleOrNull { it.id == device } ?: throw AdminUiFailure(
-                        if (result.next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
+                    result.requireExact(device)
                 } else row
                 val updatedPage = page.withRow(verified)
                 fun filteredOut(): Boolean {
@@ -522,6 +636,54 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    val displayedReference = model.historyTarget()
+    val displayedOwner = model.configuration?.owner
+    fun comparePublications() {
+        val reference = displayedReference ?: return
+        val owner = displayedOwner ?: return
+        val filter = displayedFilter.owner
+        fun sameReference() = model.historyTarget() == reference && model.configuration?.owner == owner
+        if (!cardActionAllowed() || !sameReference()) return
+        focusManager.clearFocus()
+        execute { ticket ->
+            suspend fun verified(afterRead: Boolean = true): Boolean {
+                expireReceipts()
+                return sameReference() && checkCardOwner(ticket, reference.device, filter, afterRead) && sameReference()
+            }
+            suspend fun inScope(): Boolean {
+                if (filter.isEmpty()) return true
+                // A history receipt does not establish membership in a filtered directory.
+                val page = devicesFor(favoriteOwner, filter, after = "", prefix = reference.device)
+                if (!verified()) return false
+                page.requireExact(reference.device)
+                return true
+            }
+            try {
+                if (!verified(afterRead = false) || !inScope()) return@execute
+                val delta = bridge.publicationDelta(favoriteOwner, reference)
+                if (!verified()) return@execute
+                if (!delta.belongsTo(reference, owner)) throw AdminUiFailure("INVALID_REPLY")
+                if (!inScope()) return@execute
+                model = model.copy(publicationDelta = delta)
+            } catch (cause: Exception) {
+                val error = verifiedFailure(ticket, cause) ?: return@execute
+                if (!sameReference()) return@execute
+                if (error.code == "ACCESS_DENIED") {
+                    model = AdminUiModel(status = model.status, working = true, userFilter = AdminUserFilter(owner = filter),
+                        message = "История недоступна. Проверьте права на обе публикации и их источники.")
+                } else {
+                    val message = when (error.code) {
+                        "CONFLICT", "CONFIGURATION_CONFLICT", "STALE" ->
+                            "Публикация изменилась. Обновите карточку устройства."
+                        "INVALID_REPLY" -> "Не удалось сверить версии. Обновите карточку устройства."
+                        else -> adminErrorText(error.code)
+                    }
+                    model = model.copy(historyError = message)
+                }
+            }
+        }
+    }
+
     val displayedAccess = model.access
     val displayedQuery = model.searchText
     fun loadAccess(id: String, fromCard: Boolean) {
@@ -542,7 +704,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 // The exact-ID receipt cannot itself establish the selected user.
                 val page = devicesFor(favoriteOwner, owner, after = "", prefix = id)
                 if (!verified()) return false
-                if (page.devices.singleOrNull { it.id == id } == null) throw AdminUiFailure("ACCESS_DENIED")
+                page.requireExact(id)
                 return true
             }
             try {
@@ -599,8 +761,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 // the same owner without using a wider fallback on denial.
                 val page = devicesFor(favoriteOwner, owner.ifEmpty { cardOwner }, after = "", prefix = id)
                 if (!ready(afterRead = true)) return@execute
-                if (page.devices.singleOrNull { it.id == id } == null) throw AdminUiFailure(
-                    if (page.next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
+                page.requireExact(id)
                 // An expiring report can remove this card from the issue filter
                 // while the command is in flight. Its row still owns the outcome.
                 sent = true
@@ -646,7 +807,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     if (owner.isNotEmpty() && view.controlAccess == "active") {
                         val page = devicesFor(favoriteOwner, owner, after = "", prefix = id)
                         if (!checkCardOwner(ticket, "", owner)) return@execute
-                        if (page.devices.singleOrNull { it.id == id } == null) throw AdminUiFailure("ACCESS_DENIED")
+                        page.requireExact(id)
                     }
                     model = model.withAccessReceipt(view.readOnly())
                 } finally {
@@ -660,7 +821,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
 
+    // A translucent screen can pause us without stopping this session.
+    val browserVisit = resumedVisit
+    fun browserForeground() = browserVisit > 0L && browserVisit == resumedVisit &&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
     val actions=AdminUiActions(
+        invitations = {
+            if (cardActionAllowed() && selectedDevice.isEmpty() && displayedFilter === model.userFilter &&
+                operation?.isActive != true) {
+                focusManager.clearFocus()
+                sequence++
+                invitationVisit = Any()
+            }
+        },
         blockAccess = ::blockDevice,
         verifyBlock = ::verifyBlock,
         clearBlock = {
@@ -724,7 +898,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         refreshCard = { openCard(selectedDevice, refreshRow = true) },
         closeSelection = {
             if (cardActionAllowed()) model = model.copy(
-                selected = "", configuration = null, runtime = null, publication = null, message = "",
+                selected = "", configuration = null, runtime = null, publication = null, publicationDelta = null, historyError = "", message = "",
                 diagnostics = null, diagnosticError = "", showConfiguration = false, showRuntime = false,
             )
         },
@@ -750,9 +924,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(!bridge.login(observed.generation))throw AdminUiFailure("BUSY")
             refresh(ticket)
         }},
-        browser={val generation=model.status.generation;execute {ticket->
+        browser={val generation=model.status.generation;if(browserForeground())execute {ticket->
             val launch=bridge.browser(generation) // one fresh, one-use handoff per explicit tap.
+            if(!browserForeground())return@execute
             val observed=status(ticket)
+            if(!browserForeground())return@execute
             if(current(ticket,generation) && observed.phase==AdminUiPhase.BROWSER && !observed.busy) {
                 if(!launch.fresh(SystemClock.elapsedRealtime()))throw AdminUiFailure("UNAVAILABLE")
                 try {AdminLoginBrowser.open(context,launch,toolbar,navigation)}
@@ -760,6 +936,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             } else throw AdminUiFailure("REAUTHENTICATE")
         }},
         logout={val generation=model.status.generation;execute(cancelExisting=true) {ticket->
+            recentInvitation.clear()
             model = AdminUiModel(status = model.status, working = true)
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
@@ -780,7 +957,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 val selectedIssue=model.page?.devices?.any {it.id==model.selected && it.hasPolicyIssue}==true
                 model=if(enabled && model.selected.isNotEmpty() && !selectedIssue) model.copy(issuesOnly=true,selected="",configuration=null,runtime=null,
                     diagnostics=null,diagnosticError="",
-                    showConfiguration=false,showRuntime=false,publication=null)
+                    showConfiguration=false,showRuntime=false,publication = null, publicationDelta = null, historyError = "")
                 else model.copy(issuesOnly=enabled, cardFilteredOut=false)
             }
         },
@@ -791,17 +968,20 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 val generation=model.status.generation
                 execute {ticket->
                     model=model.copy(searchText=prefix,activePrefix=prefix,after="",page=null,selected="",issuesOnly=false,
-                        configuration=null,runtime=null,showConfiguration=false,showRuntime=false,publication=null)
+                        configuration=null,runtime=null,showConfiguration=false,showRuntime=false,publication = null, publicationDelta = null, historyError = "")
                     loadPage(ticket,generation,"",prefix)
                 }
             }
         },
         select={device->openCard(device, refreshRow = false)},
-        web={execute {ticket->
-            model=model.copy(publication=null)
+        web={if(browserForeground())execute {ticket->
+            model=model.copy(publication = null, publicationDelta = null, historyError = "")
             val url=bridge.webPanel()
-            if(current(ticket)) {
-                try {AdminPanelBrowser.open(context,url,toolbar,navigation)}
+            if(current(ticket) && browserForeground()) {
+                try {
+                    if(bridge.servicePortal) AdminPanelBrowser.openService(checkNotNull(host),url)
+                    else AdminPanelBrowser.open(context,url,toolbar,navigation)
+                }
                 catch(_:Exception){throw AdminUiFailure("BROWSER_UNAVAILABLE")}
             }
         }},
@@ -813,7 +993,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 val owner = model.configuration?.owner
                 if (reference != null && owner != null && reference.device == selectedDevice &&
                     AdminRestoreBinding.of(owner, reference) == binding) execute { ticket ->
-                    model = model.copy(publication = null)
+                    model = model.copy(publication = null, publicationDelta = null, historyError = "")
                     val request = io.syn443.android.vpn.AdminEditorCoordinator.Command(
                         io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN_RESTORE,
                         device = reference.device, binding = binding)
@@ -827,16 +1007,17 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             }
         },
         edit={if(cardActionAllowed() && model.configuration!=null && model.runtime!=null)execute {ticket->
-            model=model.copy(publication=null)
+            model=model.copy(publication = null, publicationDelta = null, historyError = "")
             val next=bridge.editor(favoriteOwner,io.syn443.android.vpn.AdminEditorCoordinator.Command(
                 io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN,device=selectedDevice))
             if(current(ticket,favoriteOwner) && model.selected==selectedDevice)model=model.withEditorReply(selectedDevice,next)
         }},
+        comparePublications = ::comparePublications,
         publication={
             val reference=model.configuration?.publicationRef
             val generation=model.status.generation
             if(cardActionAllowed() && reference!=null && reference.device==selectedDevice)execute {ticket->
-                model=model.copy(publication=null)
+                model=model.copy(publication = null, publicationDelta = null, historyError = "")
                 val next=bridge.publication(generation,reference)
                 val observed=status(ticket)
                 if(current(ticket,generation) && observed.phase==AdminUiPhase.AUTHENTICATED &&
@@ -853,6 +1034,44 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     if (editor == null) key(foregroundSession) {
         // A retained search field or lazy-list position belongs to the previous visit.
         AdminScreen(model, actions, advisory)
+        val visit = invitationVisit
+        if (visit != null) key(visit, favoriteOwner) {
+            fun isCurrent() = invitationVisit === visit && visible && foregroundSession == favoriteVisit &&
+                sequence == cardTicket && model.status.generation == favoriteOwner
+            fun endVisit(expired: Boolean, changed: Boolean = false) {
+                if (!isCurrent()) return
+                invitationVisit = null
+                sequence++
+                if (changed) {
+                    recentInvitation.clear()
+                    model = AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE, reason = "SERVICE_CHANGED"))
+                } else if (expired) model = AdminUiModel(
+                    status = model.status.copy(phase = AdminUiPhase.REAUTHENTICATE, busy = false, reason = "REAUTHENTICATE"),
+                    message = adminErrorText("REAUTHENTICATE"),
+                )
+            }
+            // Local controller status only. A retired or replaced login must
+            // also hide a visible QR while the operator is not interacting.
+            LaunchedEffect(visit) {
+                while (isCurrent()) {
+                    val observed = try { bridge.status() }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (error: AdminUiFailure) {
+                            endVisit(true, changed = error.code == "SERVICE_CHANGED")
+                            break
+                        }
+                        catch (_: Exception) { null }
+                    if (observed == null || observed.generation != favoriteOwner || observed.phase != AdminUiPhase.AUTHENTICATED) {
+                        endVisit(true)
+                        break
+                    }
+                    delay(1_000)
+                }
+            }
+            AdminInvitationDialog(favoriteOwner, model.userFilter.owner, bridge,
+                close = { endVisit(false) }, sessionLost = { endVisit(true) },
+                elapsedMs = elapsedMs, recent = recentInvitation)
+        }
     }
     else if(comparison!=null)AdminComparisonScreen(comparison,AdminComparisonActions(
         page={section,offset->comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.PAGE,section,offset)},
@@ -878,6 +1097,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         viewComparison={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.PAGE,
             section=AdminComparisonSection.DIFF,binding=editor.comparisonBinding)},
         login={val generation=model.status.generation;model=model.copy(editor=null);execute {ticket->
+            recentInvitation.clear()
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
             val observed=status(ticket)
@@ -925,6 +1145,16 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 Text("Администрирование",Modifier.weight(1f).testTag("admin-title"),style=MaterialTheme.typography.headlineSmallEmphasized)
             }
         }
+        if (status.phase == AdminUiPhase.UNAVAILABLE && status.reason == "SERVICE_CHANGED") {
+            item {
+                Text("Выбор сервиса устарел", Modifier.testTag("admin-status"),
+                    style = MaterialTheme.typography.titleMediumEmphasized)
+            }
+            item { Text(adminErrorText(status.reason), Modifier.testTag("admin-reason")) }
+            // Only the existing Back action can leave this retired entry. A
+            // different service must be explicitly opened on the home screen.
+            return@LazyColumn
+        }
         if (selected) item {
             Text("Устройство: "+model.selected,Modifier.testTag("admin-selected"),style=MaterialTheme.typography.titleMediumEmphasized)
             if (model.userFilter.owner.isNotEmpty()) {
@@ -957,6 +1187,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         if(model.message.isNotEmpty())item {Text(model.message,Modifier.testTag("admin-error"),color=MaterialTheme.colorScheme.error)}
         else if(status.reason.isNotEmpty())item {Text(adminErrorText(status.reason),Modifier.testTag("admin-reason"))}
         if(authenticated) {
+            if (!selected) item(key = "invitations") {
+                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = actions.invitations, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("admin-invitations")) { Text("Приглашения устройств") }
+            }
             if (model.cardFilteredOut && model.issuesOnly && model.selected.isEmpty()) item {
                 Text("Карточка закрыта. У устройства больше нет текущего отчёта об откате или ограничениях. Снимите фильтр, чтобы увидеть его в списке.",
                     Modifier.testTag("admin-card-filtered"))
@@ -996,6 +1230,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                                     .format(java.util.Date(facts.publishedAtMs)),Modifier.testTag("admin-publication-time"))
                             }}
                         }
+                        publicationHistory(model, reference, busy, actions.comparePublications)
                     }
                     item {TextButton(shapes = ButtonDefaults.shapes(), onClick=actions.toggleConfiguration,modifier=Modifier.testTag("admin-config-toggle")) {Text(if(model.showConfiguration)"Скрыть конфигурацию" else "Показать конфигурацию целиком")}}
                     if(model.showConfiguration)itemsIndexed(model.configuration.chunks) {index,chunk->

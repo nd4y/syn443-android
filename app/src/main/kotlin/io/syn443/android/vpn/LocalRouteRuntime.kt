@@ -12,6 +12,62 @@ import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.RouteScope
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
+
+/** One deadline for the running local projection. Only a new render may reopen it.
+ * The controller owns the monitor. Binder readers may seal an expired deadline
+ * while a renewal is being delivered, but cannot update the proof. */
+internal class LocalHomeProjection(private val elapsed: () -> Long) {
+    val monitor = HomeWiFiMonitor(elapsed)
+    private val deadline = AtomicLong(Long.MAX_VALUE)
+
+    fun launch(proofUntil: Long): Boolean {
+        val trusted = proofUntil > elapsed()
+        deadline.set(if (trusted) proofUntil else Long.MAX_VALUE)
+        return trusted
+    }
+
+    fun captureDeadline(): Long = deadline.get()
+
+    fun allows(captured: Long = Long.MAX_VALUE): Boolean {
+        val until = deadline.get()
+        if (until == Long.MAX_VALUE && captured == Long.MAX_VALUE) return true
+        val now = elapsed()
+        if (until > 0L && now >= until) deadline.compareAndSet(until, 0L)
+        return now < until && now < captured
+    }
+
+    fun expired(): Boolean {
+        if (allows()) return false
+        // A failed check already invalidated its proof. Keep its retry backoff.
+        if (deadline.get() == 0L) monitor.observe(null)
+        return true
+    }
+
+    fun finish(attempt: HomeWiFiMonitor.Attempt, verified: Boolean, observed: Long) {
+        // Invalidate before finish, even if the successful callback beat the
+        // first handler tick after deep sleep. Always release the worker slot.
+        expired()
+        monitor.finish(attempt, verified, observed)
+    }
+
+    fun retain(proofUntil: Long): Boolean {
+        val previous = deadline.get()
+        if (previous == Long.MAX_VALUE) return proofUntil == 0L
+        if (expired()) return false
+        val next = if (proofUntil == 0L) -1L else proofUntil
+        if (!deadline.compareAndSet(previous, next)) {
+            monitor.observe(null)
+            return false
+        }
+        return next > 0L
+    }
+
+    fun reset() {
+        monitor.observe(null)
+        deadline.set(Long.MAX_VALUE)
+    }
+}
 
 /** Main-thread projection. A proof is bound to the exact Wi-Fi, source and physical path. */
 internal class LocalRouteRuntime(
@@ -19,7 +75,8 @@ internal class LocalRouteRuntime(
     private val handler: Handler,
     private val changed: () -> Unit,
 ) : AutoCloseable {
-    private val home = HomeWiFiMonitor(SystemClock::elapsedRealtime)
+    private val projection = LocalHomeProjection(SystemClock::elapsedRealtime)
+    private val home = projection.monitor
     private val worker = lazy { HomeWiFiWorker { fn -> handler.post { fn() } } }
     private val wifi = LocalRouteWifiObserver(context) { handler.post { if (current != null) changed() } }
     private val refresh = Runnable { if (current != null) changed() }
@@ -31,7 +88,6 @@ internal class LocalRouteRuntime(
     private var selected: Network? = null
     private var transport: PhysicalTransport? = null
     private var sample: String? = null
-    private var usedProof = false
     // Publish the launch plan and rule order together. Do not retain a credential
     // or an address in the readback. TunnelService also brackets the entire read
     // (including the local journal) with session, host and network checks.
@@ -47,8 +103,6 @@ internal class LocalRouteRuntime(
         } else null
         return if (rendered === launch) LocalRouteReadback(groups, flows, rows) else null
     }
-
-    @Volatile private var expiresAt = Long.MAX_VALUE
 
     private val updates = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -82,18 +136,16 @@ internal class LocalRouteRuntime(
         transport = type
         listen(plan.hasApplications)
         packages = plan.resolve(LocalRoutePlan.packages(context))
-        usedProof = proofAvailable(plan, network)
-        // The retiring direct projection was fenced. Its replacement has no
-        // Wi-Fi exceptions until a fresh proof and may dial its tunnel now.
-        if (!usedProof) expiresAt = Long.MAX_VALUE
+        projection.expired()
+        val usedProof = projection.launch(proofDeadline(plan, network))
         rendered = null
         return plan.render(context.noBackupFilesDir, type == PhysicalTransport.CELLULAR, usedProof, packages) {
             rendered = Projection(plan, it)
         }
     }
 
-    private fun proofAvailable(plan: LocalRoutePlan, network: Network): Boolean {
-        if (plan.homeMode != "tls" || transport != PhysicalTransport.WIFI) return false
+    private fun proofDeadline(plan: LocalRoutePlan, network: Network): Long {
+        if (plan.homeMode != "tls" || transport != PhysicalTransport.WIFI) return 0L
         val proof = checkNotNull(plan.proof)
         val ssid = wifi.current(network)
         if (sample != ssid) {
@@ -102,10 +154,9 @@ internal class LocalRouteRuntime(
         }
         handler.removeCallbacks(refresh)
         if (!plan.matches(ssid)) {
-            if (usedProof) expiresAt = 0L
             // Android can restore location access without a Network callback.
             handler.postDelayed(refresh, 30_000L)
-            return false
+            return 0L
         }
         val scope = HomeProofScope(RouteScope(owner, path, 0, "local", plan.digest),
             network.networkHandle, 0, "local", 0)
@@ -113,40 +164,39 @@ internal class LocalRouteRuntime(
         val attempt = home.begin(scope)
         if (attempt != null) {
             worker.value.check(attempt, proof, network) { verified, observed ->
-                home.finish(attempt, verified, observed)
+                projection.finish(attempt, verified, observed)
                 if (current != null) changed()
             }
         }
         val until = home.deadline(scope)
         val valid = until > 0L
-        expiresAt = if (valid) until else if (usedProof) 0L else Long.MAX_VALUE
         val delay = if (valid) (until - SystemClock.elapsedRealtime()).coerceIn(1_000L, HomeWiFiMonitor.REFRESH_MS)
             else 30_000L
         handler.postDelayed(refresh, delay)
-        return valid
+        return until
     }
 
     fun needsReplacement(recheckPackages: Boolean): Boolean {
         val plan = current ?: return false
         val actual = selected ?: return true
-        if (proofAvailable(plan, actual) != usedProof) return true
+        if (projection.expired() || !projection.retain(proofDeadline(plan, actual))) return true
         return recheckPackages && plan.hasApplications && packages != plan.resolve(LocalRoutePlan.packages(context))
     }
 
-    fun allowsNewSocket() = SystemClock.elapsedRealtime() < expiresAt
+    fun expired() = projection.expired()
+    fun captureDeadline() = projection.captureDeadline()
+    fun allowsNewSocket(captured: Long = Long.MAX_VALUE) = projection.allows(captured)
 
     fun reset() {
         rendered = null
         current = null
-        home.observe(null)
+        projection.reset()
         handler.removeCallbacks(refresh)
         wifi.close()
         listen(false)
         selected = null
         sample = null
         packages = emptyMap()
-        expiresAt = Long.MAX_VALUE
-        usedProof = false
     }
 
     override fun close() {

@@ -1,0 +1,220 @@
+//go:build keycloak && nativepublication
+
+package keycloak_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"github.com/nd4y/syn443-control-plane/internal/catalog"
+	"github.com/nd4y/syn443-control-plane/internal/deviceprovisioning"
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+)
+
+// The first two calls and the final four still prove inventory scoping and
+// withdrawal. Between them only one exact publication sequence is accepted.
+const (
+	mobileProtocol   = "configuration.protocol.get"
+	mobileDraftPut   = "configuration.layers.draft.put"
+	mobileDraftList  = "configuration.layers.drafts.list"
+	mobileDraftGet   = "configuration.layers.draft.get"
+	mobilePreview    = "configuration.preview.request"
+	mobilePublish    = "configuration.publish"
+	mobilePoll       = "configuration.request.get"
+	mobileHistory    = "configuration.history.get"
+	publicationCalls = 46
+	refreshStep      = 2 + publicationCalls
+)
+
+type mobileOperation struct {
+	name  string
+	round int
+	// Assignment revision that this particular inventory/history call must read.
+	revision int
+}
+
+func mobileOperations() []mobileOperation {
+	calls := []mobileOperation{{name: mobileInventory}}
+	for round := 1; round <= 3; round++ {
+		if round == 3 {
+			calls = append(calls, mobileOperation{mobileHistory, round, 2}, mobileOperation{mobileHistory, round, 1}, mobileOperation{mobileInventory, round, 2})
+		}
+		for _, name := range []string{
+			mobileProtocol, mobileDraftPut, mobileDraftList, mobileDraftGet, mobileInventory,
+			mobileProtocol, mobilePreview, mobilePoll, mobileInventory, mobileDraftGet,
+			mobileProtocol, mobilePublish, mobilePoll,
+		} {
+			calls = append(calls, mobileOperation{name, round, round - 1})
+		}
+		calls = append(calls, mobileOperation{mobileInventory, round, round})
+	}
+	return calls
+}
+
+type mobilePublicationTrace struct {
+	calls                    []mobileOperation
+	signer                   *mobileSigner
+	hashes                   [4]string
+	jobID, ticket, previewID string
+	queuedAction             string
+	published                bool
+}
+
+func (op mobileOperation) version() int {
+	switch op.name {
+	case mobileDraftPut, mobilePreview, mobilePublish:
+		return 2
+	}
+	return 1
+}
+
+func (op mobileOperation) draft() string { return "mobile-round-" + strconv.Itoa(op.round) }
+
+func (p *mobilePublicationTrace) request(index int, action catalog.Action, headers http.Header) bool {
+	op := p.calls[index]
+	if action.Action != op.name || action.Version != op.version() {
+		return false
+	}
+	reasons := headers.Values("X-SYN443-Configuration-Review")
+	if (op.name == mobilePoll && !slices.Equal(reasons, []string{"reasons"})) || (op.name != mobilePoll && len(reasons) != 0) {
+		return false
+	}
+	var payload map[string]any
+	if json.Unmarshal(action.Payload, &payload) != nil || payload == nil {
+		return false
+	}
+	switch op.name {
+	case mobileProtocol:
+		return len(payload) == 0
+	case mobileInventory:
+		return len(payload) == 1 && payload["id"] == mobileVisible
+	case mobileHistory:
+		if payload["revision"] != float64(op.revision) || payload["hash"] != p.hashes[op.revision] || payload["id"] != mobileVisible {
+			return false
+		}
+		if op.revision == 2 {
+			return len(payload) == 4 && payload["includePrevious"] == true
+		}
+		return len(payload) == 3
+	case mobileDraftList:
+		return len(payload) == 2 && payload["targetKind"] == "device" && payload["targetId"] == mobileVisible
+	case mobileDraftGet:
+		return len(payload) == 1 && payload["id"] == op.draft()
+	case mobilePoll:
+		return len(payload) == 1 && p.jobID != "" && payload["id"] == p.jobID
+	case mobilePublish:
+		return len(payload) == 2 && p.ticket != "" && p.previewID != "" && payload["previewId"] == p.previewID && payload["ticket"] == p.ticket
+	case mobileDraftPut, mobilePreview:
+		var input struct {
+			Draft    deviceprovisioning.ConfigurationDraft
+			Proposal deviceprovisioning.LayerProposal
+		}
+		if len(payload) != 1 || json.Unmarshal(action.Payload, &input) != nil {
+			return false
+		}
+		proposal := input.Proposal
+		if op.name == mobileDraftPut {
+			if input.Draft.ID != op.draft() || input.Draft.Revision != 0 || input.Draft.SavedAtMs != 0 {
+				return false
+			}
+			proposal = input.Draft.Proposal
+		}
+		if proposal.DraftID != op.draft() || proposal.DraftRevision != 1 || proposal.Mode != "wifi" || proposal.TargetKind != "device" || proposal.TargetID != mobileVisible || len(proposal.Bundles) != 1 {
+			return false
+		}
+		b := proposal.Bundles[0]
+		return b.Device == mobileVisible && b.BaseRevision == int64(op.round-1) && b.BaseHash == p.hashes[op.round-1]
+	}
+	return false
+}
+
+func (p *mobilePublicationTrace) response(ctx context.Context, index int, action catalog.Action, actor, owner string, body []byte) string {
+	op := p.calls[index]
+	switch op.name {
+	case mobileProtocol:
+		var v deviceprovisioning.ConfigurationProtocol
+		if json.Unmarshal(body, &v) != nil || v.Version != 1 || v.ConfigurationRequestVersion != 2 {
+			return "control_protocol"
+		}
+	case mobileDraftGet, mobileDraftPut:
+		var v deviceprovisioning.ConfigurationDraft
+		if json.Unmarshal(body, &v) != nil || v.ID != op.draft() || v.Revision != 1 || v.SavedAtMs <= 0 || v.Proposal.TargetID != mobileVisible || v.Proposal.DraftID != op.draft() {
+			return "control_draft"
+		}
+	case mobileDraftList:
+		var v deviceprovisioning.ConfigurationDraftInventory
+		if json.Unmarshal(body, &v) != nil || v.TargetKind != "device" || v.TargetID != mobileVisible || !slices.ContainsFunc(v.Drafts, func(d deviceprovisioning.ConfigurationDraftSummary) bool {
+			return d.ID == op.draft() && d.Revision == 1 && d.SavedAtMs > 0
+		}) {
+			return "control_draft_list"
+		}
+	case mobileInventory, mobileHistory:
+		var v deviceprovisioning.ConfigurationInventory
+		if json.Unmarshal(body, &v) != nil || v.Owner != owner || v.Device != mobileVisible || v.Historical != (op.name == mobileHistory) || v.Revision != int64(op.revision) || v.Hash != p.hashes[op.revision] {
+			return "control_inventory"
+		}
+		expected := int64(op.revision)
+		if v.Historical {
+			expected = 2
+		}
+		if v.CurrentRevision != expected || (v.Revision == 0 && v.State != "unassigned") || (v.Revision > 0 && (v.State != "assigned" || v.Mode != "wifi" || v.Effective == nil)) {
+			return "control_assignment"
+		}
+		if v.Historical && v.Revision == 2 && (v.Previous == nil || v.Previous.Revision != 1 || v.Previous.Hash != p.hashes[1]) {
+			return "control_history"
+		}
+	case mobilePreview, mobilePublish:
+		var queued deviceprovisioning.ConfigurationRequestView
+		id := identity.Hash([]byte(actor + "\x00" + action.RequestID))
+		if json.Unmarshal(body, &queued) != nil || queued.ID != id || queued.State != "queued" || queued.Error != "" || len(queued.Result) != 0 || p.jobID != "" {
+			return "control_queue"
+		}
+		p.jobID, p.queuedAction = id, op.name
+		return p.signer.run(ctx)
+	case mobilePoll:
+		var job deviceprovisioning.ConfigurationRequestView
+		if json.Unmarshal(body, &job) != nil || job.ID != p.jobID || job.Error != "" {
+			return "control_poll"
+		}
+		if p.queuedAction == mobilePreview {
+			var ready deviceprovisioning.ConfigurationPreviewResult
+			if job.State != "ready" || json.Unmarshal(job.Result, &ready) != nil || ready.Ticket == "" || ready.PreviewID != p.jobID || ready.Preview.Actor != actor || ready.Preview.DraftID != op.draft() || len(ready.Preview.Recipients) != 1 {
+				return "control_preview"
+			}
+			recipient := ready.Preview.Recipients[0]
+			if recipient.Owner != owner || recipient.Device != mobileVisible || recipient.BaseRevision != int64(op.round-1) || recipient.BaseHash != p.hashes[op.round-1] || len(ready.Preview.DraftHash) != 64 || slices.Contains(p.hashes[:], ready.Preview.DraftHash) {
+				return "control_recipient"
+			}
+			p.previewID, p.ticket = ready.PreviewID, ready.Ticket
+			p.hashes[op.round] = ready.Preview.DraftHash
+		} else {
+			var result struct {
+				Heads []deviceprovisioning.ConfigurationPublishedHead
+			}
+			if p.queuedAction != mobilePublish || job.State != "published" || json.Unmarshal(job.Result, &result) != nil || len(result.Heads) != 1 {
+				return "control_publish"
+			}
+			h := result.Heads[0]
+			if h.Device != mobileVisible || h.Revision != int64(op.round) || h.Hash != p.hashes[op.round] {
+				return "control_head"
+			}
+			p.previewID, p.ticket = "", ""
+		}
+		p.jobID, p.queuedAction = "", ""
+	default:
+		return "control_plan"
+	}
+	if index == publicationCalls-1 {
+		if p.jobID != "" || p.previewID != "" || p.ticket != "" || p.hashes[3] == "" {
+			return "control_unfinished"
+		}
+		if failure := p.signer.complete(ctx); failure != "" {
+			return failure
+		}
+		p.published = true
+	}
+	return ""
+}
