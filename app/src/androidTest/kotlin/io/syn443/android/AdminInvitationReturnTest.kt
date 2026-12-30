@@ -2,7 +2,7 @@ package io.syn443.android
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -86,8 +86,11 @@ class AdminInvitationReturnTest {
         compose.onAllNodesWithTag("admin-invite-$tag").fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
     }
     private fun click(tag: String) = node(tag).performScrollTo().assertIsEnabled().performClick()
-    private fun handler(tag: String) = checkNotNull(node(tag).performScrollTo().assertIsEnabled()
-        .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    private val taps = mutableMapOf<String, () -> Unit>()
+    private fun handler(tag: String): () -> Unit {
+        node(tag).performScrollTo().assertIsEnabled().assertHasClickAction()
+        return compose.runOnIdle { taps.getValue("admin-invite-$tag") }
+    }
     private fun assertActions(vararg expected: String) {
         compose.waitForIdle()
         assertEquals(expected.toList(), commands.map { it.action })
@@ -117,7 +120,11 @@ class AdminInvitationReturnTest {
     }
 
     private fun start() {
-        compose.setContent { MaterialTheme { AdminRoute(inventory, elapsedMs = now::get) } }
+        compose.setContent {
+            CompositionLocalProvider(LocalInvitationActions provides taps) {
+                MaterialTheme { AdminRoute(inventory, elapsedMs = now::get) }
+            }
+        }
         compose.waitUntil(10_000) { pages.size == 1 }
         enter()
         issue()
@@ -147,7 +154,10 @@ class AdminInvitationReturnTest {
         val label = node("recent").assertIsEnabled().fetchSemanticsNode().config[SemanticsProperties.Text]
         val id = digest(9)
         assertTrue(label.isNotEmpty() && label.none { id in it.text })
-        compose.runOnIdle { staleInspect() }
+        compose.runOnIdle {
+            assertFalse(taps.containsKey("admin-invite-inspect"))
+            staleInspect()
+        }
         assertActions("resolve", "issue")
 
         click("recent")
@@ -170,7 +180,10 @@ class AdminInvitationReturnTest {
         val oldLogin = handler("recent")
         returnToForm(changeLogin = true)
         node("recent").assertDoesNotExist()
-        compose.runOnIdle { oldLogin() }
+        compose.runOnIdle {
+            assertFalse(taps.containsKey("admin-invite-recent"))
+            oldLogin()
+        }
         assertActions("resolve", "issue")
 
         issue()

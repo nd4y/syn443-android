@@ -7,6 +7,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
+import io.syn443.android.invitationAction
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -218,12 +220,15 @@ private class InviteVisit(val generation: Long, val bridge: AdminUiBridge, initi
     }
 
     fun submit(from: InvitePage, command: AdminInviteCommand, scope: CoroutineScope, now: () -> Long,
-               lost: () -> Unit, recent: RecentInvitation?, resume: RecentInvitation.Reference? = null) {
+               lost: () -> Unit, recent: RecentInvitation?, focus: FocusManager,
+               resume: RecentInvitation.Reference? = null) {
         if (closed || !foreground || page !== from || from.step == InviteStep.WAIT) return
         fun canResume() = resume == null || (resume === recent?.reference && resume.valid(now()) &&
             from.step == InviteStep.FORM && command.action == "get" && command.id == resume.id)
         if (!canResume()) return
         if (!from.fresh(now())) { page = from.expired(); return }
+        // An event from a retired dialog must not access its detached window.
+        focus.clearFocus()
         // Remove the previous controls and the pairing code synchronously, before any suspension.
         val waiting = InvitePage(InviteStep.WAIT)
         page = waiting
@@ -354,15 +359,13 @@ internal fun AdminInvitationRoute(
                     }
                     InviteContent(page, clock, resume = previous?.let { ref ->
                         {
-                            focus.clearFocus()
                             visit.submit(page, AdminInviteCommand("get", id = ref.id), scope,
-                                { clock() }, { lost() }, recent, ref)
+                                { clock() }, { lost() }, recent, focus, ref)
                         }
                     }, change = {
                         visit.change(page, if (page.fresh(clock())) it else page.expired())
                     }, send = {
-                        focus.clearFocus()
-                        visit.submit(page, it, scope, { clock() }, { lost() }, recent)
+                        visit.submit(page, it, scope, { clock() }, { lost() }, recent, focus)
                     }, close = ::finish)
                 }
             }
@@ -376,7 +379,7 @@ private fun Modifier.inviteTag(name: String) = fillMaxWidth().testTag("admin-inv
 private fun InviteButton(tag: String, label: String, enabled: Boolean = true, primary: Boolean = false, click: () -> Unit) {
     val modifier = Modifier.inviteTag(tag).heightIn(min = 48.dp)
     val padding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-    val action = { if (enabled) click() }
+    val action = invitationAction("admin-invite-$tag", enabled) { if (enabled) click() }
     if (primary) Button(shapes = ButtonDefaults.shapes(), onClick = action, enabled = enabled,
         modifier = modifier, contentPadding = padding) { Text(label, textAlign = TextAlign.Center) }
     else OutlinedButton(shapes = ButtonDefaults.shapes(), onClick = action, enabled = enabled,

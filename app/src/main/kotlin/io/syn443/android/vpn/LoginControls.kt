@@ -8,6 +8,7 @@ import androidx.activity.compose.LocalActivity
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import io.syn443.android.invitationAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -628,7 +629,9 @@ private fun PairingControls(pairing: Pairing, current: () -> Boolean) {
     key(ticket) {
         FilledTonalButton(
             shapes = ButtonDefaults.shapes(), enabled = ticket != null,
-            onClick = { if (ticket != null && offer === ticket && current()) offer = null },
+            onClick = invitationAction("invite-show-pair", ticket != null) {
+                if (ticket != null && offer === ticket && current()) offer = null
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("invite-show-pair"),
         ) { Text("Показать код и отпечаток ключа") }
     }
