@@ -66,6 +66,27 @@ with tempfile.TemporaryDirectory() as directory:
         (work / 'unreviewed.json').write_text(json.dumps({'control-openapi.json': control_digest}, indent=2))
         scan(1)
         (work / 'unreviewed.json').unlink()
+    delivery_contract = 'local-trial-delivery-device-openapi.json'
+    # The scanner checks all refs, including staged versions of the public
+    # schema. Probe the two reviewed historical digests on every branch.
+    reviewed_delivery = {
+        "00fe3dc58242783b4148add1870e7282c1ecc6a7e78566bc67131a15a02dc11f",
+        "54010872edf634dd0b0c9059c7001847e11c8a7511523d310bc70176254e5599",
+    }
+    active_delivery = json.loads((root / 'contracts/lock.json').read_text())['files'].get(delivery_contract)
+    if active_delivery is not None:
+        assert active_delivery in reviewed_delivery
+    for delivery_digest in sorted(reviewed_delivery):
+        target.write_text(json.dumps({delivery_contract: delivery_digest}, indent=2))
+        scan(0)
+        target.write_text(json.dumps({delivery_contract: ('0' if delivery_digest[0] != '0' else '1') + delivery_digest[1:]}, indent=2))
+        scan(1)
+        target.write_text(json.dumps({'other-' + delivery_contract: delivery_digest}, indent=2))
+        scan(1)
+        target.unlink()
+        (work / 'unreviewed.json').write_text(json.dumps({delivery_contract: delivery_digest}, indent=2))
+        scan(1)
+        (work / 'unreviewed.json').unlink()
     chat_digest = json.loads((root / 'contracts/lock.json').read_text())['files']['chat-openapi.json']
     target.write_text(json.dumps({'chat-openapi.json': chat_digest}, indent=2))
     scan(0)
