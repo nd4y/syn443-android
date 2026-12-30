@@ -2051,7 +2051,7 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 73 outcomes for this group. Four check the installed
+Each emulator must report 86 outcomes for this group. Four check the installed
 bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
 next fourteen cover trusted time, the original VPN intent and bounded
@@ -2060,9 +2060,18 @@ administrator session check, including when that check took time. Four check the
 exercise visible screen actions, stale callbacks, cancellation and rendering.
 Four more exercise the explicit trial dialog. The admin must still be
 looking at the same live review and both time bounds must be valid.
-The checks cover the keyboard, large text, window focus, cancellation
-and competing publication. No production service offers a switch until
+The checks cover large text, keyboard navigation, window focus,
+cancellation and competing publication. After scrolling by touch the
+test uses Android Tab events to reach the enabled button in the focused
+dialog. One Enter must confirm only the trial. No production service
+offers a switch until
 it can own the transition and recovery.
+
+Seven tests reopen the original authorization without a trial process.
+They cover Stop, reauthentication, a replaced assignment, a changed
+activation, a stale report and the remaining lease. Six project the
+retained time bounds, including after the trial has expired and across
+the last permitted millisecond of recovery. No test creates a new lease.
 
 Four tests bind the second visit to the original review. Four more pin
 the dispatch receipt, generation, activation, applied network and lease.

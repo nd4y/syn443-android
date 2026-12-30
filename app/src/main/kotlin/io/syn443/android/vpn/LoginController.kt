@@ -1214,6 +1214,39 @@ class LoginController private constructor(private val context:android.app.Applic
     /** Memory/public-intent reads only. Never call StateStore, Keystore or network in this block. */
     internal fun <T> assignedRead(block:(LoginIntent)->T):T=synchronized(commands) {block(journal.snapshot())}
 
+    /** Read one ordinary rollback authorization off the service handler.
+     * A live editor or old dispatch receipt is deliberately unnecessary.
+     * The caller still owns the controller and native dispatch fences. */
+    internal fun captureLocalTrialBaseline(
+        saved: LocalTrialJournal.Binding,
+        generation: Long,
+        observed: TrustedTime?,
+        current: () -> Boolean,
+    ): LocalTrialBaselineReader.Snapshot? = runCatching {
+        LocalTrialPreflight.worker()
+        require(android.os.Binder.getCallingPid() == android.os.Process.myPid() && current())
+        val epoch = commandEpoch
+        val owner = journal.snapshot()
+        val fence = journal.captureDiagnosticFence(owner)
+        val store = state()
+        fun live() = commandEpoch == epoch && cancelledGeneration != owner.generation &&
+            journal.ownsDiagnosticFence(fence) && current()
+        fun allowed() = OsIntentGate.allowed(context, store) && android.net.VpnService.prepare(context) == null
+        LocalTrialBaselineReader.read(
+            saved, assignedRuntime, { owner.takeIf { live() } }, ::adminContextBinding,
+            durable = { expected ->
+                val data = requireNotNull(journal.readAssignmentWithExpiry(expected))
+                require(data.subscriptionUntilMs == assignedRuntime.read(expected).subscriptionUntilMs)
+                data.state
+            },
+            checkpoint = {
+                LocalTrialDeviceIntent.observe(saved.verifiedWindow.boot, generation, ::live, ::allowed,
+                    store::read, store::checkpoint)
+            },
+            boot = ::boot, elapsed = ::elapsed, observed = observed,
+        )?.takeIf { live() }
+    }.getOrNull()
+
     /** Private worker seam only. No provider admission, policy fetch, refresh,
      * key access or engine start. Journal I/O stays off main and Binder. */
     internal fun captureAssignedRouteDiagnostic(

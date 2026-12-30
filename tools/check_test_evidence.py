@@ -2019,6 +2019,19 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialRuntimeTest", "stopBootAndExclusiveLeaseLimitsAreRechecked"),
         ("io.syn443.android.LocalTrialRuntimeTest", "confirmationRechecksRecoveryAndOwnerAfterBlockingReads"),
         ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewAllowsOneAttemptAcrossScreensUntilANewReview"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "committedStaticBaselineSurvivesTrialDeadlineWithoutOwner"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "originalIntentRejectsChangedLoginBootActivationAndConnect"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "exactBaselineAndRequiredChecksCannotBeSubstituted"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "durableRecordMustMatchThePublishedAssignmentAndReport"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "revocationAndIdenticalRepublicationDuringDurableReadInvalidateTheSnapshot"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "adaptiveOrUncommittedPublicationCannotRestore"),
+        ("io.syn443.android.LocalTrialBaselineReaderTest", "baselineLeaseMustOutlastTheFullRestoreBudget"),
+        ("io.syn443.android.LocalTrialBaselineTimeTest", "baselineTimeProjectsWideSavedBoundsWithConservativeDrift"),
+        ("io.syn443.android.LocalTrialBaselineTimeTest", "baselineTimeAllowsInterruptedRestoreOnlyBeforeBothCutoffs"),
+        ("io.syn443.android.LocalTrialBaselineTimeTest", "baselineTimeRequiresOneCommonInstantAndKeepsTheLatestUpper"),
+        ("io.syn443.android.LocalTrialBaselineTimeTest", "baselineTimeRejectsBootChangesFutureAndStaleAnchors"),
+        ("io.syn443.android.LocalTrialBaselineTimeTest", "baselineTimeRejectsInconsistentDeadlinesAndOverflow"),
+        ("io.syn443.android.LocalTrialBaselineTimeTest", "baselineTimeEnforcesFinalWidthAndObservationDeadline"),
         ("io.syn443.android.LocalTrialClockTest", "verifiedOwnerMayAdvanceTheClockBeforeTheComparison"),
         ("io.syn443.android.LocalTrialClockTest", "delayedOwnerNeverMovesComparisonToAFutureAnchor"),
         ("io.syn443.android.LocalTrialClockTest", "projectedReviewRetainsTheLargestUpperBoundIncludingDrift"),
@@ -2080,7 +2093,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 73}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 86}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 
