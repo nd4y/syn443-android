@@ -927,7 +927,7 @@ each failure. A cold read rejects both a backward time step and an attempt
 one millisecond before the deadline. The exact deadline permits a retry.
 
 The packaged view test uses the actual public Runtime constructor without
-starting it. Each emulator runs eight bounded instrumentation phases on the
+starting it. Each emulator runs nine bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 An API 37 run reached its limit after 1,133 of 1,170 ordinary methods.
 Three completed classes accounted for 196 seconds of host observations.
@@ -957,10 +957,10 @@ and distinguishes the network mode and the approval deadline. The report
 contains no setting values and does not attest activation on a device.
 
 The 16 local route classes have 6 minutes. Login and administration share
-10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
-job deadlines are unchanged. The host reports the count and elapsed time
+10 minutes. A 90-second phase for the temporary engine precedes the
+10-minute VPN lifecycle suite. The overall job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case
-stops the run. Only the exact union of all eight source inventories can
+stops the run. Only the exact union of all nine source inventories can
 produce the final JUnit report. There is no retry of an interrupted phase.
 Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.
@@ -1106,7 +1106,7 @@ instrumentation parser can confirm timings, and only checked-in
 case start from a long observed active interval without inventing old timestamps.
 The main invocation keeps its 1200/1500-second budget and 8 MiB raw bound.
 All 30 `VpnLifecycleTest` methods run in a separate 600-second invocation.
-All eight phases share the same shell deadline of 2,880 seconds on API 29
+All nine phases share the same shell deadline of 2,880 seconds on API 29
 and 35 or 3,180 seconds on API 37. The complete job allows 120 minutes on
 API 29, 110 on API 35 and 120 on API 37. All three APIs remain mandatory.
 On API 29, a 90-minute job completed instrumentation and 14 of the 19
@@ -2058,6 +2058,17 @@ to an isolated Binder and check signature verification, expiry, lease changes,
 detachment and buffer cleanup. The remaining test holds the first persistent
 budget write, checks that no attempt was spent, and exercises failed storage.
 These tests do not switch a physical device to a trial policy.
+
+Immediately before the lifecycle tests, the disposable emulator runs
+TrialEngineHostTest alone. Its 90-second trial_host phase must account for
+two methods. Only this invocation receives the syn443CiTrialHost marker.
+A silent socket pair replaces the TUN. Invalid requests must close
+descriptors without consuming a host. The next test holds a remote Binder
+and a descriptor open while it attempts a duplicate start and two lease
+changes. It checks for the same process and identity lock before the
+original deadline, then for Binder death, EOF and identity release.
+The test requires no active VPN. It proves neither successful packet
+delivery nor the reason Android assigned to the process death.
 
 Both native streams also require 14 trial runtime checks. They use the
 same signed candidate shape as the Android renderer, construct an SDK

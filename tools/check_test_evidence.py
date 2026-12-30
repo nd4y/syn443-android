@@ -299,6 +299,8 @@ LOCAL_TRIAL_REQUIRED = {
         ("io.syn443.android.LocalTrialSessionTest", "staleConsentOrCandidateCannotCrossTheDispatchBoundary"),
         ("io.syn443.android.LocalTrialSessionTest", "changedIntentAndRegressedTimePreventRecovery"),
         ("io.syn443.android.LocalTrialSessionTest", "stopConsumesThePermitAndBlocksLaterCallbacks"),
+        ("io.syn443.android.TrialEngineHostTest", "invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost"),
+        ("io.syn443.android.TrialEngineHostTest", "signedTrialHostCannotOutliveItsOriginalBootDeadline"),
     ],
 }
 if mode in LOCAL_TRIAL_REQUIRED:

@@ -8,10 +8,20 @@ import unittest
 from check_engine_compatibility import AIDL, COMPONENTS, HOST, MATRIX, aidl_hash, verify
 
 
+START_TRIAL = (
+    b"    oneway void startTrial(in ParcelFileDescriptor tun, in byte[] candidate, String candidateHash, "
+    b"String token, String interfaceName, int interfaceIndex, long deadline, long initialGeneration, "
+    b"long initialEpoch, IPlatform platform);"
+)
+
+
 class PackagedCompatibilityTest(unittest.TestCase):
     def test_device_contract_checks_the_reviewed_engine_api(self):
         root = Path(__file__).resolve().parents[1]
         api = verify(root).split("/")[1]
+        host = (root / AIDL / "io/syn443/android/vpn/IEngineHost.aidl").read_bytes()
+        self.assertEqual(1, host.count(b"void startTrial("))
+        self.assertTrue(host.endswith(b"\n" + START_TRIAL + b"\n}\n"))
         spec = (root / "app/src/androidTest/kotlin/io/syn443/android/EngineCompatibilityTest.kt").read_text(
             encoding="utf-8")
         self.assertEqual([api], re.findall(r"(?m)^\s*const val TESTED_API\s*=\s*(\d+)\s*$", spec))
@@ -28,13 +38,14 @@ class EngineCompatibilityTest(unittest.TestCase):
         self.host = root / HOST
         for path in (self.aidl, self.lock, self.host):
             path.parent.mkdir(parents=True, exist_ok=True)
-        self.aidl.write_bytes(b"interface IEngineHost { ITrialServiceCheck beginTrialServiceCheck(); }")
+        self.aidl.write_bytes(b"interface IEngineHost { ITrialServiceCheck beginTrialServiceCheck();\n"
+                              + START_TRIAL + b"\n}\n")
         self.trial.write_bytes(b"interface ITrialServiceCheck { byte[] take(); oneway void cancel(); }")
         self.lock.write_bytes(b"{}")
         pin = hashlib.sha256(self.lock.read_bytes()).hexdigest()
-        self.identity = "syn443/8/2/3/4/" + pin
+        self.identity = "syn443/9/2/3/4/" + pin
         self.host.write_bytes(f'    private const val EXPECTED = "{self.identity}"\n'.encode())
-        row = dict(zip(COMPONENTS, (8, 2, 3, 4)))
+        row = dict(zip(COMPONENTS, (9, 2, 3, 4)))
         row.update(aidlSha256=aidl_hash(root), engineLockSha256=pin)
         self.row = row
         self.write(row)
@@ -46,18 +57,18 @@ class EngineCompatibilityTest(unittest.TestCase):
         self.assertEqual(self.identity, verify(self.root))
         self.write(dict(self.row, orchestrator=1), self.row)
         self.assertEqual(self.identity, verify(self.root))
-        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/8/1/1/2/"))
+        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/9/1/1/2/"))
 
     def test_retired_engine_apis_cannot_reuse_the_current_binder_and_lock(self):
         current = self.host.read_bytes()
-        for api in range(1, 8):
+        for api in range(1, 9):
             with self.subTest(api=api):
                 retired = dict(self.row, engineApi=api)
                 self.write(self.row, retired)
                 with self.assertRaisesRegex(ValueError, "Retired"):
                     verify(self.root)
                 self.write(retired)
-                self.host.write_bytes(current.replace(b"/8/", f"/{api}/".encode()))
+                self.host.write_bytes(current.replace(b"/9/", f"/{api}/".encode()))
                 with self.assertRaisesRegex(ValueError, "Retired"):
                     verify(self.root)
                 self.host.write_bytes(current)
@@ -66,7 +77,8 @@ class EngineCompatibilityTest(unittest.TestCase):
         for key in COMPONENTS:
             with self.subTest(key=key):
                 other = next(k for k in COMPONENTS if k != key)
-                self.write(dict(self.row, **{key: 9}), dict(self.row, **{other: 10}))
+                self.write(dict(self.row, **{key: self.row[key] + 1}),
+                           dict(self.row, **{other: self.row[other] + 1}))
                 with self.assertRaisesRegex(ValueError, "Unsupported"):
                     verify(self.root)
 
@@ -75,10 +87,14 @@ class EngineCompatibilityTest(unittest.TestCase):
         for path, content in originals.items():
             path.write_bytes(content + b" ")
             if path == self.host:
-                path.write_bytes(content.replace(b"/8/", b"/9/"))
+                path.write_bytes(content.replace(b"/9/", b"/10/"))
             with self.assertRaises(ValueError):
                 verify(self.root)
             path.write_bytes(content)
+        self.aidl.write_bytes(originals[self.aidl].replace(START_TRIAL + b"\n", b""))
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            verify(self.root)
+        self.aidl.write_bytes(originals[self.aidl])
         self.aidl.rename(self.aidl.with_name("Different.aidl"))
         with self.assertRaisesRegex(ValueError, "Stale"):
             verify(self.root)

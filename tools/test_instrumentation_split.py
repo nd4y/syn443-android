@@ -14,6 +14,7 @@ from run_packaged_instrumentation import (
     CHAT_STORAGE_CLASS, CHAT_STORAGE_SECONDS, INVITATION_CLASSES, INVITATION_COUNT, INVITATION_SECONDS,
     InstrumentationInterrupted, LIFECYCLE_CLASS, LIFECYCLE_SECONDS,
     LOCAL_ROUTE_CLASSES, LOCAL_ROUTE_SECONDS, STATE_UI_CLASSES, STATE_UI_COUNTS, STATE_UI_SECONDS,
+    TRIAL_HOST_CLASS, TRIAL_HOST_SECONDS,
     main, merge_phases, phase_inventory, separate_classes, source_inventory,
 )
 
@@ -93,8 +94,14 @@ INVITE_OWNERS = tuple('io.syn443.android.' + name for name in (
 INVITATIONS = {identity for identity in INVITATION_REGISTRY if identity[0] in INVITE_OWNERS}
 CHAT_CLASS = 'io.syn443.android.ChatStorageTest'
 CHAT_STORAGE = {(CHAT_CLASS, 'chatCase' + str(i)) for i in range(24)}
-EXPECTED = frozenset({OTHER} | STATE_CASES | ADMIN_UI | INVITATIONS | CHAT_STORAGE | LOCAL_ROUTES | ADMIN_LOGIN | LIFECYCLE)
-PHASES = ({OTHER}, STATE_CASES, ADMIN_UI, INVITATIONS, CHAT_STORAGE, LOCAL_ROUTES, ADMIN_LOGIN, LIFECYCLE)
+TRIAL_CLASS = 'io.syn443.android.TrialEngineHostTest'
+TRIAL_HOST = {
+    (TRIAL_CLASS, 'invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost'),
+    (TRIAL_CLASS, 'signedTrialHostCannotOutliveItsOriginalBootDeadline'),
+}
+EXPECTED = frozenset({OTHER} | STATE_CASES | ADMIN_UI | INVITATIONS | CHAT_STORAGE |
+                     LOCAL_ROUTES | ADMIN_LOGIN | TRIAL_HOST | LIFECYCLE)
+PHASES = ({OTHER}, STATE_CASES, ADMIN_UI, INVITATIONS, CHAT_STORAGE, LOCAL_ROUTES, ADMIN_LOGIN, TRIAL_HOST, LIFECYCLE)
 
 
 def suite(identities):
@@ -126,6 +133,8 @@ def source(root, name, methods):
 def all_sources(root, missing=None):
     source(root, 'VpnLifecycleTest', [name for _, name in sorted(LIFECYCLE)])
     source(root, 'ExampleTest', [OTHER[1]])
+    if missing != TRIAL_CLASS:
+        source(root, 'TrialEngineHostTest', [name for _, name in sorted(TRIAL_HOST)])
     if missing != CHAT_CLASS:
         source(root, 'ChatStorageTest', [name for _, name in sorted(CHAT_STORAGE)])
     for owners, cases in ((STATE_OWNERS, STATE_CASES), (UI_CLASSES, ADMIN_UI), (INVITE_OWNERS, INVITATIONS)):
@@ -150,7 +159,10 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertIn((LIFECYCLE_CLASS, "retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
         self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
-        main_cases, state_ui, admin_ui, invitation, chat_storage, local_routes, isolated, lifecycle = phase_inventory(observed)
+        (main_cases, state_ui, admin_ui, invitation, chat_storage, local_routes,
+         isolated, trial_host, lifecycle) = phase_inventory(observed)
+        self.assertEqual(TRIAL_CLASS, TRIAL_HOST_CLASS)
+        self.assertEqual(TRIAL_HOST, trial_host)
         self.assertEqual(STATE_OWNERS, STATE_UI_CLASSES)
         self.assertEqual(dict(zip(STATE_OWNERS, (6, 18, 3), strict=True)), STATE_UI_COUNTS)
         self.assertEqual(27, len(state_ui))
@@ -185,7 +197,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual(set(ADMIN_CLASSES), {owner for owner, _ in isolated})
         self.assertIn(('io.syn443.android.OperatorReadConsentTest',
                        'shellCanReadOnlyDuringAnExplicitLocalDiagnosticsGrant'), main_cases)
-        phases = (main_cases, state_ui, admin_ui, invitation, chat_storage, local_routes, isolated, lifecycle)
+        phases = (main_cases, state_ui, admin_ui, invitation, chat_storage, local_routes, isolated, trial_host, lifecycle)
         self.assertEqual(observed, frozenset().union(*phases))
         self.assertEqual(len(observed), sum(map(len, phases)))
         merged = merge_phases(*(suite(cases) for cases in phases), observed)
@@ -196,11 +208,12 @@ class InstrumentationSplitTest(unittest.TestCase):
                       (STATE_OWNERS[0] + 'Extra', 'firstCase'), ('other.AccountNavigationTest', 'secondCase'),
                       (UI_CLASSES[0] + 'Extra', 'firstCase'), ('other.AdminNativeUiTest', 'secondCase'),
                       (INVITE_OWNERS[0] + 'Extra', 'firstCase'), ('other.AdminInvitationUiTest', 'secondCase'),
+                      (TRIAL_CLASS + 'Extra', 'firstCase'), ('other.TrialEngineHostTest', 'secondCase'),
                       (LOCAL_CLASSES[0] + 'Extra', 'firstCase'),
                       ('other.' + LOCAL_CLASSES[0].rsplit('.', 1)[1], 'secondCase')}
         extra = (LOCAL_CLASSES[-1], 'newRouteMethod')
         self.assertEqual(({OTHER} | lookalikes, STATE_CASES, ADMIN_UI, INVITATIONS, CHAT_STORAGE,
-                          LOCAL_ROUTES | {extra}, ADMIN_LOGIN, LIFECYCLE),
+                          LOCAL_ROUTES | {extra}, ADMIN_LOGIN, TRIAL_HOST, LIFECYCLE),
                          phase_inventory(EXPECTED | lookalikes | {extra}))
 
     def test_inventory_rejects_empty_phases_and_duplicate_or_overlapping_filter_owners(self):
@@ -213,11 +226,26 @@ class InstrumentationSplitTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
                     phase_inventory(EXPECTED)
         for extra in (CHAT_CLASS, LOCAL_CLASSES[0], ADMIN_CLASSES[0], STATE_OWNERS[0],
-                      UI_CLASSES[0], INVITE_OWNERS[0], LIFECYCLE_CLASS):
+                      UI_CLASSES[0], INVITE_OWNERS[0], TRIAL_CLASS, LIFECYCLE_CLASS):
             with self.subTest(owner=extra), \
                     mock.patch('run_packaged_instrumentation.LOCAL_ROUTE_CLASSES', (*LOCAL_CLASSES, extra)), \
                     self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
                 phase_inventory(EXPECTED)
+
+    def test_trial_host_opt_in_requires_exactly_both_distinct_source_methods(self):
+        extra = (TRIAL_CLASS, 'unexpected')
+        for identity in TRIAL_HOST:
+            for changed in (EXPECTED - {identity}, EXPECTED | {extra}, (EXPECTED - {identity}) | {extra},
+                            [*EXPECTED, identity]):
+                with self.subTest(method=identity[1], count=len(changed)), self.assertRaisesRegex(
+                        ValueError, 'Incomplete instrumentation phase inventory'):
+                    phase_inventory(changed)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            all_sources(root)
+            source(root, 'TrialEngineHostTest', [name for _, name in sorted(TRIAL_HOST)] + [min(TRIAL_HOST)[1]])
+            with self.assertRaisesRegex(ValueError, 'Duplicate instrumented source identity'):
+                source_inventory(root)
 
     def test_simple_source_inventory_matches_all_methods_without_discovery_or_dummy_passes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -316,9 +344,9 @@ class InstrumentationSplitTest(unittest.TestCase):
             stack.enter_context(mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=dispatch))
             main()
 
-    def test_actual_normal_entry_uses_eight_exact_filters_budgets_and_complete_aggregate(self):
+    def test_actual_normal_entry_uses_nine_exact_filters_budgets_and_complete_aggregate(self):
         excluded = (LIFECYCLE_CLASS, *ADMIN_CLASSES, *LOCAL_CLASSES, CHAT_CLASS,
-                    *UI_CLASSES, *INVITE_OWNERS, *STATE_OWNERS)
+                    *UI_CLASSES, *INVITE_OWNERS, *STATE_OWNERS, TRIAL_CLASS)
         self.assertEqual(excluded, separate_classes())
         filters = [('notClass', ','.join(excluded)),
                    ('class', ','.join(STATE_OWNERS)),
@@ -326,7 +354,7 @@ class InstrumentationSplitTest(unittest.TestCase):
                    ('class', ','.join(INVITE_OWNERS)),
                    ('class', CHAT_CLASS),
                    ('class', ','.join(LOCAL_CLASSES)), ('class', ','.join(ADMIN_CLASSES)),
-                   ('class', LIFECYCLE_CLASS)]
+                   ('class', TRIAL_CLASS), ('class', LIFECYCLE_CLASS)]
         for seconds in (1200, 1500):
             calls = []
             def dispatch(command, *, timeout, timing):
@@ -342,13 +370,19 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertEqual(EXPECTED, {(c.get('classname'), c.get('name')) for c in cases})
                 self.assertEqual([identity for phase in PHASES for identity in sorted(phase)],
                                  [(c.get('classname'), c.get('name')) for c in cases])
-                self.assertEqual([seconds, 300, 360, 420, 240, 360, 600, 600], [timeout for _, timeout in calls])
+                self.assertEqual([seconds, 300, 360, 420, 240, 360, 600, 90, 600], [timeout for _, timeout in calls])
                 for (command, _), (key, value) in zip(calls, filters, strict=True):
                     self.assertEqual(['-e', key, value], command[-4:-1])
                     self.assertEqual(1, command.count('notClass') + command.count('class'))
                     self.assertEqual('io.syn443.android.test/io.syn443.android.EnrollmentDriver', command[-1])
                     self.assertNotIn('log', command)
                     self.assertNotIn('syn443RequireLockdown', command)
+                    self.assertEqual(1, command.count('syn443CiFixtureWifi'))
+                    wifi = command.index('syn443CiFixtureWifi')
+                    self.assertEqual(['-e', 'syn443CiFixtureWifi', 'api29-open'], command[wifi - 1:wifi + 2])
+                    self.assertEqual(int(value == TRIAL_CLASS), command.count('syn443CiTrialHost'))
+                    if value == TRIAL_CLASS:
+                        self.assertEqual(['-e', 'syn443CiTrialHost', 'disposable'], command[-7:-4])
                     for key in ('tunSshPort', 'tunSshHost', 'tunSshOther'):
                         self.assertEqual(int(value == LIFECYCLE_CLASS), command.count(key))
                     self.assertFalse(any(arg.startswith('packagedSsh') for arg in command))
@@ -392,7 +426,7 @@ class InstrumentationSplitTest(unittest.TestCase):
                 phase_inventory(changed)
 
     def test_missing_required_phase_class_stops_before_dispatch(self):
-        for missing in (CHAT_CLASS, *STATE_OWNERS, *UI_CLASSES, *INVITE_OWNERS, *LOCAL_CLASSES, *ADMIN_CLASSES):
+        for missing in (CHAT_CLASS, TRIAL_CLASS, *STATE_OWNERS, *UI_CLASSES, *INVITE_OWNERS, *LOCAL_CLASSES, *ADMIN_CLASSES):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
@@ -463,6 +497,7 @@ class InstrumentationSplitTest(unittest.TestCase):
     def test_job_cleanup_margin_preserves_lifecycle_deadline_and_required_apis(self):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(600, LIFECYCLE_SECONDS)
+        self.assertEqual(90, TRIAL_HOST_SECONDS)
         self.assertEqual(600, ADMIN_LOGIN_SECONDS)
         self.assertEqual(300, STATE_UI_SECONDS)
         self.assertEqual(360, ADMIN_UI_SECONDS)
@@ -482,9 +517,9 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertEqual(other_minutes * 60, job_minutes * 60 - wrapper)
                 ceilings = ((1500 if api == 37 else 1200) + STATE_UI_SECONDS + ADMIN_UI_SECONDS +
                             INVITATION_SECONDS + CHAT_STORAGE_SECONDS + LOCAL_ROUTE_SECONDS +
-                            ADMIN_LOGIN_SECONDS + LIFECYCLE_SECONDS)
-                self.assertEqual(4380 if api == 37 else 4080, ceilings)
-                self.assertEqual(1200, ceilings - wrapper)
+                            ADMIN_LOGIN_SECONDS + TRIAL_HOST_SECONDS + LIFECYCLE_SECONDS)
+                self.assertEqual(4470 if api == 37 else 4170, ceilings)
+                self.assertEqual(1290, ceilings - wrapper)
                 self.assertGreater(ceilings, wrapper)
 
     def test_actual_case_failure_stops_each_phase_without_an_aggregate(self):

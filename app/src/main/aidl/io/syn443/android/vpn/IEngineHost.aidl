@@ -28,4 +28,5 @@ interface IEngineHost {
     boolean selectLocalGroup(String session, int index, int member);
     String localActivity(String session);
     ITrialServiceCheck beginTrialServiceCheck(String token, IBinder owner, String target, String candidateHash, long deadline, long latestStartMs, in byte[] candidate);
+    oneway void startTrial(in ParcelFileDescriptor tun, in byte[] candidate, String candidateHash, String token, String interfaceName, int interfaceIndex, long deadline, long initialGeneration, long initialEpoch, IPlatform platform);
 }
