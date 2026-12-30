@@ -481,6 +481,12 @@
       "text": "Способы загрузки: сервером; самим устройством для подписок с привязкой к устройству/IP; ручной импорт администратором. Выбор фиксируется на источнике. Нельзя обходить лимит устройств подменой HWID или выдавать серверную загрузку за работу пользовательского устройства. Собственные ссылки пользователя, если добавление разрешено, по умолчанию доступны только ему.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#damagedJournalAllowsOfflineReplacementButNeverARead",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGuards.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#revokedReaderSurvivesReimportInBothSourceModes",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#legacyReplacementIsIdempotentAndPreservesCurrentProjection",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#readerAndProviderRestrictionsFollowTheirOwnIdentity",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
         "tools/run_local_route_traffic.py",
@@ -505,7 +511,7 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt"
       ],
-      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit. Current-mode attempts and the last accepted update are separate on the device. Changing modes retains independently applicable limits."
+      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit. Current-mode attempts and the last accepted update are separate on the device. Changing modes retains independently applicable limits. A reimport preserves a panel or provider withdrawal for the corresponding credential. Replacing only the other credential cannot restart either mode. A different document binding never inherits cached addresses, usage counters or success time."
     },
     {
       "id": "SUB-05",
@@ -570,6 +576,13 @@
       "text": "Обновление запускается по политике источника, по допустимому webhook и вручную. Типовое значение - раз в час с jitter, с учётом ограничений провайдера. Отказ одного источника не блокирует остальные.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#interruptedDailyReadShowsTheInheritedDeadlineAfterReboot",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGuards.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#directAdmissionSurvivesReimportWithoutCarryingOverAddresses",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#legacyReplacementIsIdempotentAndPreservesCurrentProjection",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#movedProviderKeepsDailyPauseAcrossReplacementAndReboot",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
@@ -592,7 +605,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts"
       ],
       "remainingScope": "Provider-specific cadence rules, permitted webhooks, full catalog scheduling and physical acceptance remain open.",
-      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN. A bounded first-read delay is retained when a compatible periodic job already exists. Future attempts use their actual per-source deadlines. Same-boot dispatch and completion times survive process restart without shortening or extending the interval on wall clock changes. The scheduler falls back to wall time for older records or after reboot."
+      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN. A bounded first-read delay is retained when a compatible periodic job already exists. Future attempts use their actual per-source deadlines. Same-boot dispatch and completion times survive process restart without shortening or extending the interval on wall clock changes. The scheduler falls back to wall time for older records or after reboot. A direct interval follows the provider across reimports and slot moves. A shorter period cannot release a pending or completed direct request early. Legacy rows bind to their exact installed source before the profile changes."
     },
     {
       "id": "SUB-11",

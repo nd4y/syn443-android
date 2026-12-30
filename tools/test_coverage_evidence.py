@@ -1621,7 +1621,16 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(46, len(methods))
+        self.assertEqual(55, len(methods))
+        self.assertIn('interruptedDailyReadShowsTheInheritedDeadlineAfterReboot', methods)
+        self.assertIn('unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions', methods)
+        self.assertIn('damagedJournalAllowsOfflineReplacementButNeverARead', methods)
+        self.assertIn('directAdmissionSurvivesReimportWithoutCarryingOverAddresses', methods)
+        self.assertIn('revokedReaderSurvivesReimportInBothSourceModes', methods)
+        self.assertIn('legacyReplacementIsIdempotentAndPreservesCurrentProjection', methods)
+        self.assertIn('readerAndProviderRestrictionsFollowTheirOwnIdentity', methods)
+        self.assertIn('movedProviderKeepsDailyPauseAcrossReplacementAndReboot', methods)
+        self.assertIn('reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses', methods)
         self.assertIn('currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts', methods)
         self.assertIn('sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts', methods)
         self.assertIn('interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines', methods)

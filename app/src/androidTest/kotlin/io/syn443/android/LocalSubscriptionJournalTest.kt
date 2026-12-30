@@ -1122,6 +1122,328 @@ class LocalSubscriptionJournalTest {
         journal().save(plan, feed, update)
     }
 
+    private fun reimportWithDifferentSourceHash(base: LocalRoutePlan): LocalRoutePlan {
+        val copy = JSONObject(base.raw)
+        // The source fingerprint covers the complete export, including unrelated route edits.
+        copy.getJSONObject("local_routes").put("source_sha256", LocalRoutePlan.sha256("changed fixture revision"))
+        return LocalRoutePlan.parse(copy.toString()).also { assertNotEquals(base.digest, it.digest) }
+    }
+
+    @Test fun directAdmissionSurvivesReimportWithoutCarryingOverAddresses() {
+        val original = twoSources(60, 1440)
+        val direct = original.subscription(0, LocalSubscription.DIRECT)
+        val imported = reimportWithDifferentSourceHash(original)
+        val selected = imported.subscription(0, LocalSubscription.DIRECT)
+        val start = 1_800_000_000_000L
+        val hour = 3_600_000L
+        for (answered in listOf(false, true)) {
+            val directory = folder.newFolder()
+            var tick = 7_000_000L
+            fun open() = LocalSubscriptionJournal(directory, { 19 }, { tick }) { secret }
+
+            assertTrue(open().admit(direct, 0, start, dispatchElapsedMs = tick))
+            val at = if (answered) {
+                tick += 250L
+                open().record(direct, 0, "ok", start + 250L, patch = mapOf(key to address()), attemptElapsedMs = tick)
+                start + 250L
+            } else start
+
+            // Reopen after either a completed read or process death just after dispatch.
+            tick += 1_000L
+            val now = at + 1_000L
+            if (answered) assertNotEquals(direct.digest, open().project(direct, now / 1000).digest)
+            for (plan in listOf(imported, selected)) {
+                assertEquals(plan.digest, open().project(plan, now / 1000).digest)
+            }
+            val provider = selected.subscriptions[0]
+            assertEquals(hour - 1_000L, checkNotNull(open().poll(provider, now)).timing.delayMs)
+            assertFalse(open().admit(selected, 0, now, dispatchElapsedMs = tick))
+
+            // A successful reservation and write for an independent slot must retain this fence.
+            assertTrue(open().admit(imported, 1, now, dispatchElapsedMs = tick))
+            open().record(imported, 1, "failed", now, attemptElapsedMs = tick)
+            tick += hour - 1_001L
+            assertEquals(1L, checkNotNull(open().poll(provider, at + hour - 1)).timing.delayMs)
+            assertFalse(open().admit(selected, 0, at + hour - 1, dispatchElapsedMs = tick))
+            tick++
+            assertTrue(open().admit(selected, 0, at + hour, dispatchElapsedMs = tick))
+        }
+    }
+
+    @Test fun revokedReaderSurvivesReimportInBothSourceModes() {
+        val original = twoSources(60, 1440)
+        val imported = reimportWithDifferentSourceHash(original)
+        val selected = imported.subscription(0, LocalSubscription.DIRECT)
+        val at = 1_800_000_000_000L
+        for (source in listOf(original, original.subscription(0, LocalSubscription.DIRECT))) {
+            val directory = folder.newFolder()
+            fun open() = LocalSubscriptionJournal(directory) { secret }
+            val gone = LocalSubscriptionRefresh.observe(source, source.subscriptions[0],
+                panelReply(key).copy(status = 410, body = byteArrayOf()), at, 0L)
+            assertEquals("denied", gone.result)
+            open().record(source, 0, gone)
+
+            fun verify(now: Long) {
+                for (plan in listOf(imported, selected)) {
+                    assertEquals("denied", open().describeAt(plan, now).getJSONObject(0).getString("result"))
+                    assertNull(open().poll(plan.subscriptions[0], now))
+                    assertEquals(listOf(1), open().schedule(plan, now).map { it.slot })
+                    assertFalse(open().admit(plan, 0, now))
+                }
+            }
+            verify(at + 1)
+            assertTrue(open().admit(imported, 1, at + 2))
+            open().record(imported, 1, "failed", at + 3)
+            verify(at + 86_400_000L)
+        }
+    }
+
+    @Test fun legacyReplacementIsIdempotentAndPreservesCurrentProjection() {
+        val previous = twoSources(60, 1440).subscription(0, LocalSubscription.DIRECT)
+        val replacement = reimportWithDifferentSourceHash(previous)
+        val now = 1_800_000_000_000L
+        val patch = mapOf(key to address())
+        val old = JSONObject().put("mode", "direct").put("result", "ok")
+            .put("attempt", now).put("updatedAt", now).put("addresses", JSONObject(patch))
+        val denied = JSONObject().put("mode", "panel").put("result", "denied").put("attempt", now)
+        val payload = JSONObject().put(previous.subscriptions[0].id, old)
+            .put(previous.subscriptions[1].id, denied).toString().toByteArray()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, secret)
+            updateAAD("syn443/approved-addresses/v1".toByteArray())
+        }
+        val record = File(folder.root, "vpn-local-addresses.enc")
+        val legacy = cipher.iv + cipher.doFinal(payload)
+        record.writeBytes(legacy)
+        val expected = previous.withAddresses(mapOf(0 to patch)).digest
+        assertNotEquals(previous.digest, expected)
+        assertEquals(expected, journal().project(previous, now / 1000).digest)
+        // Unmarked legacy rows can be attributed only by the exact installed document.
+        assertTrue(checkNotNull(journal().poll(replacement.subscriptions[0], now + 1)).timing.firstAttempt)
+        assertTrue(checkNotNull(journal().poll(replacement.subscriptions[1], now + 1)).timing.firstAttempt)
+
+        journal().prepareReplacement(previous)
+        val upgraded = record.readBytes()
+        assertFalse(legacy.contentEquals(upgraded))
+        // Simulate process death before replacing the separate route file.
+        assertEquals(expected, journal().project(previous, now / 1000).digest)
+        assertNull(journal().poll(previous.subscriptions[1], now + 1))
+        journal().prepareReplacement(previous)
+        assertTrue(upgraded.contentEquals(record.readBytes()))
+        assertEquals(replacement.digest, journal().project(replacement, now / 1000).digest)
+        assertEquals(3_599_999L, checkNotNull(journal().poll(replacement.subscriptions[0], now + 1)).timing.delayMs)
+        assertNull(journal().poll(replacement.subscriptions[1], now + 1))
+    }
+
+    @Test fun readerAndProviderRestrictionsFollowTheirOwnIdentity() {
+        val original = plan()
+        val direct = original.subscription(0, LocalSubscription.DIRECT)
+        val at = 1_800_000_000_000L
+        val nextToken = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { (it + 5).toByte() })
+        fun changed(reader: Boolean, provider: Boolean) = LocalRoutePlan.parse(document { row ->
+            if (reader) row.getJSONObject("panel").put("token", nextToken)
+            if (provider) row.getJSONObject("direct").put("url", "$path/replacement")
+        }.toString())
+        val readerOnly = changed(true, false)
+        val providerOnly = changed(false, true)
+        val both = changed(true, true)
+
+        journal().record(direct, 0, "exhausted", at, at / 1000 + 86_400L)
+        journal().prepareReplacement(direct)
+        val sameProvider = readerOnly.subscription(0, LocalSubscription.DIRECT)
+        assertEquals(3_599_999L, checkNotNull(journal().poll(sameProvider.subscriptions.single(), at + 1)).timing.delayMs)
+        assertFalse(journal().admit(sameProvider, 0, at + 1))
+        assertTrue(journal().describeAt(sameProvider, at + 1).getJSONObject(0).getBoolean("quotaBlocked"))
+        for (replacement in listOf(providerOnly, both)) {
+            val next = replacement.subscription(0, LocalSubscription.DIRECT)
+            val row = journal().describeAt(next, at + 1).getJSONObject(0)
+            assertFalse(row.has("quotaBlocked"))
+            assertFalse(row.has("effectiveUntilSeconds"))
+            assertTrue(checkNotNull(journal().poll(next.subscriptions.single(), at + 1)).timing.firstAttempt)
+        }
+
+        for (source in listOf(original, direct)) {
+            val directory = folder.newFolder()
+            fun open() = LocalSubscriptionJournal(directory) { secret }
+            val feed = source.subscriptions.single()
+            val gone = LocalSubscriptionRefresh.observe(source, feed, Reply(410, emptyMap(), byteArrayOf()), at, 0L)
+            assertEquals("denied", gone.result)
+            open().record(source, 0, gone)
+            open().prepareReplacement(source)
+            val retained = if (feed.isPanel) providerOnly else readerOnly
+            val released = if (feed.isPanel) readerOnly else providerOnly
+            for (mode in listOf(LocalSubscription.PANEL, LocalSubscription.DIRECT)) {
+                val blocked = retained.subscription(0, mode)
+                assertNull(open().poll(blocked.subscriptions.single(), at + 1))
+                assertFalse(open().admit(blocked, 0, at + 1))
+                for (other in listOf(released, both)) {
+                    val next = other.subscription(0, mode)
+                    assertTrue(checkNotNull(open().poll(next.subscriptions.single(), at + 1)).timing.firstAttempt)
+                }
+            }
+        }
+    }
+
+    @Test fun movedProviderKeepsDailyPauseAcrossReplacementAndReboot() {
+        val first = twoSources(1440, 60).subscription(0, LocalSubscription.DIRECT)
+        // The intermediate profile has only B. On return A moves to the second slot
+        // and asks for an hourly interval while the original daily pause is live.
+        val middle = JSONObject(first.raw)
+        middle.getJSONObject("local_routes").apply {
+            put("source_sha256", LocalRoutePlan.sha256("intermediate profile"))
+            getJSONArray("subscriptions").remove(0)
+        }
+        val onlyB = LocalRoutePlan.parse(middle.toString())
+        val reordered = JSONObject(reimportWithDifferentSourceHash(twoSources(60, 60)).raw)
+        val rows = reordered.getJSONObject("local_routes").getJSONArray("subscriptions")
+        rows.put(rows.remove(0))
+        val returned = LocalRoutePlan.parse(reordered.toString()).subscription(1, LocalSubscription.DIRECT)
+        val provider = returned.subscriptions[1]
+        assertTrue(first.subscriptions[0].expected == provider.expected)
+
+        val start = 1_800_000_000_000L
+        val hour = 3_600_000L
+        val day = 24 * hour
+        var boot = 27
+        var tick = 7_000_000L
+        fun open() = LocalSubscriptionJournal(folder.root, { boot }, { tick }) { secret }
+        assertTrue(open().admit(first, 0, start, dispatchElapsedMs = tick))
+        open().record(first, 0, "ok", start, patch = mapOf(key to address()), attemptElapsedMs = tick)
+        assertNotEquals(first.digest, open().project(first, start / 1000).digest)
+        open().prepareReplacement(first)
+
+        tick += 60_000L
+        assertTrue(open().admit(onlyB, 0, start + 60_000L, dispatchElapsedMs = tick))
+        open().record(onlyB, 0, "failed", start + 60_000L, attemptElapsedMs = tick)
+        open().prepareReplacement(onlyB)
+        tick += 2 * hour - 60_000L
+        val rollback = start - hour
+        assertEquals(returned.digest, open().project(returned, rollback / 1000).digest)
+        assertEquals(day - 2 * hour, checkNotNull(open().poll(provider, rollback)).timing.delayMs)
+        assertEquals(day - 2 * hour, open().schedule(returned, rollback).single { it.slot == 1 }.delayMs)
+        assertFalse(open().admit(returned, 1, rollback, dispatchElapsedMs = tick))
+
+        // After reboot the saved wall timestamp takes over from the old elapsed clock.
+        boot++
+        tick = 5_000L
+        val justBefore = start + day - 1
+        assertEquals(1L, checkNotNull(open().poll(provider, justBefore)).timing.delayMs)
+        assertFalse(open().admit(returned, 1, justBefore, dispatchElapsedMs = tick))
+        tick++
+        assertTrue(open().admit(returned, 1, start + day, dispatchElapsedMs = tick))
+        open().record(returned, 1, "failed", start + day, attemptElapsedMs = tick)
+        assertEquals(hour, checkNotNull(open().poll(provider, start + day)).timing.delayMs)
+        assertEquals(returned.digest, open().project(returned, (start + day) / 1000).digest)
+    }
+
+    @Test fun interruptedDailyReadShowsTheInheritedDeadlineAfterReboot() {
+        val at = 1_800_000_000_000L
+        val day = 86_400_000L
+        for (mode in listOf(LocalSubscription.DIRECT, LocalSubscription.PANEL)) {
+            val directory = folder.newFolder()
+            val old = twoSources(1440, 60).subscription(0, mode)
+            val shorter = reimportWithDifferentSourceHash(twoSources(60, 60)).subscription(0, mode)
+            fun open(boot: Int) = LocalSubscriptionJournal(directory, { boot }, { 7_000L }) { secret }
+            assertTrue(open(4).admit(old, 0, at, dispatchElapsedMs = 7_000L))
+            open(4).prepareReplacement(old, shorter)
+            val now = at + 3_600_000L
+            val row = open(5).describeAt(shorter, now).getJSONObject(0)
+            assertEquals(at, row.getLong("unconfirmedAtMs"))
+            assertEquals(at + day, row.getLong("nextAttemptAtMs"))
+            if (mode == LocalSubscription.DIRECT) assertEquals(at + day, row.getLong("directAllowedAtMs"))
+            assertFalse(open(5).admit(shorter, 0, at + day - 1))
+            assertTrue(open(5).admit(shorter, 0, at + day))
+        }
+    }
+
+    @Test fun unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions() {
+        val at = 1_800_000_000_000L
+        val month = 31 * 86_400_000L
+        val original = twoSources(60, 1440)
+        journal().record(original, 0, "denied", at)
+        journal().record(original, 1, "exhausted", at + 1)
+        val file = File(folder.root, "vpn-local-addresses.enc")
+        fun alternate(index: Int) = LocalRoutePlan.parse(document { row ->
+            row.getJSONObject("direct").put("url", "$path/unrelated/$index")
+            row.getJSONObject("panel").put("token", Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(ByteArray(32) { (it + index + 10).toByte() }))
+        }.toString()).subscription(0, LocalSubscription.DIRECT)
+        var size = 0L
+        repeat(24) { n ->
+            val swap = alternate(n)
+            val time = at + (n + 1) * month
+            assertTrue(journal().admit(swap, 0, time))
+            journal().record(swap, 0, "ok", time + 1, patch = mapOf(key to address()))
+            if (n == 0) size = file.length()
+            assertTrue(file.length() <= size + 96L)
+        }
+        val returned = reimportWithDifferentSourceHash(original)
+        val now = at + 25 * month
+        assertNull(journal().poll(returned.subscriptions[0], now))
+        assertTrue(journal().describeAt(returned, now).getJSONObject(1).getBoolean("quotaBlocked"))
+        assertTrue(checkNotNull(journal().poll(alternate(0).subscriptions.single(), now)).timing.firstAttempt)
+        assertEquals(returned.digest, journal().project(returned, now / 1000).digest)
+    }
+
+    @Test fun damagedJournalAllowsOfflineReplacementButNeverARead() {
+        val old = plan()
+        val offline = LocalRoutePlan.parse(LocalRoutePlanTest().document().toString())
+        assertTrue(offline.subscriptions.isEmpty())
+        val file = File(folder.root, "vpn-local-addresses.enc")
+        val damaged = byteArrayOf(1, 2, 3)
+        file.writeBytes(damaged)
+        journal().prepareReplacement(old, offline)
+        assertEquals(offline.digest, journal().project(offline).digest)
+        assertThrows(IllegalArgumentException::class.java) { journal().prepareReplacement(offline, old) }
+        assertThrows(IllegalArgumentException::class.java) { journal().admit(old, 0, 1000L) }
+        assertTrue(file.readBytes().contentEquals(damaged))
+    }
+
+    @Test fun reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses() {
+        val original = plan()
+        val direct = original.subscription(0, LocalSubscription.DIRECT)
+        val panel = reimportWithDifferentSourceHash(original)
+        val accepted = 1_800_000_000_000L
+        val hour = 3_600_000L
+        val spent = accepted + hour
+        val limit = accepted / 1000 + 43_200L
+        val extended = limit + 86_400L
+        val oldAddress = listOf(8, 8, 8, 8).joinToString(".")
+        journal().record(direct, 0, "ok", accepted, extended, mapOf(key to oldAddress), quotaVerified = true)
+        assertNotEquals(direct.digest, journal().project(direct, accepted / 1000).digest)
+        val denial = Reply(204, mapOf("subscription-userinfo" to
+            listOf("upload=1;download=9;total=10;expire=$limit")), byteArrayOf())
+        scheduledObservation(direct, spent, denial, expected = "exhausted")
+        assertEquals(accepted, journal().describeAt(direct, spent).getJSONObject(0).getLong("updatedAt"))
+        journal().prepareReplacement(direct)
+
+        fun restricted(at: Long) {
+            val row = journal().describeAt(panel, at).getJSONObject(0)
+            assertEquals("exhausted", row.getString("result"))
+            assertTrue(row.getBoolean("quotaBlocked"))
+            assertEquals(limit, row.getLong("effectiveUntilSeconds"))
+            assertEquals(0L, row.getLong("updatedAt"))
+            assertFalse(row.has("usage"))
+            assertEquals(limit, checkNotNull(journal().poll(panel.subscriptions.single(), at)).previousSeconds)
+            assertEquals(panel.digest, journal().project(panel, at / 1000).digest)
+        }
+        restricted(spent + 1)
+        val renewed = accessReply("v1;quota=ok;expires=$extended")
+        val staleAt = spent + 60_000L
+        // A valid document measured just before exhaustion cannot undo the later restriction.
+        scheduledObservation(panel, staleAt, renewed.withAge("60001"))
+        restricted(staleAt)
+        val freshAt = staleAt + hour
+        scheduledObservation(panel, freshAt, renewed.withAge("1000"))
+        val row = journal().describeAt(panel, freshAt).getJSONObject(0)
+        assertEquals("ok", row.getString("result"))
+        assertFalse(row.has("quotaBlocked"))
+        assertEquals(extended, row.getLong("effectiveUntilSeconds"))
+        assertEquals(freshAt, row.getLong("updatedAt"))
+        val expected = panel.withAddresses(mapOf(0 to mapOf(key to address())))
+        assertEquals(expected.digest, journal().project(panel, freshAt / 1000).digest)
+    }
+
     @Test fun movedSourceCannotOverlapByReaderOrProviderDuringRetirement(): Unit = runBlocking {
         val gate = io.syn443.android.vpn.LocalSubscriptionGate()
         val previous = twoSources()

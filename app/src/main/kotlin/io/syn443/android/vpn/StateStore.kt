@@ -347,7 +347,14 @@ class StateStore private constructor(private val application: Application) {
         val next = LocalMeshMaterial.prepare(plan, old)
         val base = if (next.document == plan.raw) plan else LocalRoutePlan.parse(next.document)
         require(changedSlot == null || base.raw == plan.raw)
-        if (old?.encoded() != next.encoded()) writeLocalConfig(next.document, next)
+        if (old?.encoded() != next.encoded()) {
+            // Bind legacy timer rows before losing the only document that
+            // identifies them. An interrupted import leaves the old plan valid.
+            if (changedSlot == null && old != null && old.document != next.document &&
+                LocalRoutePlan.isLocal(old.document))
+                localAddresses.prepareReplacement(LocalRoutePlan.parse(old.document), base)
+            writeLocalConfig(next.document, next)
+        }
         require(localMaterial()?.encoded() == next.encoded())
         subscriptionReads.saved(previous, base, changedSlot)
         return base
