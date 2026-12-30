@@ -329,6 +329,10 @@ AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunStopsAndRestoresDnsAndIpv6ForA
 HANDOVER_IDENTITY = (VPN_LIFECYCLE_CLASS, 'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent')
 AC15_IDENTITY = (VPN_LIFECYCLE_CLASS, 'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
+SUBSCRIPTION_UI_IDENTITY = ('io.syn443.android.LocalSubscriptionControlsTest',
+                            'backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible')
+SUBSCRIPTION_UI_STAGES = frozenset(('INITIAL_READ', 'VISIBLE_SIGNAL', 'VISIBLE_RESULT', 'HIDDEN_SIGNAL',
+                                    'HIDDEN_IDLE', 'RESUME_READ', 'RESUME_IDLE'))
 VIDEO_UI_IDENTITY = ('io.syn443.android.ChatVideoResponsivenessTest',
                      'composerCancelsVideoWhileEncoderStartupIsBlocked')
 VIDEO_UI_STAGES = frozenset(('setup', 'pick', 'startup', 'threads', 'progress', 'cancel',
@@ -699,6 +703,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     invitation_ui_checkpoints = {}
+    subscription_ui_checkpoints = {}
     video_ui_checkpoints = {}
     owner_checkpoints = {}
     reading_stack = False
@@ -728,6 +733,11 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                                                          and active not in invitation_ui_checkpoints else None)
                 if expected is not None and active in expected and active in _OWNER_STAGES:
                     owner_checkpoints[active] = owner_checkpoint(active, value) if active not in owner_checkpoints else None
+                if active == SUBSCRIPTION_UI_IDENTITY and expected is not None and active in expected:
+                    stage = value.removeprefix('java.lang.AssertionError: SYN443_SUBSCRIPTION_STAGE ')
+                    subscription_ui_checkpoints[active] = (
+                        stage if active not in subscription_ui_checkpoints and stage != value
+                        and stage in SUBSCRIPTION_UI_STAGES else None)
                 if active == VIDEO_UI_IDENTITY:
                     stage = value.removeprefix('java.lang.AssertionError: SYN443_VIDEO_STAGE ')
                     video_ui_checkpoints[active] = (stage if active not in video_ui_checkpoints
@@ -839,6 +849,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 print('Invitation UI checkpoint: ' + stage)
             if code == -2 and (item := owner_checkpoints.get((classname, method))) is not None:
                 print('UI owner evidence: ' + ' '.join(item))
+            if code == -2 and (stage := subscription_ui_checkpoints.get((classname, method))):
+                print('Subscription UI checkpoint: ' + stage)
             if video_ui_checkpoints.get((classname, method)) is not None:
                 print(f'Video cancellation stage: {video_ui_checkpoints[classname, method]}')
             if resource_ui_checkpoints.get((classname, method)) is not None:
