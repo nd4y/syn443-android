@@ -138,10 +138,10 @@ class AdminInvitationReturnTest {
     private fun await(tag: String) = compose.waitUntil(10_000) {
         compose.onAllNodesWithTag("admin-invite-$tag").fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
     }
-    private fun click(tag: String) = node(tag).performScrollTo().assertIsEnabled().performClick()
+    private fun click(tag: String) = compose.clickInvitationButton(tag)
     private val taps = mutableMapOf<String, () -> Unit>()
     private fun handler(tag: String): () -> Unit {
-        node(tag).performScrollTo().assertIsEnabled().assertHasClickAction()
+        node(tag).performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         return compose.runOnIdle { taps.getValue("admin-invite-$tag") }
     }
     private fun assertActions(vararg expected: String) {
@@ -154,18 +154,19 @@ class AdminInvitationReturnTest {
         val activity = compose.activity
         compose.waitUntil(10_000) { compose.runOnIdle { activity.hasWindowFocus() } }
         compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag("admin-invitations"))
-        compose.onNodeWithTag("admin-invitations").assertIsEnabled().performClick()
-        await("owner")
-        assertTrue(node("owner").fetchSemanticsNode().config[SemanticsProperties.EditableText].text.isEmpty())
+        compose.onNodeWithTag("admin-invitations").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
+        compose.invitationField(activity, "owner", "")
         for (tag in listOf("qr", "copy", "pair", "reference", "status", "issue", "approve"))
             node(tag).assertDoesNotExist()
     }
 
     private fun issue() {
         node("recent").assertDoesNotExist()
-        node("owner").performScrollTo().performTextReplacement(owner)
+        compose.enterInvitationText(compose.activity, "owner", owner)
         click("resolve")
         await("issue")
+        assertTrue(commands.last().action == "resolve" && commands.last().owner == owner)
+        assertEquals(generation.get(), visits.last().first)
         click("issue")
         await("qr")
         node("qr").performScrollTo().assertIsDisplayed()
@@ -204,10 +205,10 @@ class AdminInvitationReturnTest {
 
     private fun completedStatus() {
         click("existing")
-        await("id")
-        node("id").performScrollTo().performTextReplacement(digest(9))
+        compose.enterInvitationText(compose.activity, "id", digest(9))
         click("inspect")
         await("open-device")
+        node("version").assertTextEquals("Версия 4")
         node("status").assertTextEquals("Привязка завершена")
     }
 

@@ -1,19 +1,26 @@
 package io.syn443.android
 
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.identity.Identity
 import kotlinx.coroutines.CompletableDeferred
@@ -25,6 +32,49 @@ import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+// The form may already have semantics while Android is still transferring input
+// to the secure dialog. The Activity window has focus only outside that dialog.
+internal fun ComposeTestRule.invitationField(host: ComponentActivity, tag: String, expected: String? = null): SemanticsNodeInteraction {
+    fun focusedDialog(view: View): Boolean =
+        if (view is DialogWindowProvider) view.isAttachedToWindow && view.isShown && view.hasWindowFocus()
+        else view is ViewGroup && (0 until view.childCount).any { focusedDialog(view.getChildAt(it)) }
+
+    val name = "admin-invite-$tag"
+    val editable = hasTestTag(name) and isEnabled() and hasSetTextAction()
+    val ready = if (expected == null) editable else editable and
+        SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(expected))
+    waitUntil(10_000) {
+        onAllNodes(ready).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1 &&
+            runOnIdle {
+                host.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    WindowInspector.getGlobalWindowViews().count(::focusedDialog) == 1
+            }
+    }
+    return onNodeWithTag(name).performScrollTo().assertIsDisplayed().assertIsEnabled()
+        .assertHasClickAction().assert(ready)
+}
+
+internal fun ComposeTestRule.enterInvitationText(host: ComponentActivity, tag: String, value: String) {
+    val field = invitationField(host, tag)
+    field.performTextReplacement(value)
+    // The pairing code has a password transformation. Its command is checked separately.
+    if (tag != "pair") field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(value)))
+}
+
+internal fun ComposeTestRule.clickInvitationButton(tag: String) {
+    val button = onNodeWithTag("admin-invite-$tag").performScrollTo()
+    // The keyboard and a multiline identifier can move the hit target after
+    // editing. Observe the layout across frames, then send just one real tap.
+    var previous: Rect? = null
+    waitUntil(10_000) {
+        val bounds = button.fetchSemanticsNode().boundsInWindow
+        val steady = !bounds.isEmpty && bounds == previous
+        previous = bounds
+        steady
+    }
+    button.assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
+}
 
 /** Real secure frame with an in-memory controller. No clipboard calls or external accounts. */
 class AdminInvitationUiTest {
@@ -109,15 +159,19 @@ class AdminInvitationUiTest {
                 }
             }
         }
-        waitFor("owner")
+        compose.invitationField(compose.activity, "owner", owner)
     }
 
     private fun node(tag: String) = compose.onNodeWithTag("admin-invite-$tag")
     private fun waitFor(tag: String) = compose.waitUntil(10_000) {
         compose.onAllNodesWithTag("admin-invite-$tag").fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
     }
-    private fun click(tag: String) = node(tag).performScrollTo().assertIsEnabled().performClick()
-    private fun type(tag: String, value: String) = node(tag).performScrollTo().performTextReplacement(value)
+    private fun waitForVersion(version: Long) = compose.waitUntil(10_000) {
+        compose.onAllNodes(hasTestTag("admin-invite-version") and hasText("Версия $version"))
+            .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+    }
+    private fun click(tag: String) = compose.clickInvitationButton(tag)
+    private fun type(tag: String, value: String) = compose.enterInvitationText(compose.activity, tag, value)
     private fun text(tag: String, value: String) = node(tag).assertTextContains(value, substring = true)
     private fun input(tag: String, value: String) = node(tag).assert(SemanticsMatcher.expectValue(
         SemanticsProperties.EditableText, AnnotatedString(value)))
@@ -126,10 +180,8 @@ class AdminInvitationUiTest {
     private fun manual() {
         // Typing the owner may move the viewport. Keep a single real click
         // and check the new form is ready before changing the grant.
-        node("manual").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
-        waitFor("grant")
-        node("grant").performScrollTo().assertIsDisplayed().assertIsEnabled().assert(hasSetTextAction())
-        input("grant", "")
+        click("manual")
+        compose.invitationField(compose.activity, "grant", "")
     }
 
     private fun inspect() {
@@ -154,9 +206,8 @@ class AdminInvitationUiTest {
             val activity = compose.activity
             compose.waitUntil(10_000) { compose.runOnIdle { activity.hasWindowFocus() } }
             compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag("admin-invitations"))
-            compose.onNodeWithTag("admin-invitations").assertIsEnabled().performClick()
-            waitFor("owner")
-            input("owner", "")
+            compose.onNodeWithTag("admin-invitations").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
+            compose.invitationField(activity, "owner", "")
         }
         enter()
         type("owner", owner)
@@ -368,8 +419,7 @@ class AdminInvitationUiTest {
         try {
             compose.waitUntil(5_000) { bridge.screens.isNotEmpty() }
             compose.runOnIdle { screenOwner.value = other }
-            waitFor("owner")
-            input("owner", other)
+            compose.invitationField(compose.activity, "owner", other)
             compose.waitUntil(5_000) { bridge.retired.contains(bridge.screens.first()) }
         } finally {
             answer.complete(checked)
@@ -487,7 +537,7 @@ class AdminInvitationUiTest {
                 id = nextId, version = 5, thumbprint = fingerprint, device = device)
         }
         click("inspect")
-        waitFor("device")
+        waitForVersion(5)
         text("device", device)
         text("status", "готова к получению")
         node("open-device").assertDoesNotExist()
@@ -498,14 +548,15 @@ class AdminInvitationUiTest {
                 id = nextId, version = 6, thumbprint = fingerprint, device = device)
         }
         click("inspect")
-        waitFor("device")
+        waitForVersion(6)
+        waitFor("open-device")
         text("status", "Привязка завершена")
         node("revoke").assertDoesNotExist()
         node("approve").assertDoesNotExist()
         assertTrue(bridge.commands.takeLast(2).all { it.action == "get" && it.id == nextId })
         val before = actions()
         compose.runOnIdle { assertTrue(targets.isEmpty()) }
-        node("open-device").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        click("open-device")
         compose.runOnIdle { assertEquals(listOf(owner to device), targets) }
         assertEquals(before, actions())
     }
@@ -527,8 +578,8 @@ class AdminInvitationUiTest {
                     thumbprint = fingerprint, device = device)
             }
             click("inspect")
-            waitFor("status")
-            text("version", version.toString())
+            waitForVersion(version)
+            node("version").assertTextEquals("Версия $version")
             text("recipient", owner)
             text("device", device)
             node("open-device").assertDoesNotExist()
@@ -544,6 +595,8 @@ class AdminInvitationUiTest {
         click("prepare")
         waitFor("issue")
         click("edit")
+        compose.invitationField(compose.activity, "grant", grant)
+        node("issue").assertDoesNotExist()
         type("owner", digest(7))
         input("grant", "")
         node("prepare").assertIsNotEnabled()
@@ -551,9 +604,11 @@ class AdminInvitationUiTest {
         type("grant", grant)
         click("prepare")
         waitFor("issue")
+        assertEquals(listOf("prepare", "prepare"), actions())
+        text("recipient", owner)
+        text("hash", grant)
         compose.runOnIdle { screenOwner.value = digest(8) }
-        waitFor("owner")
-        input("owner", digest(8))
+        compose.invitationField(compose.activity, "owner", digest(8))
         node("grant").assertDoesNotExist()
         manual()
         input("grant", "")
@@ -604,7 +659,7 @@ class AdminInvitationUiTest {
             approval
         }
         compose.runOnIdle { opened.value = true }
-        waitFor("owner")
+        compose.invitationField(compose.activity, "owner", owner)
         click("existing")
         type("id", id)
         click("inspect")
@@ -615,7 +670,7 @@ class AdminInvitationUiTest {
         assertEquals(2, bridge.screens.distinct().size)
         assertEquals(bridge.screens, bridge.retired)
         compose.runOnIdle { opened.value = true }
-        waitFor("owner")
+        compose.invitationField(compose.activity, "owner", owner)
         click("existing")
         type("id", id)
         click("inspect")

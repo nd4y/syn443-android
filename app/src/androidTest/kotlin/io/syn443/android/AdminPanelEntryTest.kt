@@ -315,14 +315,28 @@ class AdminPanelEntryTest {
                 "web" to "Полная веб-панель", "cancel" to "Отмена")) {
             val bounds = button(action).assertTextEquals(label).getUnclippedBoundsInRoot()
             assertTrue(bounds.bottom - bounds.top >= 48.dp && bounds.right - bounds.left >= 48.dp)
+            val text = compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+            val box = text.getUnclippedBoundsInRoot()
+            assertTrue(box.left >= bounds.left && box.right <= bounds.right)
+            assertTrue(box.top >= bounds.top && box.bottom <= bounds.bottom)
             val layouts = mutableListOf<TextLayoutResult>()
-            compose.onNodeWithText(label, useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
             assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
-            assertFalse(layout.didOverflowHeight || layout.didOverflowWidth || layout.multiParagraph.didExceedMaxLines)
+            assertFalse(layout.didOverflowHeight)
+            assertFalse(layout.multiParagraph.didExceedMaxLines)
+            assertTrue(layout.lineCount > 0)
             assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1))
-            for (line in 0 until layout.lineCount) assertFalse(layout.isLineEllipsized(line))
+            // As in LargeTextViewportTest, semantics can reconstruct the paragraph
+            // at the parent's maximum width. Check every rendered line without slack.
+            for (line in 0 until layout.lineCount) {
+                assertFalse(layout.isLineEllipsized(line))
+                val width = layout.getLineRight(line) - layout.getLineLeft(line)
+                assertTrue(width in 0f..layout.size.width.toFloat())
+                val top = layout.getLineTop(line)
+                val bottom = layout.getLineBottom(line)
+                assertTrue(top >= 0f && top <= bottom && bottom <= layout.size.height.toFloat())
+            }
         }
         button("cancel").performClick()
         compose.runOnIdle { assertNull(displayed); assertTrue(calls.isEmpty()) }

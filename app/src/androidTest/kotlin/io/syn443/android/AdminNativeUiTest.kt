@@ -97,13 +97,17 @@ class AdminNativeUiTest {
     @Test fun busyReadBlocksAnotherReadButLeavesAdministrativeLogoutAvailable() {
         var logout=0
         val model=mutableStateOf(AdminUiModel(status=authenticated,working=true,
-            page=AdminDevicesPage(listOf(AdminDeviceRow("device-a",1,1,"Ожидается отчёт о применении")),"",1000),selected="device-a"))
+            page=AdminDevicesPage(listOf(AdminDeviceRow("device-a",1,1,"Ожидается отчёт о применении")),"",1000)))
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {AdminScreen(model.value,AdminUiActions(logout={logout++}))}}
-        compose.onNodeWithTag("admin-refresh").assertIsNotEnabled()
+        // Invitations belong to the inventory. The selected card has its own read action.
+        scroll("admin-invitations");compose.onNodeWithTag("admin-invitations").assertIsNotEnabled()
+        compose.runOnIdle {model.value=model.value.copy(selected="device-a")}
+        scroll("admin-refresh");compose.onNodeWithTag("admin-refresh").assertIsNotEnabled()
+        scroll("admin-card-refresh");compose.onNodeWithTag("admin-card-refresh").assertIsNotEnabled()
+        compose.onNodeWithTag("admin-invitations").assertDoesNotExist()
         scroll("admin-device-device-a");compose.onNodeWithTag("admin-device-device-a").assertIsNotEnabled()
         scroll("admin-runtime-unknown");compose.onNodeWithTag("admin-runtime-unknown")
             .assertTextEquals("Текущее состояние неизвестно: отчёт ещё не получен.")
-        scroll("admin-invitations");compose.onNodeWithTag("admin-invitations").assertIsNotEnabled()
         scroll("admin-issues-only");compose.onNodeWithTag("admin-issues-only").assertIsNotEnabled()
         scroll("admin-logout");compose.onNodeWithTag("admin-logout").assertIsEnabled().performClick()
         compose.runOnIdle {assertEquals(1,logout)}
