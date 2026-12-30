@@ -314,7 +314,12 @@ class AdaptiveProbeStoreTest {
     @Test fun mainAndBinderEntryOnlyScheduleWorkerIoAndLateMainDeliveryKeepsItsOriginalFence() {
         Fixture().use {f->
             val pathReads=AtomicInteger()
+            val appReads=AtomicInteger()
             val guarded=object:ContextWrapper(f.context) {
+                override fun getApplicationContext():Context {
+                    appReads.incrementAndGet()
+                    return f.context
+                }
                 override fun getNoBackupFilesDir():File {
                     check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
                     pathReads.incrementAndGet();return super.getNoBackupFilesDir()
@@ -322,7 +327,9 @@ class AdaptiveProbeStoreTest {
             }
             val owner=AtomicReference<DurableAdaptiveProbeBudget>()
             InstrumentationRegistry.getInstrumentation().runOnMainSync {owner.set(f.create(ownedContext=guarded))}
-            val actor=checkNotNull(owner.get());f.ready(actor);assertTrue(pathReads.get()>0)
+            val actor=checkNotNull(owner.get());f.ready(actor)
+            assertEquals(1,appReads.get())
+            assertTrue(pathReads.get()>0)
             val entered=CountDownLatch(1);val release=CountDownLatch(1);val callback=CountDownLatch(1)
             val result=AtomicReference<AdaptiveStartAdmission.Result>()
             f.main.post {entered.countDown();awaitIgnoringInterrupt(release)}
