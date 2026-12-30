@@ -53,7 +53,7 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 	if os.Getenv(hostedFixtureEnv) != "1" || os.Geteuid() == 0 || os.Getenv("NB_ICE_FORCE_RELAY_CONN") != "" {
 		t.Fatal("direct fixture requires an unprivileged isolated runner without forced relay")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 190*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 	role := os.Getenv(directFixtureRole)
 	if role == "server" || role == "a" || role == "b" {
@@ -263,33 +263,15 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		t.Fatal("VLESS fixture control name did not resolve to A's owned control endpoint")
 	}
 	stage("hosts-ready")
-	var answers atomic.Uint32
-	var mobile cycleURLTest
-	entry, server := vlessWireWithResolver(t, dnsProtector{exchange: func(raw []byte) ([]byte, error) {
-		response, err := mobile.serverDNS(raw)
-		var message mdns.Msg
-		if err == nil && message.Unpack(response) == nil && message.Response && message.Rcode == mdns.RcodeSuccess &&
-			len(message.Question) == 1 && message.Question[0].Name == mdns.Fqdn(directControlHost) &&
-			message.Question[0].Qtype == mdns.TypeA && len(message.Answer) == 1 {
-			if a, ok := message.Answer[0].(*mdns.A); ok && a.A.String() == directControlIPA {
-				answers.Add(1)
-			}
-		}
-		return response, err
-	}})
-	port, ok := entry["server_port"].(int)
-	if !ok || port <= 0 || port > 65535 || entry["server"] != "127.0.0.1" || entry["tag"] != "exit" {
-		t.Fatal("invalid local VLESS server fixture")
+	mobile := cycleURLTest{
+		a: newCycleURLExit(t, ctx, ca, "exit", 1, stage),
+		b: newCycleURLExit(t, ctx, ca, "reserve", 2, stage),
 	}
-	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)))
-	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
-	stage("ingress-ready")
-	baseline := verifyCycleControl(t, ctx, ca, entry, ingress, &answers, stage)
-	unavailable, poolNode := mobile.nodes(t, entry, ingress, baseline)
+	unavailable, poolNode := mobile.nodes(t)
 	// A's existing SDK profile is the only available credential in either
 	// replacement. Do not recreate the profile or supply another setup key.
 	discoveries := owner.discovery.Load()
-	emergency := wireBox(t, entry, unavailable, poolNode, map[string]any{
+	emergency := wireBox(t, mobile.a.entry, mobile.b.entry, unavailable, poolNode, map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": cycleURLGroup,
 		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": owner.directory,
 		"local_namespace": owner.namespace, "local_identity_evidence": owner.evidence,
@@ -305,48 +287,112 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		t.Fatal("VLESS-backed NetBird outbound is missing")
 	}
 	stage("outbound-ready")
+	// Either healthy member may win the initial concurrent probes.
+	var first, spare *cycleURLExit
 	waitDirect(t, ctx, "same peer did not connect through the VLESS relay", func() bool {
-		if ingress.forwarded.Load() > baseline {
+		switch pool.NowTCP() {
+		case mobile.a.tag:
+			first, spare = mobile.a, mobile.b
+		case mobile.b.tag:
+			first, spare = mobile.b, mobile.a
+		default:
+			return false
+		}
+		if first.ingress.forwarded.Load() > first.baseline {
 			stage("sdk-ingress")
 		}
-		observeCycleSender(stage, endpoint.Addr(), "vless", "exit")
-		ready := mobile.ready(pool, endpoint.Addr(), time.Time{})
+		observeCycleSender(stage, endpoint.Addr(), "vless", first.tag)
+		ready := mobile.ready(pool, endpoint.Addr(), first, time.Time{})
 		if ready {
 			stage("sender-ready")
 		}
 		return hasDirectMarker("b.cycle-vless-ready") && ready
 	})
-	before := ingress.forwarded.Load()
-	if before <= baseline || !hostedProbe(ctx, mesh, endpoint, 1) || ingress.forwarded.Load() <= before || !mobile.ready(pool, endpoint.Addr(), time.Time{}) {
+	before := first.ingress.forwarded.Load()
+	if before <= first.baseline || !hostedProbe(ctx, mesh, endpoint, 1) || first.ingress.forwarded.Load() <= before ||
+		!mobile.ready(pool, endpoint.Addr(), first, time.Time{}) {
 		t.Fatal("fourth delivery lacks a fresh nonce, VLESS ingress or relay evidence")
 	}
 	delivered := time.Now()
 	owner.confirm(t, ctx, true)
 	writeDirectMarker(t, "a.diag-local-vless")
-	requireCycleDiagnostics(t, ctx, endpoint.Addr(), ingress)
+	diagnostics := requireCycleDiagnostics(t, ctx, endpoint.Addr(), first)
 	// DeferredStatus caches SDK reports. Require a later observation on this
 	// same owner without retrying the nonce or the diagnostic job.
 	waitDirect(t, ctx, "no fresh mobile URLTest path after delivery", func() bool {
-		return mobile.ready(pool, endpoint.Addr(), delivered)
+		return mobile.ready(pool, endpoint.Addr(), first, delivered)
 	})
 	writeDirectMarker(t, "a.cycle-urltest")
 	writeDirectMarker(t, "a.cycle-vless")
 	waitDirect(t, ctx, "receiver did not confirm the fourth delivery", func() bool { return hasDirectMarker("b.cycle-vless") })
 
-	// Keep the P2P bridge and upstream management available. Closing only the
-	// VLESS entrance must prevent a new delivery, even on this healthy link.
-	ingress.close()
-	waitDirect(t, ctx, "VLESS entrance did not drain", func() bool {
-		ingress.mu.Lock()
-		defer ingress.mu.Unlock()
-		return ingress.closed && len(ingress.active) == 0
+	// Cut only the live entrance. Keep the same SDK, group, registered
+	// profile and mesh outbound. No synthetic scan or history update.
+	if spare.ingress.forwarded.Load() != spare.baseline {
+		t.Fatal("standby carried SDK traffic before the first path was cut")
+	}
+	drained := first.disconnect(t, ctx)
+	cut := time.Now()
+	failover := cycleStages(t, "a.diag-cycle-failover-")
+	waitDirect(t, ctx, "same peer did not reconnect through the standby VLESS relay", func() bool {
+		observeCycleSender(failover, endpoint.Addr(), "vless", spare.tag)
+		if spare.ingress.forwarded.Load() <= spare.baseline {
+			return false
+		}
+		failover("sdk-ingress")
+		return mobile.ready(pool, endpoint.Addr(), spare, cut)
 	})
-	drained := ingress.forwarded.Load()
+	// Management and signal can recover before the relay can carry data.
+	// Retry only a TCP handshake to the actual overlay listener. hostedEcho
+	// counts a delivery only after reading all 24 bytes, never on this EOF.
+	waitDirect(t, ctx, "standby control recovered without an overlay connection", func() bool {
+		if !mobile.ready(pool, endpoint.Addr(), spare, cut) {
+			return false
+		}
+		dial, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		before := spare.ingress.forwarded.Load()
+		conn, err := mesh.DialContext(dial, "tcp", M.ParseSocksaddr(endpoint.String()))
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return spare.ingress.forwarded.Load() > before
+	})
+	overlayReady := time.Now()
+	failover("overlay-ready")
+	// Do not release B on the cached report that preceded the handshake.
+	waitDirect(t, ctx, "no fresh standby relay after the overlay handshake", func() bool {
+		return mobile.ready(pool, endpoint.Addr(), spare, overlayReady)
+	})
+	failover("sender-ready")
+	writeDirectMarker(t, "a.cycle-failover-start")
+	waitDirect(t, ctx, "receiver did not see the original relayed peer after failover", func() bool {
+		return hasDirectMarker("b.cycle-failover-ready") && mobile.ready(pool, endpoint.Addr(), spare, overlayReady)
+	})
+	before = spare.ingress.forwarded.Load()
+	if !hostedProbe(ctx, mesh, endpoint, 1) || spare.ingress.forwarded.Load() <= before ||
+		first.ingress.forwarded.Load() != drained || !mobile.ready(pool, endpoint.Addr(), spare, overlayReady) {
+		t.Fatal("fifth delivery lacks a fresh nonce, standby ingress or relay evidence")
+	}
+	delivered = time.Now()
+	owner.confirm(t, ctx, true)
+	waitDirect(t, ctx, "no fresh standby TCP path after delivery", func() bool {
+		return mobile.ready(pool, endpoint.Addr(), spare, delivered)
+	})
+	requireSameCycleDiagnostics(t, diagnostics)
+	writeDirectMarker(t, "a.cycle-failover")
+	waitDirect(t, ctx, "receiver did not confirm the fifth delivery", func() bool { return hasDirectMarker("b.cycle-failover") })
+
+	// The P2P bridge and upstream management must still work when neither
+	// VLESS exit is reachable. The SDK must not deliver over a direct path.
+	spareDrained := spare.disconnect(t, ctx)
 	if !directUDPProbe(side.peerDirectIP) || !hostedManagementAt(ctx, ca, directControlAddress) {
 		t.Fatal("control or direct bridge became unavailable during VLESS isolation")
 	}
-	if hostedProbe(ctx, mesh, endpoint, 1) || ctx.Err() != nil {
-		t.Fatal("closed VLESS entrance did not prevent a new overlay delivery")
+	if hostedProbe(ctx, mesh, endpoint, 1) || ctx.Err() != nil ||
+		first.ingress.forwarded.Load() != drained || spare.ingress.forwarded.Load() != spareDrained {
+		t.Fatal("closed VLESS entrances did not prevent a new overlay delivery")
 	}
 	writeDirectMarker(t, "a.cycle-blocked")
 	waitDirect(t, ctx, "receiver did not confirm VLESS isolation", func() bool { return hasDirectMarker("b.cycle-blocked") })
@@ -360,8 +406,10 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		t.Fatal("VLESS owner consulted physical ICE candidates")
 	}
 	stage("stopped")
-	if server.Close() != nil {
-		t.Fatal("local VLESS server did not stop")
+	for _, exit := range []*cycleURLExit{first, spare} {
+		if exit.server.Close() != nil {
+			t.Fatal("local VLESS server did not stop")
+		}
 	}
 
 	restored := wireBox(t, map[string]any{
@@ -384,8 +432,8 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 		return hasDirectMarker("b.cycle-direct-ready") && ready
 	})
 	if !hostedProbe(ctx, direct, endpoint, 1) || !hostedPeerTransport(endpoint.Addr(), "direct", "", false) ||
-		ingress.forwarded.Load() != drained {
-		t.Fatal("fifth delivery did not complete over direct P2P with VLESS closed")
+		first.ingress.forwarded.Load() != drained || spare.ingress.forwarded.Load() != spareDrained {
+		t.Fatal("sixth delivery did not complete over direct P2P with both VLESS exits closed")
 	}
 	if owner.discovery.Load() <= discoveries {
 		t.Fatal("replacement owner did not discover the physical link")
@@ -394,6 +442,35 @@ func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x
 	requireUnusedCycleDiagnostics(t, "")
 	writeDirectMarker(t, "a.diag-local-restored")
 	writeDirectMarker(t, "a.cycle-direct")
+}
+
+func newCycleURLExit(t *testing.T, ctx context.Context, ca *x509.CertPool, tag string, lastOctet byte, stage func(string)) *cycleURLExit {
+	t.Helper()
+	var answers atomic.Uint32
+	exit := &cycleURLExit{tag: tag, probeIP: net.IPv4(127, 0, 0, lastOctet).To4()}
+	entry, server := vlessWireWithResolver(t, dnsProtector{exchange: func(raw []byte) ([]byte, error) {
+		response, err := exit.serverDNS(raw)
+		var message mdns.Msg
+		if err == nil && message.Unpack(response) == nil && message.Response && message.Rcode == mdns.RcodeSuccess &&
+			len(message.Question) == 1 && message.Question[0].Name == mdns.Fqdn(directControlHost) &&
+			message.Question[0].Qtype == mdns.TypeA && len(message.Answer) == 1 {
+			if a, ok := message.Answer[0].(*mdns.A); ok && a.A.String() == directControlIPA {
+				answers.Add(1)
+			}
+		}
+		return response, err
+	}})
+	port, ok := entry["server_port"].(int)
+	if !ok || port <= 0 || port > 65535 || entry["server"] != "127.0.0.1" || entry["tag"] != "exit" {
+		t.Fatal("invalid local VLESS server fixture")
+	}
+	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)))
+	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+	stage("ingress-ready")
+	exit.baseline = verifyCycleControl(t, ctx, ca, entry, ingress, &answers, stage)
+	entry["tag"] = tag
+	exit.entry, exit.ingress, exit.server = entry, ingress, server
+	return exit
 }
 
 // Check the exact VLESS entry before launching the replacement SDK. Close the
@@ -663,14 +740,37 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	service := openCycleService(t, client, original)
 	defer service.close(t)
 	requireCycleDelivery(t, ctx, client, side, original, "cycle-vless", 4, true, service)
-	waitDirect(t, ctx, "sender did not check closed VLESS entrance", func() bool { return hasDirectMarker("a.cycle-blocked") })
+	waitDirect(t, ctx, "sender did not close the active VLESS entrance", func() bool { return hasDirectMarker("a.cycle-failover-start") })
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-failover", 5, true, nil)
+	waitDirect(t, ctx, "sender did not check both closed VLESS entrances", func() bool { return hasDirectMarker("a.cycle-blocked") })
 	if !directUDPProbe(side.peerDirectIP) || !hostedManagementAt(ctx, ca, directControlAddress) ||
-		hostedDeliveryCount(directFixtureState, 1) != 4 {
-		t.Fatal("closed VLESS entrance changed reachability or allowed an extra delivery")
+		hostedDeliveryCount(directFixtureState, 1) != 5 {
+		t.Fatal("closed VLESS entrances changed reachability or allowed an extra delivery")
 	}
 	writeDirectMarker(t, "b.cycle-blocked")
-	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 5, false, nil)
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 6, false, nil)
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+type cycleWireGuardBytes struct {
+	rx, tx int64
+}
+
+// ConnectionSnapshot explicitly refreshes WireGuard statistics in the live
+// embedded SDK. The receiver separately checks both peer keys and the owned
+// relay endpoint via Status. A missing sample cannot establish progress.
+func cycleRelayBytes(client *embed.Client, original directIdentity) (cycleWireGuardBytes, bool) {
+	snapshot := client.ConnectionSnapshot()
+	if snapshot.StatsUnavailable || !snapshot.ManagementConnected || !snapshot.SignalConnected ||
+		snapshot.IP != original.localIP || len(snapshot.Peers) != 1 {
+		return cycleWireGuardBytes{}, false
+	}
+	p := snapshot.Peers[0]
+	if p.IP != original.remoteIP || p.State != "connected" || !p.Relayed ||
+		p.LastHandshake.IsZero() || p.BytesRx < 0 || p.BytesTx < 0 {
+		return cycleWireGuardBytes{}, false
+	}
+	return cycleWireGuardBytes{p.BytesRx, p.BytesTx}, true
 }
 
 func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Client, side directSide, original directIdentity,
@@ -679,6 +779,8 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 	// A newly restarted sender may not have sent its first WireGuard payload
 	// yet. Require both connected peers before allowing the single nonce, then
 	// require the handshake, counters and owned endpoints in the full proof.
+	failover := phase == "cycle-failover"
+	var baseline, previous cycleWireGuardBytes
 	observe := cycleStages(t, "b.diag-"+phase+"-")
 	observe("waiting")
 	waitDirect(t, ctx, "receiver did not see the original peer on the selected transport", func() bool {
@@ -714,8 +816,23 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 		if !countOK {
 			observe("count-mismatch")
 		}
-		return status.ManagementState.Connected && status.SignalState.Connected && id == original &&
+		ready := status.ManagementState.Connected && status.SignalState.Connected && id == original &&
 			peer.ConnStatus == embed.PeerStatusConnected && peer.Relayed == relayed && countOK
+		if !ready || !failover {
+			return ready
+		}
+		relay, err := url.Parse(peer.RelayServerAddress)
+		if err != nil || relay.Scheme != "rels" || relay.Host != directControlAddress {
+			return false
+		}
+		// Take the baseline after reconnect and the empty TCP handshake.
+		// Counters from the previous relay session need not be comparable.
+		now, valid := cycleRelayBytes(client, original)
+		if !valid || now.rx == 0 || now.tx == 0 {
+			return false
+		}
+		baseline, previous = now, now
+		return true
 	})
 	if service != nil && service.accepted.Load() != 0 {
 		t.Fatal("diagnostic service received a connection before the sender was released")
@@ -723,8 +840,29 @@ func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Clien
 	writeDirectMarker(t, "b."+phase+"-ready")
 	stage := directProofStages(t, phase)
 	waitDirect(t, ctx, "receiver did not verify the next delivery with unchanged identity", func() bool {
+		if failover {
+			now, valid := cycleRelayBytes(client, original)
+			if !valid {
+				return false
+			}
+			if now.rx < previous.rx || now.tx < previous.tx {
+				t.Fatal("WireGuard counters reset during the standby delivery")
+			}
+			previous = now
+		}
 		id, ok := directReceiverProof(client, side, phase, deliveries, relayed, stage)
-		return ok && id == original
+		if !ok || id != original {
+			return false
+		}
+		if failover {
+			// Wait for accounting to catch up with the exact request and
+			// labelled echo. Never issue another application nonce.
+			if previous.rx-baseline.rx < 24 || previous.tx-baseline.tx < 25 {
+				return false
+			}
+			stage("wireguard-progress")
+		}
+		return true
 	})
 	stage("identity-unchanged")
 	if service != nil {

@@ -157,6 +157,78 @@ class PackagedSshTest(unittest.TestCase):
         with self.assertRaises(fixture.FixtureError):
             observe(READY, True, -1)
 
+    def test_tunnel_peer_requires_owned_reverse_and_complete_result_on_all_paths(self):
+        class Peer:
+            stdout = None
+            def wait(self, *, timeout):
+                return int(defect == 'child')
+
+        @contextmanager
+        def peer(base, *, tun=False):
+            self.assertTrue(tun)
+            self.assertEqual('temp', base)
+            yield Peer()
+
+        other = b'usb tcp:7788 tcp:7788'
+        route = b'\nusb tcp:12345 tcp:12345'
+        expected = ['-e', 'tunSshPort', '12345', '-e', 'tunSshHost', FIRST.decode(),
+                    '-e', 'tunSshOther', OTHER.decode()]
+        for defect in ('ok', 'child', 'legacy', 'extra', 'lost', 'preexisting', 'busy', 'failure', 'leak'):
+            output = io.StringIO()
+            calls = []
+            table = other + route if defect == 'preexisting' else other
+
+            def adb(*args):
+                nonlocal table
+                calls.append(args)
+                if args == ('reverse', '--list'):
+                    return table
+                if args == ('reverse', '--no-rebind', 'tcp:12345', 'tcp:12345'):
+                    if defect == 'busy':
+                        raise fixture.FixtureError('conflict')
+                    table += route
+                elif args == ('reverse', '--remove', 'tcp:12345'):
+                    self.assertEqual(other + route, table)
+                    if defect != 'leak':
+                        table = other
+                else:
+                    self.fail("unexpected emulator operation")
+
+            receipt = {'legacy': DONE, 'extra': b'PASS TUN\n!\n'}.get(defect, b'PASS TUN\n')
+            with self.subTest(defect=defect), redirect_stdout(output), \
+                    patch.object(fixture, "runner", return_value='temp'), \
+                    patch.object(fixture, "fixture_api") as api, patch.object(fixture, "peer", peer), \
+                    patch.object(fixture, "read_reply", side_effect=[READY, receipt]), \
+                    patch.object(fixture, "adb", side_effect=adb):
+                def execute():
+                    nonlocal table
+                    with fixture.tun_peer() as arguments:
+                        self.assertEqual(expected, arguments)
+                        self.assertEqual(other + route, table)
+                        if defect == 'lost':
+                            table = other + b'\nusb tcp:12345 tcp:22222'
+                        if defect == 'failure':
+                            raise fixture.FixtureError('aborted phase')
+                if defect == 'ok':
+                    execute()
+                    self.assertEqual([fixture.TUN_MARKER], output.getvalue().splitlines())
+                else:
+                    with self.assertRaises(fixture.FixtureError):
+                        execute()
+                    self.assertEqual('', output.getvalue())
+                api.assert_called_once_with()
+                refused = defect in ('preexisting', 'lost', 'busy')
+                self.assertEqual(int(not refused), calls.count(('reverse', '--remove', 'tcp:12345')))
+                if not refused and defect != 'leak':
+                    self.assertEqual(other, table)
+
+    def test_reverse_mapping_review_rejects_ambiguous_evidence(self):
+        for raw in (b'usb tcp:1', b'\xff', b'usb tcp:1 tcp:1\nusb tcp:1 tcp:2',
+                    b'usb tcp:1 tcp:1\x00', b' ' * 16385):
+            with self.subTest(size=len(raw)), patch.object(fixture, 'adb', return_value=raw), \
+                    self.assertRaises(fixture.FixtureError):
+                fixture.reverse_routes()
+
     def test_result_requires_both_observers_and_clean_shutdown(self):
         @contextmanager
         def peer(_):

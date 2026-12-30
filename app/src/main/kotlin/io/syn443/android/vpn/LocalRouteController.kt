@@ -71,14 +71,22 @@ internal class LocalRouteController(private val context: Context) {
             "subscription" -> setOf("digest", "index", "mode")
             "refresh-subscription" -> setOf("digest", "index", "mode", "generation")
             "home" -> setOf("digest", "mode")
-            "select" -> setOf("digest", "index", "member")
+            "select" -> setOf("digest", "index", "member", "generation")
             else -> throw Failure("unavailable")
         }
+        if (action == "select" && extras?.containsKey("generation") != true) throw Failure("stale")
         require(extras?.keySet().orEmpty() == expected && extras?.hasFileDescriptors() != true)
         val (cp, stored, writable) = store.serialized {
             if (policies.managed()) throw Failure("managed")
             val state = store.read()
             val checkpoint = store.checkpoint(state)
+            // A live choice must never become an offline edit (or vice versa)
+            // just because the next VPN generation uses the same profile.
+            if (action == "select") {
+                @Suppress("DEPRECATION")
+                val reviewed = extras?.get("generation") as? Long
+                if (reviewed == null || reviewed < 0L || reviewed != checkpoint.generation) throw Failure("stale")
+            }
             val base = if (action == "preview" || action == "install") store.localRouteImportBase() else store.originalConfig()
             Triple(checkpoint, base, store.localRoutesWritable())
         }

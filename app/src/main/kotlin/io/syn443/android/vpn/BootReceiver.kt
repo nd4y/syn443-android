@@ -12,13 +12,14 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         LocalSubscriptionWork.afterBoot(context, goAsync())
         val store = StateStore.get(context)
-        if (!store.checkpoint().desiredOn) return
-        if (store.read().optBoolean("resumeRequired")) return
+        val state = store.read()
+        val cp = store.checkpoint(state)
+        if (!cp.desiredOn || state.optBoolean("resumeRequired")) return
         if (!OsIntentGate.bootTrigger(context, store, checkNotNull(intent.action))) return
         if (android.net.VpnService.prepare(context) != null) {
-            store.event("NeedsPermission", "vpn_permission_required", store.read().optLong("networkEpoch")); return
+            store.event("NeedsPermission", "vpn_permission_required", state.optLong("networkEpoch"), cp.generation); return
         }
         runCatching { context.startForegroundService(Intent(context, TunnelService::class.java).setAction(TunnelService.RECONCILE)) }
-            .onFailure { store.event("NeedsAction", "os_start_restricted", store.read().optLong("networkEpoch")) }
+            .onFailure { store.event("NeedsAction", "os_start_restricted", state.optLong("networkEpoch"), cp.generation) }
     }
 }

@@ -1618,7 +1618,9 @@ class VpnLifecycleTest {
 
     // The provider has its own socket deadline. Also bound the command's
     // output pipe, including a writer that never closes after a valid line.
-    private fun readXhttpReceipt(pipe: ParcelFileDescriptor, nonce: String, deadline: Long, dns: Boolean = false): String {
+    private fun readXhttpReceipt(
+        pipe: ParcelFileDescriptor, nonce: String, deadline: Long, dns: Boolean = false, sshDenied: Boolean = false,
+    ): String {
         val poll = arrayOf(StructPollfd().apply {
             fd = pipe.fileDescriptor
             events = OsConstants.POLLIN.toShort()
@@ -1649,14 +1651,20 @@ class VpnLifecycleTest {
         if (dns) {
             if (line == "Result: Bundle[{result=${nonce}_aaaa_ok}]") return "ok"
             if (line == "Result: Bundle[{result=${nonce}_aaaa_timeout}]") return "dns_timeout"
+            if (sshDenied && line == "Result: Bundle[{result=${nonce}_aaaa_denied}]") return "dns_denied"
         } else if (line == "Result: Bundle[{result=${nonce}_v6_ok}]") return "ok"
         val failure = Regex("""Result: Bundle\[\{result=(invalid_(?:uid|before|connect|write|read|reply|eof|after|dns_aaaa|timeout(?:_(?:before|connect|write|read|eof|after))?))\}\]""")
         return failure.matchEntire(line)?.groupValues?.get(1) ?: "malformed"
     }
 
-    private fun xhttpProbe(nonce: String, dns: Boolean = false): String {
+    private fun xhttpProbe(nonce: String, dns: Boolean = false, trial: PackagedSshFixture.Trial? = null): String {
+        require(trial == null || dns)
         require(nonce.matches(if (dns) Regex("[a-f0-9]{16}") else Regex("[a-f0-9]{32}")))
-        val method = if (dns) "xhttp-dns6" else "signed-probe-v6"
+        val method = when (trial) {
+            PackagedSshFixture.Trial.ALLOWED -> "ssh-dns6"
+            PackagedSshFixture.Trial.DENIED -> "ssh-denied-dns6"
+            else -> if (dns) "xhttp-dns6" else "signed-probe-v6"
+        }
         val deadline = SystemClock.elapsedRealtime() + 15_000
         val pipe = try {
             instrumentation.uiAutomation.executeShellCommand(
@@ -1665,7 +1673,7 @@ class VpnLifecycleTest {
             return "command"
         }
         return try {
-            pipe.use { readXhttpReceipt(it, nonce, deadline, dns) }
+            pipe.use { readXhttpReceipt(it, nonce, deadline, dns, trial == PackagedSshFixture.Trial.DENIED) }
         } catch (_: Exception) {
             "read_error"
         }
@@ -1674,7 +1682,7 @@ class VpnLifecycleTest {
     private fun verifyXhttpReader() {
         val token = "0".repeat(32)
         val valid = "Result: Bundle[{result=${token}_v6_ok}]"
-        fun receipt(text: String, keepOpen: Boolean = false, dns: Boolean = false): String {
+        fun receipt(text: String, keepOpen: Boolean = false, dns: Boolean = false, sshDenied: Boolean = false): String {
             val (reader, writer) = ParcelFileDescriptor.createPipe()
             reader.use {
                 writer.use {
@@ -1682,7 +1690,7 @@ class VpnLifecycleTest {
                     assertEquals(bytes.size, Os.write(writer.fileDescriptor, bytes, 0, bytes.size))
                     if (keepOpen) return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 40)
                 }
-                return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 2_000, dns)
+                return readXhttpReceipt(reader, token, SystemClock.elapsedRealtime() + 2_000, dns, sshDenied)
             }
         }
         assertEquals("ok", receipt("$valid\r\n"))
@@ -1695,35 +1703,72 @@ class VpnLifecycleTest {
         val dns = valid.replace("_v6_ok", "_aaaa_ok")
         assertEquals("ok", receipt(dns, dns = true))
         assertEquals("dns_timeout", receipt(dns.replace("_ok", "_timeout"), dns = true))
+        val denied = dns.replace("_ok", "_denied")
+        assertEquals("malformed", receipt(denied, dns = true))
+        assertEquals("dns_denied", receipt(denied, dns = true, sshDenied = true))
+        assertEquals("malformed", receipt(denied.replace(token, "1".repeat(32)), dns = true, sshDenied = true))
+        assertEquals("malformed", receipt("$denied\n$denied", dns = true, sshDenied = true))
         assertEquals("malformed", receipt(valid, dns = true))
         assertEquals("malformed", receipt(dns))
         assertEquals("invalid_timeout_read", receipt("Result: Bundle[{result=invalid_timeout_read}]\n"))
     }
 
-    @Test fun packagedXhttpCarriesSecondUidIpv6ThroughTun() {
-        verifyXhttpReader()
+    private fun secondUid(): Int {
         @Suppress("DEPRECATION")
         val testUid = context.packageManager.getApplicationInfo("io.syn443.android.test", 0).uid
         assertTrue(testUid >= AndroidProcess.FIRST_APPLICATION_UID && testUid != AndroidProcess.myUid())
         assertEquals(context.applicationInfo.uid, AndroidProcess.myUid())
+        return testUid
+    }
+
+    private fun startXhttpSession(config: String): () -> Unit {
+        call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
+        connect()
+        awaitOwnedDefaultRoutes()
+        val owner = checkNotNull(pid())
+        val generation = status().getLong("generation")
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val tunnel = checkNotNull(connectivity.activeNetwork)
+        val ready = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        val epoch = awaitHandoverBaseline(owner, generation, ready)
+        return {
+            val current = status()
+            assertEquals(owner, pid())
+            assertEquals(generation, current.getLong("generation"))
+            assertEquals(epoch, current.getLong("networkEpoch"))
+            assertEquals(tunnel, connectivity.activeNetwork)
+            assertTrue(ownsDefaultRoutes())
+        }
+    }
+
+    @Test fun packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin() {
+        secondUid()
+        lateinit var sameSession: () -> Unit
+        PackagedSshFixture().verifyTunDns(
+            InstrumentationRegistry.getArguments(), server.localPort,
+            start = { config -> sameSession = startXhttpSession(config) },
+            question = { token, trial ->
+                sameSession()
+                val receipt = xhttpProbe(token, dns = true, trial = trial)
+                val passed = when (trial) {
+                    PackagedSshFixture.Trial.DENIED -> receipt == "dns_timeout" || receipt == "dns_denied"
+                    else -> receipt == "ok"
+                }
+                assertTrue("SSH DNS trial=$trial receipt=$receipt", passed)
+                sameSession()
+            },
+            stop = {
+                call("disconnect")
+                await { stoppedForFixture() }
+            },
+        )
+    }
+
+    @Test fun packagedXhttpCarriesSecondUidIpv6ThroughTun() {
+        verifyXhttpReader()
+        val testUid = secondUid()
         PackagedProxyChainTest().withIpv6XhttpProbe(server.localPort, testUid) { config, nonce, dns, stage ->
-            call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
-            connect()
-            awaitOwnedDefaultRoutes()
-            val owner = checkNotNull(pid())
-            val generation = status().getLong("generation")
-            val connectivity = context.getSystemService(ConnectivityManager::class.java)
-            val tunnel = checkNotNull(connectivity.activeNetwork)
-            val ready = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
-            val epoch = awaitHandoverBaseline(owner, generation, ready)
-            fun sameSession() {
-                val current = status()
-                assertEquals(owner, pid())
-                assertEquals(generation, current.getLong("generation"))
-                assertEquals(epoch, current.getLong("networkEpoch"))
-                assertEquals(tunnel, connectivity.activeNetwork)
-                assertTrue(ownsDefaultRoutes())
-            }
+            val sameSession = startXhttpSession(config)
             // Bracket the single probe with the same destination and port from
             // our own UID. Only these controls may hit the HTTP CONNECT proxy.
             fun control(expected: Int) {

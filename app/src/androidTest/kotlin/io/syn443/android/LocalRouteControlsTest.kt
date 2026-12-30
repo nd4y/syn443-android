@@ -1113,6 +1113,90 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag(udp).assertDoesNotExist()
     }
 
+    @Test fun manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies() {
+        val visit = mutableStateOf(Any())
+        val generation = mutableStateOf(7L)
+        val connected = mutableStateOf(true)
+        val digest = "d".repeat(64)
+        val writes = mutableListOf<Long>()
+        val pending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var saved = 0
+        fun reply(active: Boolean, member: Int) = JSONObject()
+            .put("ok", true).put("available", true).put("installed", true)
+            .put("writable", !active).put("active", active).put("digest", digest)
+            .put("groups", JSONArray().put(JSONObject().put("index", 3).put("name", "Выход")
+                .put("manual", true).put("selected", member).put("udp", if (active) member else -1)
+                .put("members", JSONArray().put("Первый").put("Второй"))))
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    val screen = visit.value
+                    val active = connected.value
+                    LocalRouteControls(Uri.EMPTY, current = true, generation = generation.value,
+                        desiredOn = active, revision = digest, networkEpoch = 4L, engineActive = active,
+                        inView = remember(screen) { { visit.value === screen } },
+                        subscriptionCall = { action, extras ->
+                            if (action == "state") {
+                                assertNull(extras)
+                                reply(active, saved)
+                            } else {
+                                assertEquals("select", action)
+                                val args = checkNotNull(extras)
+                                assertEquals(setOf("digest", "index", "member", "generation"), args.keySet())
+                                assertEquals(digest, args.getString("digest"))
+                                assertEquals(3, args.getInt("index"))
+                                assertEquals(1, args.getInt("member"))
+                                writes.add(args.getLong("generation", -1L))
+                                if (active) {
+                                    pending.complete(Unit)
+                                    release.await()
+                                } else saved = 1
+                                reply(active, 1)
+                            }
+                        }, legacyImport = { fail("unexpected import") })
+                }
+            }
+        }
+        fun open() = ui.onNodeWithTag("local-routes-groups").performScrollTo().performClick()
+        fun capture(): () -> Boolean {
+            open()
+            ui.onNodeWithText("Выбран маршрут · Первый").assertExists()
+            ui.onNodeWithTag("local-routes-group-3").performScrollTo().performClick()
+            lateinit var savedClick: () -> Boolean
+            ui.onNodeWithTag("local-routes-member-3-1").performScrollTo().assertIsEnabled()
+                .performSemanticsAction(SemanticsActions.OnClick) { savedClick = it }
+            return savedClick
+        }
+        try {
+            // STOP/START before the next Compose frame, then handover without leaving the screen.
+            val hidden = capture()
+            ui.runOnIdle { visit.value = Any(); hidden() }
+            val retired = capture()
+            ui.runOnIdle { generation.value = 8L }
+            ui.runOnIdle { retired() }
+            val live = capture()
+            ui.runOnIdle { assertTrue(writes.isEmpty()); assertTrue(live()) }
+            ui.waitUntil(5_000) { pending.isCompleted }
+            ui.runOnIdle {
+                assertEquals(listOf(8L), writes)
+                connected.value = false
+                generation.value = 9L
+            }
+            ui.waitForIdle()
+        } finally {
+            release.complete(Unit)
+        }
+        ui.onNodeWithText("Настройки сохранены").assertExists()
+        ui.onNodeWithText("Выбор маршрута сохранён.").assertDoesNotExist()
+        val fresh = capture()
+        ui.runOnIdle { assertTrue(fresh()) }
+        ui.onNodeWithText("Выбор маршрута сохранён.").assertExists()
+        ui.runOnIdle { assertEquals(listOf(8L, 9L), writes) }
+        open()
+        ui.onNodeWithText("Выбран маршрут · Второй").assertExists()
+    }
+
     @Test fun distinguishesManualGroupsAndAutomaticSelections() {
         fun group(index: Int, manual: Boolean) = JSONObject().put("index", index).put("manual", manual)
             .put("name", "Проверка $index").put("selected", if (manual) 0 else -1).put("udp", if (manual) 0 else 1)

@@ -27,6 +27,7 @@ import androidx.lifecycle.LifecycleRegistry
 import io.syn443.android.vpn.rememberVpnForegroundPoll
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.android.vpn.SignInEntry
+import io.syn443.android.vpn.StateStore
 import io.syn443.android.vpn.vpnStoppedForAccount
 import io.syn443.android.vpn.VpnConsentHandoff
 import io.syn443.android.vpn.VpnHomeStatus
@@ -243,6 +244,17 @@ class VpnPrimaryActionTest {
         assertFalse(state.getBoolean("resumeRequired"))
         assertTrue(io.syn443.android.vpn.StateStore.markResumeRequired(state, 13L))
         assertTrue(state.getBoolean("resumeRequired"))
+
+        val revoked = JSONObject().put("generation", 14L).put("desiredOn", false)
+            .put("phase", "Off").put("reason", "vpn_permission_revoked")
+        assertTrue(StateStore.acceptsLifecycleEvent(revoked, "Off", "vpn_permission_revoked", 14L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "Off", "user_stop", 14L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "NeedsPermission", "vpn_permission_required", 13L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "Off", "policy_response_rejected", 13L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "Off", "policy_checks_incomplete", 13L))
+        assertFalse(StateStore.acceptsLifecycleEvent(state, "Off", "vpn_permission_revoked", 13L))
+        assertTrue(StateStore.acceptsLifecycleEvent(state, "Connecting", "controller_recreated", 13L))
+        assertTrue(StateStore.acceptsLifecycleEvent(revoked.apply { remove("reason") }, "Off", "user_stop", 14L))
     }
 
     @Test fun vpnConsentDispatchesOnceWithoutWaitingForAStatusPoll() {
@@ -390,10 +402,26 @@ class VpnPrimaryActionTest {
             detail.assertTextEquals(text)
             assertEquals(LiveRegionMode.Polite, detail.fetchSemanticsNode().config[SemanticsProperties.LiveRegion])
         }
+        fun revoked() = off().put("generation", 17L).put("reason", "vpn_permission_revoked")
         expectIdle()
-        compose.runOnIdle { blocked.value = true }
+        compose.runOnIdle { current.value = revoked().put("generation", "17") }
+        expectIdle()
+        compose.runOnIdle { current.value = revoked().put("phase", "Connecting") }
+        expectIdle()
+        assertEquals("Разрешение VPN отозвано", vpnStatusLabel(revoked(), true, false))
+        assertEquals("Ожидаем конфигурацию от сервера", vpnStatusLabel(revoked(), true, true))
+        compose.runOnIdle { current.value = revoked() }
+        expectDetail("Android отозвал разрешение VPN. Чтобы вернуться к SYN443, нажмите «Подключиться».")
+        compose.runOnIdle { current.value = revoked().put("engineActive", true) }
+        expectDetail("Останавливаем VPN")
+        compose.runOnIdle { current.value = revoked().put("engineStateKnown", false) }
+        expectDetail("Проверяем состояние VPN")
+        compose.runOnIdle {
+            current.value = revoked()
+            blocked.value = true
+        }
         expectDetail("Ожидаем конфигурацию от сервера")
-        compose.runOnIdle { current.value = off().put("pendingPolicyConnect", "f".repeat(43)) }
+        compose.runOnIdle { current.value = revoked().put("pendingPolicyConnect", "f".repeat(43)) }
         expectDetail("Обновляем политику VPN")
         compose.runOnIdle {
             blocked.value = false
@@ -407,6 +435,11 @@ class VpnPrimaryActionTest {
         compose.runOnIdle {
             current.value = off()
             available.value = true
+        }
+        expectIdle()
+        compose.runOnIdle {
+            current.value = off().put("generation", 18L).put("reason", "user_stop")
+                .put("events", org.json.JSONArray().put(revoked()))
         }
         expectIdle()
     }

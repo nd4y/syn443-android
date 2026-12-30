@@ -11,6 +11,7 @@ import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalRouteTransfer
 import io.syn443.android.vpn.LocalSubscriptionRefresh.Observation
 import io.syn443.android.vpn.StateStore
+import io.syn443.recovery.Recovery
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -79,11 +80,11 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             failure = "import_failed"
             install(first, base, null)
             failure = "selection_failed"
-            val reply = call("select", Bundle().apply {
-                putString("digest", base.digest)
-                putInt("index", 6)
-                putInt("member", 1)
-            })
+            val choice = selection(base, 6, 1, 0L)
+            rejected(call("select", Bundle(choice).apply { remove("generation") }), "stale")
+            rejected(call("select", Bundle(choice).apply { putInt("generation", 0) }), "stale")
+            state(base)
+            val reply = call("select", choice)
             description(reply, selected, member = 1)
             state(base, selected)
 
@@ -171,6 +172,9 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 seedAddress(plan, 1, 8, then)
                 check(store.subscriptionSchedule(checkNotNull(store.subscriptionTarget()), then)
                     .map { it.delayMs } == listOf(60 * 60_000L, 1440 * 60_000L))
+                // Retire the original Off intent while keeping exactly the same profile.
+                val stopped = store.adjustCheckpoint { Recovery.command(it, false) }
+                check(!stopped.desiredOn && stopped.generation == 1L)
             }
         }
         failure = "import_failed"
@@ -183,6 +187,15 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(!reviewed.has("activityWindow") && !confirmed.has("activityWindow"))
             check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
             if (datagram) {
+                failure = "traffic_selection_failed"
+                check(vpnGeneration() == 1L)
+                rejected(call("select", selection(plan, 0, 1, 0L)), "stale")
+                val unchanged = call("state", Bundle())
+                check(unchanged.opt("ok") == true && unchanged.opt("digest") == plan.digest)
+                check(unchanged.opt("active") == false && unchanged.opt("writable") == true)
+                val choice = unchanged.getJSONArray("groups").getJSONObject(0)
+                check(choice.opt("index") == 0 && choice.opt("selected") == 0 && choice.opt("udp") == -1)
+                failure = "import_failed"
                 for (i in 0..1) {
                     check(!reviewed.getJSONArray("subscriptions").getJSONObject(i).has("vpnAddresses"))
                     val saved = confirmed.getJSONArray("subscriptions").getJSONObject(i)
@@ -281,11 +294,11 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         if (datagram) {
             failure = "traffic_selection_failed"
             check(selected.digest != plan.digest)
-            fun select(member: Int) = call("select", Bundle().apply {
-                putString("digest", plan.digest)
-                putInt("index", 0)
-                putInt("member", member)
-            })
+            val generation = vpnGeneration()
+            check(generation > 1L)
+            fun select(member: Int, expected: Long = generation) = call("select", selection(plan, 0, member, expected))
+            rejected(select(1, generation - 1L), "stale")
+            check(decisions(plan, starting = true) == before)
             // Switch the live group before the other UID may send its first packet.
             // A stale request to return to the first exit must leave both protocols alone.
             check(decisions(selected, starting = true, state = select(1)) == before)
@@ -319,12 +332,23 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         failure
     }
 
+    private fun selection(plan: LocalRoutePlan, index: Int, member: Int, generation: Long) = Bundle().apply {
+        putString("digest", plan.digest)
+        putInt("index", index)
+        putInt("member", member)
+        putLong("generation", generation)
+    }
+
+    private fun vpnGeneration(): Long {
+        val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
+        check(status.getBoolean("ok"))
+        return JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+    }
+
     /** Real same-UID Binder calls without ever making an external request.
      * Both synthetic sources have been read within their respective periods. */
     private fun earlyManual(plan: LocalRoutePlan, active: Boolean) {
-        val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
-        check(status.getBoolean("ok"))
-        val generation = JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+        val generation = vpnGeneration()
         val baseline = call("state", Bundle())
         val before = baseline.getJSONArray("subscriptions")
         val slot = if (active) 1 else 0

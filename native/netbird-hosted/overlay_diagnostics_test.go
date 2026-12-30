@@ -54,15 +54,15 @@ func requireUnusedCycleDiagnostics(t *testing.T, service string) {
 // A's one manual job covers the entire synthetic roster (only B). Start may
 // block on the SDK snapshot. Bound that call and the ICMP and TCP phases
 // together, and never retry or merge reports from different jobs.
-func requireCycleDiagnostics(t *testing.T, parent context.Context, address netip.Addr, ingress *hostedIngress) {
+func requireCycleDiagnostics(t *testing.T, parent context.Context, address netip.Addr, exit *cycleURLExit) cycleDiagnosticReport {
 	t.Helper()
 	requireUnusedCycleDiagnostics(t, "ready")
-	if !hostedRelayPeer(address) {
+	if !hostedPeerTransport(address, "vless", exit.tag, true) {
 		t.Fatal("diagnostics require the VLESS relay")
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	before := ingress.forwarded.Load()
+	before := exit.ingress.forwarded.Load()
 	start := make(chan string, 1)
 	go func() { start <- netbird.StartDiagnostics() }()
 	var r cycleDiagnosticReport
@@ -115,10 +115,22 @@ func requireCycleDiagnostics(t *testing.T, parent context.Context, address netip
 		t.Fatal("manual diagnostic did not confirm the receiver ICMP echo")
 	}
 	writeDirectMarker(t, "a.diag-cycle-icmp-reply")
-	if r.PeerService != "connected" || ingress.forwarded.Load() <= before || !hostedRelayPeer(address) {
+	if r.PeerService != "connected" || exit.ingress.forwarded.Load() <= before || !hostedPeerTransport(address, "vless", exit.tag, true) {
 		t.Fatal("manual TCP service check lacks VLESS relay evidence")
 	}
 	writeDirectMarker(t, "a.cycle-diagnostics")
+	return r
+}
+
+// This job belongs only to the active SDK owner. Starting another owner
+// from the same registered profile cannot restore this in-memory result.
+func requireSameCycleDiagnostics(t *testing.T, previous cycleDiagnosticReport) {
+	t.Helper()
+	r := cycleDiagnosticSnapshot(t, netbird.RuntimeDiagnostics())
+	if r.State != "completed" || r.Stale || r.MetadataUnknown || !r.Started.Equal(previous.Started) ||
+		!r.Finished.Equal(previous.Finished) || len(r.Results) != 1 || r.Results[0].IP != previous.Results[0].IP {
+		t.Fatal("proxy failover lost the original SDK owner's diagnostic job")
+	}
 }
 
 // B's service is distinct from the application nonce listener. It accepts

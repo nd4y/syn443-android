@@ -10,13 +10,14 @@ import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from local_route_fixture import instrumentation_arguments
+from run_packaged_ssh import tun_peer
 from collect_public_emulator import CLASS, METHOD
 from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_instrumentation
 
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
-LIFECYCLE_COUNT = 29
+LIFECYCLE_COUNT = 30
 ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
                        'io.syn443.android.AdminEditorUiTest',
                        'io.syn443.android.AdminOperationRouteTest')
@@ -953,8 +954,9 @@ def main():
                             LOCAL_ROUTE_SECONDS, local_routes)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
-    lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
-                                LIFECYCLE_SECONDS, lifecycle)
+    with tun_peer() as ssh_arguments:
+        lifecycle_command = command[:-1] + ssh_arguments + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:]
+        lifecycle_suite = run_phase(root, lifecycle_command, LIFECYCLE_SECONDS, lifecycle)
     suite = merge_phases(main_suite, admin_ui_suite, invitation_suite, chat_suite, local_suite, admin_login_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
