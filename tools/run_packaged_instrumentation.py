@@ -543,6 +543,46 @@ def resource_ui_checkpoint(stack_line):
     return match.groups() if match else None
 
 
+_INVITATION_UI_CASES = {
+    'io.syn443.android.AdminInvitationReturnTest': (
+        'completedInvitationOpensOnlyFreshOwnerScopedCard', 'completedInvitationRejectsNeighboursAndChangedMembership',
+        'completedInvitationDropsLateRepliesOnPauseAndLoginChange', 'recentInvitationRequiresExplicitStatusReadAfterReturn',
+        'recentInvitationCannotCrossGenerationOrExpiry',
+    ),
+    'io.syn443.android.AdminInvitationUiTest': (
+        'inventoryOpensANewPrivateVisitAndRetiresItWhenTheLoginChanges',
+        'firstIssueRequiresReviewAndManualRetryKeepsTheOriginalRequest',
+        'checkedRecipientShowsTheActualDeadlineAndIssuesOnlyAfterReview', 'verifiedAndManualRecipientsNeverShareGrantOrHandle',
+        'staleOrReplacedRecipientReviewCannotIssueAnInvitation', 'phoneApprovalAndWithdrawalRequireSeparateFreshLookups',
+        'completedInvitationCannotBypassSelectedRecipient', 'expiredConfirmationAndChangedOwnerCannotReuseAReview',
+        'sessionChangeOrClosingDiscardsLateInvitationResults',
+    ),
+}
+_INVITATION_HELPERS = {
+    'AdminInvitationReturnTest': {'install': 'install', 'enter': 'enter', 'issue': 'issue', 'await': 'await',
+                                  'returnToForm': 'return_to_form', 'click': 'touch'},
+    'AdminInvitationUiTest': {'open': 'open', 'waitFor': 'await', 'waitForVersion': 'await_version', 'click': 'touch'},
+    'AdminInvitationUiTestKt': {'invitationField': 'focus', 'enterInvitationText': 'input',
+                                'clickInvitationButton': 'touch', 'activateInvitationButton': 'semantic_action'},
+}
+
+
+def invitation_ui_checkpoint(owner, line):
+    # Skip only direct Compose wait frames. The first other line decides permanently:
+    # never fall through to a caller, a nested exception or a suppressed stack.
+    if re.fullmatch(r'[ \t]*at androidx\.compose\.ui\.test\.(?:'
+                    r'AndroidComposeUiTestEnvironment\$AndroidComposeUiTestImpl\.waitUntil\(ComposeUiTest|'
+                    r'junit4\.AndroidComposeTestRule\.waitUntil\(AndroidComposeTestRule)'
+                    r'(?:\.android)?\.kt:[1-9][0-9]{0,3}\)', line):
+        return ''
+    frame = re.fullmatch(r'[ \t]*at io\.syn443\.android\.(AdminInvitation(?:ReturnTest|UiTest(?:Kt)?))\.'
+                         r'([A-Za-z]+)\((AdminInvitation(?:Return|Ui)Test)\.kt:[1-9][0-9]{0,3}\)', line)
+    if (frame and frame[1].removesuffix('Kt') == frame[3]
+            and (frame[1] == 'AdminInvitationUiTestKt' or owner == 'io.syn443.android.' + frame[1])):
+        return _INVITATION_HELPERS[frame[1]].get(frame[2])
+    return None
+
+
 def _main_receipt_summary(timing, expected, cases, active):
     """Log only confirmed host intervals. Never add partial cases to public artifacts."""
     if (not expected or any(owner == LIFECYCLE_CLASS for owner, _ in expected)
@@ -644,6 +684,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     dns_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
+    invitation_ui_checkpoints = {}
     video_ui_checkpoints = {}
     owner_checkpoints = {}
     reading_stack = False
@@ -668,6 +709,9 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 category = _FAILURE_CATEGORIES.get(exception)
                 if category:
                     failure_categories[active] = category
+                if active[1] in _INVITATION_UI_CASES.get(active[0], ()):
+                    invitation_ui_checkpoints[active] = ('' if category == 'compose_timeout'
+                                                         and active not in invitation_ui_checkpoints else None)
                 if expected is not None and active in expected and active in _OWNER_STAGES:
                     owner_checkpoints[active] = owner_checkpoint(active, value) if active not in owner_checkpoints else None
                 if active == VIDEO_UI_IDENTITY:
@@ -729,6 +773,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
             fields.clear()
         elif reading_stack:
             stack_hint.frame(line)
+            if invitation_ui_checkpoints.get(active) == '':
+                invitation_ui_checkpoints[active] = invitation_ui_checkpoint(active[0], line)
             if active == RESOURCE_UI_IDENTITY and failure_categories.get(active) == 'compose_timeout':
                 checkpoint = resource_ui_checkpoint(line)
                 if checkpoint is not None:
@@ -775,6 +821,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 print(f'Compose failure: {kind}; frames=' + ','.join(frames))
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if code == -2 and (stage := invitation_ui_checkpoints.get((classname, method))):
+                print('Invitation UI checkpoint: ' + stage)
             if code == -2 and (item := owner_checkpoints.get((classname, method))) is not None:
                 print('UI owner evidence: ' + ' '.join(item))
             if video_ui_checkpoints.get((classname, method)) is not None:

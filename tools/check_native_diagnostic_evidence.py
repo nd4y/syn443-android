@@ -139,6 +139,9 @@ REQUIRED = {
     'TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes',
     'TestDiagnosticDeadlineIncludesRosterAndFreezesHungPeerReport',
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
+    'TestDiagnosticPeerReplyCannotOutliveLease',
+    'TestDiagnosticPeerFailureCannotOutliveOwner',
+    'TestDiagnosticTerminalCallbacksCannotAdvanceRetiredCursor',
 }
 PATH_REQUIRED = {
     'TestPrivateTCPReplyRequiresWinningRoutedStream',

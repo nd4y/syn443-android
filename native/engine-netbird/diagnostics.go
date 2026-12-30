@@ -250,9 +250,11 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 	stopSnapshotWatch := context.AfterFunc(snapshotContext, func() {
 		o.diagMu.Lock()
 		defer o.diagMu.Unlock()
-		if o.job.State == "preparing" && o.job.Started.Equal(started) {
+		if o.job.id == id && o.job.State == "preparing" && o.job.Started.Equal(started) {
 			o.job.State = "cancelled"
-			if errors.Is(snapshotContext.Err(), context.DeadlineExceeded) {
+			if !o.diagnosticCurrentLocked(epoch) {
+				o.job.Stale = true
+			} else if errors.Is(snapshotContext.Err(), context.DeadlineExceeded) {
 				o.job.State = "unavailable"
 			}
 			o.job.Finished = time.Now()
@@ -275,7 +277,7 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		// The watcher may already have been stopped when InterfaceUpdated cancels
 		// the snapshot. Retire only this captured preparing record; otherwise it
 		// would block every later request after the actual worker exits.
-		if o.job.State == "preparing" && o.job.Started.Equal(started) {
+		if o.job.id == id && o.job.State == "preparing" && o.job.Started.Equal(started) {
 			o.job.State = "cancelled"
 			o.job.Stale = true
 			o.job.unknown = true
@@ -286,17 +288,22 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		// still uses the complete bounded diagnostic projection above.
 		return `{"state":"stale","results":[]}`
 	}
+	if o.job.id != id || !o.job.Started.Equal(started) {
+		o.diagMu.Unlock()
+		return `{"state":"stale","results":[]}`
+	}
+	if o.job.State != "preparing" {
+		// The snapshot watcher already froze this request's terminal report.
+		result := marshal(o.diagnosticReportLocked())
+		o.diagMu.Unlock()
+		return result
+	}
 	if snapshotError != nil || late {
 		o.job.State = "cancelled"
 		if errors.Is(snapshotError, context.DeadlineExceeded) || snapshotError == nil && late {
 			o.job.State = "unavailable"
 		}
 		o.job.Finished = time.Now()
-		result := marshal(o.diagnosticReportLocked())
-		o.diagMu.Unlock()
-		return result
-	}
-	if o.job.State == "running" {
 		result := marshal(o.diagnosticReportLocked())
 		o.diagMu.Unlock()
 		return result
@@ -367,7 +374,7 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		stopWatch := context.AfterFunc(ctx, func() {
 			o.diagMu.Lock()
 			defer o.diagMu.Unlock()
-			o.finishInterruptedDiagnostic(id, ctx.Err())
+			o.interruptRunningDiagnostic(id, epoch, ctx.Err())
 		})
 		defer stopWatch()
 		var wg sync.WaitGroup
@@ -378,32 +385,29 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 				defer wg.Done()
 				for target := range queue {
 					i := target.index
-					state := "cancelled"
-					var rtt time.Duration
-					if ctx.Err() == nil && (DiagnosticsAllowed == nil || DiagnosticsAllowed()) {
-						o.diagMu.Lock()
-						if o.job.State != "running" || ctx.Err() != nil {
-							o.diagMu.Unlock()
-							continue
-						}
-						o.job.Results[i].State = "checking"
+					o.diagMu.Lock()
+					if !o.runningDiagnosticLocked(id, epoch) || ctx.Err() != nil || !time.Now().Before(deadline) {
 						o.diagMu.Unlock()
-						probeCtx, stop := context.WithTimeout(ctx, peerLimit)
-						probeDeadline, _ := probeCtx.Deadline()
-						elapsed, err := p.ProbePeer(probeCtx, target.ip)
-						expired := probeCtx.Err() != nil || !time.Now().Before(probeDeadline)
-						stop()
-						state = "no_reply"
-						if err == nil && !expired {
-							state, rtt = "reply", elapsed
-						} else if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-							state = "cancelled"
-						} else if errors.Is(err, embed.ErrProbeNotSent) {
-							state = "not_sent"
-						}
+						continue
+					}
+					o.job.Results[i].State = "checking"
+					o.diagMu.Unlock()
+					probeCtx, stop := context.WithTimeout(ctx, peerLimit)
+					probeDeadline, _ := probeCtx.Deadline()
+					elapsed, err := p.ProbePeer(probeCtx, target.ip)
+					expired := probeCtx.Err() != nil || !time.Now().Before(probeDeadline)
+					stop()
+					state := "no_reply"
+					var rtt time.Duration
+					if err == nil && !expired {
+						state, rtt = "reply", elapsed
+					} else if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+						state = "cancelled"
+					} else if errors.Is(err, embed.ErrProbeNotSent) {
+						state = "not_sent"
 					}
 					o.diagMu.Lock()
-					if o.job.State == "running" && ctx.Err() == nil && time.Now().Before(deadline) {
+					if o.runningDiagnosticLocked(id, epoch) && ctx.Err() == nil && time.Now().Before(deadline) {
 						o.job.Results[i].State = state
 						o.job.Results[i].RTTMillis = min(reportNumber(rtt.Milliseconds()), 12000)
 					}
@@ -426,9 +430,9 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		service := o.checkLocalPeerService(ctx, epoch, id, client, p)
 		o.diagMu.Lock()
 		if ctx.Err() != nil {
-			o.finishInterruptedDiagnostic(id, ctx.Err())
+			o.interruptRunningDiagnostic(id, epoch, ctx.Err())
 		} else if !time.Now().Before(deadline) {
-			o.finishInterruptedDiagnostic(id, context.DeadlineExceeded)
+			o.interruptRunningDiagnostic(id, epoch, context.DeadlineExceeded)
 		} else if o.job.State == "running" {
 			o.finishScannedPeers(id, epoch, service)
 		}
@@ -439,13 +443,39 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 	return o.diagnosticsSnapshot()
 }
 
+// Caller holds diagMu. Changing owner or losing the lease need not cancel a
+// probe's context. Freeze only the matching job, keeping already observed rows
+// but preventing late results and queued probes from advancing its cursor.
+func (o *Outbound) runningDiagnosticLocked(id string, epoch uint64) bool {
+	if o.job.id != id || o.job.State != "running" {
+		return false
+	}
+	if !o.job.Stale && o.diagnosticCurrentLocked(epoch) {
+		return true
+	}
+	o.job.Stale = true
+	o.job.nextAfter = ""
+	o.finishInterruptedDiagnostic(id, context.Canceled)
+	if o.diagCancel != nil {
+		o.diagCancel()
+	}
+	return false
+}
+
+// The deadline watcher can run after a handover or even after a new job.
+func (o *Outbound) interruptRunningDiagnostic(id string, epoch uint64, cause error) {
+	if o.runningDiagnosticLocked(id, epoch) {
+		o.finishInterruptedDiagnostic(id, cause)
+	}
+}
+
 // Caller holds diagMu and all echo workers have drained. Ending a visible
 // job never frees a worker that is still in a non-cooperative SDK call.
 func (o *Outbound) finishScannedPeers(id string, epoch uint64, service string) {
-	if o.job.id != id || o.job.State != "running" {
+	if !o.runningDiagnosticLocked(id, epoch) {
 		return
 	}
-	if service != "" && !o.job.Stale && o.diagnosticCurrentLocked(epoch) {
+	if service != "" {
 		o.job.service = service
 	}
 	report := o.diagnosticReportLocked()

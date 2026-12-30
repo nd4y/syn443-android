@@ -900,6 +900,60 @@ class PackagedInstrumentationTest(unittest.TestCase):
             lines = self._ac21_report('private-token\n' + '\n'.join(candidates), identity)
             self.assertEqual([f'failure: {classname}.{test}'], lines)
 
+    def test_invitation_timeout_reports_only_the_first_owned_helper(self):
+        returned = ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationCannotCrossGenerationOrExpiry')
+        ui = ('io.syn443.android.AdminInvitationUiTest', 'staleOrReplacedRecipientReviewCannotIssueAnInvitation')
+        head = ('androidx.compose.ui.test.ComposeTimeoutException: private-data\n'
+                '\tat androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.'
+                'waitUntil(ComposeUiTest.android.kt:901)\n'
+                '\tat androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:512)\n')
+        for case, owner, helper, stage in (
+            (returned, 'AdminInvitationReturnTest', 'install', 'install'),
+            (returned, 'AdminInvitationReturnTest', 'enter', 'enter'),
+            (returned, 'AdminInvitationReturnTest', 'issue', 'issue'),
+            (returned, 'AdminInvitationReturnTest', 'await', 'await'),
+            (returned, 'AdminInvitationReturnTest', 'returnToForm', 'return_to_form'),
+            (returned, 'AdminInvitationUiTestKt', 'invitationField', 'focus'),
+            (ui, 'AdminInvitationUiTestKt', 'clickInvitationButton', 'touch'),
+            (ui, 'AdminInvitationUiTestKt', 'activateInvitationButton', 'semantic_action'),
+            (ui, 'AdminInvitationUiTestKt', 'enterInvitationText', 'input'),
+            (ui, 'AdminInvitationUiTest', 'waitForVersion', 'await_version'),
+            (ui, 'AdminInvitationUiTest', 'waitFor', 'await'),
+        ):
+            name, method = case
+            file = name.rsplit('.', 1)[1] + '.kt'
+            stack = (head + f'\tat io.syn443.android.{owner}.{helper}({owner.removesuffix("Kt")}.kt:142)\n'
+                     f'\tat {name}.click({file}:143)\n\tat {name}.{method}({file}:412)')
+            with self.subTest(helper=helper):
+                self.assertEqual(self._ac21_report(stack, case), [
+                    f'failure: {name}.{method}', 'Test failure category: compose_timeout',
+                    'Test source line: 412', 'Invitation UI checkpoint: ' + stage,
+                ])
+
+    def test_invitation_timeout_rejects_foreign_ambiguous_and_inexact_frames(self):
+        case = ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationCannotCrossGenerationOrExpiry')
+        head = 'androidx.compose.ui.test.ComposeTimeoutException: private-data\n'
+        frame = '\tat io.syn443.android.AdminInvitationReturnTest.issue(AdminInvitationReturnTest.kt:171)'
+        for invalid in (
+            'private-data' + frame, frame + ' private-data', frame.replace('171', '0'), frame.replace('171', '12345'),
+            frame.replace('.issue(', '.issueLater('), frame.replace('.issue(', '.issue$default('),
+            frame.replace('ReturnTest.kt', 'UiTest.kt'), frame.replace('ReturnTest.issue', 'UiTestKt.issue'),
+            frame.replace('io.syn443.', 'io.other.'), frame.replace('ReturnTest', 'UiTest').replace('issue', 'open'),
+            '\tat androidx.compose.ui.test.Other.waitUntil(Other.kt:16)',
+            'Caused by: private-data', '    Suppressed: private-data', frame + '\nINSTRUMENTATION_STATUS: stack=' + head.rstrip(),
+        ):
+            lines = self._ac21_report(head + invalid + '\n' + frame, case)
+            self.assertFalse(any('Invitation UI checkpoint:' in line or 'private-data' in line for line in lines))
+        for identity, stack, code in (
+            (('io.syn443.android.ExampleTest', case[1]), head + frame, -2),
+            ((case[0], 'anotherCase'), head + frame, -2),
+            ((case[0], 'staleOrReplacedRecipientReviewCannotIssueAnInvitation'), head + frame, -2),
+            (case, 'java.lang.AssertionError: private-data\n' + frame, -2),
+            (case, head + frame, 0), (case, head + frame, -1), (case, head + frame, -3),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('Invitation UI checkpoint:' in line or 'private-data' in line for line in lines))
+
     def test_resource_checkpoint_keeps_original_timeout_and_prints_only_closed_owned_fields(self):
         for fields in (
             'button=disabled result=absent error=absent lifecycle=RESUMED',

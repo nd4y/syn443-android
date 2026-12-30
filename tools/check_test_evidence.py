@@ -244,6 +244,20 @@ if mode in SUBSCRIPTION_EXPIRY_REQUIRED:
     minimum += len(required)
     assert len(identities) >= minimum, "Missing additive subscription expiry evidence"
 
+OVERLAY_ERASURE_REQUIRED = (
+    ("io.syn443.android.LoginControllerTest", "periodicOverlayErasureRetryPreservesOperationAndBackoffWithoutPolicy"),
+    ("io.syn443.android.LoginControllerTest", "coldOverlayErasureRetryYieldsToDuePolicyAndSurvivesItsFailure"),
+    ("io.syn443.android.LoginControllerTest", "overlayErasureRetryHonorsDenialAndQueuedLogout"),
+    ("io.syn443.android.LoginControllerTest", "overlayErasureThrottleSurvivesGrantChangeForSamePeer"),
+    ("io.syn443.android.LoginControllerTest", "coldOverlayErasureWaitsThroughImmediatePolicyRefreshAfterThrottle"),
+)
+if mode == "emulator":
+    assert len(set(OVERLAY_ERASURE_REQUIRED)) == 5
+    assert all(identities.count(key) == 1 for key in OVERLAY_ERASURE_REQUIRED), \
+        "Missing or duplicate managed overlay erasure retry"
+    minimum += len(OVERLAY_ERASURE_REQUIRED)
+    assert len(identities) >= minimum, "Missing additive managed overlay erasure evidence"
+
 LOCAL_TRIAL_REQUIRED = {
     "policy": [
         ("io.syn443.policy.LocalTrialPermitTest", "sharedTrialVectorsMatchClosedPolicyModel"),
