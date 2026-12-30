@@ -9,6 +9,26 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
     def rows(self, names=REQUIRED, terminal='pass', package='io.syn443/engine-netbird'):
         return [json.dumps({'Action': action, 'Package': package, 'Test': name}) for name in sorted(names) for action in ('run', terminal)]
 
+    def test_trial_runtime_requires_kernel_exit_lease_and_sdk_in_both_binaries(self):
+        from check_native_diagnostic_evidence import TRIAL_RUNTIME_REQUIRED as names
+        package = 'io.syn443/bridge'
+        root = Path(__file__).resolve().parents[1]
+        declared = []
+        for source in ('trial_lease', 'trial_runtime', 'trial_timer', 'trial_runtime_config'):
+            body = (root / f'native/bridge/{source}_test.go').read_text(encoding='utf-8')
+            declared.extend(re.findall(r'^func (Test\w+)\(t \*testing.T\)', body, re.M))
+        self.assertCountEqual(declared, names)
+        self.assertEqual(14, verify(self.rows(names, package=package), names, package))
+        script = (root / 'native/build_engine.sh').read_text(encoding='utf-8')
+        for stream in ('native', 'native-race'):
+            self.assertEqual(1, script.count(f'check_native_diagnostic_evidence.py" "$work/{stream}-tests.jsonl" --trial-runtime'))
+        for case in names:
+            missing = self.rows(names - {case}, package=package)
+            for substitute in ([], self.rows({case}), self.rows({case}, 'skip', package),
+                               self.rows({case}, package=package) * 2):
+                with self.assertRaises(AssertionError):
+                    verify(missing + substitute, names, package)
+
     def test_trial_service_requires_the_actual_owner_and_both_transport_streams(self):
         from check_native_diagnostic_evidence import TRIAL_SERVICE_REQUIRED as names
         package = 'io.syn443/bridge'

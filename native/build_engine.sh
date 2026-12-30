@@ -190,6 +190,7 @@ jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Action == "pass") | .T
 jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Action == "pass") | .Test | strings | select(startswith("TestPhysicalDNSNetworkHandover/") or . == "TestPhysicalDNSRejectsReplyAfterReset" or . == "TestPhysicalDNSScopePreservesRecordData") | split("/")[-1]] | sort == ["A","AAAA","NXDOMAIN","TestPhysicalDNSRejectsReplyAfterReset","TestPhysicalDNSScopePreservesRecordData","remote"]' "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --assigned-route
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --trial-service
+python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --trial-runtime
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --retirement-stack
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --transport-matrix
 # Keep the first steady HTTPS requests inside the comparison budget.
@@ -254,6 +255,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     done
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --assigned-route
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --trial-service
+    python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --trial-runtime
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --retirement-stack
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --transport-matrix
 fi

@@ -1102,10 +1102,18 @@ case start from a long observed active interval without inventing old timestamps
 The main invocation keeps its 1200/1500-second budget and 8 MiB raw bound.
 All 30 `VpnLifecycleTest` methods run in a separate 600-second invocation.
 All eight phases share the same shell deadline of 2,880 seconds on API 29
-and 35 or 3,180 seconds on API 37. The complete job allows 90 minutes on
+and 35 or 3,180 seconds on API 37. The complete job allows 120 minutes on
 API 29, 110 on API 35 and 120 on API 37. All three APIs remain mandatory.
-These limits include report processing. The individual VPN deadlines and
-recovery targets are unchanged.
+On API 29, a 90-minute job completed instrumentation and 14 of the 19
+enrolled checks before cancellation. The outer limit now leaves 72 minutes
+for setup, traffic, the first WorkManager interval and report processing.
+The individual VPN deadlines and recovery targets are unchanged.
+
+The browser return test observes the request job across pause and resume.
+It checks that the button is disabled while pending and becomes usable
+again without a second scroll. The invitation test waits for focus to
+return to the dialog after editing the pairing code. A single emulated
+tap must send exactly one approval before the error notice is checked.
 
 In a 791-case API 37 run, the lifecycle class began at 1249 seconds. The
 runner reached 1500 seconds after 18 completions and only six observed
@@ -2045,6 +2053,15 @@ to an isolated Binder and check signature verification, expiry, lease changes,
 detachment and buffer cleanup. The remaining test holds the first persistent
 budget write, checks that no attempt was spent, and exercises failed storage.
 These tests do not switch a physical device to a trial policy.
+
+Both native streams also require 14 trial runtime checks. They use the
+same signed candidate shape as the Android renderer, construct an SDK
+instance without opening a device TUN, and revoke its lease before start.
+The Linux timer test runs two disposable copies of its own test binary.
+One child sleeps and the other stops itself. The parent must observe
+the correct exit signal at the boot-time deadline in both cases. A test
+timeout cannot count as success. These checks do not claim device sleep
+or baseline restoration on a phone.
 
 For a candidate path, both native jobs require 26 named trial service outcomes
 from the bridge. They include a real loopback TLS request through HTTP CONNECT

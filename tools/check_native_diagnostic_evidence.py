@@ -212,6 +212,23 @@ STOP_REQUIRED = {
     'TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock',
 }
 
+TRIAL_RUNTIME_REQUIRED = {
+    'TestTrialDeadlineCrossedDuringStart',
+    'TestTrialHostConcurrentOrdinaryAndTemporaryAreDisjoint',
+    'TestTrialHostRejectsNonDedicatedOwnerAndReentry',
+    'TestTrialKernelDeadlineRetiresOnlyItsOwnProcess',
+    'TestTrialLeaseConcurrentTerminalTransitions',
+    'TestTrialLeaseRejectsRuntimeUpdatesAndRevokesOnce',
+    'TestTrialLeaseStopsTunOnClockFault',
+    'TestTrialLeaseWindowBoundaries',
+    'TestTrialPlatformRefusesLateEffectsAndClearsDNS',
+    'TestTrialRuntimeBuildsExactCandidateAndCannotOutliveRevocation',
+    'TestTrialRuntimeConfigMatchesAndroid',
+    'TestTrialRuntimeConfigPreservesDetours',
+    'TestTrialRuntimeConfigRejectsAlteredCandidates',
+    'TestTrialWatchdogArmFailureNeverStarts',
+}
+
 TRIAL_SERVICE_REQUIRED = {
     'TestTrialServiceAbandonedHandleExpiresWithoutExchange',
     'TestTrialServiceAdmissionBoundsAndSingleUse',
@@ -281,6 +298,7 @@ if __name__ == '__main__':
         ('--path-candidates',): (PATH_REQUIRED, 'io.syn443/bridge'),
         ('--route-graph',): ({'TestPublicCandidateSeparatesDeclaredExitFromGroupIntent'}, 'io.syn443/routegraph'),
         ('--trial-service',): (TRIAL_SERVICE_REQUIRED, 'io.syn443/bridge'),
+        ('--trial-runtime',): (TRIAL_RUNTIME_REQUIRED, 'io.syn443/bridge'),
         ('--assigned-route',): (ASSIGNED_REQUIRED, 'io.syn443/bridge'),
         ('--retirement-stack',): (STOP_REQUIRED, 'io.syn443/bridge'),
     }

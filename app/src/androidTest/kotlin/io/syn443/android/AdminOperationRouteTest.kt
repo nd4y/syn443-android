@@ -16,6 +16,8 @@ import io.syn443.android.vpn.AdminEditorCoordinator.Kind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Rule
@@ -25,6 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Real route/lifecycle with a value-only fake bridge; no Provider, persisted
  * operation, account, native SDK, browser, network, device or VPN mutation. */
@@ -1538,6 +1541,7 @@ class AdminOperationRouteTest {
         val browserReply = CompletableDeferred<Unit>()
         val panelReturned = AtomicBoolean()
         val browserReturned = AtomicBoolean()
+        val firstBrowserJob = AtomicReference<Job?>(null)
         val panelDispatches = AtomicInteger()
         val browserCalls = AtomicInteger()
         // Intentionally invalid targets make reaching either real launcher observable
@@ -1558,7 +1562,11 @@ class AdminOperationRouteTest {
 
             override suspend fun browser(generation: Long): AdminBrowserLaunch {
                 check(generation == inventory.status.generation)
-                browserCalls.incrementAndGet()
+                if (browserCalls.incrementAndGet() == 1) {
+                    // AdminRoute calls browser directly in execute's launch. The
+                    // bridge returns before that job clears working in finally.
+                    firstBrowserJob.set(checkNotNull(currentCoroutineContext()[Job]))
+                }
                 browserReply.await()
                 browserReturned.set(true)
                 return AdminBrowserLaunch("invalid-login", Long.MAX_VALUE)
@@ -1578,21 +1586,32 @@ class AdminOperationRouteTest {
         assertEquals(0, panelDispatches.get())
         compose.onNodeWithTag("admin-error").assertDoesNotExist()
 
-        clickInventory("admin-browser")
-        compose.waitUntil(5000) { browserCalls.get() == 1 }
+        val browser = compose.onNodeWithTag("admin-browser")
+        browser.assertIsDisplayed().assertIsEnabled().performClick()
+        compose.waitUntil(5000) { browserCalls.get() == 1 && firstBrowserJob.get() != null }
+        val pending = checkNotNull(firstBrowserJob.get())
+        browser.assertIsDisplayed().assertIsNotEnabled()
+        assertTrue(pending.isActive)
         val reads = inventory.reads.toList()
         scenario.moveToState(Lifecycle.State.STARTED)
+        scenario.onActivity { assertEquals(Lifecycle.State.STARTED, it.lifecycle.currentState) }
         scenario.moveToState(Lifecycle.State.RESUMED)
-        browserReply.complete(Unit)
-        compose.waitUntil(5000) { browserReturned.get() }
-        waitEnabled(panel, "admin-browser")
+        scenario.onActivity {
+            assertEquals(Lifecycle.State.RESUMED, it.lifecycle.currentState)
+            assertTrue(browserReply.complete(Unit))
+        }
+        compose.waitUntil(5000) { pending.isCompleted }
+        assertFalse(pending.isCancelled)
+        assertTrue(browserReturned.get())
+        compose.onNodeWithTag(panel).assertExists()
+        browser.assertIsDisplayed().assertIsEnabled()
         assertEquals(reads, inventory.reads.toList())
         compose.onNodeWithTag("admin-error").assertDoesNotExist()
         assertEquals(1, inventory.webCalls.get())
         assertEquals(1, browserCalls.get())
 
         // Fresh explicit taps still reach both validators in this visit.
-        clickInventory("admin-browser")
+        browser.performClick()
         waitEnabled(panel, "admin-error")
         compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("BROWSER_UNAVAILABLE"))
         assertEquals(2, browserCalls.get())

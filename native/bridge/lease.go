@@ -13,8 +13,10 @@ var errLeaseExpired = errors.New("managed authorization expired")
 var errLeaseRestart = errors.New("expired TUN requires a new owner")
 
 type leaseGuard struct {
-	state atomic.Pointer[leaseState]
-	clock func() int64
+	state      atomic.Pointer[leaseState]
+	clock      func() int64
+	trial      bool
+	trialStart int64
 }
 type leaseState struct {
 	deadline int64
@@ -28,13 +30,35 @@ func bootMillis() int64 {
 	}
 	return ts.Sec*1000 + ts.Nsec/1_000_000
 }
+
+// A trial is born with its original absolute BOOTTIME cutoff. No ordinary
+// lease update can turn it into a renewable or unmanaged owner.
+func newTrialLease(deadline int64, clock func() int64) (*leaseGuard, error) {
+	if clock == nil || deadline <= 1 || deadline > 9007199254740991 {
+		return nil, errors.New("invalid trial authorization deadline")
+	}
+	now := clock()
+	if now <= 0 || now >= deadline || deadline-now > 120000 {
+		return nil, errLeaseExpired
+	}
+	g := &leaseGuard{clock: clock, trial: true, trialStart: now}
+	g.state.Store(&leaseState{deadline: deadline})
+	return g, nil
+}
+
 func (g *leaseGuard) allowed() bool {
 	for {
 		s := g.state.Load()
 		if s == nil || s.expired {
 			return false
 		}
-		if s.deadline == 0 || g.clock() < s.deadline {
+		if g.trial {
+			now := g.clock()
+			if now >= g.trialStart && now < s.deadline {
+				// A revoke or expiry may have won during the clock read.
+				return g.state.Load() == s
+			}
+		} else if s.deadline == 0 || g.clock() < s.deadline {
 			return true
 		}
 		// Renewal and expiry linearize on the same state; an old read cannot revoke a new lease.
@@ -44,6 +68,15 @@ func (g *leaseGuard) allowed() bool {
 	}
 }
 func (g *leaseGuard) set(deadline int64) error {
+	if g.trial {
+		// Revocation is terminal even before the next packet or clock read.
+		s := g.state.Load()
+		if deadline != 1 || s == nil || s.expired ||
+			!g.state.CompareAndSwap(s, &leaseState{deadline: 1, expired: true}) {
+			return errLeaseRestart
+		}
+		return nil
+	}
 	if deadline < 0 || deadline > 9007199254740991 {
 		return errors.New("invalid authorization deadline")
 	}

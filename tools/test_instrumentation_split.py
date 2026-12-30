@@ -474,9 +474,9 @@ class InstrumentationSplitTest(unittest.TestCase):
                       'if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi', shell)
         self.assertIn('timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 360 + 600 + 600 + 120))s"', shell)
         workflow = (root / '.github/workflows/ci.yml').read_text()
-        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 120 || matrix.api == 35 && 110 || 90 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ matrix.api == 35 && 110 || 120 }}", workflow)
         self.assertIn("api: [29, 35, '37.0']", workflow)
-        for api, job_minutes, other_minutes in ((29, 90, 42), (35, 110, 62), (37, 120, 67)):
+        for api, job_minutes, other_minutes in ((29, 120, 72), (35, 110, 62), (37, 120, 67)):
             with self.subTest(api=api):
                 wrapper = (1500 if api == 37 else 1200) + LOCAL_ROUTE_SECONDS + ADMIN_LOGIN_SECONDS + LIFECYCLE_SECONDS + 120
                 self.assertEqual(other_minutes * 60, job_minutes * 60 - wrapper)
