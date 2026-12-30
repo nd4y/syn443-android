@@ -2445,8 +2445,8 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         // A delivery may have durably advanced the trusted time. Do not publish
         // the older argument over that freshly anchored worker view.
-        val selected=checkNotNull(journal.readAssignmentWithExpiry(s))
-        val prepared=assignedRuntime.prepare(s,p,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
+        val latestAssignment=checkNotNull(journal.readAssignmentWithExpiry(s))
+        val prepared=assignedRuntime.prepare(s,p,latestAssignment.state,subscriptionUntilMs=latestAssignment.subscriptionUntilMs)
         synchronized(commands){current(s);assignedRuntime.publish(prepared)}
         policyChanged()
     }
