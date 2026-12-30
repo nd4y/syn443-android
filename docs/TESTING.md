@@ -9,7 +9,10 @@ credential rotation on either side, a skipped profile, reordered slots, a
 shorter requested interval and reboot. Upgrade a legacy encrypted record
 twice and verify both interrupted replacement and the original projection.
 Check the manual deadline after reboot, repeated replacement with inactive
-timers and a damaged cache when switching to an offline profile.
+timers and a damaged cache when switching to an offline profile. A revoked
+reader must retain its denial while the replacement observes a provider
+expiry. A new reservation admitted after clock rollback must supersede the
+old interval even if the device reboots before receiving a reply.
 
 The local subscription inventory requires 55 journal, 12 scheduling and
 9 control outcomes on each emulator. Verify fresh and spent uint64 counters,

@@ -1282,6 +1282,26 @@ class LocalSubscriptionJournalTest {
                 }
             }
         }
+
+        // A 410 for the reader must not hide an expiry observed by its
+        // replacement, even before the replacement has stored a response.
+        val expiry = at / 1000 + 100L
+        val directory = folder.newFolder()
+        fun afterRestart() = LocalSubscriptionJournal(directory) { secret }
+        val patch = mapOf(key to address())
+        afterRestart().record(direct, 0, "ok", at, expiry, patch, reportedExpiry = expiry)
+        afterRestart().record(original, 0, "denied", at + 1)
+        afterRestart().prepareReplacement(original, readerOnly)
+        assertEquals("expired", afterRestart().describeAt(readerOnly, expiry * 1000)
+            .getJSONObject(0).getString("result"))
+        assertNull(afterRestart().poll(original.subscriptions.single(), at + 2))
+        assertEquals("expired", afterRestart().describeAt(readerOnly, at + 2)
+            .getJSONObject(0).getString("result"))
+        afterRestart().record(sameProvider, 0, "ok", at + 3, expiry, patch, reportedExpiry = expiry)
+        assertEquals(sameProvider.digest, afterRestart().project(sameProvider, at / 1000).digest)
+        assertNull(afterRestart().poll(original.subscriptions.single(), at + 4))
+        afterRestart().record(sameProvider, 0, "ok", at + 5, expiry + 1, patch, reportedExpiry = expiry + 1)
+        assertNotEquals(sameProvider.digest, afterRestart().project(sameProvider, at / 1000).digest)
     }
 
     @Test fun movedProviderKeepsDailyPauseAcrossReplacementAndReboot() {
@@ -1334,6 +1354,23 @@ class LocalSubscriptionJournalTest {
         open().record(returned, 1, "failed", start + day, attemptElapsedMs = tick)
         assertEquals(hour, checkNotNull(open().poll(provider, start + day)).timing.delayMs)
         assertEquals(returned.digest, open().project(returned, (start + day) / 1000).digest)
+
+        // Real elapsed time allowed the new hourly reservation on a clock
+        // set back before the original daily attempt. Reboot before its reply.
+        val directory = folder.newFolder()
+        fun interrupted() = LocalSubscriptionJournal(directory, { boot }, { tick }) { secret }
+        interrupted().record(first, 0, "failed", start, attemptElapsedMs = tick)
+        tick += day
+        assertTrue(interrupted().admit(returned, 1, rollback, dispatchElapsedMs = tick))
+        boot++
+        tick = 2_000L
+        val next = rollback + hour
+        assertEquals(1L, checkNotNull(interrupted().poll(provider, next - 1)).timing.delayMs)
+        val pending = interrupted().describeAt(returned, next - 1).getJSONObject(1)
+        assertEquals(next, pending.getLong("nextAttemptAtMs"))
+        assertEquals(next, pending.getLong("directAllowedAtMs"))
+        assertFalse(interrupted().admit(returned, 1, next - 1, dispatchElapsedMs = tick))
+        assertTrue(interrupted().admit(returned, 1, next, dispatchElapsedMs = tick + 1))
     }
 
     @Test fun interruptedDailyReadShowsTheInheritedDeadlineAfterReboot() {

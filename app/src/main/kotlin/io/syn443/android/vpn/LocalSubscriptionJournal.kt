@@ -154,11 +154,13 @@ internal class LocalSubscriptionJournal(
         // The last attempt can be proof of expiry even in a journal from
         // the earlier format, before the clock was moved backwards.
         val seen = maxOf(nowSeconds, optLong("attempt", 0L) / 1000)
-        if (optString("result") == "denied" || until <= 0L || until > seen ||
+        if (until <= 0L || until > seen ||
             until <= optLong("expiredThrough", 0L)) return retireUsage(nowMs)
         remove("usage")
+        // A replaced reader may share the same provider. Retire the term
+        // independently, without turning a 410 into a renewable failure.
         put("expiredThrough", until)
-        put("result", "expired")
+        if (optString("result") != "denied") put("result", "expired")
         remove("addresses")
         return true
     }
@@ -288,12 +290,15 @@ internal class LocalSubscriptionJournal(
     // Each elapsed observation belongs to one boot and its own wall stamp.
     // A previous app version can replace the wall field without updating a
     // companion clock. Never let a leftover clock date the replacement.
-    private fun JSONObject.clock(key: String): Long? {
-        val witness = optJSONObject(key + "Clock") ?: return null
-        if (currentBoot < 0 || witness.optInt("boot", -1) != currentBoot ||
-            witness.optLong("wall", -1L) != optLong(key, 0L)) return null
-        return witness.optLong("tick", -1L).takeIf { it >= 0L }
+    private fun JSONObject.witness(key: String): JSONObject? {
+        val stamp = optJSONObject(key + "Clock") ?: return null
+        if (stamp.optInt("boot", -1) < 0 || stamp.optLong("tick", -1L) < 0L ||
+            stamp.optLong("wall", -1L) != optLong(key, 0L)) return null
+        return stamp
     }
+
+    private fun JSONObject.clock(key: String): Long? =
+        witness(key)?.takeIf { it.getInt("boot") == currentBoot }?.getLong("tick")
 
     private fun JSONObject.attempt(key: String, wall: Long, tick: Long?, minutes: Int) {
         put(key, wall)
@@ -353,7 +358,9 @@ internal class LocalSubscriptionJournal(
         // one written by an older client or on the previous boot. A backward
         // date correction cannot turn that superseded wall date into a new
         // restriction after the process dies awaiting the current reply.
-        if (pending != null && clock(source.dispatchKey) != null)
+        // The reservation itself still supersedes older attempts after
+        // reboot. Only the elapsed measurement requires a matching boot.
+        if (pending != null && witness(source.dispatchKey) != null)
             return LocalSubscriptionTiming(source.index, source.minutes.toLong(), pending, false)
         val completed = if (optString("mode") == source.mode) remaining("attempt", period, now, tick) else null
         val direct = if (source.isPanel) null else remaining("directAttempt", period, now, tick)
