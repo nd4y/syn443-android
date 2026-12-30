@@ -937,7 +937,12 @@ in the mandatory five-minute state_ui phase. The 64 administration UI
 methods in thirteen classes have their own six-minute phase.
 An earlier API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
 The invitation UI and return classes took 157 and 89 seconds respectively.
-All 23 invitation tests in four classes now follow the administration UI
+One secure dialog replaces its invitation four times without resizing.
+Both the QR and the copy fallback must follow the current link. After
+each change the old copy and conceal callbacks must have no effect. The
+test counts one dialog disposal. The original host-destruction scenario
+remains independent.
+All 24 invitation tests in four classes now follow the administration UI
 in a mandatory 7-minute phase. The outer deadline has not changed. The
 runner rejects missing or duplicate methods before combining the reports.
 All 24 chat storage methods run next with a 4-minute budget. They include
@@ -2070,6 +2075,14 @@ trust, withhold direct fallback, interrupt a partial response and move the
 boot clock to the deadline while TLS is in progress. No HTTP request may
 reach the server after expiry. A successful response must leave the baseline
 outbound unchanged and release the temporary worker before another check starts.
+
+The standalone SSH scenario runs between two clean installs. On API 37
+the launcher checks the designated Actions emulator, package and UID before
+granting local network access to this single test target. The target checks
+its own UID and permission before dialing the emulator host. Failure labels
+distinguish the VLESS header, socket options, connect, marker and response
+without reporting addresses, keys or payload. Other API levels and the TUN
+fixture keep their existing setup.
 
 In the packaged SSH check, a valid exchange drains the server response before
 the runtime closes. A refused pin still closes the client first. Both

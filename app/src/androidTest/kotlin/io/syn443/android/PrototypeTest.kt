@@ -188,10 +188,14 @@ class PrototypeTest {
     }
 
     @Test fun explicitStopRejectsLateCompletion() {
-        // The account section above this toggle can move while Home loads.
-        // HomeDestinationRoundTripTest covers opening it by touch and returning.
+        awaitHomeContents()
+        // The final layout above the toggle can still move it after scrolling.
+        // Only reposition the viewport. The disclosure is activated exactly once.
         val tools = compose.onNodeWithTag("developer-tools")
-        tools.performScrollTo()
+        compose.waitUntil(8_000) {
+            tools.performScrollTo()
+            tools.isDisplayed()
+        }
         tools.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         tools.performSemanticsAction(SemanticsActions.OnClick) { open -> assertTrue(open()) }
         tools.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Раскрыто"))

@@ -253,7 +253,7 @@ class InstrumentationTimingTest(unittest.TestCase):
             'AdminInvitationIpcTest', 'AdminInvitationLinkTest', 'AdminInvitationReturnTest', 'AdminInvitationUiTest',
         ))
         self.assertEqual(invitation_classes, INVITATION_CLASSES)
-        self.assertEqual(23, INVITATION_COUNT)
+        self.assertEqual(24, INVITATION_COUNT)
         self.assertEqual(420, INVITATION_SECONDS)
         observed = source_inventory(Path(__file__).resolve().parents[1])
         state_ui = {identity for identity in observed if identity[0] in state_classes}

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from run_local_route_import import DRIVER, FixtureError, adb, check_target
+from run_local_route_import import DRIVER, PACKAGE, FixtureError, adb, check_target
 from run_local_route_traffic import remaining, stage
 from run_vpn_process_faults import call, pid
 
@@ -104,7 +104,8 @@ def device_channel(device):
     if len(lines) == 2 and lines[1] == b"INSTRUMENTATION_CODE: 0":
         failure = re.fullmatch(
             rb"INSTRUMENTATION_RESULT: packagedSsh=failed-"
-            rb"(setup|(?:valid|invalid)-(?:entry|header|check|outcome|close|traps|"
+            rb"(setup|permission|(?:valid|invalid)-(?:entry|header(?:-(?:vless|options|connect|marker|response))?|"
+            rb"check|outcome|close|traps|"
             rb"(?:outbound|inbound)(?:-(?:prefix|read|write|shutdown))?))", lines[0])
         if failure:
             raise FixtureError("device rejected at " + failure[1].decode("ascii"))
@@ -227,8 +228,37 @@ def fresh():
         raise FixtureError("unexpected engine authority")
 
 
+def prepare_standalone_network(base):
+    # The preceding reinstall clears grants from the separate traffic fixture.
+    # This diagnostic alone connects to the emulator's host alias. Its two APKs
+    # are removed by the shell harness even when the exchange fails.
+    if os.environ.get("SYN443_SSH_MATRIX_API") != "37.0":
+        return
+    if runner() != base or PACKAGE != "io.syn443.android":
+        raise FixtureError("unexpected standalone fixture")
+    fixture_api()
+    # adb -e must resolve exactly one emulator. Pin that same serial for the
+    # only permission change, scoped to the debug target in the primary user.
+    serial = adb("get-serialno")
+    if not re.fullmatch(rb"emulator-[1-9][0-9]{0,4}", serial):
+        raise FixtureError("unexpected standalone emulator")
+    uid = adb("shell", "run-as", PACKAGE, "id", "-u")
+    if not re.fullmatch(rb"1[0-9]{4}", uid):
+        raise FixtureError("unexpected standalone UID")
+    fixture_api()
+    if adb("get-serialno") != serial:
+        raise FixtureError("standalone emulator changed")
+    result = subprocess.run(["adb", "-s", serial.decode("ascii"), "shell", "pm", "grant", "--user", "0",
+                             PACKAGE, "android.permission.ACCESS_LOCAL_NETWORK"], capture_output=True, timeout=15)
+    if result.returncode or result.stdout.strip() or result.stderr.strip():
+        raise FixtureError("standalone local network permission failed")
+    if adb("get-serialno") != serial or adb("shell", "run-as", PACKAGE, "id", "-u") != uid:
+        raise FixtureError("standalone target changed")
+
+
 def run(base):
     with stage("preflight"):
+        prepare_standalone_network(base)
         fresh()
     with stage("host and packaged SSH"), peer(base) as server:
         deadline = time.monotonic() + 70

@@ -1046,7 +1046,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_mobile_invitation_requires_all_controller_link_ui_and_wire_outcomes(self):
         self.assert_named_outcome_gate('ADMIN_INVITATION_REQUIRED', [
             ('identity', 15, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 33, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 34, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing mobile invitation outcomes')
         root = Path(__file__).resolve().parent.parent
         required = {'io.syn443.identity.' + name for name in (

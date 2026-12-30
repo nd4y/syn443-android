@@ -46,7 +46,7 @@ ADMIN_UI_SECONDS = 360
 INVITATION_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminInvitationIpcTest', 'AdminInvitationLinkTest', 'AdminInvitationReturnTest', 'AdminInvitationUiTest',
 ))
-INVITATION_COUNT = 23
+INVITATION_COUNT = 24
 INVITATION_SECONDS = 420
 # A separate bounded invocation on the same APK pair. No retries or source
 # exclusions from the final identity inventory. The evidence gate independently

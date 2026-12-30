@@ -9,10 +9,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -212,6 +218,109 @@ class AdminInvitationLinkTest {
         compose.runOnIdle {
             assertEquals(1, hidden)
             assertEquals(1, writes.size)
+        }
+    }
+
+    @Test fun replacingLiveLinksInOneDialogRetiresCallbacksAndDisposesOnce() {
+        val codes = List(5) { n -> Identity.encode(ByteArray(32) { (it + n).toByte() }) }
+        val links = codes.mapIndexed { i, value ->
+            link.replace(code, value) + if (i % 2 == 1) "a".repeat(2_400) else ""
+        }
+        // Both sizes are encodable. Keep the dialog one pixel short of the
+        // larger matrix so a stale bitmap would give the wrong visible state.
+        val widthPx = checkNotNull(adminInvitationQr(links[1])).width - 1
+        assertTrue(checkNotNull(adminInvitationQr(links[0])).width <= widthPx)
+        val exposed = codes.map { hasText(it, substring = true) or hasContentDescription(it, substring = true) }
+            .reduce { a, b -> a or b }
+        val frame = mutableStateOf(true)
+        val current = mutableStateOf(links.first())
+        val taps = mutableMapOf<String, () -> Unit>()
+        val retired = mutableListOf<() -> Unit>()
+        val writes = mutableListOf<String>()
+        var hidden = 0
+        var mounted = 0
+        var disposed = 0
+        var measured = 0
+        val copy = "admin-invite-copy"
+        val conceal = "admin-invite-conceal"
+        val status = "admin-invite-copy-status"
+        val qr = "admin-invite-qr"
+        val unavailable = "admin-invite-qr-unavailable"
+        compose.setContent {
+            MaterialTheme {
+                if (frame.value) AdminAccessFrame(true, { error("unexpected dialog dismissal") }) {
+                    DisposableEffect(LocalView.current) {
+                        mounted++
+                        onDispose { disposed++ }
+                    }
+                    val width = with(LocalDensity.current) { widthPx.toDp() }
+                    CompositionLocalProvider(LocalInvitationActions provides taps) {
+                        Box(Modifier.width(width).onSizeChanged { measured = it.width }) {
+                            AdminInvitationLink(current.value, 120_000L, true, { hidden++ }, { 10L }) {
+                                writes.add(it)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (i in links.indices) {
+            if (i > 0) compose.runOnIdle { current.value = links[i] }
+            val fits = i % 2 == 0
+            waitFor(if (fits) qr else unavailable)
+            awaitCopy()
+            compose.runOnIdle {
+                assertEquals(1, mounted)
+                assertEquals(0, disposed)
+                assertEquals(widthPx, measured)
+                val transfer = taps.getValue(copy)
+                val hide = taps.getValue(conceal)
+                assertTrue(retired.none { it === transfer || it === hide })
+                retired.forEach { it() }
+                assertEquals(0, hidden)
+                assertEquals(i, writes.size)
+            }
+            compose.onNodeWithTag(status).assertDoesNotExist()
+            compose.onNodeWithTag(if (fits) unavailable else qr).assertDoesNotExist()
+            if (fits) {
+                compose.onNodeWithTag(qr).assertContentDescriptionEquals("QR-код для привязки нового устройства")
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Image))
+            } else {
+                compose.onNodeWithTag(unavailable).assertTextContains("QR-код не помещается", substring = true)
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+            }
+            compose.onAllNodes(exposed, useUnmergedTree = true).assertCountEquals(0)
+            compose.onNodeWithTag(conceal).assertIsEnabled().assertHasClickAction()
+            compose.onNodeWithTag(copy).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+            compose.onNodeWithTag(status).assertTextEquals("Ссылка скопирована.")
+            compose.onAllNodes(exposed, useUnmergedTree = true).assertCountEquals(0)
+            compose.runOnIdle {
+                assertTrue(writes == links.take(i + 1))
+                // Capture the newly armed copy action, not the one already consumed.
+                retired.add(taps.getValue(copy))
+                retired.add(taps.getValue(conceal))
+            }
+        }
+
+        compose.onNodeWithTag(conceal).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag(qr).assertDoesNotExist()
+        compose.onNodeWithTag(copy).assertDoesNotExist()
+        compose.onNodeWithTag(status).assertDoesNotExist()
+        compose.runOnIdle {
+            assertTrue(taps.isEmpty())
+            assertEquals(1, hidden)
+            assertEquals(0, disposed)
+            frame.value = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals(1, mounted)
+            assertEquals(1, disposed)
+            retired.forEach { it() }
+            assertTrue(taps.isEmpty())
+            assertEquals(1, hidden)
+            assertTrue(writes == links)
         }
     }
 }
