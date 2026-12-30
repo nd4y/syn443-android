@@ -286,6 +286,38 @@ def instrument(port, step, fallback=None):
             raise FixtureError("incomplete instrumentation receipt")
 
 
+def link_observation(link):
+    """Keep only closed, epoch-scoped fields of Android's optional physicalLink."""
+    if type(link) is not dict:
+        return None
+    transport = link.get("transport")
+    if type(transport) is not str or transport not in ("WIFI", "CELLULAR", "OTHER"):
+        return None
+    families = tuple(link.get(key) for key in ("ipv4Address", "ipv4Default", "ipv6Address", "ipv6Default"))
+    if any(type(value) is not bool for value in families):
+        return None
+    observed = {"transport": transport, "family/default": families}
+    if transport == "WIFI":
+        for key in ("androidValidated", "metered"):
+            if type(link.get(key)) is not bool:
+                return None
+            observed[key] = link[key]
+    return observed
+
+
+def epoch_change(before, after):
+    # Only describe visible differences. The epoch itself remains the sole network fence.
+    if before is None or after is None:
+        category = "unknown"
+    elif before["transport"] != after["transport"]:
+        return "transport changed during trial"
+    else:
+        changes = [key for key in ("family/default", "androidValidated", "metered")
+                   if before.get(key) != after.get(key)]
+        category = changes[0] if len(changes) == 1 else "indeterminate"
+    return "network epoch changed during trial (physicalLink: " + category + ")"
+
+
 def live(start):
     state = call("status", timeout=5)
     if (state.get("desiredOn") is not True or state.get("engineStateKnown") is not True or
@@ -295,7 +327,7 @@ def live(start):
     epoch = state.get("networkEpoch")
     if type(epoch) is not int or epoch < 0:
         raise FixtureError("missing network epoch")
-    return epoch
+    return epoch, link_observation(state.get("physicalLink"))
 
 
 def run(datagram=False):
@@ -337,15 +369,16 @@ def run(datagram=False):
                     raise FixtureError("VPN start not confirmed")
             else:
                 with stage("preflight status"):
-                    epoch = live(start)
+                    epoch, initial_link = live(start)
                 with stage("application traffic"):
                     if fallback is None:
                         exchange(server)
                     else:
                         datagrams(server, fallback)
                 with stage("postflight status"):
-                    if live(start) != epoch:
-                        raise FixtureError("transport changed during trial")
+                    current, final_link = live(start)
+                    if current != epoch:
+                        raise FixtureError(epoch_change(initial_link, final_link))
                 # Only after the full exchange may the app compare the two
                 # TUN snapshots and finish. A TCP echo alone cannot pass.
                 with stage("delivery acknowledgement"):

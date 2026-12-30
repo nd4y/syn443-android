@@ -263,6 +263,18 @@ verifies the controller is absent and starts the second phase. The chosen member
 and base document must survive. The uncommitted review must be lost before its
 ten-minute expiry. A newly reviewed replacement must allow both home modes.
 
+Before the first TCP or UDP counter snapshot, the test requires at
+least three separated observations spanning 2.5 seconds of one active
+network epoch. Each observation checks the same VPN generation and
+installed revision on both sides of the route status request. A startup
+change can restart only this observation interval within the original
+55-second budget. After the snapshot any change invalidates the run.
+No selection, address rotation, probe or delivery is replayed.
+
+Host checks still reject a different epoch, even on the same transport.
+Diagnostics compare only the bounded physical link flags and never print
+the network, an address or an arbitrary value from a status response.
+
 The TCP traffic fixture separately installs an ordinary engine document.
 A preview of an encrypted local plan must disclose the replacement. Reject
 confirmation from a previous review of identical bytes, a changed base,
@@ -941,7 +953,10 @@ The invitation UI and return classes took 157 and 89 seconds respectively.
 One secure dialog replaces its invitation four times without resizing.
 Both the QR and the copy fallback must follow the current link. After
 each change the old copy and conceal callbacks must have no effect. The
-test counts one dialog disposal. The original host-destruction scenario
+test counts one dialog disposal. In the actual inventory dialog, the
+keyboard Done action for both long identifiers clears focus without
+submitting. Check both values and wait for the keyboard to close before
+a single tap on the next button. The original host-destruction scenario
 remains independent.
 All 24 invitation tests in four classes now follow the administration UI
 in a mandatory 7-minute phase. The
@@ -957,7 +972,7 @@ counts field and restriction changes separately, shows at most eight rows,
 and distinguishes the network mode and the approval deadline. The report
 contains no setting values and does not attest activation on a device.
 
-The 16 local route classes have 6 minutes. The editor_ui phase allows
+The 17 local route classes have 6 minutes. The editor_ui phase allows
 5 minutes for AdminEditorUiTest, AdminTrialUiTest, AdminTrialRouteTest and
 AdminTrialConsentTest. Login and operation routing share 10 minutes.
 A 90-second phase for the temporary engine precedes the 10-minute VPN
@@ -2036,11 +2051,12 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 71 outcomes for this group. Four check the installed
+Each emulator must report 73 outcomes for this group. Four check the installed
 bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
-next twelve cover trusted time, the original VPN intent and bounded
-handoff between two workers. Four check the private IPC channel. Seven
+next fourteen cover trusted time, the original VPN intent and bounded
+handoff between two workers. The comparison clock is sampled after the
+administrator session check, including when that check took time. Four check the private IPC channel. Seven
 exercise visible screen actions, stale callbacks, cancellation and rendering.
 Four more exercise the explicit trial dialog. The admin must still be
 looking at the same live review and both time bounds must be valid.

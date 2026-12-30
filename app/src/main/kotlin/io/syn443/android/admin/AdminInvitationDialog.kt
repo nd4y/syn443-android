@@ -2,6 +2,7 @@ package io.syn443.android.admin
 
 import android.os.SystemClock
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,6 +14,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -404,6 +406,7 @@ private fun InviteButton(tag: String, label: String, enabled: Boolean = true, pr
 
 @Composable
 private fun InviteInput(tag: String, label: String, value: String, update: (String) -> Unit) {
+    val focus = LocalFocusManager.current
     val secret = tag == "pair"
     val digits = secret || tag == "minutes"
     Text(label, style = MaterialTheme.typography.labelLarge)
@@ -414,11 +417,14 @@ private fun InviteInput(tag: String, label: String, value: String, update: (Stri
             update(input.takeIf { it.length <= limit && (!digits || it.all { c -> c in '0'..'9' }) }.orEmpty())
         },
         singleLine = digits,
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = when {
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done, keyboardType = when {
             secret -> KeyboardType.NumberPassword
             digits -> KeyboardType.Number
             else -> KeyboardType.Ascii
         }),
+        // Identifiers may wrap on a narrow phone. Done still ends editing
+        // without inserting a newline or issuing an administrative command.
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         modifier = Modifier.inviteTag(tag).semantics { contentDescription = label },
     )

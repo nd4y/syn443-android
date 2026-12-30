@@ -17,6 +17,31 @@ class LocalTrialClockTest {
         }
     }
 
+    @Test fun verifiedOwnerMayAdvanceTheClockBeforeTheComparison() {
+        val clock = LocalTrialClock(session)
+        var elapsed = 100L
+        val order = mutableListOf<String>()
+        val window = clock.sampleAfterOwnership({
+            order.add("owner")
+            elapsed = 4_152L
+            TrustedTime(7, elapsed, 14_100, 15_150)
+        }, null) {
+            order.add("clock")
+            elapsed + 1L
+        }
+        assertEquals(listOf("owner", "clock"), order)
+        assertEquals(TimeWindow(14_100L, 15_152L), window)
+    }
+
+    @Test fun delayedOwnerNeverMovesComparisonToAFutureAnchor() {
+        val clock = LocalTrialClock(session)
+        clock.sample(300L, session)
+        refused { clock.sampleAfterOwnership({ session.copy(elapsedMs = 501) }, null) { 500L } }
+        refused { clock.sampleAfterOwnership({ session }, session.copy(elapsedMs = 501)) { 500L } }
+        refused { clock.sampleAfterOwnership({ session }, null) { 299L } }
+        refused { clock.sampleAfterOwnership({ session.copy(boot = 8) }, null) { 300L } }
+    }
+
     @Test fun projectedReviewRetainsTheLargestUpperBoundIncludingDrift() {
         val admin = TrustedTime(7, 200, 10_200, 11_100)
         val server = TrustedTime(7, 300, 10_300, 10_600)

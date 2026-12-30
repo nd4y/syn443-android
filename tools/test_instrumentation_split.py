@@ -239,7 +239,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual({identity for identity in observed if identity[0] == CHAT_CLASS}, chat_storage)
         self.assertIn((CHAT_CLASS, 'chatSqlChunksPreserveTwentyFiveMiBAndRejectOversize'), chat_storage)
         self.assertIn((CHAT_CLASS, 'chatVideoLateExportFailureDiscardsLargeOriginalBeforeRetry'), chat_storage)
-        self.assertEqual(16, len(LOCAL_CLASSES))
+        self.assertEqual(17, len(LOCAL_CLASSES))
         self.assertEqual(LOCAL_CLASSES, LOCAL_ROUTE_CLASSES)
         self.assertEqual({(owner, method) for owner, names in LOCAL_REGISTRY.items() for method in names},
                          local_routes)
