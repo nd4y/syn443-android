@@ -204,6 +204,24 @@ checks request counts, permission denial, cancellation, and a fresh MFA
 challenge. A narrow, large-font UI fixture checks the seven counters,
 their accessible collection and the absence of private identifiers.
 
+## Capture to packaged engine
+
+The local route phase on each disposable Actions emulator receives one
+deterministic, synthetic capture converted by the real Python sender. The
+runner supplies the exact bytes and digest only to this phase, without a
+file, a device export or an APK asset. A missing input fails the check.
+The Android reader verifies the digest, both selector choices, ordered DNS
+and routing, the installed and absent package mapping, and rejection of a
+different UID. After a storage round trip the same document must construct
+and close the packaged Go runtime twice. The Wi-Fi projection uses direct
+NetBird. The mobile projection uses VLESS through a URLTest group.
+The fixture has a WireGuard endpoint and incoming connections remain blocked.
+
+This checks compatibility through engine construction. It neither starts
+the engine nor exercises enrollment, connectivity or a physical handover.
+Only the synthetic input in tooling is eligible for instrumentation arguments.
+Real captures must stay in memory on the operator host and off CI.
+
 ## Local route import in a fresh emulator install
 
 Each supported API runs two test-only driver calls after ordinary instrumentation.

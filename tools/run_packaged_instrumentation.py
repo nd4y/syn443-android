@@ -9,6 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
+from local_route_fixture import instrumentation_arguments
 from collect_public_emulator import CLASS, METHOD
 from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_instrumentation
 
@@ -835,6 +836,10 @@ def run_phase(root, command, seconds, expected):
         raise error from None
     except subprocess.CalledProcessError:
         timing.write_failure(root, 'runner_stopped')
+        # CalledProcessError contains every argument. Keep the synthetic
+        # transport document out of the public job log even on a lost AVD.
+        if 'syn443PreparedRoute' in command:
+            raise ValueError('Local route instrumentation did not complete') from None
         raise
     if len(result.stdout) > 8 * 1024 * 1024:
         raise ValueError('Instrumentation result exceeded its output limit')
@@ -929,7 +934,8 @@ def main():
                                ADMIN_UI_SECONDS, admin_ui)
     chat_suite = run_phase(root, command[:-1] + ['-e', 'class', CHAT_STORAGE_CLASS] + command[-1:],
                            CHAT_STORAGE_SECONDS, chat_storage)
-    local_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)] + command[-1:],
+    local_command = command[:-1] + instrumentation_arguments() + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)]
+    local_suite = run_phase(root, local_command + command[-1:],
                             LOCAL_ROUTE_SECONDS, local_routes)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
