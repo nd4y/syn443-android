@@ -35,8 +35,16 @@ STATE_UI_COUNTS = {
 }
 STATE_UI_CLASSES = tuple(STATE_UI_COUNTS)
 STATE_UI_SECONDS = 300
+# Editor and trial screens need only the ordinary Wi-Fi fixture on this APK pair.
+EDITOR_UI_COUNTS = {
+    'io.syn443.android.AdminEditorUiTest': 18,
+    'io.syn443.android.AdminTrialUiTest': 3,
+    'io.syn443.android.AdminTrialRouteTest': 4,
+    'io.syn443.android.AdminTrialConsentTest': 4,
+}
+EDITOR_UI_CLASSES = tuple(EDITOR_UI_COUNTS)
+EDITOR_UI_SECONDS = 300
 ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
-                       'io.syn443.android.AdminEditorUiTest',
                        'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN_SECONDS = 600
 # Keep the remaining operator screens together and leave login's budget intact.
@@ -44,9 +52,8 @@ ADMIN_UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
     'AdminComparisonUiTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
     'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
-    'AdminTrialUiTest', 'AdminTrialRouteTest', 'AdminTrialConsentTest',
 ))
-ADMIN_UI_COUNT = 62
+ADMIN_UI_COUNT = 51
 ADMIN_UI_SECONDS = 360
 # Invitation dialogs and foreground handoffs have a separate invocation on
 # the same installed pair. Account for all methods before producing any XML.
@@ -100,13 +107,14 @@ def source_inventory(root):
 
 def separate_classes():
     return (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS,
-            *ADMIN_UI_CLASSES, *INVITATION_CLASSES, *STATE_UI_CLASSES, TRIAL_HOST_CLASS)
+            *ADMIN_UI_CLASSES, *INVITATION_CLASSES, *STATE_UI_CLASSES, *EDITOR_UI_CLASSES, TRIAL_HOST_CLASS)
 
 
 def phase_inventory(expected):
     """Partition by exact class and reject drift before granting any fixture opt-in."""
     trial_host = {identity for identity in expected if identity[0] == TRIAL_HOST_CLASS}
     lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
+    editor_ui = {identity for identity in expected if identity[0] in EDITOR_UI_CLASSES}
     admin_login = {identity for identity in expected if identity[0] in ADMIN_LOGIN_CLASSES}
     state_ui = {identity for identity in expected if identity[0] in STATE_UI_CLASSES}
     admin_ui = {identity for identity in expected if identity[0] in ADMIN_UI_CLASSES}
@@ -119,12 +127,14 @@ def phase_inventory(expected):
             or len(set(separate)) != len(separate) or len(set(expected)) != len(expected)
             or trial_host != TRIAL_HOST_CASES
             or Counter(owner for owner, _ in state_ui) != STATE_UI_COUNTS
+            or Counter(owner for owner, _ in editor_ui) != EDITOR_UI_COUNTS
             or len(admin_ui) != ADMIN_UI_COUNT or {owner for owner, _ in admin_ui} != set(ADMIN_UI_CLASSES)
             or len(invitation) != INVITATION_COUNT or {owner for owner, _ in invitation} != set(INVITATION_CLASSES)
             or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)
             or {owner for owner, _ in local_routes} != set(LOCAL_ROUTE_CLASSES)):
         raise ValueError('Incomplete instrumentation phase inventory')
-    return ordinary, state_ui, admin_ui, invitation, chat_storage, local_routes, admin_login, trial_host, lifecycle
+    return (ordinary, state_ui, admin_ui, invitation, chat_storage, local_routes,
+            editor_ui, admin_login, trial_host, lifecycle)
 
 
 def verify_phase(suite, expected):
@@ -137,10 +147,10 @@ def verify_phase(suite, expected):
 
 
 def merge_phases(main_suite, state_ui_suite, admin_ui_suite, invitation_suite, chat_suite,
-                 local_suite, admin_login_suite, trial_host_suite, lifecycle_suite, expected):
+                 local_suite, editor_ui_suite, admin_login_suite, trial_host_suite, lifecycle_suite, expected):
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
     phases = (main_suite, state_ui_suite, admin_ui_suite, invitation_suite, chat_suite,
-              local_suite, admin_login_suite, trial_host_suite, lifecycle_suite)
+              local_suite, editor_ui_suite, admin_login_suite, trial_host_suite, lifecycle_suite)
     for phase, identities in zip(phases, phase_inventory(expected), strict=True):
         verify_phase(phase, identities)
         if any(len(case) for case in phase):
@@ -971,6 +981,8 @@ def run_phase(root, command, seconds, expected):
             phase = 'chat_storage'
         elif owners == set(LOCAL_ROUTE_CLASSES):
             phase = 'local_routes'
+        elif owners == set(EDITOR_UI_CLASSES):
+            phase = 'editor_ui'
         elif owners == set(ADMIN_LOGIN_CLASSES):
             phase = 'admin_login'
         elif owners == {TRIAL_HOST_CLASS}:
@@ -1028,7 +1040,7 @@ def main():
     (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
     expected = source_inventory(root)
     (ordinary, state_ui, admin_ui, invitation, chat_storage, local_routes,
-     admin_login, trial_host, lifecycle) = phase_inventory(expected)
+     editor_ui, admin_login, trial_host, lifecycle) = phase_inventory(expected)
     excluded = ','.join(separate_classes())
     main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', excluded] + command[-1:],
                            args.timeout_seconds, ordinary)
@@ -1043,6 +1055,8 @@ def main():
     local_command = command[:-1] + instrumentation_arguments() + ['-e', 'class', ','.join(LOCAL_ROUTE_CLASSES)]
     local_suite = run_phase(root, local_command + command[-1:],
                             LOCAL_ROUTE_SECONDS, local_routes)
+    editor_ui_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(EDITOR_UI_CLASSES)] + command[-1:],
+                                EDITOR_UI_SECONDS, editor_ui)
     admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
                                   ADMIN_LOGIN_SECONDS, admin_login)
     trial_host_command = command[:-1] + ['-e', 'syn443CiTrialHost', 'disposable',
@@ -1052,7 +1066,7 @@ def main():
         lifecycle_command = command[:-1] + ssh_arguments + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:]
         lifecycle_suite = run_phase(root, lifecycle_command, LIFECYCLE_SECONDS, lifecycle)
     suite = merge_phases(main_suite, state_ui_suite, admin_ui_suite, invitation_suite, chat_suite,
-                         local_suite, admin_login_suite, trial_host_suite, lifecycle_suite, expected)
+                         local_suite, editor_ui_suite, admin_login_suite, trial_host_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
 

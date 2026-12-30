@@ -151,14 +151,13 @@ adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 # An enabled Wi-Fi switch is not evidence of a connected, usable underlay.
 # Observe it from the app UID before the long instrumentation matrix starts.
 python3 tools/run_enrolled_vpn.py --prepare-wifi
-# API 37 observed 442 s across the login and two admin classes alone.
-# Run state UI, admin UI and invitations before chat storage/media and local routes.
-# All nine phases are mandatory. Their individual ceilings can sum to more
-# than this independent wall-clock limit, which includes wrapper overhead.
-# The separate Actions job deadline is unchanged.
+# Reserve 60 minutes on API 29/35 and 65 on API 37 for all ten mandatory
+# phases together, including wrapper overhead. This independent bound stays
+# below the sum of phase ceilings. External VPN checks and report processing
+# run under the enclosing job deadline.
 instrumentation_seconds=1200
 if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
-if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 360 + 600 + 600 + 120))s" \
+if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 2400))s" \
     python3 tools/run_packaged_instrumentation.py run --timeout-seconds "$instrumentation_seconds"; then
   python3 tools/print_emulator_reports.py || true
   exit 1

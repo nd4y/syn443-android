@@ -48,6 +48,8 @@ internal class LocalTrialSession<O : Any> private constructor(
     val phase get() = life.phase
     val end get() = life.end
     val restoreFailure get() = life.restoreFailure
+    internal val trialWindow: VerifiedWindow get() = saved.verifiedWindow
+    internal val journalBinding: LocalTrialJournal.Binding get() = saved
 
     companion object {
         private fun Frame<*>.hasBaseline(saved: LocalTrialJournal.Binding): Boolean =
@@ -61,6 +63,18 @@ internal class LocalTrialSession<O : Any> private constructor(
         fun <O : Any> review(
             journal: LocalTrialJournal, permit: VerifiedLocalTrialPermit, candidate: ByteArray,
             fresh: () -> Frame<O>,
+        ): LocalTrialSession<O>? = prepare(journal, permit, candidate, null, fresh)
+
+        /** Re-reading the permit is not a new grant. No earlier preflight
+         * proof, owner or candidate is borrowed from the previous review. */
+        fun <O : Any> reviewAgain(
+            journal: LocalTrialJournal, permit: VerifiedLocalTrialPermit, candidate: ByteArray,
+            original: LocalTrialJournal.Binding, fresh: () -> Frame<O>,
+        ): LocalTrialSession<O>? = prepare(journal, permit, candidate, original, fresh)
+
+        private fun <O : Any> prepare(
+            journal: LocalTrialJournal, permit: VerifiedLocalTrialPermit, candidate: ByteArray,
+            original: LocalTrialJournal.Binding?, fresh: () -> Frame<O>,
         ): LocalTrialSession<O>? {
             LocalTrialPreflight.worker()
             if (!permit.matchesCandidate(candidate)) return null
@@ -71,6 +85,22 @@ internal class LocalTrialSession<O : Any> private constructor(
             if (!f.desiredOn || !permit.current(binding, f.lowerMs, f.upperMs) ||
                 f.boot < 0 || f.networkEpoch < 0 || f.elapsedMs !in 0L..(TrustedTime.MAX - 240_000L) ||
                 base.requiredCount !in 1..8) return null
+            if (original != null) {
+                val prior = original.verifiedWindow
+                // hasBaseline also compares the activation-bound Connect intent
+                // and required count supplied by the independent ordinary owner.
+                if (!f.hasBaseline(original) || f.boot != prior.boot || f.networkEpoch != prior.networkEpoch ||
+                    f.elapsedMs !in prior.observedElapsedMs until prior.trialDeadlineMs ||
+                    permit.trialHash != original.trialHash || permit.permitHash != original.permitHash ||
+                    permit.createdAtMs != original.createdAtMs || permit.trialUntilMs != original.trialUntilMs ||
+                    permit.restoreUntilMs != original.restoreUntilMs) return null
+                // Both signed ends were projected from one upper clock bound.
+                // Recover it at this elapsed instant. A later bound can only
+                // shorten both cutoffs by the same amount, preserving reserve.
+                val projected = original.trialUntilMs - (prior.trialDeadlineMs - f.elapsedMs)
+                if (projected != original.restoreUntilMs - (prior.restoreDeadlineMs - f.elapsedMs) ||
+                    f.upperMs < projected) return null
+            }
             // Sample elapsed and upper together exactly once. Verification,
             // consent, I/O and restart all consume the same signed interval.
             val window = VerifiedWindow(f.boot, f.networkEpoch, f.elapsedMs,
