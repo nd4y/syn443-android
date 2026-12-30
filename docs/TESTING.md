@@ -837,17 +837,18 @@ during its initial scan or its continuation. The original job keeps the
 ICMP results and cursor. Only a new bounded job can check a TCP service.
 The direct bridge runs one manual diagnostic while its local sender uses
 VLESS. Its only assigned peer must answer ICMP and independently accept
-exactly one empty TCP connection on a dedicated SDK listener. The original
-five application transfers and direct recovery still have to complete.
-In the local-identity cycle a two-member URLTest group selects the VLESS
-entrance. The first member accepts the start of a connection but refuses
-the handshake. The second reaches an HTTP 204 target resolvable through
-the fixture VLESS server. A separate counter for the entire URLTest
-connection keeps even delayed probe traffic out of the SDK byte count.
-The runner requires an observed group, its TCP winner, the open TCP
-path and relay delivery, then a later SDK sample on the same path.
-Both peers must still attest delivery. Stopping the entrance must prevent
-the next delivery while control and the physical bridge remain available.
+exactly one empty TCP connection on a dedicated SDK listener. Six
+application transfers and direct recovery must also complete.
+The local-identity cycle uses three URLTest members. The first accepts a
+connection and refuses the handshake. Both other members can reach the
+HTTP 204 probe. Probe traffic is counted separately from SDK connections.
+The fixture observes the actual TCP winner after delivery, then closes
+that entrance. The same SDK must reach the same peer through the survivor.
+An empty TCP handshake checks readiness. It cannot count as a payload.
+A new nonce and the receiver's advancing WireGuard counters prove the
+fifth exchange. Both peers must attest it. Closing both working entrances
+must block the next delivery despite a live physical bridge. Only an
+explicit return to Direct can complete the sixth exchange.
 The separate managed emergency fixture uses one VLESS exit and also
 delivers payloads through two real listeners.
 Both Android page sections must be able to request fresh views concurrently.
@@ -1376,7 +1377,17 @@ The callback durably cancels intent and its OS marker, then posts retirement to 
 
 See [fatal recovery](fatal-recovery.md). Seven additional Android cases cover bounded/redacted exit metadata and visible on-demand UI. Four external cases require actual uncaught Java/Go faults, owner-death evidence, synthetic real-TUN recovery and persistent crash budgets/Stop precedence. All122 outcomes are mandatory on API29/35/37, retaining all prior110. Phone acceptance remains separate.
 
-The test APK includes an independent UID/TUN fixture restricted to documentation-network addresses. The real competing-owner case transfers Android VPN authorization, requires the original engine to drain with no retry fight across controller death, then explicitly reconnects. Emulator preauthorization is confined to a hardware-gated driver; physical phones use visible controls and the ordinary system VPN dialog. The fixture is absent from the client APK.
+The test APK includes an independent UID/TUN fixture restricted to documentation-network addresses.
+The competing VPN test transfers Android VPN authorization and waits for
+the original engine to drain. The revocation cause must survive controller
+death and the return of OS permission without an automatic connection.
+The driver checks the visible home-screen explanation, taps Connect once,
+requires a new owner and a fresh proxy response, then taps Disconnect once.
+The final intent must carry a user stop and the engine must exit.
+A separate API case tests recovery through an explicit command.
+Preauthorization is confined to disposable Actions emulators. Physical
+phones use the ordinary system VPN dialog. The test service is absent
+from the client APK.
 
 ### Per-route evidence and OS lifecycle (v26)
 
@@ -1607,7 +1618,7 @@ or qualifying an external provider or XHTTP/TLS deployment.
 
 ### Packaged XHTTP over a real VPN interface
 
-The lifecycle phase now requires 29 cases. In
+The lifecycle phase now requires 30 cases. In
 `packagedXhttpCarriesSecondUidIpv6ThroughTun` an app with its own UID
 sends an IPv6 request through Android's VPN. The rule matches only
 that UID and destination. A loopback TLS listener terminates the HTTP/2
@@ -1627,6 +1638,27 @@ answer until the requester times out. Both names must stay off the
 fallback resolver. This covers a silent upstream and the application's
 routing decision. It does not measure a real provider's rejection policy.
 All endpoints are local fixtures.
+
+### DNS over SSH and XHTTP from a separate Android app
+
+A second application sends four AAAA questions to the virtual IPv4 DNS
+listener while the VPN is running. A controlled resolver must receive
+only the first and last. With the expected SSH host key, a test peer accepts
+one direct-tcpip channel and carries an HTTP/2 stream to a fixed TLS responder
+inside the emulator. The responder verifies the VLESS UDP request, IPv6
+destination and question before returning the synthetic AAAA answer.
+The IPv6 destination and apparent TCP endpoint each have a passive listener
+to detect direct dials. Neither accepts application traffic.
+
+With a different host key, the loopback SSH peer must observe a signed
+handshake followed by a disconnect before authentication. A DNS timeout
+alone cannot qualify. Any retry before shutdown has the same restriction.
+The test requires exactly one HTTP/2 request across both cases. The peer
+checks the shutdown marker and exits successfully before its receipt counts.
+The driver releases only its own ADB mapping and checks the original list.
+The IPv6 application request above and the native test with a real IPv6
+resolver cover separate parts of this path. Physical dual-stack access
+and provider interoperability still need independent verification.
 
 ### Packaged VLESS and SSH
 
@@ -2050,6 +2082,10 @@ TUN. TCP uses a direct exit. UDP starts on the first member of a manual
 selector at position zero. The same controller operation as the UI selects
 member offset one (exit position two) without stopping the VPN. Both live
 group selections must change. The old digest must fail to undo the change.
+Both offline and active selections require the same intent generation
+that supplied the reviewed snapshot. Reopening the same profile cannot
+revive an old tap or display an old result. A new review can still choose
+a member while the VPN is off.
 The runner waits for proof of that switch before allowing the other UID
 to send a datagram. The runner must see a fresh
 transport-specific reply path with those exact exit positions before

@@ -2932,7 +2932,7 @@ class TunnelService : VpnService() {
                     response.onSuccess { (raw, time) -> runCatching { store.effectCurrent(generation) {
                         if (policies.read().journal.activationGeneration == activation && policies.read().binding == delivery) policies.received(raw, time, store.originalConfig())
                     } }
-                        .onFailure { store.event(store.read().optString("phase"), "policy_response_rejected", epoch) } }
+                        .onFailure { store.event(store.read().optString("phase"), "policy_response_rejected", epoch, generation) } }
                     reconcile()
                     handler.removeCallbacks(tick); handler.post(tick)
                 }
@@ -3028,7 +3028,7 @@ class TunnelService : VpnService() {
                 if (policies.read().journal != d.journal) return@post
                 PolicyChecks.record(batch,generation,currentEpoch,activation)
                 if (!batch.complete) {
-                    store.event(store.read().optString("phase"), "policy_checks_" + checkNotNull(batch.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), epoch)
+                    store.event(store.read().optString("phase"), "policy_checks_" + checkNotNull(batch.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), epoch, generation)
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now >= nextFastPolicyAdmission && batch.observations.any {
                         it.failure == io.syn443.health.Failure.WORKER_REJECTED || it.failure == io.syn443.health.Failure.WORKER_START_TIMEOUT
@@ -3097,12 +3097,15 @@ class TunnelService : VpnService() {
         // Framework callbacks may arrive on a Binder thread. Persist the revoked
         // intent first; confine ownership changes and the bounded drain to main.
         val generation = store.serialized {
+            val revoked = io.syn443.observability.EventCode.VPN_PERMISSION_REVOKED.wire
             val stopped = store.update {
                 store.put(it, Recovery.command(store.checkpoint(it), false))
                 OsIntentGate.command(this, it, false)
+                // Persist the cause with the intent, before journaling or draining.
+                it.put("phase", "Off").put("reason", revoked)
             }
             val current = store.checkpoint(stopped).generation
-            store.event("Off", "vpn_permission_revoked", stopped.optLong("networkEpoch"), current)
+            store.event("Off", revoked, stopped.optLong("networkEpoch"), current)
             current
         }
         handler.post {

@@ -197,10 +197,12 @@ class ControlProvider : ContentProvider() {
     }
     override fun onCreate(): Boolean = true
     private fun requestReconcile(context: android.content.Context, store: StateStore, action: String = TunnelService.RECONCILE) {
+        val requested = store.checkpoint()
+        if (!requested.desiredOn) return
         // A missing VPN grant also removes Android's background FGS exemption.
         // Persist intent, but wait for the ordinary Activity permission dialog.
         if (android.net.VpnService.prepare(context) != null) {
-            store.event("NeedsPermission", "vpn_permission_required", store.read().optLong("networkEpoch"))
+            store.event("NeedsPermission", "vpn_permission_required", store.read().optLong("networkEpoch"), requested.generation)
             return
         }
         context.startForegroundService(Intent(context, TunnelService::class.java).setAction(action))

@@ -3,6 +3,7 @@ package bridge
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"maps"
 	"net"
@@ -24,16 +25,26 @@ const (
 )
 
 type cycleURLTest struct {
-	rejected   atomic.Bool
+	rejected atomic.Bool
+	a, b     *cycleURLExit
+}
+
+type cycleURLExit struct {
+	tag        string
+	probeIP    net.IP
+	entry      map[string]any
+	server     io.Closer
+	ingress    *hostedIngress
+	baseline   int64
 	resolved   atomic.Bool
 	answered   atomic.Bool
 	probeBytes atomic.Int64
 	target     *wireFixture
 }
 
-// This name exists only in the working VLESS server's resolver. Neither the
-// physical resolver nor the control fixture can answer the URLTest question.
-func (p *cycleURLTest) serverDNS(raw []byte) ([]byte, error) {
+// Only the two VLESS servers can resolve the probe name. Their answers
+// identify distinct HTTP listeners on the same port inside this container.
+func (p *cycleURLExit) serverDNS(raw []byte) ([]byte, error) {
 	var query mdns.Msg
 	if query.Unpack(raw) != nil || len(query.Question) != 1 ||
 		query.Question[0].Name != mdns.Fqdn(cycleURLHost) || query.Question[0].Qclass != mdns.ClassINET {
@@ -44,14 +55,14 @@ func (p *cycleURLTest) serverDNS(raw []byte) ([]byte, error) {
 	if q.Qtype == mdns.TypeA {
 		answer.Answer = []mdns.RR{&mdns.A{
 			Hdr: mdns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: q.Qclass, Ttl: 60},
-			A:   net.IPv4(127, 0, 0, 1).To4(),
+			A:   p.probeIP,
 		}}
 		p.resolved.Store(true)
 	}
 	return answer.Pack()
 }
 
-func (p *cycleURLTest) nodes(t *testing.T, entry map[string]any, ingress *hostedIngress, baseline int64) (map[string]any, map[string]any) {
+func (p *cycleURLTest) nodes(t *testing.T) (map[string]any, map[string]any) {
 	t.Helper()
 	// Hold the failed address for the entire cycle. A closed ephemeral port
 	// could be reused by an unrelated listener before the group scans it.
@@ -62,10 +73,28 @@ func (p *cycleURLTest) nodes(t *testing.T, entry map[string]any, ingress *hosted
 		}
 		// listenWire closes the socket without completing the TLS handshake.
 	})
-	unavailable := maps.Clone(entry)
+	unavailable := maps.Clone(p.a.entry)
 	unavailable["tag"] = "unavailable"
 	unavailable["server_port"] = refusal.listener.Addr().(*net.TCPAddr).Port
 
+	p.a.listenProbe(t, "0")
+	port := strconv.Itoa(p.a.target.listener.Addr().(*net.TCPAddr).Port)
+	p.b.listenProbe(t, port)
+	host := net.JoinHostPort(cycleURLHost, port)
+	pool := map[string]any{
+		"type": "urltest", "tag": cycleURLGroup, "outbounds": []string{"unavailable", p.a.tag, p.b.tag},
+		// Keep the first winner while both loopback probes are healthy.
+		// Only a real failed SDK dial should force the change of path.
+		"tolerance": 5000,
+		"url":       "http://" + host + "/ready",
+		"interval":  "5m", // longer than this entire isolated fixture
+	}
+	return unavailable, pool
+}
+
+func (p *cycleURLExit) listenProbe(t *testing.T, port string) {
+	t.Helper()
+	ingress, baseline := p.ingress, p.baseline
 	// verifyCycleControl drained its only stream. A fresh URLTest has no
 	// history and cannot release an SDK dial until the HTTP reply. Assign the
 	// whole probe connection its own counter, including any late close bytes.
@@ -77,7 +106,7 @@ func (p *cycleURLTest) nodes(t *testing.T, entry map[string]any, ingress *hosted
 	ingress.nextProbe = &p.probeBytes
 	ingress.mu.Unlock()
 
-	p.target = listenWire(t, func(conn net.Conn) {
+	p.target = listenTCPWire(t, "tcp4", net.JoinHostPort(p.probeIP.String(), port), func(conn net.Conn) {
 		request, err := http.ReadRequest(bufio.NewReader(io.LimitReader(conn, 4096)))
 		if err != nil {
 			return
@@ -98,19 +127,31 @@ func (p *cycleURLTest) nodes(t *testing.T, entry map[string]any, ingress *hosted
 			p.answered.Store(true)
 		}
 	})
-	host := net.JoinHostPort(cycleURLHost, strconv.Itoa(p.target.listener.Addr().(*net.TCPAddr).Port))
-	pool := map[string]any{
-		"type": "urltest", "tag": cycleURLGroup, "outbounds": []string{"unavailable", "exit"},
-		"url": "http://" + host + "/ready", "interval": "5m", // longer than this entire isolated fixture
-	}
-	return unavailable, pool
+}
+
+func (p *cycleURLExit) observed() bool {
+	return p.resolved.Load() && p.answered.Load() && p.probeBytes.Load() > 0 && p.target.calls.Load() == 1
 }
 
 func (p *cycleURLTest) observed() bool {
-	return p.rejected.Load() && p.resolved.Load() && p.answered.Load() && p.probeBytes.Load() > 0 && p.target.calls.Load() == 1
+	return p.rejected.Load() && p.a.observed() && p.b.observed()
 }
 
-func (p *cycleURLTest) ready(pool *group.URLTest, address netip.Addr, after time.Time) bool {
-	return p.observed() && slices.Equal(pool.All(), []string{"unavailable", "exit"}) && pool.NowTCP() == "exit" &&
-		hostedPeerOnPath(address, "vless", "exit", true, "", cycleURLGroup, after)
+func (p *cycleURLTest) ready(pool *group.URLTest, address netip.Addr, exit *cycleURLExit, after time.Time) bool {
+	// NowTCP can still describe the last published scan while a failed
+	// dial has already retired that path for new TCP connections.
+	next, _ := pool.PassiveSelection()
+	return p.observed() && slices.Equal(pool.All(), []string{"unavailable", p.a.tag, p.b.tag}) && next == exit.tag &&
+		hostedPeerOnPath(address, "vless", exit.tag, true, "", cycleURLGroup, after)
+}
+
+func (p *cycleURLExit) disconnect(t *testing.T, ctx context.Context) int64 {
+	t.Helper()
+	p.ingress.close()
+	waitDirect(t, ctx, "VLESS entrance did not drain", func() bool {
+		p.ingress.mu.Lock()
+		defer p.ingress.mu.Unlock()
+		return p.ingress.closed && len(p.ingress.active) == 0
+	})
+	return p.ingress.forwarded.Load()
 }

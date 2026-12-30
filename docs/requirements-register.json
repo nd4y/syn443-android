@@ -943,9 +943,12 @@
         "tools/run_packaged_instrumentation.py",
         "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
         "native/bridge/wireguard_dns_wire_test.go",
-        "native/bridge/wireguard_replies_wire_test.go"
+        "native/bridge/wireguard_replies_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "tools/packaged_ssh_fixture/tun.go"
       ],
-      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query."
+      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic."
     },
     {
       "id": "PROTO-02",
@@ -990,9 +993,18 @@
         "tools/test_run_packaged_ssh.py",
         "tools/packaged_ssh_fixture/main.go",
         "native/bridge/wireguard_dns_wire_test.go",
-        "native/bridge/wireguard_replies_wire_test.go"
+        "native/bridge/wireguard_replies_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "tools/packaged_ssh_fixture/tun.go",
+        "tools/run_packaged_instrumentation.py",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt"
       ],
-      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query.",
+      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic. A manual selector change must still belong to the same intent and reviewed profile when applied.",
       "remainingScope": "Physical verification and comparable evidence for all managed transport combinations remain open."
     },
     {
@@ -1028,10 +1040,16 @@
         "tools/run_packaged_instrumentation.py",
         "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
         "native/bridge/wireguard_dns_wire_test.go",
-        "native/bridge/wireguard_replies_wire_test.go"
+        "native/bridge/wireguard_replies_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
+        "tools/packaged_ssh_fixture/tun.go",
+        "tools/run_packaged_ssh.py",
+        "tools/test_run_packaged_ssh.py"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
-      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query."
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic."
     },
     {
       "id": "PROTO-04",
@@ -1101,9 +1119,13 @@
         "app/src/main/kotlin/io/syn443/android/vpn/RestrictedInventoryControls.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RestrictedReplacementTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/RestrictedInventoryControlsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/RestrictedInventoryControlsTest.kt",
+        "native/check_hosted_netbird_direct.sh",
+        "native/netbird-hosted/overlay_direct_test.go",
+        "native/netbird-hosted/overlay_urltest_test.go",
+        "native/netbird-hosted/overlay_diagnostics_test.go"
       ],
-      "implementationScope": "The local import preview distinguishes the direct Wi-Fi path, a single VLESS branch and an automatic mobile group without claiming a live connection. Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams.",
+      "implementationScope": "The local import preview distinguishes the direct Wi-Fi path, a single VLESS branch and an automatic mobile group without claiming a live connection. Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams. The isolated SDK gate requires an unavailable URLTest member and two working VLESS entrances. After losing the observed winner, the same SDK must deliver a new nonce through the survivor with independent receiver progress. Removing both must block delivery until Direct is explicitly selected.",
       "remainingScope": "Verify a full signed transition on physical networks including validation before promotion, no direct bootstrap in VLESS, confirmed prior-owner exit, actual path display and return. Local rules alone do not prove managed detection."
     },
     {
@@ -3975,10 +3997,18 @@
         "docs/host-lifecycle.md",
         "docs/managed-policy.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/non-lte-acceptance-20261115.md"
+        "docs/non-lte-acceptance-20261115.md",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#lateMarkerDenialCannotFenceStopOrItsReplacementConnect",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnStatusPresentation.kt",
+        "tools/run_vpn_competing.py",
+        "tools/test_vpn_competing_driver.py",
+        "tools/run_vpn_revocation.py"
       ],
-      "implementationScope": " The dated2026-11-15 checkpoint records exact accepted source, CI and physical/live scope; statuses remain partial.",
-      "remainingScope": " Full normative clauses and excluded physical/operational gates remain required."
+      "implementationScope": "The November 2026 checkpoint records earlier source, CI and physical scope. The controller records VPN permission loss with the Off intent and rejects older lifecycle events. The emulator gate checks the retained cause across controller death, the explicit Connect and Disconnect buttons, a new process and real proxy traffic. The system permission dialog remains a physical check.",
+      "remainingScope": "Full normative clauses and excluded physical/operational gates remain required. These include physical permission transfer, startup and lifecycle scenarios across supported devices."
     },
     {
       "id": "ENG-02",
@@ -3990,10 +4020,18 @@
         "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
         "tools/run_route_lifecycle.py",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/non-lte-acceptance-20261115.md"
+        "docs/non-lte-acceptance-20261115.md",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#lateMarkerDenialCannotFenceStopOrItsReplacementConnect",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnStatusPresentation.kt",
+        "tools/run_vpn_competing.py",
+        "tools/test_vpn_competing_driver.py",
+        "tools/run_vpn_revocation.py"
       ],
-      "implementationScope": " The dated2026-11-15 checkpoint records exact accepted source, CI and physical/live scope; statuses remain partial.",
-      "remainingScope": " Full normative clauses and excluded physical/operational gates remain required."
+      "implementationScope": "The November 2026 checkpoint records earlier source, CI and physical scope. The controller records VPN permission loss with the Off intent and rejects older lifecycle events. The emulator gate checks the retained cause across controller death, the explicit Connect and Disconnect buttons, a new process and real proxy traffic. The system permission dialog remains a physical check.",
+      "remainingScope": "Full normative clauses and excluded physical/operational gates remain required. These include physical permission transfer, startup and lifecycle scenarios across supported devices."
     },
     {
       "id": "ENG-03",
@@ -4156,9 +4194,18 @@
         "native/bridge/wireguard_dns_wire_test.go",
         "native/bridge/wireguard_replies_wire_test.go",
         "native/bridge/local_groups.go",
-        "native/bridge/local_groups_test.go"
+        "native/bridge/local_groups_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
+        "tools/packaged_ssh_fixture/tun.go",
+        "tools/run_packaged_instrumentation.py",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt"
       ],
-      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. Local automatic group status resolves the next verified TCP and UDP candidates independently after failed dials, without initiating a new scan.",
+      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. Local automatic group status resolves the next verified TCP and UDP candidates independently after failed dials, without initiating a new scan. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic. A manual selector change must still belong to the same intent and reviewed profile when applied.",
       "remainingScope": "Physical endpoint and handover checks, and coverage of the full declared transport matrix remain open."
     },
     {
@@ -4254,9 +4301,10 @@
         "native/build_engine.sh",
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py",
-        "native/netbird-hosted/overlay_urltest_test.go"
+        "native/netbird-hosted/overlay_urltest_test.go",
+        "native/netbird-hosted/overlay_diagnostics_test.go"
       ],
-      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The isolated SDK gate requires an unavailable URLTest member and two working VLESS entrances. After losing the observed winner, the same SDK must deliver a new nonce through the survivor with independent receiver progress. Removing both must block delivery until Direct is explicitly selected.",
       "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {
