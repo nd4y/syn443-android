@@ -268,6 +268,27 @@ An invalid ordinary assignment cannot. A snapshot alone cannot start a
 tunnel or replace a missing claim, independent owner check or traffic
 probe. The controller must revalidate at every handoff.
 
+## Checking authority during the transition
+
+The review hands the service four hashes. They bind the device session,
+anchor, descriptor and service floor without retaining the login payload.
+On a worker, read the current assignment and match its activation and
+login incarnation. Verify the retained bootstrap against the device key,
+time bounds and the descriptor on disk. A separate pipe carries the
+foreground veto. Closing the writer, sending data or passing the deadline
+retires the reader. Keeping that pipe open cannot authorize a start.
+
+Read the controller before and after the protected reads. Compare owner
+receipts by reference. A changed receipt cannot stand in for the one that
+ran the check. A new network epoch or a closed foreground can cancel the
+trial while preserving an independently checked ordinary assignment.
+Stop, a new Connect or lost assignment authority bars both paths. Cold
+recovery has no foreground grant and may only restore the ordinary VPN.
+
+These checks prepare a new observation for one state transition. They do
+not write a trial claim or release an engine on their own. The installed
+application still advertises checks only.
+
 ## Starting a separate engine
 
 API 9 appends a private one-way startTrial call. The same application

@@ -1247,6 +1247,120 @@ class LoginController private constructor(private val context:android.app.Applic
         )?.takeIf { live() }
     }.getOrNull()
 
+    /** Pin the already checked device while the reviewed handoff is live.
+     * The service gets only an opaque fence and equality hashes. */
+    internal fun pinLocalTrial(
+        prepared: LocalTrialPrepared, admin: AdminTrialAccess, running: LocalTrialRuntime,
+        foreground: LocalTrialLaunchSignal,
+    ): LocalTrialServiceGrant? = runCatching {
+        LocalTrialPreflight.worker()
+        require(android.os.Binder.getCallingPid() == android.os.Process.myPid() &&
+            prepared.available(admin) && running.current() && foreground.current())
+        val epoch = commandEpoch
+        val owner = journal.snapshot()
+        val fence = journal.captureDiagnosticFence(owner)
+        val ticket = assignedRuntime.ticket(owner)
+        require(owner.phase == LoginPhase.POLICY_CACHED && cancelledGeneration != owner.generation &&
+            owner.deviceId == prepared.binding.ownDevice && owner.thumbprint == prepared.binding.keyThumbprint &&
+            owner.authority == prepared.binding.serviceAuthority && ticket.activation == running.activation &&
+            assignedRuntime.read(owner).state.journal == running.journal &&
+            commandEpoch == epoch && journal.ownsDiagnosticFence(fence) && prepared.available(admin) &&
+            running.current() && foreground.current())
+        LocalTrialServiceGrant(prepared.original, prepared.permit, prepared.binding, prepared.observed,
+            prepared.stamp, ticket, epoch, fence, foreground)
+    }.getOrNull()
+
+    /** Called only by the service worker. It never uses the retiring
+     * engine to authorize a restart. No RPC, token refresh or login command
+     * is initiated during a read. */
+    internal fun <O : Any> localTrialFrame(
+        saved: LocalTrialJournal.Binding,
+        generation: Long,
+        grant: LocalTrialServiceGrant?,
+        point: () -> LocalTrialServiceView.Point<O>?,
+        attached: () -> Boolean,
+    ): LocalTrialSession.Frame<O> {
+        LocalTrialPreflight.worker()
+        val window = saved.verifiedWindow
+        fun rejected() = LocalTrialSession.Frame<O>(window.boot, window.networkEpoch, window.observedElapsedMs,
+            true, null, null, null, 0L, 0L)
+        if (android.os.Binder.getCallingPid() != android.os.Process.myPid()) return rejected()
+        return try {
+            val epoch = commandEpoch
+            val owner = journal.snapshot()
+            val fence = journal.captureDiagnosticFence(owner)
+            val view = assignedRuntime.read(owner)
+            val permit = requireNotNull(view.permit)
+            val clock = requireNotNull(view.state.time)
+            fun ordinary() = epoch == commandEpoch && owner.generation != cancelledGeneration &&
+                journal.ownsDiagnosticFence(fence) && assignedRuntime.hasDiagnosticPermit(permit) && attached()
+            fun active() = grant != null && grant.covers(saved) && grant.loginEpoch == epoch &&
+                grant.loginFence === fence && grant.current(elapsed()) && ordinary()
+
+            LocalTrialServiceView.read(saved, generation, clock, grant?.observed, point,
+                trial = {
+                    val token = requireNotNull(grant)
+                    require(active() && assignedRuntime.ticket(owner) == token.ticket)
+                    val value = readLocalTrialWitness(owner, token, clock)
+                    require(active() && assignedRuntime.read(owner) === view)
+                    value
+                },
+                recheck = { witness ->
+                    val token = requireNotNull(grant)
+                    val at = elapsed()
+                    val time = requireNotNull(LocalTrialBaselineTime.project(saved, clock, token.observed, window.boot, at))
+                    val user = witness.time.window(window.boot, at)
+                    active() && bootstrapTrust.localTrialBootstrapCurrent(witness.bootstrap,
+                        minOf(time.lowerMs, user.lowerMs), maxOf(time.upperMs, user.upperMs), witness.installed)
+                },
+                baseline = { captureLocalTrialBaseline(saved, generation, grant?.observed, ::ordinary) },
+                ordinaryCurrent = ::ordinary, trialCurrent = ::active, boot = ::boot, elapsed = ::elapsed,
+                wall = System::currentTimeMillis)
+        } catch (_: Exception) {
+            rejected()
+        }
+    }
+
+    private fun readLocalTrialWitness(
+        owner: LoginIntent, grant: LocalTrialServiceGrant, clock: TrustedTime,
+    ): LocalTrialServiceView.Witness {
+        val binding = grant.binding
+        require(owner.phase == LoginPhase.POLICY_CACHED && owner.maybeRegistered &&
+            owner.deviceId == binding.ownDevice && owner.thumbprint == binding.keyThumbprint &&
+            owner.authority == binding.serviceAuthority && owner.policyHash == binding.baselineEnvelopeHash)
+        val data = LoginPayload.decode(journal.readProtected(owner), owner).requireBound(owner)
+        val session = requireNotNull(data.session)
+        val device = data.bootstrap.copy(roots = data.bootstrap.roots.toMap())
+        val state = assignedRuntime.read(owner).state
+        val boot = boot()
+        val now = elapsed()
+        val verified = requireNotNull(assignedRuntime.allowed(owner, requireNotNull(state.journal.active)))
+        val policy = verified.payload
+        require(session.session.deviceId == owner.deviceId && session.keyThumbprint == owner.thumbprint &&
+            session.authority == owner.authority && policy.notBeforeMs == binding.baselineNotBeforeMs &&
+            policy.offlineUntilMs == binding.baselineOfflineUntilMs && policy.securityEpoch == binding.securityEpoch &&
+            policy.revocationFloor == binding.revocationFloor && policy.contentHash == binding.baselineContentHash &&
+            state.activationReport != null && Assignments.report(state, owner, data, boot, now) == state.activationReport)
+        val until = minOf(session.session.accessUntilMs, session.session.refreshUntilMs, policy.offlineUntilMs)
+        fun bounds(at: Long): TimeWindow {
+            val time = requireNotNull(LocalTrialBaselineTime.project(grant.original, clock, grant.observed, boot, at))
+            val user = session.time.window(boot, at)
+            require(maxOf(time.lowerMs, user.lowerMs) <= minOf(time.upperMs, user.upperMs))
+            val union = TimeWindow(minOf(time.lowerMs, user.lowerMs), maxOf(time.upperMs, user.upperMs))
+            require(union.upperMs < until && union.lowerMs >= policy.notBeforeMs &&
+                grant.permit.current(binding, time.lowerMs, union.upperMs))
+            return union
+        }
+        val start = bounds(now)
+        val installed = requireNotNull(bootstrapTrust.localTrialBootstrap(device, start.lowerMs, start.upperMs))
+        require(grant.stamp.matches(session, installed) && grant.current(elapsed()))
+        val key = DeviceKey.open(owner.keyAlias)
+        require(Identity.thumbprint(key.publicKey) == owner.thumbprint)
+        val end = bounds(elapsed())
+        require(bootstrapTrust.localTrialBootstrapCurrent(device, start.lowerMs, end.upperMs, installed))
+        return LocalTrialServiceView.Witness(binding, device, installed, state.journal, session.time, until)
+    }
+
     /** Private worker seam only. No provider admission, policy fetch, refresh,
      * key access or engine start. Journal I/O stays off main and Binder. */
     internal fun captureAssignedRouteDiagnostic(
