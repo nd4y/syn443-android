@@ -2051,7 +2051,7 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 86 outcomes for this group. Four check the installed
+Each emulator must report 105 outcomes for this group. Four check the installed
 bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
 next fourteen cover trusted time, the original VPN intent and bounded
@@ -2066,6 +2066,12 @@ test uses Android Tab events to reach the enabled button in the focused
 dialog. One Enter must confirm only the trial. No production service
 offers a switch until
 it can own the transition and recovery.
+
+Five tests exercise a real foreground pipe, including concurrent closure
+and loss of the writer. Four bind the handoff to the session, anchor,
+descriptor and service floor. Ten compare fresh controller observations
+around authorization reads. They include separate loss of the trial and
+of the ordinary VPN, plus a changed network while reading the assignment.
 
 Seven tests reopen the original authorization without a trial process.
 They cover Stop, reauthentication, a replaced assignment, a changed

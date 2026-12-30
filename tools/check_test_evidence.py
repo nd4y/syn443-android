@@ -2019,6 +2019,25 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialRuntimeTest", "stopBootAndExclusiveLeaseLimitsAreRechecked"),
         ("io.syn443.android.LocalTrialRuntimeTest", "confirmationRechecksRecoveryAndOwnerAfterBlockingReads"),
         ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewAllowsOneAttemptAcrossScreensUntilANewReview"),
+        ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalOwnsOnlyItsDuplicate"),
+        ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalRejectsInvalidOrWrongEndWithoutTakingOwnership"),
+        ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalRevokesOnEofOrDataWithoutConsumingIt"),
+        ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalEnforcesAbsoluteDeadlineAndRejectsClockRollback"),
+        ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalRetiresConcurrentReadersWithoutReopening"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "signedWitnessBuildsFreshEvidenceBeforeAndAfterRetirement"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "ordinaryRecoveryNeedsNoSessionOrRunningOwner"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "trialLossOrExceptionKeepsOnlyOrdinaryAuthority"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "descriptorReplacedDuringBaselineReadCannotAuthorizeAPreviousTrial"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "mismatchedWitnessCannotBorrowTheBaseline"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "networkSwitchKeepsOnlyAStableOrdinaryOwner"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "equivalentOwnerOrChangedRunningHashRejectsTheRead"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "stopReconnectAndRevocationFenceBothReads"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "missingLoginOrReadFailureReturnsNoAuthority"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "wrongClockOrInsufficientLeaseRejectsTheFrame"),
+        ("io.syn443.android.LocalTrialDeviceStampTest", "deviceStampRequiresTheEntireOriginalSession"),
+        ("io.syn443.android.LocalTrialDeviceStampTest", "deviceStampBindsAnchorDescriptorFloorAndAuthority"),
+        ("io.syn443.android.LocalTrialDeviceStampTest", "deviceStampRetainsOnlyExpectedDigests"),
+        ("io.syn443.android.LocalTrialDeviceStampTest", "serviceGrantUsesOriginalDeadlineAndClosesForeground"),
         ("io.syn443.android.LocalTrialBaselineReaderTest", "committedStaticBaselineSurvivesTrialDeadlineWithoutOwner"),
         ("io.syn443.android.LocalTrialBaselineReaderTest", "originalIntentRejectsChangedLoginBootActivationAndConnect"),
         ("io.syn443.android.LocalTrialBaselineReaderTest", "exactBaselineAndRequiredChecksCannotBeSubstituted"),
@@ -2093,7 +2112,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 86}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 105}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

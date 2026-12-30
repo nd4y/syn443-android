@@ -264,7 +264,7 @@ internal object LocalTrialRouteReview {
                 val saved = result.saved.atHandoff(observation) ?: return false
                 val pin = LocalTrialRuntimePin.capture(running, SystemClock.elapsedRealtime()) ?: return false
                 val value = LocalTrialPrepared(offer.seal, pin, result.permit, result.binding, saved,
-                    observation, checkNotNull(copy))
+                    observation, LocalTrialDeviceStamp.capture(device.session, device.installed), checkNotNull(copy))
                 if (!pinned() || !value.available(admin)) {
                     value.close()
                     return false

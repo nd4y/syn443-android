@@ -76,6 +76,7 @@ internal class LocalTrialPrepared(
     val binding: LocalTrialBinding,
     val original: LocalTrialJournal.Binding,
     val observed: TrustedTime,
+    val stamp: LocalTrialDeviceStamp,
     private val bytes: LocalTrialBytes,
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
