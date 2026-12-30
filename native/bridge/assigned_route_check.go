@@ -156,7 +156,7 @@ func (a *AssignedRouteCheck) Status() string {
 func (r *routeRunner) cancelOrdinary() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.assigned == nil {
+	if r.assigned == nil && r.trial.Load() == nil {
 		r.stopLocked()
 	}
 }

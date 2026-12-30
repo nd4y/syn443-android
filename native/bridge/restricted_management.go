@@ -128,6 +128,9 @@ func (o *privateAdaptiveOwner) retireManagementLocked() {
 }
 
 func (r *routeRunner) retireManagement() {
+	if c := r.trial.Load(); c != nil {
+		c.Cancel()
+	}
 	if cancel := r.management.Swap(nil); cancel != nil {
 		(*cancel)()
 	}

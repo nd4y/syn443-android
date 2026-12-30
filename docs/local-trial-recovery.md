@@ -99,10 +99,27 @@ The verifier checks the signed active assignment, matching last good state,
 restart capacity and time left for restoration. It repeats these checks when
 ownership changes. Saving the journal consumes part of the available time.
 
-Only the isolated emulator can construct a transport reply today. The signed
-descriptor identifies the service. A production transport still needs to
-prove it contacted that service over the candidate path and closed the
-test resources. Until then this protocol cannot authorize a live trial.
+The native bridge can make one anonymous HTTPS request for the service
+descriptor. It reserves the same slot as ordinary and assigned checks on an
+already started, static managed runtime. It accepts a candidate of at most
+262144 bytes and verifies the digest before constructing any outbound.
+It permits a single chain of one to four HTTP, SOCKS5, TCP VLESS or
+password-authenticated SSH hops with pinned SSH host keys. Both configurations
+must use the same local resolver and IPv4 preference. Conditional routes,
+alternative egress, additional resolvers and unsupported transports fail
+closed. A refusal never retries through the ordinary default route.
+
+The exchange uses the exact service URL supplied by the trusted controller.
+It accepts one TLS response with a bounded JOSE body, no authorization or
+cookies, and no redirect. A new lease, network change, cancellation, owner
+loss or elapsed boot deadline invalidates the response. A failed or blocked
+close keeps the reservation until host retirement. These restrictions apply
+to the preflight alone and leave existing VPN routing unchanged.
+
+The native response is untrusted until the controller verifies the signature
+and the exact installed service identity. Only the isolated emulator can
+currently create a controller reply. The bridge cannot authorize a trial,
+start a replacement VPN or publish a policy.
 
 ## Verification still required
 
@@ -111,6 +128,6 @@ cancellation, boot and epoch changes, absent READY, clock regression, the
 exclusive deadline, incomplete batches and failed checks. The hosted gates also require a Go-issued compact, shared contract vectors,
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
-Production delivery, foreground review, candidate management-path proof,
+Production delivery, foreground review, an authenticated transport handoff,
 native host dispatch, independent deadline enforcement and loss of panel
 access on a physical phone still require integration and acceptance.

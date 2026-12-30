@@ -79,6 +79,7 @@ class PackagedSshTest(unittest.TestCase):
         for stage, message in ((b"setup", "device rejected at setup"),
                                (b"invalid-outcome", "device rejected at invalid-outcome"),
                                (b"valid-outbound", "device rejected at valid-outbound"),
+                               (b"valid-inbound", "device rejected at valid-inbound"),
                                (b"valid-unknown", "missing device success"),
                                (b"setup-extra", "missing device success"),
                                (b"invalid-" + OTHER, "missing device success")):
@@ -86,6 +87,27 @@ class PackagedSshTest(unittest.TestCase):
             with self.assertRaises(fixture.FixtureError) as error:
                 fixture.device_channel(reply)
             self.assertEqual(str(error.exception), message)
+
+    def test_device_relay_failures_are_bounded_and_never_admit_success(self):
+        for side in (b"valid", b"invalid"):
+            stages = [side + b"-close"]
+            stages.extend(b"-".join((side, direction, step))
+                          for direction in (b"inbound", b"outbound")
+                          for step in (b"prefix", b"read", b"write", b"shutdown"))
+            for stage in stages:
+                reply = RECEIPT.replace(b"passed-51823", b"failed-" + stage)
+                for code in (b"0", b"-1"):
+                    with self.subTest(stage=stage, code=code), self.assertRaises(fixture.FixtureError) as error:
+                        fixture.verify_receipts(reply.replace(b"-1", code), DONE)
+                    expected = ("device rejected at " + stage.decode("ascii") if code == b"0"
+                                else "missing device channel")
+                    self.assertEqual(str(error.exception), expected)
+        for stage in (b"valid-inbound-other", b"valid-close-read", b"invalid-inbound-read-" + OTHER,
+                      b"valid-outbound-write\nextra", b"valid-inbound-shutdown "):
+            reply = RECEIPT.replace(b"passed-51823", b"failed-" + stage).replace(b"-1", b"0")
+            with self.assertRaises(fixture.FixtureError) as error:
+                fixture.device_channel(reply)
+            self.assertEqual(str(error.exception), "missing device success")
 
     def test_exact_emulator_sdk_is_bound_to_the_ssh_job(self):
         with patch.object(fixture, "check_target") as check, patch.object(fixture, "adb") as adb, \
