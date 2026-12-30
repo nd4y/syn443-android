@@ -8,7 +8,8 @@ internal fun AdminDevicesPage.expireReports(nowMs: Long): AdminDevicesPage {
 }
 
 internal fun AdminUiModel.nextReportDeadline(): Long? {
-    var next = listOfNotNull(configuration?.validUntilElapsedMs, runtime?.validUntilElapsedMs,
+    var next = listOfNotNull(configuration?.validUntilElapsedMs, configuration?.assignment?.validUntilElapsedMs,
+        runtime?.validUntilElapsedMs,
         runtime?.route?.validUntilElapsedMs, diagnostics?.windowDeadline, diagnostics?.resultDeadline).minOrNull()
     for (row in page?.devices.orEmpty()) {
         val deadline = row.validUntilElapsedMs ?: continue

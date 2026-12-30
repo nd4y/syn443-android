@@ -1215,6 +1215,13 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
                         Modifier.testTag("admin-config-unknown"))
                 }
                 else {
+                    model.selectedAssignment()?.let { assignment ->
+                        item { Text(assignment.desired, Modifier.testTag("admin-assignment-state")) }
+                        item { Text(assignment.issuance, Modifier.testTag("admin-assignment-policy")) }
+                        assignment.application?.let { result ->
+                            item { Text(result, Modifier.testTag("admin-assignment-result"), style = MaterialTheme.typography.titleSmall) }
+                        }
+                    }
                     item {Text(model.configuration.summary,Modifier.testTag("admin-config-summary"))}
                     model.configuration.publicationRef?.takeIf {it.device==model.selected}?.let {reference->
                         item {OutlinedButton(shapes = ButtonDefaults.shapes(), onClick=actions.publication,enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-publication-load")) {

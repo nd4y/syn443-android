@@ -2960,6 +2960,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/RuntimeObservationDiskTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/RuntimeObservation.kt",
         "tools/runtime_selector_interop.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminAssignment.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminDiagnosticControls.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminDiagnosticView.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt",

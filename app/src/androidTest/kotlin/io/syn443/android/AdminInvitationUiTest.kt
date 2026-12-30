@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
@@ -9,7 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Real secure frame with an in-memory controller. No clipboard calls or external accounts. */
 class AdminInvitationUiTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private fun digest(n: Int) = Identity.encode(ByteArray(32) { (it + n).toByte() })
     private val owner = digest(1)
@@ -120,6 +121,15 @@ class AdminInvitationUiTest {
         SemanticsProperties.EditableText, AnnotatedString(value)))
     private fun actions() = bridge.commands.map { it.action }
 
+    private fun manual() {
+        // Typing the owner may move the viewport. Keep a single real click
+        // and check the new form is ready before changing the grant.
+        node("manual").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        waitFor("grant")
+        node("grant").performScrollTo().assertIsDisplayed().assertIsEnabled().assert(hasSetTextAction())
+        input("grant", "")
+    }
+
     private fun inspect() {
         click("existing")
         type("id", id)
@@ -139,6 +149,8 @@ class AdminInvitationUiTest {
         compose.setContent { MaterialTheme { AdminRoute(inventory, elapsedMs = now::get) } }
         compose.waitUntil(10_000) { pages.get() == 1 }
         fun enter() {
+            val activity = compose.activity
+            compose.waitUntil(10_000) { compose.runOnIdle { activity.hasWindowFocus() } }
             compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag("admin-invitations"))
             compose.onNodeWithTag("admin-invitations").assertIsEnabled().performClick()
             waitFor("owner")
@@ -146,13 +158,15 @@ class AdminInvitationUiTest {
         }
         enter()
         type("owner", owner)
-        click("manual")
+        input("owner", owner)
+        manual()
         type("grant", grant)
+        input("grant", grant)
         click("close")
         compose.waitUntil(10_000) { bridge.retired.size == 1 }
         enter()
         node("grant").assertDoesNotExist()
-        click("manual")
+        manual()
         input("grant", "")
         compose.runOnIdle { bridge.generation++ }
         compose.mainClock.advanceTimeBy(1_100)
@@ -185,7 +199,7 @@ class AdminInvitationUiTest {
         }
         open(narrow = true)
         input("owner", owner)
-        click("manual")
+        manual()
         type("grant", grant.dropLast(1) + "B")
         node("prepare").assertIsNotEnabled()
         type("grant", grant)
@@ -307,7 +321,7 @@ class AdminInvitationUiTest {
         waitFor("notice")
         node("issue").assertDoesNotExist()
         node("grant").assertDoesNotExist()
-        click("manual")
+        manual()
         type("grant", grant)
         click("prepare")
         waitFor("notice")
@@ -332,7 +346,7 @@ class AdminInvitationUiTest {
         click("edit")
         node("hash").assertDoesNotExist()
         node("grant").assertDoesNotExist()
-        click("manual")
+        manual()
         input("grant", "")
         node("prepare").assertIsNotEnabled()
         assertEquals(listOf("resolve", "prepare", "prepare", "resolve"), actions())
@@ -489,7 +503,7 @@ class AdminInvitationUiTest {
     @Test fun expiredConfirmationAndChangedOwnerCannotReuseAReview() {
         bridge.reply = { if (it.action == "prepare") review else approval }
         open()
-        click("manual")
+        manual()
         type("grant", grant)
         click("prepare")
         waitFor("issue")
@@ -505,7 +519,7 @@ class AdminInvitationUiTest {
         waitFor("owner")
         input("owner", digest(8))
         node("grant").assertDoesNotExist()
-        click("manual")
+        manual()
         input("grant", "")
         node("issue").assertDoesNotExist()
         compose.waitUntil(5_000) { bridge.retired.contains(bridge.screens.first()) }
