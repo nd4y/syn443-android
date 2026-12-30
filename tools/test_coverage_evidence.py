@@ -420,7 +420,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_trial_transport_requires_every_unique_witness_delivery_and_bootstrap_outcome(self):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
-            ('identity', 47, 'core/identity/src/test/kotlin/io/syn473/identity'),
+            ('identity', 47, 'core/identity/src/test/kotlin/io/syn443/identity'),
             ('emulator', 19, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
