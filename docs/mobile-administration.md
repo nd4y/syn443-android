@@ -18,11 +18,19 @@ a shared template or changing an access grant requires a different workflow.
 An optional `controlPanelOrigin` can be supplied by the owner bootstrap or the
 offline-root-signed service descriptor. It must be a canonical HTTPS origin:
 no userinfo, path, query, fragment, trailing hostname dot, uppercase authority or
-explicit default443 port. Empty/absent metadata provides no button and does not
+explicit default port 443. Empty/absent metadata provides no button and does not
 invent an address from the enrollment API. Existing serialized authority bytes
 remain unchanged when the optional field is absent.
 
-The home screen and its application menu expose Administration after the current device session receives
+A saved service profile can offer a portal before VPN enrollment. If the
+profile also carries signed mobile administrator metadata, the operator
+can sign in separately to the native screens. A portal-only profile opens
+the web console. Neither entry claims an administrative grant. See the
+[separate sign-in guide](mobile-admin-bootstrap.md) and
+[phone instructions](mobile-admin-native-ui.md).
+
+On an enrolled phone the home screen and its application menu expose
+Administration after the current device session receives
 a live navigation hint from the server. The controller checks login generation,
 session generation, device, owner and a monotonic deadline before returning the
 URL. It refreshes the hint at most once a minute while the home screen is visible.

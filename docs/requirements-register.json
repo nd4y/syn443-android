@@ -35,7 +35,10 @@
         "docs/private-path-construction.md#fresh-proof-selection",
         "docs/private-path-construction.md#snapshot-construction-handoff",
         "docs/managed-adaptive-runtime.md#lease-renewal-and-bounded-search-continuity",
-        "docs/non-lte-acceptance-20261116.md"
+        "docs/non-lte-acceptance-20261116.md",
+        "docs/TESTING.md#late-network-results-and-registration-receipts",
+        "native/engine-netbird/diagnostic_deadline_test.go",
+        "native/patches/sing-box.patch"
       ],
       "remainingScope": "Bounded TCP continuity and per-adaptive recovery-reserve simulations have v82/v83 source CI; activated managed-chain evidence remains separate. Full mode classification, shared global admission/energy, persistent hints and rollout still required."
     },
@@ -481,6 +484,12 @@
       "text": "Способы загрузки: сервером; самим устройством для подписок с привязкой к устройству/IP; ручной импорт администратором. Выбор фиксируется на источнике. Нельзя обходить лимит устройств подменой HWID или выдавать серверную загрузку за работу пользовательского устройства. Собственные ссылки пользователя, если добавление разрешено, по умолчанию доступны только ему.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#damagedJournalAllowsOfflineReplacementButNeverARead",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGuards.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#revokedReaderSurvivesReimportInBothSourceModes",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#legacyReplacementIsIdempotentAndPreservesCurrentProjection",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#readerAndProviderRestrictionsFollowTheirOwnIdentity",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#activeVpnAddressesFollowEachSourceAndOnlyItsEffectiveServers",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
         "tools/run_local_route_traffic.py",
@@ -503,9 +512,14 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#observedExpirySurvivesRollbackAndColdStartForEveryReadPath",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#siblingAndLegacyAttemptsRetireOnlyElapsedCopies",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionPreview.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionPreviewTest.kt#twoSourcesCoverOnlyDistinctVlessExits",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionPreviewTest.kt#partialCoverageAndSourceCountsFitANarrowPreview",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionPreviewTest.kt#missingOrInconsistentMetadataNeverClaimsCoverage",
+        "tools/test_prepare_local_routes.py"
       ],
-      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit. Current-mode attempts and the last accepted update are separate on the device. Changing modes retains independently applicable limits."
+      "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit. Current-mode attempts and the last accepted update are separate on the device. Changing modes retains independently applicable limits. A reimport preserves a panel or provider withdrawal for the corresponding credential. Replacing only the other credential cannot restart either mode. A different document binding never inherits cached addresses, usage counters or success time."
     },
     {
       "id": "SUB-05",
@@ -570,6 +584,13 @@
       "text": "Обновление запускается по политике источника, по допустимому webhook и вручную. Типовое значение - раз в час с jitter, с учётом ограничений провайдера. Отказ одного источника не блокирует остальные.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#interruptedDailyReadShowsTheInheritedDeadlineAfterReboot",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionGuards.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#directAdmissionSurvivesReimportWithoutCarryingOverAddresses",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#legacyReplacementIsIdempotentAndPreservesCurrentProjection",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#movedProviderKeepsDailyPauseAcrossReplacementAndReboot",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt",
@@ -584,10 +605,15 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalManualRefresh.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LocalFeedHttpsFixture.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalScheduleFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#legacyAndRebootedAttemptsUseWallWhileNewFailuresUseElapsed",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts"
       ],
-      "remainingScope": "Provider-specific scheduling jitter, permitted webhooks, explicit manual provider refresh and full catalog scheduling remain open. Refreshing the status view only rereads the local journal.",
-      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN."
+      "remainingScope": "Provider-specific cadence rules, permitted webhooks, full catalog scheduling and physical acceptance remain open.",
+      "implementationScope": "Local address sources use independent Android schedules. Each has a period and a last attempt. A failed read or a terminal revocation of one source does not suspend its siblings. The device can poll two independent local sources concurrently. Repeated deliveries for one slot wait outside this budget. Request ownership, address validation and the atomic journal are rechecked before accepting a result. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN. A bounded first-read delay is retained when a compatible periodic job already exists. Future attempts use their actual per-source deadlines. Same-boot dispatch and completion times survive process restart without shortening or extending the interval on wall clock changes. The scheduler falls back to wall time for older records or after reboot. A direct interval follows the provider across reimports and slot moves. A shorter period cannot release a pending or completed direct request early. Legacy rows bind to their exact installed source before the profile changes."
     },
     {
       "id": "SUB-11",
@@ -607,16 +633,57 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionReads.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionRefresh.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionWorkTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionLimits.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionDownload.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionDownloadTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionLimitsTest.kt",
+        "tools/run_local_feed_https.py",
+        "tools/test_run_local_feed_https.py",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#responseTimePrecedesDecoderContentionAndCancellationClearsTheBody"
       ],
-      "remainingScope": "Quantified provider allowance, separately identified local estimates, accounting for shared chains, freshness thresholds for cost-based selection and physical acceptance remain open.",
-      "implementationScope": "Local source cards display the most recent accepted update, a distinct attempt in the current mode, the effective deadline when representable and exhausted quota even alongside expiry. These statements use local journal evidence and do not infer a remaining balance. A per-source manual read shares the automatic interval and two download permits. The same UID sees transient feedback and unconfirmed dispatch times. Durable first-write reservations survive controller death without changing the last accepted addresses, quotas or live VPN."
+      "remainingScope": "Separate local estimates, accounting for shared chains, freshness thresholds for cost-based selection and physical acceptance remain open.",
+      "implementationScope": "Local source cards separate accepted addresses, the most recent attempt, expiry, exhaustion and the provider observation time. Verified direct counters and an optional reader-scoped panel header supply full uint64 byte amounts, clamped remainder and a distinct unknown-limit state. Samples expire at the earliest applicable lease or period boundary, including across sleep or restart. They cannot change access, select an exit or measure an individual device. Writers keep independent response times and age other sources at the serialized update. Waiting for the journal cannot extend a sample lifetime."
     },
     {
       "id": "SUB-12",
       "text": "При выводе источника из эксплуатации панель показывает зависимости и предлагает замену или отключение. Публикация с висячими ссылками запрещена. Пользователь получает понятное состояние «подписка истекла», а не только сетевой timeout.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt#backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt#subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#committedJournalChangesNotifyOnlyThePrivateSubscriptionUri",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt#idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#observedExpirySurvivesRollbackAndColdStartForEveryReadPath",
+        "docs/device-subscriptions.md",
+        "contracts/v1/enrollment-openapi.json",
+        "core/identity/src/main/kotlin/io/syn443/identity/AuthProtocol.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/SubscriptionExpiry.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AssignedPolicyRuntime.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/SubscriptionExpiryTest.kt#acceptsOnlyTheBoundConfigurationWithinTheWholeClockWindow",
+        "core/policy/src/test/kotlin/io/syn443/policy/SubscriptionExpiryTest.kt#rejectsSignerAliasChangedKeyAndReissuedPolicy",
+        "core/policy/src/test/kotlin/io/syn443/policy/SubscriptionExpiryTest.kt#rejectsChangedClaimsNoncanonicalDocumentsAndMalformedCompacts",
+        "core/policy/src/test/kotlin/io/syn443/policy/SubscriptionExpiryTest.kt#rejectsUnboundReleaseAndFractionalExpiry",
+        "core/policy/src/test/kotlin/io/syn443/policy/SubscriptionExpiryGoInteropTest.kt#acceptsExactGoSubscriptionExpiryOnlyInsidePolicyWindow",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt#policyAcceptsSubscriptionExpiryOnlyForTheExactVerifiedReply",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt#subscriptionExpiryOptInSurvivesNonceRetryWithoutBorrowingFirstResponse",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt#subscriptionExpiryFollowsOnlyExplicitTransitionsOfTheSelectedEnvelope",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt#emptyDeliveryInvalidatesSubscriptionExpiryBeforeCleanupAndFencesLateCarry",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt#unreadableSubscriptionExpiryLeavesTheLegacyAssignmentUsable",
+        "app/src/androidTest/kotlin/io/syn443/android/AccountLifecycleTest.kt#managedSubscriptionExpiryFollowsOnlyTheCurrentAccountReply",
+        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#subscriptionExpiryUsesTrustedLowerBoundWithoutAuthorizingOrPublishingStatus",
+        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#subscriptionExpiryRejectsMissingEvidenceReplacedPolicyOwnerAndClock",
+        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#subscriptionExpiryRequiresSettledActiveAssignmentAndRejectsRollback",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#committedSubscriptionExpiryUsesTrustedLowerBoundAndPrivateStatus",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#samePolicyWithoutExpiryReceiptClearsSubscriptionNotice"
+      ],
+      "implementationScope": "The local subscription observer and the assigned account use independent evidence. For an assigned source only an optional signed receipt tied to the exact currently active policy can explain expiry. A conservative trusted clock, current owner and settled assignment are required. No optional marker grants network access."
     },
     {
       "id": "EXT-01",
@@ -687,11 +754,20 @@
     {
       "id": "CFG-02",
       "text": "Системные разрешения, приватный ключ идентичности NetBird, ключ устройства, счётчики, кэши и живые результаты проверок являются локальным состоянием, а не переносимым конфигом. Панель задаёт политику их использования и показывает соответствие, но не выдаёт разрешение Android от имени пользователя.",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#localActivityMarkRejectsLateBaselineAcrossForegroundVisits",
         "docs/managed-overlay.md#stable-default-peer-hostname",
-        "native/engine-netbird/hostname_test.go"
-      ]
+        "native/engine-netbird/hostname_test.go",
+        "docs/local-route-migration.md",
+        "native/bridge/local_activity_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteActivityTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#engineReplacementRequiresFreshExplicitReview",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt#prepareEngineReplacement"
+      ],
+      "implementationScope": "Only a confirmed baseline can survive an app switch. Late reads from the previous visit cannot set a new mark. Local route decisions, the five-minute comparison and the engine window stay on the device. The baseline uses only the visible app control surface and survives a temporary switch between apps in memory.",
+      "remainingScope": "Full per-field portability boundaries and server reporting for all device-local capabilities remain open."
     },
     {
       "id": "CFG-03",
@@ -870,9 +946,14 @@
         "app/src/androidTest/kotlin/io/syn443/android/PackagedProxyChainTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
         "tools/run_packaged_instrumentation.py",
-        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
+        "native/bridge/wireguard_dns_wire_test.go",
+        "native/bridge/wireguard_replies_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "tools/packaged_ssh_fixture/tun.go"
       ],
-      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes."
+      "implementationScope": "An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic."
     },
     {
       "id": "PROTO-02",
@@ -915,9 +996,20 @@
         "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
         "tools/run_packaged_ssh.py",
         "tools/test_run_packaged_ssh.py",
-        "tools/packaged_ssh_fixture/main.go"
+        "tools/packaged_ssh_fixture/main.go",
+        "native/bridge/wireguard_dns_wire_test.go",
+        "native/bridge/wireguard_replies_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "tools/packaged_ssh_fixture/tun.go",
+        "tools/run_packaged_instrumentation.py",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt"
       ],
-      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination.",
+      "implementationScope": "Local import tracks the observed entrance and exit of direct and VLESS paths for a first TCP or UDP reply. Numeric ordinals are checked against the local graph and kept separate from group decisions. Delayed replies retain the selected path. Unsupported and ambiguous paths give no confirmation. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. An active local group switch must reject a stale choice and receive a separate UID datagram through the new member. A winning TCP socket routed from TUN directly to a managed group can report a first response under the exact active scope and selection token. The optional count cannot confirm a public address or renew the selected route. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic. A manual selector change must still belong to the same intent and reviewed profile when applied.",
       "remainingScope": "Physical verification and comparable evidence for all managed transport combinations remain open."
     },
     {
@@ -951,10 +1043,18 @@
         "native/bridge/ssh_xhttp_dns_ipv6_wire_test.go",
         "app/src/androidTest/kotlin/io/syn443/android/PackagedProxyChainTest.kt",
         "tools/run_packaged_instrumentation.py",
-        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
+        "native/bridge/wireguard_dns_wire_test.go",
+        "native/bridge/wireguard_replies_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
+        "tools/packaged_ssh_fixture/tun.go",
+        "tools/run_packaged_ssh.py",
+        "tools/test_run_packaged_ssh.py"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
-      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes."
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open. A second Android UID checks allowed and denied IPv6 UDP through a dual-stack TUN. Local IPv4-only imports require an unreachable IPv6 route on recent APIs and two failed kernel lookups around successful IPv4 traffic. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. Packaged Android acceptance requires an IPv6 TCP challenge from another UID through the VPN and VLESS XHTTP over TLS and HTTP/2. Control requests from the VPN UID to the same target must use the other proxy. The packaged XHTTP fixture requires second-UID AAAA queries through the VPN, VLESS UDP to an IPv6 resolver, a silent upstream and a live fallback control before and after the probes. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic."
     },
     {
       "id": "PROTO-04",
@@ -1001,6 +1101,9 @@
       "text": "В ограниченной сети при разрешённой автоматике включается отдельный проверенный вариант NetBird через VLESS. Внешние соединения этого варианта должны идти через выбранный VLESS путь без скрытого direct bootstrap; неподдержанные UDP-пути не обходят прокси. В UI явно различаются direct/through VLESS и P2P/relay. Это разные свойства соединения.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#meshPreviewFitsNarrowViewportAtDoubleFontScale",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#invalidMeshPreviewBlocksInstallAndNeverEchoesInput",
         "docs/managed-overlay.md#emergency-vless-paths",
         "native/engine-netbird/vless_detour.go",
         "native/engine-netbird/vless_detour_test.go",
@@ -1021,9 +1124,13 @@
         "app/src/main/kotlin/io/syn443/android/vpn/RestrictedInventoryControls.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RestrictedReplacementTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/RestrictedInventoryControlsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/RestrictedInventoryControlsTest.kt",
+        "native/check_hosted_netbird_direct.sh",
+        "native/netbird-hosted/overlay_direct_test.go",
+        "native/netbird-hosted/overlay_urltest_test.go",
+        "native/netbird-hosted/overlay_diagnostics_test.go"
       ],
-      "implementationScope": "Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams.",
+      "implementationScope": "The local import preview distinguishes the direct Wi-Fi path, a single VLESS branch and an automatic mobile group without claiming a live connection. Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams. The isolated SDK gate requires an unavailable URLTest member and two working VLESS entrances. After losing the observed winner, the same SDK must deliver a new nonce through the survivor with independent receiver progress. Removing both must block delivery until Direct is explicitly selected.",
       "remainingScope": "Verify a full signed transition on physical networks including validation before promotion, no direct bootstrap in VLESS, confirmed prior-owner exit, actual path display and return. Local rules alone do not prove managed detection."
     },
     {
@@ -1070,7 +1177,13 @@
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#interruptedManagedAttemptRecoversActiveAndCandidateWithOneProof",
         "native/netbird-guard/interface_discovery_test.go",
         "tools/hosted_netbird_emergency_slo.py",
-        "tools/test_hosted_netbird_emergency_slo.py"
+        "tools/test_hosted_netbird_emergency_slo.py",
+        "docs/TESTING.md#late-network-results-and-registration-receipts",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#periodicOverlayErasureRetryPreservesOperationAndBackoffWithoutPolicy",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#coldOverlayErasureRetryYieldsToDuePolicyAndSurvivesItsFailure",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#overlayErasureRetryHonorsDenialAndQueuedLogout",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#overlayErasureThrottleSurvivesGrantChangeForSamePeer",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#coldOverlayErasureWaitsThroughImmediatePolicyRefreshAfterThrottle"
       ],
       "implementationScope": "The managed controller erases pending setup material on a possible dispatch and preserves the original operation for keyless recovery. Admission follows request preparation and precedes the RPC. The SDK guard also covers authentication retries and reconnection. Only a current live proof and the completed start record can reconcile an attempted operation. A single proof retires sibling recovery probes for the same identity while each signed policy is independently checked. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. After engine retirement the supervisor can recheck an expired credential locally using a sealed attempt in the same namespace. The operation still needs a current engine proof before acknowledgement.",
       "remainingScope": "Live provider issuance, interrupted registration, key revocation and same-peer continuity on a physical device. Outcome ambiguity between admission and provider acceptance needs provider reconciliation."
@@ -1080,6 +1193,7 @@
       "text": "Ключ идентичности создаётся и хранится локально, не попадает в телеметрию, бандлы и обычный экспорт. Смена direct/VLESS сохраняет peer ID. Ключи и peer отзываются отдельно при удалении устройства.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#meshPreviewTracksPreparedPeerAndRejectsChangedRegistration",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/overlay-credential-retry.md",
         "native/engine-netbird/managed_state.go",
@@ -1102,7 +1216,7 @@
         "native/netbird-hosted/overlay_direct_test.go",
         "native/check_hosted_netbird_direct.sh"
       ],
-      "implementationScope": "Before registration, the owner syncs a distinct private attempt record bound to the namespace and both public keys. Native recovery suppresses setup material even when an older grant is presented. Controller recovery reads the private ownership and admission records without opening SDK keys. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
+      "implementationScope": "The local import preview and the locked write use the same registration decision. A changed receipt cannot silently switch the reviewed operation from reuse to enrollment or back. Before registration, the owner syncs a distinct private attempt record bound to the namespace and both public keys. Native recovery suppresses setup material even when an older grant is presented. Controller recovery reads the private ownership and admission records without opening SDK keys. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
       "remainingScope": "Physical provider peer continuity through changes of transport and separate key and peer retirement."
     },
     {
@@ -1122,6 +1236,8 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
+        "native/engine-netbird/report_echo_counts_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#recentEchoSummarySurvivesPagingAndExpiresWithoutANewRequest",
         "docs/implementation-status.md#browser-sign-in-and-network-recovery",
         "native/engine-netbird/local_peer_service.go",
         "native/engine-netbird/local_peer_service_test.go",
@@ -1135,9 +1251,13 @@
         "native/netbird-hosted/overlay_urltest_test.go",
         "native/netbird-hosted/overlay_direct_test.go",
         "native/netbird-hosted/overlay_wire_test.go",
-        "native/check_hosted_netbird_direct.sh"
+        "native/check_hosted_netbird_direct.sh",
+        "native/engine-netbird/outbound.go",
+        "docs/netbird-diagnostic-lifecycle.md",
+        "docs/TESTING.md#late-network-results-and-registration-receipts",
+        "native/engine-netbird/diagnostic_deadline_test.go"
       ],
-      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Page requests are independent for peer and result lists. Late confirmation is scoped to the most recent request and owner. A retired page action cannot send a command on a replacement page or network. Paging never starts a probe. An isolated SDK test requires a live ICMP response and a separate empty TCP connection to the entire single-peer roster via VLESS. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. Assigned resource checks expire independently after 120 seconds. Repeated snapshots of the same observation keep their original deadline. Neither timer issues a probe. Local plans may opt into one manual TCP connection to a uniquely assigned peer. A new network can replace queued page reads immediately. The SDK job checks the roster limit both at admission and before a service check. A shrinking oversized roster retains partial ICMP results and the continuation cursor. Android reports this separately from ICMP and expires it on screen. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
+      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Page requests are independent for peer and result lists. Late confirmation is scoped to the most recent request and owner. A retired page action cannot send a command on a replacement page or network. Paging never starts a probe. An isolated SDK test requires a live ICMP response and a separate empty TCP connection to the entire single-peer roster via VLESS. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. Assigned resource checks expire independently after 120 seconds. Repeated snapshots of the same observation keep their original deadline. Neither timer issues a probe. Local plans may opt into one manual TCP connection to a uniquely assigned peer. A new network can replace queued page reads immediately. The SDK job checks the roster limit both at admission and before a service check. A shrinking oversized roster retains partial ICMP results and the continuation cursor. Android reports this separately from ICMP and expires it on screen. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery. On an interface change the native client clears the peer and diagnostic selections, including request receipts, even if the continuation cursor was already empty. A 17-peer test verifies the first page after resampling and after a new job.",
       "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Live ICE, handshake, counters and assigned-resource availability under real handover, large-roster checks, plus exact Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
     },
     {
@@ -1307,8 +1427,11 @@
         "app/src/main/kotlin/io/syn443/android/vpn/HomeWiFiHandshake.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/HomeWiFiMonitor.kt",
         "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt",
-        "native/bridge/private_adaptive_hub_test.go"
-      ]
+        "native/bridge/private_adaptive_hub_test.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt"
+      ],
+      "implementationScope": "In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode."
     },
     {
       "id": "MODE-04",
@@ -1736,7 +1859,9 @@
       "text": "Пассивные симптомы реальных соединений и активные пробы сопоставляются по path/intent/network/config, без истории сайтов и содержимого пользовательского трафика. Системная ошибка, отказ target и proxy failure имеют разные evidence. Серверный мониторинг дополняет, но не заменяет локальные проверки с телефона.",
       "status": "partial",
       "evidence": [
-        "docs/managed-adaptive-runtime.md#recovery-capacity-and-passive-symptoms"
+        "docs/managed-adaptive-runtime.md#recovery-capacity-and-passive-symptoms",
+        "docs/TESTING.md#late-network-results-and-registration-receipts",
+        "native/patches/sing-box.patch"
       ],
       "remainingScope": "Local adaptive TCP admission and passive recheck source only. Exact Actions/native race/Android/device acceptance, common SDK/diagnostic/telemetry governor, broader modes and failure correlation remain separate requirements."
     },
@@ -2034,9 +2159,12 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteExplanation.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManualRouteAnswer.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManualRouteControl.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/ManualRouteExplanationTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ManualRouteExplanationTest.kt",
+        "native/bridge/local_groups.go",
+        "native/bridge/local_groups_test.go"
       ],
-      "remainingScope": "The phone explains compiled rules, DNS and static detours. A successful current probe can identify a selected proxy chain and its logical exit, with a separate confirmed adaptive graph path. Authored rule IDs, independent public egress address evidence and native-only predicates remain open."
+      "remainingScope": "The phone explains compiled rules, DNS and static detours. A successful current probe can identify a selected proxy chain and its logical exit, with a separate confirmed adaptive graph path. Authored rule IDs, independent public egress address evidence and native-only predicates remain open.",
+      "implementationScope": "Local automatic group status resolves the next verified TCP and UDP candidates independently after failed dials, without initiating a new scan."
     },
     {
       "id": "ROUTE-03",
@@ -2059,9 +2187,12 @@
         "app/src/main/kotlin/io/syn443/android/vpn/PolicyCheckSnapshot.kt",
         "app/src/main/kotlin/io/syn443/android/support/DiagnosticProjection.kt",
         "app/src/androidTest/kotlin/io/syn443/android/HealthChecksTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt"
       ],
-      "implementationScope": "Android distinguishes platform-reported NXDOMAIN, SERVFAIL, REFUSED, NOERROR without addresses, other response codes, resolver errors and deadline expiry. The current Internet health result is scoped to its VPN generation, network and policy activation. Support export retains fixed counts.",
+      "implementationScope": "Android distinguishes platform-reported NXDOMAIN, SERVFAIL, REFUSED, NOERROR without addresses, other response codes, resolver errors and deadline expiry. The current Internet health result is scoped to its VPN generation, network and policy activation. Support export retains fixed counts. In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode.",
       "remainingScope": "DNS cache ownership and in-flight requests across selector changes, production route timing and raw protocol metrics remain to be verified."
     },
     {
@@ -2376,14 +2507,19 @@
       "text": "Подробность не равна записи каждого пользовательского соединения. Допускаются счётчики по непрозрачному профилю/правилу и классу ошибки. Чтобы искать единичный баг, включается диагностическое окно с явным сроком, фильтром устройства и дополнительной очисткой.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#localActivityExpiredMarkReturnsToExplanationFromLastRule",
         "docs/technical-telemetry.md#review-a-signed-diagnostics-request",
+        "docs/local-route-migration.md",
+        "native/bridge/local_activity_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteActivityTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowPanelTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowCountersTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt"
       ],
-      "implementationScope": "Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
+      "implementationScope": "The comparison shows the reason for a lost or expired mark even after scrolling to the last rule. Local route comparison uses in-memory per-rule counts without recording individual connections or including the window in uploads. Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
       "remainingScope": "Hosted execution, live device delivery and authorized support readback with operational abuse and retention checks remain open."
     },
     {
@@ -2671,12 +2807,16 @@
       "text": "Пользователь видит одно короткое объяснение, доступность нужных функций и действие: повторить, войти в Wi-Fi/аккаунт, разблокировать, обновить, создать incident. Технические детали доступны отдельно. Status Online не показывается только потому, что VpnService запущен; неизвестная/устаревшая диагностика и partial access не скрываются.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#foregroundPollRejectsThePriorReplyWhenStopAndStartShareAFrame",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#foregroundPollStopsWithoutFramesAndDiscardsAnOldOpen",
         "docs/device-runtime-observations.md",
         "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
-        "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off"
+        "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#closedTransferExplainsHowToRestartWithoutReusingTheFile",
+        "docs/local-route-migration.md"
       ],
-      "implementationScope": "Home status distinguishes unconfirmed, limited, recovering and stopping states. An explicit connection awaiting valid policy displays an option to cancel, and a rejected Android foreground start shows an explicit retry.",
+      "implementationScope": "A fresh status poll owns each foreground visit, even when STOP and START share a frame. Late controller replies cannot restore the previous screen's controls. Home status distinguishes unconfirmed, limited, recovering and stopping states. An explicit connection awaiting valid policy displays an option to cancel, and a rejected Android foreground start shows an explicit retry.",
       "remainingScope": "Physical acceptance of the complete one-button flow and coverage of all incident and update actions remain open."
     },
     {
@@ -2744,9 +2884,18 @@
         "docs/mobile-admin-browser.md",
         "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AccountNavigationTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/ExpressiveNavigationTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ExpressiveNavigationTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt#compactPanelChoiceRequiresOneExplicitDestinationAndSupportsCancel",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt#panelChoiceCannotOutliveAccessSessionVisitOrComposition",
+        "docs/mobile-admin-bootstrap.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminUiBridge.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt"
       ],
-      "implementationScope": "The account button and application menu share one foreground, generation-bound lookup for a current administrative discovery grant. The controller checks the active device and session before returning a Custom Tab target. The signed-out service portal and explicit native login remain separate.",
+      "implementationScope": "The account button and application menu share one foreground, generation-bound lookup for a current administrative discovery grant. The controller checks the active device and session before returning a Custom Tab target. The signed-out service portal and explicit native login remain separate. On provisioned devices with panel access either shortcut offers an explicit choice of native administration or the web console. A cancelled or outdated choice opens neither destination. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. The screen rechecks a pending login on resume without a stop and retires a stale service selection. Denied inventory and an authoritative empty page remove the old card and shortcuts.",
       "remainingScope": "Verify role visibility with real browser and native sessions on a phone, including withdrawal during a live session. Complete the remaining native user administration workflows."
     },
     {
@@ -2796,9 +2945,25 @@
         "core/identity/src/main/kotlin/io/syn443/identity/AdminRevocationStatus.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminBlockControls.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminRevocationIpc.kt",
-        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt"
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt#compactPanelChoiceRequiresOneExplicitDestinationAndSupportsCancel",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt#panelChoiceCannotOutliveAccessSessionVisitOrComposition",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminPublicationDelta.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminPublicationDeltaTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminPublicationHistory.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminHandoffTest.kt",
+        "tools/fixtures/mobile_admin_api_test.go.txt",
+        "tools/admin_keycloak_control.py",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakPublication.kt",
+        "tools/fixtures/mobile_admin_signer_test.go.txt",
+        "tools/fixtures/mobile_admin_path_test.go.txt"
       ],
-      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time. A signed-in operator can choose an existing first device draft on an unassigned card, inspect its read-only projection and confirm one recipient. Creating a first draft remains a web action. The native inventory offers explicit account ID search, selection and owner-filtered device pages. It does not search by name or email. The device card can prepare a local rollback of individual overrides from the exact predecessor. It requires separate save, preview and publication. Restoration of arbitrary template and program changes is not included. The native card reads a time-limited, server-confirmed selection for the matching issued policy. It shows positions and observation time and removes the selection independently when its short lifetime ends. An optional report contains the measured selector and member positions with a bounded observation time. The device needs a separate opt-in and a matching live owner. The pinned Go and Kotlin interoperability check requires a valid projection and rejects a different member. The IPC test checks restore admission and malformed commands separately from the authorized coordinator test. An explicit mobile check reads the current diagnostic window and a separate action reads its seven counters. Replacement, expiration and session changes retire stale data. These reads do not request new collection. An explicit administrator read shows dated registration and managed peer outcomes separately, including for a known ID outside the active list. Revoked devices lose their visible card, favorite and configuration. User-scoped checks require membership before and after the read. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result.",
+      "implementationScope": "Native ID search, bounded paging and explicit card refresh retain the search and page. The selected ID and operator are rechecked before displaying configuration and runtime together. The assigned-device editor supports conflict comparison, explicit selection and local rebase with a fresh head and encrypted draft binding. The phone uses individual receipt deadlines on the current page and card, and distinguishes historical or untimed reports from current policy issues. A dated runtime summary shows the last observed VPN phase, build, network, engine state and policy. The client retires current status against both sample and receipt time. A signed-in operator can choose an existing first device draft on an unassigned card, inspect its read-only projection and confirm one recipient. Creating a first draft remains a web action. The native inventory offers explicit account ID search, selection and owner-filtered device pages. It does not search by name or email. The device card can prepare a local rollback of individual overrides from the exact predecessor. It requires separate save, preview and publication. Restoration of arbitrary template and program changes is not included. The native card reads a time-limited, server-confirmed selection for the matching issued policy. It shows positions and observation time and removes the selection independently when its short lifetime ends. An optional report contains the measured selector and member positions with a bounded observation time. The device needs a separate opt-in and a matching live owner. The pinned Go and Kotlin interoperability check requires a valid projection and rejects a different member. The IPC test checks restore admission and malformed commands separately from the authorized coordinator test. An explicit mobile check reads the current diagnostic window and a separate action reads its seven counters. Replacement, expiration and session changes retire stale data. These reads do not request new collection. An explicit administrator read shows dated registration and managed peer outcomes separately, including for a known ID outside the active list. Revoked devices lose their visible card, favorite and configuration. User-scoped checks require membership before and after the read. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result. On provisioned devices with panel access either shortcut offers an explicit choice of native administration or the web console. A cancelled or outdated choice opens neither destination. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. A mobile operator can compare the selected publication with its immediate predecessor. The controller checks both historical documents and returns a bounded summary of changes to field values, origins and restrictions, plus mode and deadline changes. The card clears it on a new selection, session change or refresh. No publication or local VPN action is performed. Hosted conformance connects the Android JVM to a TLS control API with PostgreSQL after real Keycloak OTP, and requires one scoped device and card. Its 54 signed administrator calls cover three publications, restoration, a denied draft after write withdrawal, a proof-bound refresh, an empty page and a forbidden exact card after scoped withdrawal. A separate client fetches the three signed policies and posts three committed reports over HTTPS with simulated health checks. A failed gate on a copy of its state restores the first policy. With no remaining grant the list itself must be forbidden. Signed expiry fences browser and read results in the controller. Physical administration remains separate. The screen rechecks a pending login on resume without a stop and retires a stale service selection. Denied inventory and an authoritative empty page remove the old card and shortcuts.",
       "remainingScope": "Full administration of profiles, policy and diagnostic actions and end-to-end testing with the intended operator and devices remain open."
     },
     {
@@ -2811,10 +2976,16 @@
         "docs/mobile-admin-native-ui.md",
         "docs/mobile-admin-controller.md",
         "docs/mobile-admin-control-api.md",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt#compactPanelChoiceRequiresOneExplicitDestinationAndSupportsCancel",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt#panelChoiceCannotOutliveAccessSessionVisitOrComposition",
+        "docs/mobile-admin-bootstrap.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt"
       ],
       "remainingScope": "Exact84 source/main CI and20 physical UI/intent/simulation cases are accepted. Real authenticated browser/Keycloak/MFA/device-card acceptance, full native quick administration, editing/push and one-hand UX remain separate gates.",
-      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent."
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent. On provisioned devices with panel access either shortcut offers an explicit choice of native administration or the web console. A cancelled or outdated choice opens neither destination. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN."
     },
     {
       "id": "MOB-04",
@@ -2845,9 +3016,27 @@
         "app/src/main/kotlin/io/syn443/android/admin/AdminRevocationIpc.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt",
-        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt"
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "tools/run_admin_keycloak.py",
+        "tools/admin_keycloak_realm.py",
+        "tools/test_admin_keycloak_runner.py",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakBrowser.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminHandoffTest.kt",
+        "tools/fixtures/mobile_admin_api_test.go.txt",
+        "tools/admin_keycloak_control.py",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakPublication.kt",
+        "tools/fixtures/mobile_admin_signer_test.go.txt",
+        "tools/fixtures/mobile_admin_path_test.go.txt"
       ],
-      "implementationScope": "The operation-reconciliation source extends exact owned mutation bytes with a fixed authenticated current-origin lookup/seal route, DPoP outer request hash and receipt actor/action/body/target binding. Separate live discovery/session/root/BOOT guards remain strict; stable encrypted editor aV2 ownership is not administrative authority. Original review deadlines and current pending CAS fence actual dispatch. The46 new JVM and29 Android roots and seven unchanged90% core-class gates remain source-pending. The native administrator uses a separate audience, scoped token and DPoP proof. A typed registration read does not use a device credential and cannot change registration. A fresh administrator proof and device-specific command carry the exact confirmation and original review ID once. A changed session cannot reuse the approval.",
+      "implementationScope": "The operation-reconciliation source extends exact owned mutation bytes with a fixed authenticated current-origin lookup/seal route, DPoP outer request hash and receipt actor/action/body/target binding. Separate live discovery/session/root/BOOT guards remain strict; stable encrypted editor aV2 ownership is not administrative authority. Original review deadlines and current pending CAS fence actual dispatch. The46 new JVM and29 Android roots and seven unchanged90% core-class gates remain source-pending. The native administrator uses a separate audience, scoped token and DPoP proof. A typed registration read does not use a device credential and cannot change registration. A fresh administrator proof and device-specific command carry the exact confirmation and original review ID once. A changed session cannot reuse the approval. Invitation writes use the active administrator session, a single-use review and a fresh proof. A change of session or service invalidates the review and cannot automatically replay a write. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. The hosted JVM fixture exercises the signed Android administrator protocol against an ephemeral HTTPS Keycloak with password, OTP and proof-bound refresh. The platform browser, keystore and deployed service remain separate checks. Hosted conformance connects the Android JVM to a TLS control API with PostgreSQL after real Keycloak OTP, and requires one scoped device and card. Its 54 signed administrator calls cover three publications, restoration, a denied draft after write withdrawal, a proof-bound refresh, an empty page and a forbidden exact card after scoped withdrawal. A separate client fetches the three signed policies and posts three committed reports over HTTPS with simulated health checks. A failed gate on a copy of its state restores the first policy. With no remaining grant the list itself must be forbidden. Signed expiry fences browser and read results in the controller. Physical administration remains separate.",
       "remainingScope": "Live administrator login, server grants, MFA challenges, publication, reconciliation and physical withdrawal acceptance remain open. Controller death requires a new administrator login."
     },
     {
@@ -2866,6 +3055,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/RuntimeObservationDiskTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/RuntimeObservation.kt",
         "tools/runtime_selector_interop.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminAssignment.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminDiagnosticControls.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminDiagnosticView.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt",
@@ -2875,9 +3065,19 @@
         "app/src/main/kotlin/io/syn443/android/admin/AdminAccessControls.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminAccessReceipt.kt",
         "app/src/main/kotlin/io/syn443/android/admin/AdminAccessView.kt",
-        "core/identity/src/main/kotlin/io/syn443/identity/AdminRevocationStatus.kt"
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminRevocationStatus.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminPublicationDelta.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminPublicationDeltaTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminPublicationHistory.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakPublication.kt",
+        "tools/fixtures/mobile_admin_signer_test.go.txt",
+        "tools/fixtures/mobile_admin_path_test.go.txt",
+        "tools/fixtures/mobile_admin_api_test.go.txt",
+        "tools/admin_keycloak_control.py",
+        "docs/mobile-admin-bootstrap.md"
       ],
-      "implementationScope": "v89 source-pending names one assigned recipient and shows base/compared revisions, bounded differences and explicitly requested value/provenance fragments. Confirmed resolution updates only the exact local proposal/CAS; server draft, preview and publication stay separate. Preview diff does not renew review, dirty text cannot open an old diff, and administration does not mutate the phone VPN identity/desired state. An optional report contains the measured selector and member positions with a bounded observation time. The device needs a separate opt-in and a matching live owner. The pinned Go and Kotlin interoperability check requires a valid projection and rejects a different member. An explicit mobile check reads the current diagnostic window and a separate action reads its seven counters. Replacement, expiration and session changes retire stale data. These reads do not request new collection. An explicit administrator read shows dated registration and managed peer outcomes separately, including for a known ID outside the active list. Revoked devices lose their visible card, favorite and configuration. User-scoped checks require membership before and after the read.",
+      "implementationScope": "v89 source-pending names one assigned recipient and shows base/compared revisions, bounded differences and explicitly requested value/provenance fragments. Confirmed resolution updates only the exact local proposal/CAS; server draft, preview and publication stay separate. Preview diff does not renew review, dirty text cannot open an old diff, and administration does not mutate the phone VPN identity/desired state. An optional report contains the measured selector and member positions with a bounded observation time. The device needs a separate opt-in and a matching live owner. The pinned Go and Kotlin interoperability check requires a valid projection and rejects a different member. An explicit mobile check reads the current diagnostic window and a separate action reads its seven counters. Replacement, expiration and session changes retire stale data. These reads do not request new collection. An explicit administrator read shows dated registration and managed peer outcomes separately, including for a known ID outside the active list. Revoked devices lose their visible card, favorite and configuration. User-scoped checks require membership before and after the read. A mobile operator can compare the selected publication with its immediate predecessor. The controller checks both historical documents and returns a bounded summary of changes to field values, origins and restrictions, plus mode and deadline changes. The card clears it on a new selection, session change or refresh. Comparing revisions makes no changes. The separate hosted sequence publishes the selected device draft, changes a timeout and restores the previous settings in a new revision. It cannot attest activation on a phone.",
       "remainingScope": "Live assigned-device mutation, physical comparison/editor acceptance, complete source/effective-policy/history/diagnosis views and broad pilot rollout remain open. Initial assignment uses the web panel; typed compilation, server authorization and definitive unknown-outcome reconciliation remain separate gates."
     },
     {
@@ -2937,10 +3137,26 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "docs/mobile-admin-bootstrap.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminHandoffTest.kt",
+        "tools/fixtures/mobile_admin_api_test.go.txt",
+        "tools/admin_keycloak_control.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminUiBridge.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakPublication.kt",
+        "tools/fixtures/mobile_admin_signer_test.go.txt",
+        "tools/fixtures/mobile_admin_path_test.go.txt"
       ],
       "remainingScope": "Live role and scope changes, renewed MFA and full capability refresh require acceptance.",
-      "implementationScope": "v88 source-pending layer operations recheck current signed metadata, owner/session/clock and server denial. Revocation or uncertain transport preserves the encrypted exact pending envelope but never schedules retries or reuses device VPN credentials. A changed session or missing device membership drops in-flight status and user-scoped documents. Permission denial cannot be interpreted as registration withdrawal. A session or scope change discards the approval and stale write results. A missing receipt can trigger only a new, explicit status check."
+      "implementationScope": "v88 source-pending layer operations recheck current signed metadata, owner/session/clock and server denial. Revocation or uncertain transport preserves the encrypted exact pending envelope but never schedules retries or reuses device VPN credentials. A changed session or missing device membership drops in-flight status and user-scoped documents. Permission denial cannot be interpreted as registration withdrawal. A session or scope change discards the approval and stale write results. A missing receipt can trigger only a new, explicit status check. Invitation writes use the active administrator session, a single-use review and a fresh proof. A change of session or service invalidates the review and cannot automatically replay a write. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. Hosted conformance connects the Android JVM to a TLS control API with PostgreSQL after real Keycloak OTP, and requires one scoped device and card. Its 54 signed administrator calls cover three publications, restoration, a denied draft after write withdrawal, a proof-bound refresh, an empty page and a forbidden exact card after scoped withdrawal. A separate client fetches the three signed policies and posts three committed reports over HTTPS with simulated health checks. A failed gate on a copy of its state restores the first policy. With no remaining grant the list itself must be forbidden. Signed expiry fences browser and read results in the controller. Physical administration remains separate. The screen rechecks a pending login on resume without a stop and retires a stale service selection. Denied inventory and an authoritative empty page remove the old card and shortcuts."
     },
     {
       "id": "MOB-08",
@@ -2963,10 +3179,30 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminNativeUiTest.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDevice.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/InvitationProtocol.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationWireTest.kt",
+        "tools/fixtures/mobile_invitation_interop_test.go.txt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationReturnTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationPrivacyTest.kt"
       ],
-      "remainingScope": "Native invitation creation, approval, withdrawal and explicit copying remain open, along with physical acceptance on isolated test registrations.",
-      "implementationScope": "A read-only check shows the dated SYN443 registration state and managed NetBird outcome for an exact ID, even after the registration leaves the active inventory. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result."
+      "remainingScope": "Verify both phones with an isolated live invitation, QR scanning, system clipboard preview and registration withdrawal using a disposable registration.",
+      "implementationScope": "A read-only check shows the dated SYN443 registration state and managed NetBird outcome for an exact ID, even after the registration leaves the active inventory. A fresh card lookup and typed device ID can request withdrawal of one registration. The app binds it to a single review and checks status explicitly after an uncertain result. The administrator prepares and issues a time-limited invitation, reviews its current status, confirms a device key with six digits and can revoke the invitation independently of the registration. QR rendering is local. Copying is explicit and the app does not send the link to a third party. A one-owner lookup can prepare a review for the first device. The signed service revision and server deadline bound the separate issue request. Manual entry remains explicit."
     },
     {
       "id": "CHAT-01",
@@ -3375,22 +3611,83 @@
         "docs/manual-enrollment.md",
         "app/src/main/kotlin/io/syn443/android/InvitationScannerActivity.kt",
         "app/src/androidTest/kotlin/io/syn443/android/InvitationScannerTest.kt",
-        "tools/run_invitation_camera_permission.py"
+        "tools/run_invitation_camera_permission.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationWireTest.kt",
+        "tools/fixtures/mobile_invitation_interop_test.go.txt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationReturnTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationPrivacyTest.kt"
       ],
-      "implementationScope": "Local QR decoding, URI and paste share the invitation preview. Camera access is requested on an explicit scan. Cancellation and denial preserve manual enrollment.",
+      "implementationScope": "Local QR decoding, URI and paste share the invitation preview. Camera access is requested on an explicit scan. Cancellation and denial preserve manual enrollment. The administrator can show the enrollment URI as a local QR or explicitly copy the identical URI. Oversized links have a copy option. A one-owner lookup can prepare a review for the first device. The signed service revision and server deadline bound the separate issue request. Manual entry remains explicit.",
       "remainingScope": "Verify an optical read of a newly issued invitation on a clean physical device and the full claim, pairing and policy delivery flow."
     },
     {
       "id": "BOOT-07",
       "text": "Приглашение выпускает администратор для конкретного существующего пользователя/профиля получателя, разрешённых назначений и одного нового устройства. Сервер не создаёт полномочия по переданному телефоном userId, role или URL произвольного конфига. Ручная привязка обходит Keycloak для конечного пользователя, но не проверку выданного доступа.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md"
+      ],
+      "remainingScope": "Verify the live grant and account limits with a test recipient and confirm one additional enrollment only.",
+      "implementationScope": "The administrator prepares and issues a time-limited invitation, reviews its current status, confirms a device key with six digits and can revoke the invitation independently of the registration."
     },
     {
       "id": "BOOT-08",
       "text": "Предлагаемая форма: `syn443://enroll?v=1&server=https%3A%2F%2Fvpn.example.com&code=EXAMPLE_NOT_A_TOKEN`. Реальный code - случайный непрозрачный секрет не менее 128 бит энтропии, одноразовый; начальный TTL 10 минут с настройкой серверной политики. В ссылке нет VLESS UUID, VPN-пароля, подписочного URL, персональных данных или токена администратора.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md"
+      ],
+      "remainingScope": "Confirm effective server TTL policy, expiry and single consumption on a separate physical recipient.",
+      "implementationScope": "The client accepts the signed versioned enrollment link and prepares a 1-10 minute issue request using trusted time. The server owns the single-use token and absolute expiry."
     },
     {
       "id": "BOOT-09",
@@ -3401,8 +3698,32 @@
     {
       "id": "BOOT-10",
       "text": "Телефон создаёт ключ устройства и предъявляет доказательство владения. Если приглашение заранее не связано с проверенным ключом устройства, по умолчанию требуется подтверждение привязки администратором со сверкой короткого кода/отпечатка, показанного на телефоне. Это защищает от завершения регистрации первым перехватившим ссылку. До подтверждения VPN-секреты не выдаются.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationDialog.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminController.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationReview.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminInvitationWire.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminInvitationProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "docs/mobile-admin-control-api.md",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationIpc.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminInvitationLink.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationIpcTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationLinkTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminInvitationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationGoConformanceTest.kt",
+        "docs/mobile-admin-native-ui.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/InvitationProtocol.kt"
+      ],
+      "remainingScope": "Verify comparison, denial of a foreign claimant and completion in a live two-device test.",
+      "implementationScope": "The receiving phone proves possession of its key and shows a matching thumbprint and comparison code only on its private account screen. The administrator submits both against a reviewed invitation."
     },
     {
       "id": "BOOT-11",
@@ -3563,8 +3884,11 @@
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/HomeWiFiHandshake.kt",
         "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt",
-        "core/policy/src/test/kotlin/io/syn443/policy/AdaptivePolicyTest.kt"
-      ]
+        "core/policy/src/test/kotlin/io/syn443/policy/AdaptivePolicyTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt"
+      ],
+      "implementationScope": "In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode."
     },
     {
       "id": "SEC-03",
@@ -3690,10 +4014,18 @@
         "docs/host-lifecycle.md",
         "docs/managed-policy.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/non-lte-acceptance-20261115.md"
+        "docs/non-lte-acceptance-20261115.md",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#lateMarkerDenialCannotFenceStopOrItsReplacementConnect",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnStatusPresentation.kt",
+        "tools/run_vpn_competing.py",
+        "tools/test_vpn_competing_driver.py",
+        "tools/run_vpn_revocation.py"
       ],
-      "implementationScope": " The dated2026-11-15 checkpoint records exact accepted source, CI and physical/live scope; statuses remain partial.",
-      "remainingScope": " Full normative clauses and excluded physical/operational gates remain required."
+      "implementationScope": "The November 2026 checkpoint records earlier source, CI and physical scope. The controller records VPN permission loss with the Off intent and rejects older lifecycle events. The emulator gate checks the retained cause across controller death, the explicit Connect and Disconnect buttons, a new process and real proxy traffic. The system permission dialog remains a physical check.",
+      "remainingScope": "Full normative clauses and excluded physical/operational gates remain required. These include physical permission transfer, startup and lifecycle scenarios across supported devices."
     },
     {
       "id": "ENG-02",
@@ -3705,10 +4037,18 @@
         "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
         "tools/run_route_lifecycle.py",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/non-lte-acceptance-20261115.md"
+        "docs/non-lte-acceptance-20261115.md",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt#lateMarkerDenialCannotFenceStopOrItsReplacementConnect",
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnStatusPresentation.kt",
+        "tools/run_vpn_competing.py",
+        "tools/test_vpn_competing_driver.py",
+        "tools/run_vpn_revocation.py"
       ],
-      "implementationScope": " The dated2026-11-15 checkpoint records exact accepted source, CI and physical/live scope; statuses remain partial.",
-      "remainingScope": " Full normative clauses and excluded physical/operational gates remain required."
+      "implementationScope": "The November 2026 checkpoint records earlier source, CI and physical scope. The controller records VPN permission loss with the Off intent and rejects older lifecycle events. The emulator gate checks the retained cause across controller death, the explicit Connect and Disconnect buttons, a new process and real proxy traffic. The system permission dialog remains a physical check.",
+      "remainingScope": "Full normative clauses and excluded physical/operational gates remain required. These include physical permission transfer, startup and lifecycle scenarios across supported devices."
     },
     {
       "id": "ENG-03",
@@ -3743,7 +4083,8 @@
       "text": "Native host ABI/Go toolchain/16KiB, adapter contracts и package inputs фиксируются lock/manifests; чистая сборка и SBOM/license inventory обязательны. Перед переносом исправлений XHTTP/NetBird из форка инвентаризируются патчи, зависимости, лицензии и доказанные regression tests; непроверенные изменения не объявляются готовыми исправлениями. Нельзя заменить движок на upstream latest без conformance matrix, optional-outbound startup, сетевых/native teardown regressions. Наличие поддержки в форке не подтверждает произвольный upstream; новая UI-оболочка не устраняет fail-fast native startup по REC-03. Лицензионная совместимость и способ поставки исходников подтверждаются до релиза.",
       "status": "partial",
       "evidence": [
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/engine-maintenance.md"
       ],
       "implementationScope": "Embedded isolated adapters, source locks, alignment and reproducible native/Android tests.",
       "remainingScope": "Complete capabilities/version/SBOM/release/update and physical acceptance."
@@ -3867,9 +4208,22 @@
         "app/src/androidTest/kotlin/io/syn443/android/PackagedSshFixture.kt",
         "tools/run_packaged_ssh.py",
         "tools/test_run_packaged_ssh.py",
-        "tools/packaged_ssh_fixture/main.go"
+        "tools/packaged_ssh_fixture/main.go",
+        "native/bridge/wireguard_dns_wire_test.go",
+        "native/bridge/wireguard_replies_wire_test.go",
+        "native/bridge/local_groups.go",
+        "native/bridge/local_groups_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#packagedXhttpCarriesSecondUidIpv6ThroughTun",
+        "app/src/androidTest/kotlin/io/syn443/android/XhttpDnsWitness.kt",
+        "tools/packaged_ssh_fixture/tun.go",
+        "tools/run_packaged_instrumentation.py",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt"
       ],
-      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated API 35 check requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination.",
+      "implementationScope": "The wire matrix additionally requires imported XHTTP options on h2 with an observed uplink, one target echo and a denied identity in both stream-one and packet-up modes. The Android dual-stack fixture checks UID-bound UDP over IPv6. An IPv4 SSH entry must reach an IPv6-only TCP target. The IPv6-only DNS fixture exercises HTTPS CONNECT and SOCKS5 UDP. Signed Wi-Fi failover must transport a separate UID IPv6 TCP response over the measured reserve. The SSH to XHTTP loopback fixture requires UDP and TCP DNS over IPv6, host-key refusal and VLESS identity refusal. The H3 carrier case requires a VLESS entry, a distinct UDP source, a stable port and a single AAAA answer from an IPv6-only resolver. Independent entry and exit denials must stop before DNS delivery. A dedicated check on APIs 29, 35 and 37 requires the packaged VLESS to SSH path, one pinned forwarding channel, rejection before authentication on pin mismatch and no direct dial to either destination. A hosted dual-stack WireGuard peer verifies three uncached AAAA exchanges through an actual URLTest-selected VLESS carrier, including NXDOMAIN and recovery with a different address. The physical DNS control receives no private query. Local automatic group status resolves the next verified TCP and UDP candidates independently after failed dials, without initiating a new scan. The packaged lifecycle gate requires a separate UID to receive an AAAA answer via the VPN, pinned SSH and XHTTP over h2. It checks VLESS UDP framing for an IPv6 destination and requires the wrong host key to fail before authentication. The test resolver is synthetic. A manual selector change must still belong to the same intent and reviewed profile when applied.",
       "remainingScope": "Physical endpoint and handover checks, and coverage of the full declared transport matrix remain open."
     },
     {
@@ -3965,9 +4319,10 @@
         "native/build_engine.sh",
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py",
-        "native/netbird-hosted/overlay_urltest_test.go"
+        "native/netbird-hosted/overlay_urltest_test.go",
+        "native/netbird-hosted/overlay_diagnostics_test.go"
       ],
-      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The isolated SDK gate requires an unavailable URLTest member and two working VLESS entrances. After losing the observed winner, the same SDK must deliver a new nonce through the survivor with independent receiver progress. Removing both must block delivery until Direct is explicitly selected.",
       "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {
@@ -4009,9 +4364,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/PeerStartGateTest.kt",
-        "docs/android-acceptance-network.md"
+        "docs/android-acceptance-network.md",
+        "native/engine-netbird/outbound.go"
       ],
-      "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Same-owner network changes additionally require the cache and stability regression gates. Live provider roster coverage and physical handover acceptance remain open."
+      "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Same-owner network changes additionally require the cache and stability regression gates. Live provider roster coverage and physical handover acceptance remain open.",
+      "implementationScope": "On an interface change the native client clears the peer and diagnostic selections, including request receipts, even if the continuation cursor was already empty. A 17-peer test verifies the first page after resampling and after a new job."
     },
     {
       "id": "AC17",
@@ -4186,9 +4543,33 @@
       "evidence": [
         "docs/mobile-admin-browser.md",
         "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt",
-        "docs/mobile-admin-browser.md#mobile-pilot"
+        "docs/mobile-admin-browser.md#mobile-pilot",
+        "docs/mobile-admin-bootstrap.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminServiceEntry.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ServiceAdminEntryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminServiceBridgeTest.kt",
+        "tools/run_admin_keycloak.py",
+        "tools/admin_keycloak_realm.py",
+        "tools/test_admin_keycloak_runner.py",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakBrowser.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakFixture.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminPublicationDelta.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminPublicationDeltaTest.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminPublicationHistory.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminControllerTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminHandoffTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminControlTest.kt",
+        "tools/fixtures/mobile_admin_api_test.go.txt",
+        "tools/admin_keycloak_control.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminActivity.kt",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminUiBridge.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminOperationRouteTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminKeycloakPublication.kt",
+        "tools/fixtures/mobile_admin_signer_test.go.txt",
+        "tools/fixtures/mobile_admin_path_test.go.txt"
       ],
-      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent. A physical operator used the web console to assign and restore policies for a separate emulator.",
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent. A physical operator used the web console to assign and restore policies for a separate emulator. A signed saved service can offer a separate native sign-in before enrollment. The controller pins that selection through browser return, rechecks it for each request and opens the signed web origin without a device hint. This path does not control the local VPN. The hosted JVM fixture exercises the signed Android administrator protocol against an ephemeral HTTPS Keycloak with password, OTP and proof-bound refresh. The platform browser, keystore and deployed service remain separate checks. A mobile operator can compare the selected publication with its immediate predecessor. The controller checks both historical documents and returns a bounded summary of changes to field values, origins and restrictions, plus mode and deadline changes. The card clears it on a new selection, session change or refresh. No publication or local VPN action is performed. Hosted conformance connects the Android JVM to a TLS control API with PostgreSQL after real Keycloak OTP, and requires one scoped device and card. Its 54 signed administrator calls cover three publications, restoration, a denied draft after write withdrawal, a proof-bound refresh, an empty page and a forbidden exact card after scoped withdrawal. A separate client fetches the three signed policies and posts three committed reports over HTTPS with simulated health checks. A failed gate on a copy of its state restores the first policy. With no remaining grant the list itself must be forbidden. Signed expiry fences browser and read results in the controller. Physical administration remains separate. The screen rechecks a pending login on resume without a stop and retires a stale service selection. Denied inventory and an authoritative empty page remove the old card and shortcuts.",
       "remainingScope": "Requalify with current release builds and a second physical device. Full native administration remains open."
     },
     {
@@ -4715,9 +5096,12 @@
         "core/policy/src/main/kotlin/io/syn443/policy/HomeWiFiProof.kt",
         "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt#actualTLSRequiresBoundSocketTrustedHostnameAndMatchingLeafPin",
         "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt#staleHomeProofCannotCrossLinkAuthorityTimeOrRetryBudget",
-        "core/policy/src/test/kotlin/io/syn443/policy/AdaptivePolicyTest.kt#signedHomeProofRequiresExactCapabilityPrivateAddressAndCanonicalLeafPin"
+        "core/policy/src/test/kotlin/io/syn443/policy/AdaptivePolicyTest.kt#signedHomeProofRequiresExactCapabilityPrivateAddressAndCanonicalLeafPin",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt"
       ],
-      "implementationScope": "The home proof uses a bound TLS socket with a trusted hostname and matching leaf key pin. Tests reject wrong names, wrong pins, unbound sockets and stale link observations. A real cloned SSID or BSSID and rejection of plaintext credentials on every untrusted first hop still need verification."
+      "implementationScope": "The home proof uses a bound TLS socket with a trusted hostname and matching leaf key pin. Tests reject wrong names, wrong pins, unbound sockets and stale link observations. A real cloned SSID or BSSID and rejection of plaintext credentials on every untrusted first hop still need verification. In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode."
     },
     {
       "id": "AC70",

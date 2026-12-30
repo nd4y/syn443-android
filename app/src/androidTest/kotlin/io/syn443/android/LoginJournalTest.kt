@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
@@ -259,6 +260,142 @@ class LoginJournalTest {
             assertEquals(LoginPhase.SIGNED_OUT,signedOut.phase)
         }
     }
+    private val providerDeadline=1_800_000_060_000L
+    private fun stageSubscriptionExpiry(f:Fixture):Pair<LoginIntent,AssignmentState> {
+        val initial=registered(f)
+        val envelope="synthetic-subscription-policy"
+        val target=LoginRecovery.policyCached(initial,initial.generation,Identity.hash(envelope.toByteArray()),initial.protectedHash)
+        val staged=assignment(initial).copy(journal=Journal(phase="prepared",desired=envelope,candidate=envelope,
+            maxRevision=7,activationGeneration=2))
+        f.journal.prepareAssignment(initial,staged,target,subscriptionUntilMs=providerDeadline).use {
+            assertEquals(providerDeadline,it.subscriptionUntilMs)
+            f.journal.commitAssignment(initial,it)
+        }
+        // A crash before intent acknowledgement must not identify the new policy as the old one.
+        assertNull(checkNotNull(f.journal.readAssignmentWithExpiry(initial)).subscriptionUntilMs)
+        return f.journal.commit(initial,target) to staged
+    }
+
+    @Test fun subscriptionExpiryFollowsOnlyExplicitTransitionsOfTheSelectedEnvelope() = withFixture {f->
+        val (login,staged)=stageSubscriptionExpiry(f)
+        val store=f.journal
+        val assignmentFile=File(f.directory,"assignment.bin")
+        val firstSlot=assignmentFile.readBytes()
+        fun cold(s:LoginIntent=login)=checkNotNull(LoginJournal(context,f.name).readAssignmentWithExpiry(s))
+        assertEquals(providerDeadline,cold().subscriptionUntilMs)
+        assertEquals("AssignmentSnapshot([redacted])",cold().toString())
+        val applying=staged.copy(journal=staged.journal.copy(phase="applying"),applyBoot=1,applyDeadlineElapsed=10_000)
+        val active=staged.copy(journal=staged.journal.copy(phase="committed",active=staged.journal.desired,candidate=null))
+        val observed=active.copy(time=TrustedTime(1,2_000,1_800_000_001_000,1_800_000_002_000))
+        for(state in listOf(applying,active,observed)) {
+            store.prepareAssignment(login,state,login,carrySubscriptionExpiry=true).use {
+                assertEquals(providerDeadline,it.subscriptionUntilMs)
+                store.commitAssignment(login,it)
+            }
+            val restored=cold()
+            assertEquals(state,restored.state)
+            assertEquals(providerDeadline,restored.subscriptionUntilMs)
+        }
+        for(changed in listOf(observed.journal.copy(activationGeneration=3),
+            observed.journal.copy(active="different",desired="different"),
+            observed.journal.copy(phase="rolled_back",active="previous"))) {
+            store.prepareAssignment(login,observed.copy(journal=changed),login,carrySubscriptionExpiry=true).use {
+                assertNull(it.subscriptionUntilMs)
+            }
+        }
+
+        // A v2 realm transition wraps two independent v1 records. Only the selected
+        // slot identifies the receipt, never the outer file or its first record.
+        val selected=assignmentFile.readBytes()
+        val selector=Identity.hash(("SYN443-ASSIGNMENT-1\n${f.name}\n${login.generation}\n${login.authority}\n"+
+            "${login.deviceId}\n${login.thumbprint}").toByteArray(Charsets.US_ASCII)).toByteArray(Charsets.US_ASCII)
+        val other=Identity.random().toByteArray(Charsets.US_ASCII)
+        assignmentFile.writeBytes(ByteBuffer.allocate(5+other.size+selector.size+firstSlot.size+selected.size)
+            .put(2.toByte()).putInt(firstSlot.size).put(other).put(selector).put(firstSlot).put(selected).array())
+        assertEquals(observed,cold().state)
+        assertEquals(providerDeadline,cold().subscriptionUntilMs)
+        val intent=File(f.directory,"intent.json")
+        for(changed in listOf(login.copy(ownerTag=Identity.random()),login.copy(reauthRevision=1),
+            login.copy(policyHash=Identity.random()))) {
+            intent.writeText(LoginRecovery.encode(changed))
+            val restored=cold(changed)
+            assertEquals(observed,restored.state)
+            assertNull(restored.subscriptionUntilMs)
+        }
+        intent.writeText(LoginRecovery.encode(login))
+        assertEquals(providerDeadline,cold().subscriptionUntilMs)
+        store.commit(login,LoginRecovery.cancel(login,login.generation))
+        assertFalse(File(f.directory,"subscription-expiry.bin").exists())
+        reason(LoginStorageFailure.STALE) {store.readAssignmentWithExpiry(login)}
+    }
+
+    @Test fun emptyDeliveryInvalidatesSubscriptionExpiryBeforeCleanupAndFencesLateCarry() = withFixture {f->
+        val (login,state)=stageSubscriptionExpiry(f)
+        val marker=File(f.directory,"subscription-expiry.bin")
+        val prior=marker.readBytes()
+        val store=f.journal
+        store.prepareAssignment(login,state,login,carrySubscriptionExpiry=true).use {late->
+            assertEquals(providerDeadline,late.subscriptionUntilMs)
+            val other=LoginJournal(context,f.name)
+            val token=store.captureDiagnosticFence(login)
+            assertFalse(other.ownsDiagnosticFence(token))
+            other.prepareAssignment(login,state,login,subscriptionUntilMs=null).use {
+                assertNull(it.subscriptionUntilMs)
+                assertTrue(store.ownsDiagnosticFence(token))
+                other.commitAssignment(login,it)
+            }
+            assertFalse(store.ownsDiagnosticFence(token))
+            assertFalse(marker.exists())
+            // Simulate process death after the same envelope was sealed again
+            // but before removal of the optional receipt.
+            marker.writeBytes(prior)
+            val restored=checkNotNull(LoginJournal(context,f.name).readAssignmentWithExpiry(login))
+            assertEquals(state,restored.state)
+            assertNull(restored.subscriptionUntilMs)
+            reason(LoginStorageFailure.STALE) {store.commitAssignment(login,late)}
+            assertNull(checkNotNull(other.readAssignmentWithExpiry(login)).subscriptionUntilMs)
+        }
+        store.prepareAssignment(login,state,login,carrySubscriptionExpiry=true).use {assertNull(it.subscriptionUntilMs)}
+        store.prepareAssignment(login,state,login,subscriptionUntilMs=providerDeadline).use {
+            store.commitAssignment(login,it)
+        }
+        val oldApkMarker=marker.readBytes()
+        store.prepareAssignment(login,state).use {store.commitAssignment(login,it)}
+        marker.writeBytes(oldApkMarker)
+        assertNull(checkNotNull(store.readAssignmentWithExpiry(login)).subscriptionUntilMs)
+        assertEquals(state,store.readAssignment(login))
+    }
+
+    @Test fun unreadableSubscriptionExpiryLeavesTheLegacyAssignmentUsable() = withFixture {f->
+        val (login,state)=stageSubscriptionExpiry(f)
+        val store=f.journal
+        val credentials=store.readProtected(login)
+        val marker=File(f.directory,"subscription-expiry.bin")
+        val wire=marker.readBytes()
+        assertEquals(37,wire.size)
+        val corrupt=wire.copyOf().apply {this[lastIndex]=(last().toInt() xor 1).toByte()}
+        for(bytes in listOf(corrupt,wire.copyOf(36),wire.copyOf(38),wire.copyOf().apply {this[0]=2})) {
+            marker.writeBytes(bytes)
+            val restored=checkNotNull(LoginJournal(context,f.name).readAssignmentWithExpiry(login))
+            assertNull(restored.subscriptionUntilMs)
+            assertEquals(state,restored.state)
+        }
+        assertTrue(marker.delete())
+        assertNull(checkNotNull(store.readAssignmentWithExpiry(login)).subscriptionUntilMs)
+        assertTrue(marker.mkdir())
+        File(marker,"blocked").writeText("synthetic")
+        store.prepareAssignment(login,state,login,subscriptionUntilMs=providerDeadline).use {
+            store.commitAssignment(login,it)
+        }
+        assertEquals(login,store.snapshot())
+        assertEquals(credentials,store.readProtected(login))
+        assertEquals(state,store.readAssignment(login))
+        assertNull(checkNotNull(store.readAssignmentWithExpiry(login)).subscriptionUntilMs)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            reason(LoginStorageFailure.WRONG_THREAD) {store.readAssignmentWithExpiry(login)}
+        }
+    }
+
     @Test fun assignmentCiphertextCannotCrossNamespaceGenerationDeviceKeyOrTrustScope() = withFixture {f->
         val s=registered(f);val value=assignment(s)
         f.journal.prepareAssignment(s,value).use {f.journal.commitAssignment(s,it)}

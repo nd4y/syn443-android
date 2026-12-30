@@ -22,8 +22,12 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import io.syn443.android.vpn.rememberVpnForegroundPoll
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.android.vpn.SignInEntry
+import io.syn443.android.vpn.StateStore
 import io.syn443.android.vpn.vpnStoppedForAccount
 import io.syn443.android.vpn.VpnConsentHandoff
 import io.syn443.android.vpn.VpnHomeStatus
@@ -52,6 +56,96 @@ import org.junit.Test
 
 class VpnPrimaryActionTest {
     @get:Rule val compose = createComposeRule()
+
+    private class Foreground : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry(this)
+        fun start() { lifecycle.currentState = Lifecycle.State.RESUMED }
+        fun stop() { lifecycle.currentState = Lifecycle.State.CREATED }
+    }
+
+    @Test fun foregroundPollRejectsThePriorReplyWhenStopAndStartShareAFrame() {
+        val foreground = compose.runOnIdle { Foreground().apply { start() } }
+        val owners = mutableListOf<() -> Boolean>()
+        val delivered = mutableListOf<Int>()
+        var hidden = 0
+        var reads = 0
+        compose.setContent {
+            rememberVpnForegroundPoll<Int>(
+                foreground.lifecycle,
+                hidden = { hidden++ },
+                opened = { owners.add(it) },
+                read = {
+                    val value = ++reads
+                    // A suspended controller call can finish before the next
+                    // frame cancels its effect. Both events land in one turn.
+                    if (value == 1) {
+                        foreground.stop()
+                        foreground.start()
+                    }
+                    value
+                },
+                accept = { delivered.add(it) },
+            )
+        }
+        compose.runOnIdle {
+            assertEquals(2, owners.size)
+            assertFalse(owners.first()())
+            assertTrue(owners.last()())
+            assertEquals(1, hidden)
+            assertEquals(2, delivered.first())
+            foreground.stop()
+            assertFalse(owners.last()())
+        }
+        val stopped = compose.runOnIdle { reads }
+        compose.mainClock.advanceTimeBy(2_100L)
+        compose.runOnIdle {
+            assertEquals(stopped, reads)
+            assertEquals(2, hidden)
+            foreground.start()
+        }
+        compose.runOnIdle {
+            assertEquals(3, owners.size)
+            assertTrue(owners.last()())
+            assertEquals(stopped + 1, delivered.last())
+        }
+    }
+
+    @Test fun foregroundPollStopsWithoutFramesAndDiscardsAnOldOpen() {
+        val foreground = compose.runOnIdle { Foreground().apply { start() } }
+        val owners = mutableListOf<() -> Boolean>()
+        val delivered = mutableListOf<Int>()
+        var hidden = 0
+        compose.setContent {
+            rememberVpnForegroundPoll<Int>(
+                foreground.lifecycle,
+                hidden = { hidden++ },
+                opened = { current ->
+                    owners.add(current)
+                    if (owners.size == 1) {
+                        foreground.stop()
+                        assertFalse(current())
+                        foreground.start()
+                        assertFalse(current())
+                    }
+                },
+                read = { owners.size },
+                accept = { delivered.add(it) },
+            )
+        }
+        compose.runOnIdle {
+            assertEquals(1, hidden)
+            assertEquals(2, owners.size)
+            assertEquals(listOf(2), delivered)
+            foreground.lifecycle.currentState = Lifecycle.State.STARTED
+            foreground.start()
+        }
+        compose.mainClock.advanceTimeBy(1_100L)
+        compose.runOnIdle {
+            assertEquals(1, hidden)
+            assertEquals(2, owners.size)
+            assertEquals(listOf(2, 2), delivered)
+        }
+    }
 
     @Test fun publicAccountPollShowsSetupBeforeConnectWithoutStartingAuthorization() {
         compose.setContent {
@@ -150,6 +244,17 @@ class VpnPrimaryActionTest {
         assertFalse(state.getBoolean("resumeRequired"))
         assertTrue(io.syn443.android.vpn.StateStore.markResumeRequired(state, 13L))
         assertTrue(state.getBoolean("resumeRequired"))
+
+        val revoked = JSONObject().put("generation", 14L).put("desiredOn", false)
+            .put("phase", "Off").put("reason", "vpn_permission_revoked")
+        assertTrue(StateStore.acceptsLifecycleEvent(revoked, "Off", "vpn_permission_revoked", 14L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "Off", "user_stop", 14L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "NeedsPermission", "vpn_permission_required", 13L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "Off", "policy_response_rejected", 13L))
+        assertFalse(StateStore.acceptsLifecycleEvent(revoked, "Off", "policy_checks_incomplete", 13L))
+        assertFalse(StateStore.acceptsLifecycleEvent(state, "Off", "vpn_permission_revoked", 13L))
+        assertTrue(StateStore.acceptsLifecycleEvent(state, "Connecting", "controller_recreated", 13L))
+        assertTrue(StateStore.acceptsLifecycleEvent(revoked.apply { remove("reason") }, "Off", "user_stop", 14L))
     }
 
     @Test fun vpnConsentDispatchesOnceWithoutWaitingForAStatusPoll() {
@@ -297,10 +402,26 @@ class VpnPrimaryActionTest {
             detail.assertTextEquals(text)
             assertEquals(LiveRegionMode.Polite, detail.fetchSemanticsNode().config[SemanticsProperties.LiveRegion])
         }
+        fun revoked() = off().put("generation", 17L).put("reason", "vpn_permission_revoked")
         expectIdle()
-        compose.runOnIdle { blocked.value = true }
+        compose.runOnIdle { current.value = revoked().put("generation", "17") }
+        expectIdle()
+        compose.runOnIdle { current.value = revoked().put("phase", "Connecting") }
+        expectIdle()
+        assertEquals("Разрешение VPN отозвано", vpnStatusLabel(revoked(), true, false))
+        assertEquals("Ожидаем конфигурацию от сервера", vpnStatusLabel(revoked(), true, true))
+        compose.runOnIdle { current.value = revoked() }
+        expectDetail("Android отозвал разрешение VPN. Чтобы вернуться к SYN443, нажмите «Подключиться».")
+        compose.runOnIdle { current.value = revoked().put("engineActive", true) }
+        expectDetail("Останавливаем VPN")
+        compose.runOnIdle { current.value = revoked().put("engineStateKnown", false) }
+        expectDetail("Проверяем состояние VPN")
+        compose.runOnIdle {
+            current.value = revoked()
+            blocked.value = true
+        }
         expectDetail("Ожидаем конфигурацию от сервера")
-        compose.runOnIdle { current.value = off().put("pendingPolicyConnect", "f".repeat(43)) }
+        compose.runOnIdle { current.value = revoked().put("pendingPolicyConnect", "f".repeat(43)) }
         expectDetail("Обновляем политику VPN")
         compose.runOnIdle {
             blocked.value = false
@@ -314,6 +435,11 @@ class VpnPrimaryActionTest {
         compose.runOnIdle {
             current.value = off()
             available.value = true
+        }
+        expectIdle()
+        compose.runOnIdle {
+            current.value = off().put("generation", 18L).put("reason", "user_stop")
+                .put("events", org.json.JSONArray().put(revoked()))
         }
         expectIdle()
     }

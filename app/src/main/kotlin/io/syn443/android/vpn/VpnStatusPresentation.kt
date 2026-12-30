@@ -84,10 +84,12 @@ internal fun vpnPhaseLabel(phase: String, reason: String = ""): String = when (p
 }
 
 internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String =
-    vpnStatusDetail(status, available, accountPolicyBlocked) ?: "Отключён"
+    vpnStatusDetail(status, available, accountPolicyBlocked, showAction = false) ?: "Отключён"
 
-/** A confirmed idle engine adds no detail to the home screen's off heading. */
-internal fun vpnStatusDetail(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String? {
+/** An idle engine normally needs no detail. A revoked permission requires a fresh Connect. */
+internal fun vpnStatusDetail(
+    status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean, showAction: Boolean = true,
+): String? {
     val known = status.optBoolean("engineStateKnown")
     val active = status.optBoolean("engineActive")
     val phase = status.optString("phase")
@@ -100,6 +102,10 @@ internal fun vpnStatusDetail(status: JSONObject, available: Boolean?, accountPol
             known && active -> "Останавливаем VPN"
             !known -> CHECKING_VPN
             accountPolicyBlocked -> "Ожидаем конфигурацию от сервера"
+            phase == "Off" && (status.vpnIntentGeneration() ?: 0L) > 0L &&
+                status.opt("reason") == io.syn443.observability.EventCode.VPN_PERMISSION_REVOKED.wire ->
+                if (showAction) "Android отозвал разрешение VPN. Чтобы вернуться к SYN443, нажмите «Подключиться»."
+                else "Разрешение VPN отозвано"
             else -> null
         }
         status.opt("desiredOn") != true -> CHECKING_VPN

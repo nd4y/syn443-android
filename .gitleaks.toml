@@ -521,6 +521,13 @@ paths = ['''^contracts/lock[.]json$''']
 regexes = ['''^\s*"enrollment-openapi[.]json": "ad39d5da2c878617c7147c06d8fd5ef4a821725dc64e8336bc7efac486841722",?\s*$''']
 
 [[rules.allowlists]]
+description = "Verified SHA-256 of the public enrollment-openapi.json bound subscription expiry contract"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^contracts/lock[.]json$''']
+regexes = ['''^\s*"enrollment-openapi[.]json": "b4ef1f672ac2efdc369d223180e2726fca8004c32168b4f4a8a728b4a2c66fab",?\s*$''']
+
+[[rules.allowlists]]
 description = "Verified SHA-256 of the public control-openapi.json device revocation read contract"
 condition = "AND"
 regexTarget = "line"
@@ -554,3 +561,10 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''^contracts/lock[.]json$''']
 regexes = ['''^\s*"control-openapi[.]json": "51fc672a492c428e5c1af996a92f9a3ddcc8af8611cd08362623117d32181fcd",?\s*$''']
+
+[[rules.allowlists]]
+description = "Verified SHA-256 of the public control-openapi.json source retirement review contract"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^contracts/lock[.]json$''']
+regexes = ['''^\s*"control-openapi[.]json": "7c50c5e23ddccb8e70a78f0649d55d991e0cb5b1ee7cc56d1b441ba87808adec",?\s*$''']

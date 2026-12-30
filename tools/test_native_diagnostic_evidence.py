@@ -17,8 +17,10 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                      'TestWireGuardProbeRequiresUDPOnEveryCarrierAndKeepsExistingIDs',
                      'TestWireGuardEndpointUsesVerifiedURLTestDatagramPath',
                      'TestWireGuardLocalRepliesSurviveRejectedPeerFlows',
+                     'TestWireGuardLocalIPv6DNSViaURLTest',
                      'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
                      'TestLocalActivityTracksTUNRuleIdentityAndDefault',
+                     'TestLocalGroupsHideFailedURLTestChoiceBeforeNextScan',
                      'TestLocalGroupsObserveURLTestButCannotOverrideIt',
                      'TestLocalReplyIgnoresIncompleteAndAmbiguousChoices',
                      'TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate',
@@ -35,11 +37,52 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         verify(data, names, package)
 
+    def test_focused_mesh_checks_use_the_normal_pinned_native_job_without_publishing(self):
+        workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
+        workflow = (workflows / 'mesh-checks.yml').read_text(encoding='utf-8')
+        ci = (workflows / 'ci.yml').read_text(encoding='utf-8')
+        normal = ci.split('\n  native:\n', 1)[1].split('    steps:\n', 1)[1]
+        normal = normal.split('      - name: Test NetBird direct recovery', 1)[0]
+        before, setup = normal.split('      - uses: actions/setup-go@')
+        self.assertIn("branches: ['test/mesh-route-*']", workflow)
+        self.assertIn('permissions:\n  contents: read\n', workflow)
+        self.assertIn(before + '          fetch-depth: 0\n', workflow)
+        self.assertIn('python3 tools/check_public_data.py --history', workflow)
+        self.assertIn('bash tools/scan_secrets.sh', workflow)
+        self.assertTrue(workflow.endswith('      - uses: actions/setup-go@' + setup))
+        self.assertIn('SYN443_RACE=1', setup)
+        self.assertIn('bash native/build_engine.sh', setup)
+        self.assertEqual(normal.count('uses:'), workflow.count('uses:'))
+        self.assertNotRegex(workflow, r'\bsecrets\b')
+        for marker in ('upload-artifact', 'workflow_run:', 'pull_request_target:', 'id-token:'):
+            self.assertNotIn(marker, workflow)
+
+    def test_passive_group_selection_requires_ordinary_and_race_outcomes(self):
+        script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
+        name = 'TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate'
+        pattern = re.search(r"-run '([^']+)' github.com/sagernet/sing-box/protocol/group ", script)
+        self.assertIsNotNone(pattern)
+        startup = 'TestURLTestConcurrentStartupAndRetirement'
+        for test in (name, startup, 'TestURLTestEarlyTCPAdmission', 'TestURLTestEarlyTCPReserve'):
+            self.assertRegex(test, pattern[1])
+        gates = re.findall(r'for test in ([^;]+); do\n([^\n]+)', script)
+        streams = [body for names, body in gates if name in names.split()]
+        self.assertEqual(len(streams), 2)
+        for names, _ in gates:
+            if name in names.split():
+                self.assertEqual(names.split().count(name + '/selector/{tcp,udp,packet}'), 1)
+                self.assertEqual(names.split().count(startup), 1)
+        for body, stream in zip(streams, ('early-tcp-tests', 'native-patched-race-tests')):
+            self.assertIn(f'"$work/{stream}.jsonl"', body)
+            self.assertIn('.Package == "github.com/sagernet/sing-box/protocol/group"', body)
+            self.assertIn('.Test == $test', body)
+            self.assertIn('== ["run","pass"]', body)
+
     def test_transport_matrix_cannot_omit_leaf_or_replace_package(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(240, verify(rows, names, package))
+        self.assertEqual(242, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -179,7 +222,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                     verify(others + extra, names, package)
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(27, verify(self.rows()))
+        self.assertEqual(30, verify(self.rows()))
 
     def test_underlay_exit_and_handover_are_required_in_both_streams(self):
         root = Path(__file__).resolve().parents[1]
@@ -204,6 +247,23 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             for result in ([], self.rows({name}, terminal='skip'), self.rows({name}, terminal='fail')):
                 with self.subTest(name=name), self.assertRaises(AssertionError):
                     verify(self.rows(REQUIRED - {name}) + result)
+
+    def test_retired_peer_results_cannot_pass_with_another_package_or_missing_case(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'native/engine-netbird/diagnostic_deadline_test.go').read_text(encoding='utf-8')
+        cases = (
+            'TestDiagnosticPeerReplyCannotOutliveLease',
+            'TestDiagnosticPeerFailureCannotOutliveOwner',
+            'TestDiagnosticTerminalCallbacksCannotAdvanceRetiredCursor',
+        )
+        for name in cases:
+            self.assertIn(name, REQUIRED)
+            self.assertEqual(source.count('func ' + name + '(t *testing.T)'), 1)
+            others = self.rows(REQUIRED - {name})
+            for extra in ([], self.rows({name}, terminal='skip'), self.rows({name}, terminal='fail'),
+                          self.rows({name}, package='io.syn443/bridge'), self.rows({name}) * 2):
+                with self.subTest(case=name, records=extra), self.assertRaises(AssertionError):
+                    verify(others + extra)
 
     def test_epoch_evidence_requires_every_handover_case(self):
         root = Path(__file__).resolve().parents[1]

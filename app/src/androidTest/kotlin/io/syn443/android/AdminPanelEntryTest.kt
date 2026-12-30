@@ -8,15 +8,27 @@ import android.os.Bundle
 import android.provider.Browser
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.vpn.AdminPanelBrowser
+import io.syn443.android.vpn.AdminPanelChoice
+import io.syn443.android.vpn.AdminPanelChoiceContent
 import io.syn443.android.vpn.rememberAdminPanelEntry
 import io.syn443.identity.Identity
 import kotlinx.coroutines.CompletableDeferred
@@ -46,6 +58,15 @@ class AdminPanelEntryTest {
             override fun startActivity(intent:Intent,options:Bundle?) {startActivity(intent)}
         }
 
+    private fun dialogAction(action: String) =
+        compose.onNode(hasTestTag("auth-admin-$action") and hasAnyAncestor(isDialog()))
+            .performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+
+    // Admission races below are about one destination action, independent of window animations.
+    private fun chooseWeb() {
+        dialogAction("web").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+    }
+
     @Test fun authorizedHomeActionOpensExactCustomTabAndSeparateLoginKeepsNativeRoute() {
         val attempts=CopyOnWriteArrayList<Intent>();val context=browser(attempts)
         val lookups=AtomicInteger();val native=AtomicInteger();val failures=AtomicInteger()
@@ -58,7 +79,13 @@ class AdminPanelEntryTest {
             HomeNavigation(admin.shortcut) { error("unexpected destination") }
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertIsDisplayed().performClick()
+        compose.onNode(isDialog()).assertExists()
+        compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled()
+        compose.onNodeWithTag("menu-admin-panel").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(0,lookups.get());assertEquals(0,native.get());assertTrue(attempts.isEmpty()) }
+        dialogAction("web").assertTextEquals("Полная веб-панель").performClick()
         compose.waitUntil(5000) {attempts.size==1}
+        compose.onNode(isDialog()).assertDoesNotExist()
         val intent=attempts.single()
         assertEquals(Intent.ACTION_VIEW,intent.action);assertEquals(target,intent.dataString)
         assertTrue(intent.hasExtra(CustomTabsIntent.EXTRA_SESSION));assertFalse(intent.hasExtra(Browser.EXTRA_HEADERS))
@@ -68,12 +95,21 @@ class AdminPanelEntryTest {
         compose.onNodeWithTag("auth-separate-admin-login").performClick()
         compose.runOnIdle {assertEquals(1,native.get());assertEquals(1,lookups.get());assertEquals(1,attempts.size)}
         compose.onNodeWithTag("menu-admin-panel").assertTextEquals("Администрирование").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1,lookups.get());assertEquals(1,native.get());assertEquals(1,attempts.size) }
+        dialogAction("web").performClick()
         compose.waitUntil(5000) { attempts.size==2 }
         compose.runOnIdle {
             assertEquals(2,lookups.get());assertEquals(0,failures.get())
             val menu=attempts.last()
             assertEquals(intent.action,menu.action);assertEquals(intent.dataString,menu.dataString)
             assertTrue(menu.hasExtra(CustomTabsIntent.EXTRA_SESSION));assertFalse(menu.hasExtra(Browser.EXTRA_HEADERS))
+        }
+        compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+        dialogAction("native").assertTextEquals("Управление в приложении").performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(2,native.get());assertEquals(2,lookups.get())
+            assertEquals(2,attempts.size);assertEquals(0,failures.get())
         }
     }
 
@@ -112,7 +148,9 @@ class AdminPanelEntryTest {
             }
             compose.waitForIdle()
             compose.runOnIdle {assertEquals(index,entered.get())}
+            compose.onNode(isDialog()).assertDoesNotExist()
             if (index%2==0) menu.performClick() else compose.onNodeWithTag("auth-admin-panel").performClick()
+            chooseWeb()
             compose.waitUntil(5000) {entered.get()==index+1}
             menu.assertIsNotEnabled()
             compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled()
@@ -143,13 +181,14 @@ class AdminPanelEntryTest {
         }
         // A stale click cannot replay the request, even with no new frame yet.
         compose.onNodeWithTag("auth-admin-panel").performClick()
-        compose.waitForIdle()
+        compose.onNode(isDialog()).assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(changes.size,entered.get());assertEquals(0,launched.get());assertEquals(0,failures.get())
             visit.value=liveVisit.get().toLong()
             reply=CompletableDeferred<String?>().also {it.complete(target)}
         }
         compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+        chooseWeb()
         compose.waitUntil(5000) {launched.get()==1}
         compose.runOnIdle {
             assertEquals(changes.size+1,entered.get());assertEquals(1,launched.get());assertEquals(0,failures.get())
@@ -192,6 +231,9 @@ class AdminPanelEntryTest {
                 click()
                 other()
             }
+        compose.onAllNodes(isDialog()).assertCountEquals(1)
+        compose.runOnIdle { assertEquals(0,calls.get());assertEquals(0,native.get()) }
+        dialogAction("web").performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
         compose.waitUntil(5000) {calls.get()==1}
         compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled().performClick()
         menu.assertIsNotEnabled().performClick()
@@ -199,12 +241,14 @@ class AdminPanelEntryTest {
         compose.waitUntil(5000) {failures.get()==1}
         compose.runOnIdle {assertEquals(0,attempts.size);reply=CompletableDeferred<String?>().also {it.complete(target)}}
         compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+        chooseWeb()
         compose.waitUntil(5000) {failures.get()==2}
         compose.runOnIdle {assertEquals(2,calls.get());assertEquals(1,attempts.size);assertEquals(0,native.get())}
         // A different explicit navigation choice withdraws the pending browser
         // continuation even before the native Activity produces lifecycle Pause.
         compose.runOnIdle {reply=CompletableDeferred()}
         compose.onNodeWithTag("auth-admin-panel").performClick()
+        chooseWeb()
         compose.waitUntil(5000) {calls.get()==3}
         compose.onNodeWithTag("auth-additional-options").performClick()
         compose.onNodeWithTag("auth-separate-admin-login").performClick()
@@ -216,11 +260,13 @@ class AdminPanelEntryTest {
         try {
             compose.runOnIdle {reply=CompletableDeferred()}
             compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+            chooseWeb()
             compose.waitUntil(5000) {calls.get()==4}
             compose.runOnIdle {busy.value=true}
             compose.waitUntil(5000) {cleanupEntered.isCompleted}
             compose.runOnIdle {busy.value=false;reply=CompletableDeferred()}
             compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+            chooseWeb()
             compose.waitUntil(5000) {calls.get()==5}
             compose.runOnIdle {releaseCleanup.complete(Unit)}
             compose.waitUntil(5000) {oldFinished.get()==1}
@@ -232,5 +278,154 @@ class AdminPanelEntryTest {
             releaseCleanup.complete(Unit)
             reply.cancel()
         }
+    }
+
+    @Test fun compactPanelChoiceRequiresOneExplicitDestinationAndSupportsCancel() {
+        val calls = mutableListOf<String>()
+        var displayed: AdminPanelChoice? = null
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    val admin = rememberAdminPanelEntry(true, true, false, 7L, true,
+                        requestPanel = { calls.add("lookup"); target },
+                        openPanel = { assertEquals(target, it); calls.add("web") },
+                        onSeparateLogin = { calls.add("native") }, onFailure = { calls.add("failed") })
+                    val choice = admin.choice
+                    SideEffect { displayed = choice }
+                    // Dialog has a separate window. Constrain its actual content here as well as the menu.
+                    Surface(Modifier.size(280.dp, 360.dp)) {
+                        if (choice == null) Column(Modifier.verticalScroll(rememberScrollState())) {
+                            HomeNavigation(admin.shortcut) { error("unexpected destination") }
+                        } else AdminPanelChoiceContent(choice)
+                    }
+                }
+            }
+        }
+        fun openMenu(): AdminPanelChoice {
+            compose.onNodeWithTag("menu-admin-panel").performScrollTo().assertIsDisplayed()
+                .assertIsEnabled().performClick()
+            return compose.runOnIdle { checkNotNull(displayed) }
+        }
+        fun button(action: String) = compose.onNodeWithTag("auth-admin-$action").performScrollTo()
+            .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+
+        val cancelled = openMenu()
+        for ((action, label) in listOf("native" to "Управление в приложении",
+                "web" to "Полная веб-панель", "cancel" to "Отмена")) {
+            val bounds = button(action).assertTextEquals(label).getUnclippedBoundsInRoot()
+            assertTrue(bounds.bottom - bounds.top >= 48.dp && bounds.right - bounds.left >= 48.dp)
+            val text = compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+            val box = text.getUnclippedBoundsInRoot()
+            assertTrue(box.left >= bounds.left && box.right <= bounds.right)
+            assertTrue(box.top >= bounds.top && box.bottom <= bounds.bottom)
+            val layouts = mutableListOf<TextLayoutResult>()
+            text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
+            assertFalse(layout.didOverflowHeight)
+            assertFalse(layout.multiParagraph.didExceedMaxLines)
+            assertTrue(layout.lineCount > 0)
+            assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1))
+            // As in LargeTextViewportTest, semantics can reconstruct the paragraph
+            // at the parent's maximum width. Check every rendered line without slack.
+            for (line in 0 until layout.lineCount) {
+                assertFalse(layout.isLineEllipsized(line))
+                val width = layout.getLineRight(line) - layout.getLineLeft(line)
+                assertTrue(width in 0f..layout.size.width.toFloat())
+                val top = layout.getLineTop(line)
+                val bottom = layout.getLineBottom(line)
+                assertTrue(top >= 0f && top <= bottom && bottom <= layout.size.height.toFloat())
+            }
+        }
+        button("cancel").performClick()
+        compose.runOnIdle { assertNull(displayed); assertTrue(calls.isEmpty()) }
+
+        val current = openMenu()
+        compose.runOnIdle { cancelled.native(); cancelled.web(); cancelled.cancel() }
+        compose.runOnIdle { assertSame(current, displayed); assertTrue(calls.isEmpty()) }
+        button("native").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            assertTrue(click())
+            current.native()
+            current.web()
+        }
+        compose.runOnIdle { assertNull(displayed); assertEquals(listOf("native"), calls) }
+        val browser = openMenu()
+        button("web").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            assertTrue(click())
+            browser.web()
+            browser.native()
+            browser.cancel()
+        }
+        compose.runOnIdle { assertNull(displayed); assertEquals(listOf("native", "lookup", "web"), calls) }
+    }
+
+    @Test fun panelChoiceCannotOutliveAccessSessionVisitOrComposition() {
+        val granted = mutableStateOf(true)
+        val provisioned = mutableStateOf(true)
+        val busy = mutableStateOf(false)
+        val foreground = mutableStateOf(true)
+        val generation = mutableStateOf(7L)
+        val visit = mutableStateOf(0L)
+        val mounted = mutableStateOf(true)
+        val live = AtomicInteger()
+        val calls = mutableListOf<String>()
+        var displayed: AdminPanelChoice? = null
+        compose.setContent {
+            MaterialTheme {
+                if (mounted.value) Column {
+                    val frameVisit = visit.value
+                    val admin = rememberAdminPanelEntry(provisioned.value, granted.value, busy.value,
+                        generation.value, foreground.value, requestPanel = { calls.add("lookup"); target },
+                        openPanel = { calls.add("web") }, onSeparateLogin = { calls.add("native") },
+                        onFailure = { calls.add("failed") }, visit = frameVisit,
+                        liveVisit = { live.get().toLong() == frameVisit })
+                    SideEffect { displayed = admin.choice }
+                    admin.AccountLinks()
+                }
+            }
+        }
+        fun open(): AdminPanelChoice {
+            compose.onNodeWithTag("auth-admin-panel").assertIsEnabled()
+                .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            compose.onNode(isDialog()).assertExists()
+            return compose.runOnIdle { checkNotNull(displayed) }
+        }
+
+        var choice = open()
+        for (change in listOf("grant", "generation", "foreground", "busy", "provisioned", "visit", "composition")) {
+            val old = choice
+            compose.runOnIdle {
+                when (change) {
+                    "grant" -> granted.value = false
+                    "generation" -> generation.value++
+                    "foreground" -> foreground.value = false
+                    "busy" -> busy.value = true
+                    "provisioned" -> provisioned.value = false
+                    "visit" -> visit.value = live.incrementAndGet().toLong()
+                    "composition" -> mounted.value = false
+                    else -> error("unknown transition")
+                }
+                Unit
+            }
+            compose.onNode(isDialog()).assertDoesNotExist()
+            compose.runOnIdle {
+                granted.value = true
+                foreground.value = true
+                busy.value = false
+                provisioned.value = true
+                mounted.value = true
+            }
+            compose.onNode(isDialog()).assertDoesNotExist()
+            choice = open()
+            // Retain application actions only. The previous window and its semantics are detached.
+            compose.runOnIdle { old.native(); old.web(); old.cancel() }
+            compose.onNode(isDialog()).assertExists()
+            compose.runOnIdle { assertSame(change, choice, displayed); assertTrue(change, calls.isEmpty()) }
+        }
+        // The lifecycle has advanced before Compose can observe the new visit.
+        compose.runOnIdle { live.incrementAndGet(); choice.web(); choice.native() }
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
     }
 }

@@ -86,7 +86,7 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
     } else ""
     var revision=0L
     var hash=""
-    if(action==AdminReadAction.PUBLICATION) {
+    if(action==AdminReadAction.PUBLICATION || action==AdminReadAction.COMPARISON) {
         fields+=setOf("publicationRevision","publicationHash")
         revision=input.get("publicationRevision") as? Long ?: return false
         hash=input.get("publicationHash") as? String ?: return false
@@ -99,6 +99,29 @@ internal fun AdminController.startAdminRead(id:String,input:Bundle):Boolean {
 }
 
 /** The review capability stays separate from the public, read-only status document. */
+@Suppress("DEPRECATION")
+internal fun AdminController.invitationIpc(method: String, id: String?, input: Bundle): Boolean {
+    val generation = (input.get("generation") as? Long)?.takeIf { it >= 0L } ?: return false
+    val token = Regex("[a-f0-9]{32}")
+    val screen = (input.get("screen") as? String)?.takeIf(token::matches) ?: return false
+    val fields = input.keySet()
+    if (method == "admin-invitation-discard")
+        return id == null && fields == setOf("generation", "screen") && discardInvitation(generation, screen)
+    if (id == null || !token.matches(id)) return false
+    return when (method) {
+        "admin-invitation-receive" -> fields == setOf("generation", "screen", "handle") &&
+            receiveInvitation(id, generation, screen, (input.get("handle") as? String)?.takeIf(token::matches) ?: return false)
+        "admin-invitation-start" -> {
+            if (fields != setOf("generation", "screen", "command")) return false
+            val sub = input.get("command") as? Bundle ?: return false
+            val command = try { io.syn443.android.admin.AdminInvitationIpc.parse(sub) }
+                catch (_: Exception) { return false }
+            startInvitation(id, generation, screen, command)
+        }
+        else -> false
+    }
+}
+
 @Suppress("DEPRECATION")
 internal fun AdminController.revocationIpc(method: String, id: String?, input: Bundle): Boolean {
     val generation = (input.get("generation") as? Long)?.takeIf { it >= 0 } ?: return false
@@ -174,10 +197,12 @@ class ControlProvider : ContentProvider() {
     }
     override fun onCreate(): Boolean = true
     private fun requestReconcile(context: android.content.Context, store: StateStore, action: String = TunnelService.RECONCILE) {
+        val requested = store.checkpoint()
+        if (!requested.desiredOn) return
         // A missing VPN grant also removes Android's background FGS exemption.
         // Persist intent, but wait for the ordinary Activity permission dialog.
         if (android.net.VpnService.prepare(context) != null) {
-            store.event("NeedsPermission", "vpn_permission_required", store.read().optLong("networkEpoch"))
+            store.event("NeedsPermission", "vpn_permission_required", store.read().optLong("networkEpoch"), requested.generation)
             return
         }
         context.startForegroundService(Intent(context, TunnelService::class.java).setAction(action))
@@ -435,9 +460,13 @@ class ControlProvider : ContentProvider() {
                 "admin-login", "admin-logout" -> {
                     require(caller==Process.myUid())
                     val generation=requireNotNull(arg?.toLongOrNull()).also {require(it>=0)}
+                    val service=extras?.let {
+                        require(method=="admin-login")
+                        AdminServiceEntry.decode(it)
+                    }
                     val admin=AdminController.get(context)
                     return Bundle().apply {
-                        val admitted=if(method=="admin-login")admin.start(generation) else admin.logout(generation)
+                        val admitted=if(method=="admin-login")admin.start(generation,service) else admin.logout(generation)
                         putBoolean("ok",true);putBoolean("admitted",admitted)
                     }
                 }
@@ -460,9 +489,13 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "admin-callback" -> {
-                    require(caller==Process.myUid())
+                    require(caller==Process.myUid() && extras==null)
                     val callback=requireNotNull(arg).also {require(it.length in 1..8192)}
-                    return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).callback(callback))}
+                    val route=AdminController.get(context).offerCallback(callback)
+                    return Bundle().apply {
+                        putBoolean("ok",true);putBoolean("admitted",route!=null)
+                        route?.service?.let {putBundle("selection",it.extras())}
+                    }
                 }
                 "admin-editor-start" -> {
                     require(caller==Process.myUid())
@@ -526,6 +559,11 @@ class ControlProvider : ContentProvider() {
                         putBoolean("ok",true)
                         putBoolean("admitted",AdminController.get(context).promotionDraftStart(id,generation,command))
                     }
+                }
+                "admin-invitation-start", "admin-invitation-receive", "admin-invitation-discard" -> {
+                    require(caller == Process.myUid())
+                    val admitted = AdminController.get(context).invitationIpc(method, arg, requireNotNull(extras))
+                    return Bundle().apply { putBoolean("ok", true); putBoolean("admitted", admitted) }
                 }
                 "admin-revocation-review", "admin-revocation-receive", "admin-revocation-discard", "admin-revocation-apply" -> {
                     require(caller == Process.myUid())

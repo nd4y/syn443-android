@@ -1,4 +1,4 @@
-"""Verify the packaged VLESS to SSH path on a fresh Actions AVD, without a VPN or enrollment."""
+"""Pair the SSH diagnostic and a separate live TUN witness on a disposable Actions AVD."""
 import base64
 from contextlib import contextmanager
 import hashlib
@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "tools" / "packaged_ssh_fixture"
 PROGRAM = "syn443-packaged-ssh"
 MARKER = "Packaged VLESS and pinned SSH channel, wrong host pin and direct-path traps passed"
+TUN_MARKER = "Packaged SSH to XHTTP DNS witness, pin refusal and fallback traps passed"
 KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 
 
@@ -142,13 +143,14 @@ def read_reply(stream, deadline, startup):
 
 
 @contextmanager
-def peer(base):
+def peer(base, *, tun=False):
     binary = base / PROGRAM
     pin = binary.with_suffix(".sha256")
     if (pin.is_symlink() or not pin.is_file() or pin.stat().st_size != 64
             or pin.read_text(encoding="ascii") != binary_digest(binary)):
         raise FixtureError("unverified SSH fixture")
-    with subprocess.Popen([str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    command = [str(binary), "tun"] if tun else [str(binary)]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           bufsize=0, stderr=subprocess.DEVNULL) as child:
         try:
             yield child
@@ -157,10 +159,64 @@ def peer(base):
                 child.kill()
 
 
-def fresh():
+def fixture_api():
     check_target()
-    if adb("shell", "getprop", "ro.build.version.sdk") != b"35":
+    # Match the matrix entry, not merely a supported Android version.
+    expected = {"29": b"29", "35": b"35", "37.0": b"37"}.get(os.environ.get("SYN443_SSH_MATRIX_API"))
+    if expected is None or adb("shell", "getprop", "ro.build.version.sdk") != expected:
         raise FixtureError("unexpected fixture API")
+
+
+def reverse_routes():
+    """Reject ambiguous output; never remove a mapping owned by another test."""
+    raw = adb("reverse", "--list")
+    if len(raw) > 16384 or any(c not in (9, 10, 13) and not 32 <= c <= 126 for c in raw):
+        raise FixtureError("invalid reverse list")
+    routes = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 3 or fields[1] in routes or len(routes) >= 64:
+            raise FixtureError("ambiguous reverse mapping")
+        routes[fields[1]] = fields[2]
+    return routes
+
+
+@contextmanager
+def tun_peer():
+    """Only the lifecycle phase may use this fixed host-to-AVD loopback bridge."""
+    base = runner()
+    fixture_api()
+    with peer(base, tun=True) as server:
+        args = launch_args(read_reply(server.stdout, time.monotonic() + 5, True))
+        _, _, number, _, _, host, _, _, other = args[4:-1]
+        endpoint = "tcp:" + number
+        route = endpoint.encode("ascii")
+        before = reverse_routes()
+        if route in before:
+            raise FixtureError("reverse mapping already present")
+        adb("reverse", "--no-rebind", endpoint, endpoint)
+        try:
+            if reverse_routes() != {**before, route: route}:
+                raise FixtureError("incomplete reverse mapping")
+            # The diagnostic packagedSsh* keys trigger a different driver.
+            yield ["-e", "tunSshPort", number, "-e", "tunSshHost", host, "-e", "tunSshOther", other]
+            deadline = time.monotonic() + 8
+            result = read_reply(server.stdout, deadline, False)
+            if result != b"PASS TUN\n" or server.wait(timeout=remaining(deadline)) != 0:
+                raise FixtureError("missing SSH tunnel receipt")
+        finally:
+            if reverse_routes().get(route) != route:
+                raise FixtureError("reverse mapping ownership lost")
+            adb("reverse", "--remove", endpoint)
+            if reverse_routes() != before:
+                raise FixtureError("reverse mapping cleanup failed")
+    print(TUN_MARKER, flush=True)
+
+
+def fresh():
+    fixture_api()
     # A new controller has no phase until its first intent.
     state = call("status", timeout=12)
     if not (state.get("desiredOn") is False and state.get("phase", "Off") == "Off"

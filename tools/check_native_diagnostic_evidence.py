@@ -8,6 +8,7 @@ TRANSPORT_REQUIRED = {
     'TestWireGuardProbeRequiresUDPOnEveryCarrierAndKeepsExistingIDs',
     'TestWireGuardEndpointUsesVerifiedURLTestDatagramPath',
     'TestWireGuardLocalRepliesSurviveRejectedPeerFlows',
+    'TestWireGuardLocalIPv6DNSViaURLTest',
     'TestLocalActivityBounds',
     'TestLocalActivityConcurrentAccountingAndRetirement',
     'TestLocalActivityOnlyForLiveLocalRuntime',
@@ -16,6 +17,7 @@ TRANSPORT_REQUIRED = {
     'TestLocalBinaryRulesFollowChainedDefaultAndIsolateReplacements',
     'TestLocalCacheLeavesSelectionToControllerAndPersistsRuleSets',
     'TestLocalGroupsAreIndexedAndBoundToOneLiveSession',
+    'TestLocalGroupsHideFailedURLTestChoiceBeforeNextScan',
     'TestLocalGroupsObserveURLTestButCannotOverrideIt',
     'TestLocalRoutesMixedDNSRejectsInvalidBindings',
     'TestLocalRoutesMixedDNSRouting',
@@ -137,6 +139,9 @@ REQUIRED = {
     'TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes',
     'TestDiagnosticDeadlineIncludesRosterAndFreezesHungPeerReport',
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
+    'TestDiagnosticPeerReplyCannotOutliveLease',
+    'TestDiagnosticPeerFailureCannotOutliveOwner',
+    'TestDiagnosticTerminalCallbacksCannotAdvanceRetiredCursor',
 }
 PATH_REQUIRED = {
     'TestPrivateTCPReplyRequiresWinningRoutedStream',

@@ -11,6 +11,7 @@ tasks.test {
     exclude("**/MeasurementScopeGoInteropTest.class")
     exclude("**/SupportStatusGoInteropTest.class")
     exclude("**/LocalTrialGoInteropTest.class")
+    exclude("**/SubscriptionExpiryGoInteropTest.class")
     finalizedBy(tasks.jacocoTestReport)
 }
 val measurementFixture = providers.environmentVariable("SYN443_MEASUREMENT_INTEROP_OUTPUT")
@@ -53,6 +54,20 @@ tasks.register<Test>("localTrialInteropTest") {
     doFirst {
         check(System.getenv("GITHUB_ACTIONS") == "true")
         environment("SYN443_LOCAL_TRIAL_INTEROP_OUTPUT", localTrialFixture.get())
+    }
+}
+val subscriptionExpiryFixture = providers.environmentVariable("SYN443_SUBSCRIPTION_EXPIRY_INTEROP_OUTPUT")
+tasks.register<Test>("subscriptionExpiryInteropTest") {
+    description = "Verify the exact Go-issued synthetic subscription expiry receipt"
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter.includeTestsMatching("io.syn443.policy.SubscriptionExpiryGoInteropTest")
+    filter.setFailOnNoMatchingTests(true)
+    inputs.file(subscriptionExpiryFixture.map { file(it) }).withPathSensitivity(PathSensitivity.NONE)
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true")
+        environment("SYN443_SUBSCRIPTION_EXPIRY_INTEROP_OUTPUT", subscriptionExpiryFixture.get())
     }
 }
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }

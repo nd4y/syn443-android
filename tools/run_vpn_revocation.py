@@ -33,7 +33,9 @@ def main():
         call('fault-revoke')
         await_condition(vpn_stopped, 20)
         stopped = call('status'); assert stopped['generation'] > before['generation']
-        assert any(e['code'] == 'vpn_permission_revoked' for e in stopped['events'])
+        assert stopped.get('reason') == 'vpn_permission_revoked'
+        assert any(e['code'] == 'vpn_permission_revoked' and e.get('intentGeneration') == stopped['generation']
+                   for e in stopped['events'])
         time.sleep(5)
         assert vpn_stopped()
         controller = pid(':controller'); assert controller
@@ -44,10 +46,12 @@ def main():
         await_condition(lambda: vpn_stopped() and
                         call('status')['generation'] == stopped['generation'], 20)
         assert not pid(':engine')
+        assert call('status').get('reason') == 'vpn_permission_revoked'
         progress = proxy.progress
         call('connect')
         await_condition(lambda: call('status')['phase'] == 'Online' and pid(':engine') != original and proxy.progress > progress)
-        assert call('status')['generation'] > stopped['generation']
+        resumed = call('status')
+        assert resumed['generation'] > stopped['generation'] and resumed.get('reason') != 'vpn_permission_revoked'
         print(case.get('name') + ': passed', flush=True)
         case = ET.SubElement(suite, 'testcase', classname='io.syn443.android.NativeRevocationTest',
                              name='revocationDrainPreservesNewerConnectAndRetiresFrozenOldOwner')

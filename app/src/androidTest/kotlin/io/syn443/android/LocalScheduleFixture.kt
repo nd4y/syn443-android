@@ -12,6 +12,7 @@ import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import io.syn443.android.vpn.BootReceiver
+import io.syn443.android.vpn.LocalMeshMaterial
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalSubscriptionRefresh.Observation
 import io.syn443.android.vpn.LocalSubscriptionWork
@@ -93,10 +94,29 @@ internal class LocalScheduleFixture(private val context: Context) {
         val schedule = checkNotNull(store.subscriptionTarget())
         val downloading = checkNotNull(store.subscriptionTarget(0))
         check(schedule.plan.digest == saved.digest && store.ownsSubscription(downloading))
+        // Inspect the fresh plan without submitting any work. The host must still
+        // observe an empty database before recovery and no provider traffic.
+        val started = System.currentTimeMillis()
+        val fresh = store.subscriptionSchedule(schedule, started)
+        val initial = LocalSubscriptionWork.changes(fresh, emptyList(), started).installs
+        check(initial.map { it.timing.slot } == listOf(0, 1, 2))
+        check(initial.all {
+            it.timing.firstAttempt && it.timing.delayMs == 0L && it.initialDelayMs in 1L..60_000L
+        })
         // Saving a mode also materializes the user's effective selector choice.
         // Do not mistake that for a different provider or re-import.
         val selected = store.chooseLocalGroup(saved.digest, 0L, 6, 1, null)
         check(selected.digest != saved.digest)
+        // Reject a review that promised an existing peer when only a pending
+        // setup is available. Even the saved choice and outstanding reads survive.
+        val registration = store.previewLocalRegistration(candidate, saved.digest, 0L)
+        check(registration == LocalMeshMaterial.Registration.REQUIRED)
+        check(runCatching {
+            store.saveLocalRoutes(candidate, saved.digest, 0L, reviewed = LocalMeshMaterial.Registration.EXISTING)
+        }.exceptionOrNull() is LocalMeshMaterial.StaleReview)
+        check(store.localRouteImportBase() == saved.raw && store.localRoutePlan(saved.raw).raw == selected.raw)
+        check(store.ownsSubscription(downloading) && store.subscriptionSchedule(schedule, started) == fresh)
+        check(active().isEmpty())
         val switched = selected.subscription(1, "direct")
         check(runCatching {
             store.saveLocalRoutes(switched.subscription(0, "direct"), saved.digest, 0L, changedSlot = 1)
@@ -121,8 +141,12 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(target.plan.digest == saved.digest)
         store.storeSubscription(target, 1, Observation("failed", now - elapsedMinutes[1] * 60_000L))
         store.storeSubscription(target, 2, Observation("denied", now))
-        check(store.subscriptionSchedule(target, now).map { it.slot } == listOf(0, 1))
-        check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
+        val recorded = store.subscriptionSchedule(target, now)
+        check(recorded.map { it.slot } == listOf(0, 1))
+        check(recorded.map { it.delayMs } == periods.indices.map(::remainingMillis))
+        check(recorded.none { it.firstAttempt })
+        check(LocalSubscriptionWork.changes(recorded, emptyList(), now).installs.map { it.initialDelayMs } ==
+            recorded.map { it.delayMs })
         check(active().isEmpty())
     }
 

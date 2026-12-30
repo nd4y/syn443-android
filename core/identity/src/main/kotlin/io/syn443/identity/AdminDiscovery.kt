@@ -5,12 +5,14 @@ import java.util.concurrent.atomic.AtomicReference
 /** Verified current service metadata. No public construction, copying, serialization or device identity projection. */
 class AdminDiscovery internal constructor(metadata:AdminBootstrap,val binding:String,
     internal val issuedAtSeconds:Long,internal val notBeforeSeconds:Long,internal val expiresSeconds:Long,
-    internal val editorBinding:String=binding) {
+    internal val editorBinding:String=binding,
+    internal val invitationAnchor:TrustAnchor?=null, internal val invitationFloor:ServiceFloor?=null) {
     init {require(AdminIdentity.digest(binding) && AdminIdentity.digest(editorBinding))}
     val metadata:AdminBootstrap=metadata.copy()
     internal fun identity()=AdminIdentity(metadata,binding,editorBinding)
     internal fun same(other:AdminDiscovery)=binding==other.binding && metadata==other.metadata &&
-        issuedAtSeconds==other.issuedAtSeconds && notBeforeSeconds==other.notBeforeSeconds && expiresSeconds==other.expiresSeconds
+        issuedAtSeconds==other.issuedAtSeconds && notBeforeSeconds==other.notBeforeSeconds && expiresSeconds==other.expiresSeconds &&
+        invitationAnchor==other.invitationAnchor && invitationFloor==other.invitationFloor
     internal fun covers(window:TimeWindow) {
         require(Math.multiplyExact(issuedAtSeconds,1000)<=Math.addExact(window.lowerMs,30_000) &&
             Math.multiplyExact(notBeforeSeconds,1000)<=window.lowerMs &&
@@ -40,6 +42,12 @@ internal class AdminDiscoveryGuard(private val initial:AdminDiscovery,private va
             throw AdminException(AdminFailure.REAUTHENTICATE)
         }
     }
+    internal fun invitationService():AdminDiscovery {
+        check(requireDiscovered=true)
+        if(initial.invitationAnchor==null || initial.invitationFloor==null)
+            throw AdminException(AdminFailure.INVALID_CONFIGURATION)
+        return initial
+    }
     /** A last-good same-BOOT clock is a floor, not disposable cache after an invalid reply. */
     fun priorTime():TrustedTime? {
         val prior=discovered.get()?:return null
@@ -47,6 +55,28 @@ internal class AdminDiscoveryGuard(private val initial:AdminDiscovery,private va
         try {prior.window(boot(),elapsed())}
         catch(_:Exception) {throw AdminException(AdminFailure.REAUTHENTICATE)}
         return prior
+    }
+    /** Exclusive handoff limit for an already admitted result. Never look up or renew the service here. */
+    fun handoffUntilElapsedMs():Long {
+        val time=discovered.get() ?:throw AdminException(AdminFailure.REAUTHENTICATE)
+        return try {
+            val currentBoot=boot()
+            var valid=elapsed()
+            initial.covers(time.window(currentBoot,valid))
+            val expiry=Math.multiplyExact(initial.expiresSeconds,1000L)
+            // Even without drift this instant is too late. Find the first unusable millisecond
+            // with the same drift and maximum anchor age as the original admission.
+            var invalid=Math.addExact(time.elapsedMs,expiry-time.upperMs)
+            while(invalid-valid>1L) {
+                val probe=valid+(invalid-valid)/2
+                if(time.isCurrent(currentBoot,probe) && time.window(currentBoot,probe).upperMs<expiry)
+                    valid=probe
+                else invalid=probe
+            }
+            invalid
+        } catch(_:Exception) {
+            throw AdminException(AdminFailure.REAUTHENTICATE)
+        }
     }
     // Publish only after the enclosing IdentityScope has completed its final cancellation check.
     fun record(time:TrustedTime):TrustedTime {

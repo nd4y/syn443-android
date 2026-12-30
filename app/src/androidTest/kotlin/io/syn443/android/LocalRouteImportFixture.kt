@@ -11,6 +11,7 @@ import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.LocalRouteTransfer
 import io.syn443.android.vpn.LocalSubscriptionRefresh.Observation
 import io.syn443.android.vpn.StateStore
+import io.syn443.recovery.Recovery
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -79,16 +80,29 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             failure = "import_failed"
             install(first, base, null)
             failure = "selection_failed"
-            val reply = call("select", Bundle().apply {
-                putString("digest", base.digest)
-                putInt("index", 6)
-                putInt("member", 1)
-            })
+            val choice = selection(base, 6, 1, 0L)
+            rejected(call("select", Bundle(choice).apply { remove("generation") }), "stale")
+            rejected(call("select", Bundle(choice).apply { putInt("generation", 0) }), "stale")
+            state(base)
+            val reply = call("select", choice)
             description(reply, selected, member = 1)
             state(base, selected)
 
-            // Leave a valid review in :controller. The host now force-stops the entire app.
+            // These are previews only. Neither replacing the transport nor omitting
+            // NetBird may change the installed peer, selected group or revision.
             failure = "pending_failed"
+            val vless = document(uid, root = LocalRoutePlanTest().document(cellularExit = "hop2"))
+            LocalRouteTransfer().use { transfer ->
+                description(preview(transfer, vless), vless, preview = true, meshCellular = "vless")
+            }
+            state(base, selected)
+            val plain = document(uid, root = LocalRoutePlanTest().withoutMesh())
+            LocalRouteTransfer().use { transfer ->
+                description(preview(transfer, plain), plain, preview = true, meshCellular = null)
+            }
+            state(base, selected)
+
+            // Leave a valid review in :controller. The host now force-stops the entire app.
             LocalRouteTransfer().use { transfer ->
                 description(preview(transfer, replacement), replacement, preview = true)
             }
@@ -158,16 +172,48 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 seedAddress(plan, 1, 8, then)
                 check(store.subscriptionSchedule(checkNotNull(store.subscriptionTarget()), then)
                     .map { it.delayMs } == listOf(60 * 60_000L, 1440 * 60_000L))
+                // Retire the original Off intent while keeping exactly the same profile.
+                val stopped = store.adjustCheckpoint { Recovery.command(it, false) }
+                check(!stopped.desiredOn && stopped.generation == 1L)
             }
         }
         failure = "import_failed"
+        // Keep the fresh import and datagram paths intact. In the TCP trial
+        // replace an ordinary engine document through the same provider as the UI.
+        val prior = if (datagram) null else prepareEngineReplacement(plan)
+        if (prior != null) failure = "traffic_engine_review_failed"
         LocalRouteTransfer().use { transfer ->
             val reviewed = preview(transfer, plan)
             check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
+            if (prior != null) {
+                val token = replacementToken(reviewed, plan)
+                check(token != prior.first)
+                failure = "traffic_engine_matrix_failed"
+                rejectUnreviewed(plan)
+                rejectUnreviewed(plan) { putString("replacementReview", token) }
+                rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", false); putString("replacementReview", token) }
+                rejectUnreviewed(plan) { putString("replacesEngineConfig", "true"); putString("replacementReview", token) }
+                rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", true) }
+                rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", true); putString("replacementReview", prior.first) }
+                state(null, engineRevision = prior.second)
+                failure = "traffic_engine_install_failed"
+            } else check(!reviewed.has("replacesEngineConfig") && !reviewed.has("replacementReview"))
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
+            check(!confirmed.has("replacesEngineConfig") && !confirmed.has("replacementReview"))
+            check(!reviewed.has("meshPreview") && !confirmed.has("meshPreview"))
+            check(!reviewed.has("activityWindow") && !confirmed.has("activityWindow"))
             check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
             if (datagram) {
+                failure = "traffic_selection_failed"
+                check(vpnGeneration() == 1L)
+                rejected(call("select", selection(plan, 0, 1, 0L)), "stale")
+                val unchanged = call("state", Bundle())
+                check(unchanged.opt("ok") == true && unchanged.opt("digest") == plan.digest)
+                check(unchanged.opt("active") == false && unchanged.opt("writable") == true)
+                val choice = unchanged.getJSONArray("groups").getJSONObject(0)
+                check(choice.opt("index") == 0 && choice.opt("selected") == 0 && choice.opt("udp") == -1)
+                failure = "import_failed"
                 for (i in 0..1) {
                     check(!reviewed.getJSONArray("subscriptions").getJSONObject(i).has("vpnAddresses"))
                     val saved = confirmed.getJSONArray("subscriptions").getJSONObject(i)
@@ -183,13 +229,21 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
 
         data class Counts(val tcp: Int = 0, val udp: Int = 0)
         var rotated = false
+        var activityWindow: String? = null
         val appRule = if (datagram) 2 else 1
         val selected = if (datagram) plan.select(0, 1) else plan
         fun decisions(expected: LocalRoutePlan, starting: Boolean = false,
                       state: JSONObject = call("state", Bundle())): Counts? {
             if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
             check(state.opt("ok") == true && state.opt("digest") == expected.digest)
-            if (state.opt("active") != true) return null
+            if (state.opt("active") != true) {
+                check(!state.has("activityWindow"))
+                return null
+            }
+            // Only compare counters from one continuous native network window.
+            val window = state.opt("activityWindow")
+            check(window is String && window.matches(Regex("[0-9a-f]{32}")))
+            if (activityWindow == null) activityWindow = window else check(activityWindow == window)
             val groups = state.getJSONArray("groups")
             if (datagram) {
                 check(groups.length() == 1)
@@ -218,6 +272,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             var counts = Counts()
             for (i in 0 until flows.length()) {
                 val row = flows.getJSONObject(i)
+                check(!row.has("window") && !row.has("activityWindow"))
                 val rule = row.getInt("rule")
                 // Hijacked DNS must never appear as an outbound TUN flow.
                 if (datagram) check(rule == appRule)
@@ -257,11 +312,11 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         if (datagram) {
             failure = "traffic_selection_failed"
             check(selected.digest != plan.digest)
-            fun select(member: Int) = call("select", Bundle().apply {
-                putString("digest", plan.digest)
-                putInt("index", 0)
-                putInt("member", member)
-            })
+            val generation = vpnGeneration()
+            check(generation > 1L)
+            fun select(member: Int, expected: Long = generation) = call("select", selection(plan, 0, member, expected))
+            rejected(select(1, generation - 1L), "stale")
+            check(decisions(plan, starting = true) == before)
             // Switch the live group before the other UID may send its first packet.
             // A stale request to return to the first exit must leave both protocols alone.
             check(decisions(selected, starting = true, state = select(1)) == before)
@@ -295,12 +350,23 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         failure
     }
 
+    private fun selection(plan: LocalRoutePlan, index: Int, member: Int, generation: Long) = Bundle().apply {
+        putString("digest", plan.digest)
+        putInt("index", index)
+        putInt("member", member)
+        putLong("generation", generation)
+    }
+
+    private fun vpnGeneration(): Long {
+        val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
+        check(status.getBoolean("ok"))
+        return JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+    }
+
     /** Real same-UID Binder calls without ever making an external request.
      * Both synthetic sources have been read within their respective periods. */
     private fun earlyManual(plan: LocalRoutePlan, active: Boolean) {
-        val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
-        check(status.getBoolean("ok"))
-        val generation = JSONObject(checkNotNull(status.getString("json"))).getLong("generation")
+        val generation = vpnGeneration()
         val baseline = call("state", Bundle())
         val before = baseline.getJSONArray("subscriptions")
         val slot = if (active) 1 else 0
@@ -418,8 +484,8 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         return LocalRoutePlan.parse(root.toString())
     }
 
-    private fun document(uid: Int, replacement: Boolean = false): LocalRoutePlan {
-        val root = LocalRoutePlanTest().document()
+    private fun document(uid: Int, replacement: Boolean = false,
+                         root: JSONObject = LocalRoutePlanTest().document()): LocalRoutePlan {
         val options = root.getJSONObject("local_routes")
         if (replacement) options.put("source_sha256", "b".repeat(64)).put("metered", true)
         val binding = options.getJSONArray("applications").getJSONObject(0)
@@ -445,15 +511,52 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         check(reply.opt("ok") == false && reply.opt("error") == reason)
     }
 
-    private fun rejectUnreviewed(plan: LocalRoutePlan) {
+    private fun rejectUnreviewed(plan: LocalRoutePlan, extra: Bundle.() -> Unit = {}) {
         val raw = plan.raw.toByteArray()
         try {
             rejected(call("install", Bundle().apply {
                 putByteArray("data", raw)
                 putString("digest", plan.digest)
+                extra()
             }), "stale")
         } finally {
             raw.fill(0)
+        }
+    }
+
+    private fun replacementToken(review: JSONObject, plan: LocalRoutePlan): String {
+        check(review.keys().asSequence().toSet() == plan.describe().keys().asSequence().toSet() +
+            setOf("ok", "available", "writable", "active", "installed", "replacesEngineConfig", "replacementReview"))
+        check(review.opt("installed") == false && review.opt("replacesEngineConfig") == true)
+        check(review.opt("digest") == plan.digest && review.opt("writable") == true && review.opt("active") == false)
+        return checkNotNull(review.opt("replacementReview") as? String).also { check(it.isNotBlank()) }
+    }
+
+    private fun prepareEngineReplacement(plan: LocalRoutePlan): Pair<String, String> {
+        fun save(tag: String): String {
+            val raw = """{"outbounds":[{"type":"direct","tag":"$tag"}],"route":{"final":"$tag"}}"""
+            val encoded = android.util.Base64.encodeToString(raw.toByteArray(), android.util.Base64.NO_WRAP)
+            check(target.contentResolver.call(uri, "import", encoded, null)?.getBoolean("ok") == true)
+            return LocalRoutePlan.sha256(raw).also { state(null, engineRevision = it) }
+        }
+        failure = "traffic_engine_initial_failed"
+        state(null)
+        failure = "traffic_engine_import_failed"
+        save("previous")
+        failure = "traffic_engine_preview_failed"
+        val revision = LocalRouteTransfer().use { stale ->
+            replacementToken(stale.review(plan.raw.toByteArray(), ::call), plan)
+            failure = "traffic_engine_reimport_failed"
+            val changed = save("changed")
+            failure = "traffic_engine_stale_failed"
+            rejected(stale.install(plan.digest, ::call), "stale")
+            state(null, engineRevision = changed)
+            changed
+        }
+        // A second preview of the same candidate and base supersedes this one.
+        failure = "traffic_engine_recheck_failed"
+        return LocalRouteTransfer().use { previous ->
+            replacementToken(previous.review(plan.raw.toByteArray(), ::call), plan) to revision
         }
     }
 
@@ -469,6 +572,10 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         LocalRouteTransfer().use { transfer ->
             val review = preview(transfer, plan)
             description(review, plan, preview = true, installed = previous != null)
+            rejectUnreviewed(plan) {
+                putBoolean("replacesEngineConfig", true)
+                putString("replacementReview", java.util.UUID.randomUUID().toString())
+            }
             state(previous, selected)
             description(transfer.install(review.getString("digest"), ::call), expected)
         }
@@ -531,7 +638,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         return expected
     }
 
-    private fun state(base: LocalRoutePlan?, selected: LocalRoutePlan? = null) {
+    private fun state(base: LocalRoutePlan?, selected: LocalRoutePlan? = null, engineRevision: String? = null) {
         // Offline selection changes the effective plan, but not the stored document revision.
         description(call("state", Bundle()), selected ?: base, member = if (selected == null) 0 else 1)
         val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
@@ -539,20 +646,29 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val value = JSONObject(checkNotNull(status.getString("json")))
         check(value.opt("desiredOn") == false && value.opt("engineActive") == false)
         check(value.opt("engineStateKnown") == true && value.getLong("generation") == 0L)
-        check(value.opt("configRevision") == base?.digest)
+        check(value.opt("configRevision") == (base?.digest ?: engineRevision))
     }
 
     private fun description(value: JSONObject, plan: LocalRoutePlan?, member: Int = 0,
-                            preview: Boolean = false, installed: Boolean = plan != null) {
+                            preview: Boolean = false, installed: Boolean = plan != null,
+                            meshCellular: String? = "urltest") {
         val fields = mutableSetOf("ok", "available", "writable", "active", "installed")
         check(value.opt("ok") == true && value.opt("available") == true && value.opt("writable") == true)
         check(value.opt("active") == false && value.opt("installed") == installed)
         if (plan != null) {
             fields += setOf("digest", "groups", "homeMode", "subscriptions", "tlsAvailable", "hasHome",
                 "routes", "dnsRules", "applications")
+            val hasMesh = meshCellular != null
+            check(plan.overlayTags.isNotEmpty() == hasMesh)
+            if (preview && meshCellular != null) {
+                fields += "meshPreview"
+                checkMeshPreview(value.optJSONObject("meshPreview"), meshCellular, "required")
+            }
             if (!preview) {
-                fields += "meshEnrolled"
-                check(value.opt("meshEnrolled") == false)
+                if (hasMesh) {
+                    fields += "meshEnrolled"
+                    check(value.opt("meshEnrolled") == false)
+                }
                 if (plan.subscriptions.isNotEmpty()) {
                     fields += "scheduleEditsApplied"
                     check(value.getLong("scheduleEditsApplied") >= 0)
@@ -560,9 +676,17 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             }
             check(value.opt("digest") == plan.digest && value.opt("homeMode") == plan.homeMode)
             check(value.opt("hasHome") == true && value.opt("tlsAvailable") == true)
-            check(value.opt("routes") == 8 && value.opt("dnsRules") == 3 && value.opt("applications") == 1)
+            check(value.opt("routes") == (if (hasMesh) 8 else 6))
+            check(value.opt("dnsRules") == (if (hasMesh) 3 else 2) && value.opt("applications") == 1)
             val subscriptions = value.getJSONArray("subscriptions")
             check(subscriptions.length() == plan.subscriptions.size)
+            if (plan.subscriptions.isNotEmpty()) {
+                fields += setOf("vlessTotal", "vlessCovered")
+                val outputs = JSONObject(plan.raw).getJSONArray("outbounds")
+                val total = (0 until outputs.length()).count { outputs.getJSONObject(it).getString("type") == "vless" }
+                check(value.opt("vlessTotal") == total)
+                check(value.opt("vlessCovered") == plan.subscriptions.sumOf { it.expected.size })
+            }
             plan.subscriptions.forEachIndexed { index, expected ->
                 val row = subscriptions.getJSONObject(index)
                 check(row.opt("index") == index && row.opt("minutes") == expected.minutes)
@@ -589,7 +713,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 check(item.getJSONArray("members").toString() == JSONArray(members).toString())
             }
             group(0, 1, "pool", -1, listOf("hop2", "hop3"))
-            group(1, 6, "pick", member, listOf("pool", "lan"))
+            group(1, if (hasMesh) 6 else 5, "pick", member, listOf("pool", "lan"))
         }
         check(value.keys().asSequence().toSet() == fields)
     }

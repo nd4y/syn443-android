@@ -26,15 +26,23 @@ OFF = dict(desiredOn=False, generation=0, engineStateKnown=True, engineActive=Fa
 
 
 class PackagedSshTest(unittest.TestCase):
-    def test_only_required_api_uses_new_install_and_pinned_fixture(self):
+    def test_each_required_api_uses_new_install_and_pinned_fixture(self):
         fixture.source_pins()
         ci = (fixture.ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("if: matrix.api == 35\n        run: python3 tools/run_packaged_ssh.py prepare", ci)
+        matrix = ci.split("\n  emulator:", 1)[1]
+        self.assertIn("api: [29, 35, '37.0']", matrix)
+        self.assertIn("SYN443_SSH_MATRIX_API: ${{ matrix.api }}", matrix)
+        prep = "run: python3 tools/run_packaged_ssh.py prepare"
+        self.assertEqual(ci.count(prep), 1)
+        actions = matrix.split("uses: actions/setup-go@", 1)[1].split(prep, 1)[0]
+        self.assertNotIn("if:", actions)
+        self.assertIn("Build the loopback SSH peer for the packaged client", actions)
+        self.assertIn("if: matrix.api == 35\n        run: python3 tools/run_ac27_conflict_fixture.py prepare", matrix)
         shell = (fixture.ROOT / "tools" / "run_emulator_tests.sh").read_text()
-        invocation = "  python3 tools/run_packaged_ssh.py run || result=1"
+        invocation = "python3 tools/run_packaged_ssh.py run || result=1"
         self.assertEqual(shell.count(invocation), 1)
-        self.assertIn('install_fresh_vpn_fixture\nif [ "$emulator_sdk" = 35 ]; then\n' +
-                      invocation + '\n  install_fresh_vpn_fixture\n', shell)
+        self.assertIn('install_fresh_vpn_fixture\n' + invocation +
+                      '\ninstall_fresh_vpn_fixture\nif [ "$emulator_sdk" = 35 ]; then\n', shell)
         self.assertLess(shell.index(invocation), shell.index("python3 tools/run_ac27_conflict_fixture.py run"))
 
     def test_exact_emulator_command_carries_only_port_and_public_keys(self):
@@ -79,6 +87,27 @@ class PackagedSshTest(unittest.TestCase):
                 fixture.device_channel(reply)
             self.assertEqual(str(error.exception), message)
 
+    def test_exact_emulator_sdk_is_bound_to_the_ssh_job(self):
+        with patch.object(fixture, "check_target") as check, patch.object(fixture, "adb") as adb, \
+                patch.object(fixture, "call", return_value=OFF) as call, patch.object(fixture, "pid", return_value=""):
+            for name in ("29", "35", "37.0", "37", "035", "35.0", "", None):
+                for device in (b"29", b"35", b"37", b"37.0", b"36", b"", b"35\\n37"):
+                    with self.subTest(api=name, sdk=device), patch.dict(os.environ, {}, clear=True):
+                        if name is not None:
+                            os.environ["SYN443_SSH_MATRIX_API"] = name
+                        adb.return_value = device
+                        call.reset_mock()
+                        check.reset_mock()
+                        if (name, device) in (("29", b"29"), ("35", b"35"), ("37.0", b"37")):
+                            fixture.fresh()
+                            call.assert_called_once_with("status", timeout=12)
+                        else:
+                            with self.assertRaises(fixture.FixtureError):
+                                fixture.fresh()
+                            call.assert_not_called()
+                        check.assert_called_once_with()
+
+    @patch.dict(os.environ, SYN443_SSH_MATRIX_API="35")
     def test_controller_must_be_fresh_and_idle_before_and_after(self):
         with patch.object(fixture, "check_target") as check, patch.object(fixture, "pid", return_value="") as pid, \
                 patch.object(fixture, "adb", return_value=b"35") as adb, patch.object(fixture, "call") as call:
@@ -127,6 +156,78 @@ class PackagedSshTest(unittest.TestCase):
                 observe(body, startup)
         with self.assertRaises(fixture.FixtureError):
             observe(READY, True, -1)
+
+    def test_tunnel_peer_requires_owned_reverse_and_complete_result_on_all_paths(self):
+        class Peer:
+            stdout = None
+            def wait(self, *, timeout):
+                return int(defect == 'child')
+
+        @contextmanager
+        def peer(base, *, tun=False):
+            self.assertTrue(tun)
+            self.assertEqual('temp', base)
+            yield Peer()
+
+        other = b'usb tcp:7788 tcp:7788'
+        route = b'\nusb tcp:12345 tcp:12345'
+        expected = ['-e', 'tunSshPort', '12345', '-e', 'tunSshHost', FIRST.decode(),
+                    '-e', 'tunSshOther', OTHER.decode()]
+        for defect in ('ok', 'child', 'legacy', 'extra', 'lost', 'preexisting', 'busy', 'failure', 'leak'):
+            output = io.StringIO()
+            calls = []
+            table = other + route if defect == 'preexisting' else other
+
+            def adb(*args):
+                nonlocal table
+                calls.append(args)
+                if args == ('reverse', '--list'):
+                    return table
+                if args == ('reverse', '--no-rebind', 'tcp:12345', 'tcp:12345'):
+                    if defect == 'busy':
+                        raise fixture.FixtureError('conflict')
+                    table += route
+                elif args == ('reverse', '--remove', 'tcp:12345'):
+                    self.assertEqual(other + route, table)
+                    if defect != 'leak':
+                        table = other
+                else:
+                    self.fail("unexpected emulator operation")
+
+            receipt = {'legacy': DONE, 'extra': b'PASS TUN\n!\n'}.get(defect, b'PASS TUN\n')
+            with self.subTest(defect=defect), redirect_stdout(output), \
+                    patch.object(fixture, "runner", return_value='temp'), \
+                    patch.object(fixture, "fixture_api") as api, patch.object(fixture, "peer", peer), \
+                    patch.object(fixture, "read_reply", side_effect=[READY, receipt]), \
+                    patch.object(fixture, "adb", side_effect=adb):
+                def execute():
+                    nonlocal table
+                    with fixture.tun_peer() as arguments:
+                        self.assertEqual(expected, arguments)
+                        self.assertEqual(other + route, table)
+                        if defect == 'lost':
+                            table = other + b'\nusb tcp:12345 tcp:22222'
+                        if defect == 'failure':
+                            raise fixture.FixtureError('aborted phase')
+                if defect == 'ok':
+                    execute()
+                    self.assertEqual([fixture.TUN_MARKER], output.getvalue().splitlines())
+                else:
+                    with self.assertRaises(fixture.FixtureError):
+                        execute()
+                    self.assertEqual('', output.getvalue())
+                api.assert_called_once_with()
+                refused = defect in ('preexisting', 'lost', 'busy')
+                self.assertEqual(int(not refused), calls.count(('reverse', '--remove', 'tcp:12345')))
+                if not refused and defect != 'leak':
+                    self.assertEqual(other, table)
+
+    def test_reverse_mapping_review_rejects_ambiguous_evidence(self):
+        for raw in (b'usb tcp:1', b'\xff', b'usb tcp:1 tcp:1\nusb tcp:1 tcp:2',
+                    b'usb tcp:1 tcp:1\x00', b' ' * 16385):
+            with self.subTest(size=len(raw)), patch.object(fixture, 'adb', return_value=raw), \
+                    self.assertRaises(fixture.FixtureError):
+                fixture.reverse_routes()
 
     def test_result_requires_both_observers_and_clean_shutdown(self):
         @contextmanager

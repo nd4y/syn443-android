@@ -2,6 +2,7 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
+import io.syn443.policy.SubscriptionExpiry
 import io.syn443.policy.Verified
 import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
@@ -87,7 +88,7 @@ object DiagnosticCounterDelivery {
 }
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
     val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null,
-    val runtimeSelection:Boolean=false) {
+    val runtimeSelection:Boolean=false, val subscriptionUntilMs: Long? = null) {
     override fun toString()="PolicyReply([redacted])"
 }
 data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:TrustedTime) {
@@ -331,7 +332,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private fun cellularRecoveryRefusal(reply: Reply): Boolean = runCatching {
         capabilitySchema(reply) in setOf("18/15", "19/16") &&
             reply.single("content-type") == "application/json" && reply.single("cache-control") == "no-store" &&
-            setOf("etag", "x-syn443-measurement-scope", "x-syn443-diagnostic-window").none(reply.headers::containsKey) &&
+            reply.headers.keys.none { it.lowercase() in setOf("etag", "x-syn443-measurement-scope",
+                "x-syn443-diagnostic-window", "x-syn443-subscription-expiry") } &&
             json(reply) == JsonObject(mapOf("code" to JsonPrimitive("client_capability_required")))
     }.getOrDefault(false)
 
@@ -403,7 +405,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
-            if (path == "/v1/device/policy" && body == null) headers["X-SYN443-Accept-Adaptive-XMux"] = "1"
+            if (path == "/v1/device/policy" && body == null) {
+                headers["X-SYN443-Accept-Adaptive-XMux"] = "1"
+                // The separate diagnostic pull never returns a policy for installation.
+                if (!acceptDiagnosticWindow) headers["X-SYN443-Accept-Subscription-Expiry"] = "1"
+            }
             if (body == null && (path == "/v1/device/policy" || path == "/v1/device/capabilities" ||
                     path == "/v1/devices/capabilities"))
                 headers["X-SYN443-Accept-HTTPS-Body"] = "1"
@@ -720,22 +726,30 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         if (restricted != null) checkRestricted(result.time)
         require(result.reply.single("content-type")=="application/jose")
         val envelope=Policy.utf8(result.reply.body)
-        val upper=result.time.window(boot(),elapsed()).upperMs
+        val window=result.time.window(boot(),elapsed())
+        val upper=window.upperMs
         val policy = if (restricted == null) Policy.verifyBound(envelope,bootstrap.roots,current.session.deviceId,thumbprint,upper)
             else Policy.verifyRestrictedBound(envelope,bootstrap.roots,current.session.deviceId,thumbprint,upper)
         if(CapabilityNegotiation.CELLULAR_DETECTION in policy.payload.requiredCapabilities)
             requireNotNull(approval).check(current)
         val fetch=runCatching {result.reply.single("x-syn443-device-source-fetch")=="1"}.getOrDefault(false)
         val validators=fetch && runCatching {result.reply.single("x-syn443-device-source-validators")=="1"}.getOrDefault(false)
-        fun advertised(name:String,expected:String)=result.reply.headers.entries
-            .singleOrNull { it.key.equals(name,ignoreCase=true) }?.value?.singleOrNull()==expected
-        val telemetry=advertised("x-syn443-telemetry","1")
-        val runtimeSelection=telemetry && advertised("x-syn443-runtime-observation","2")
+        fun optionalHeader(name:String)=result.reply.headers.entries
+            .singleOrNull { it.key.equals(name,ignoreCase=true) }?.value?.singleOrNull()
+        val telemetry=optionalHeader("x-syn443-telemetry")=="1"
+        val runtimeSelection=telemetry && optionalHeader("x-syn443-runtime-observation")=="2"
         val measurementScope=if(acceptMeasurementScope)runCatching {
             result.reply.single("x-syn443-measurement-scope")?.let { VerifiedMeasurementScope.verify(it,policy,bootstrap.roots) }
         }.getOrNull() else null
+        val subscriptionUntilMs = optionalHeader("x-syn443-subscription-expiry")?.let { receipt ->
+            try {
+                SubscriptionExpiry.verify(receipt, policy, bootstrap.roots, window.lowerMs, window.upperMs)
+            } catch (_: IllegalArgumentException) {
+                null // The optional label cannot invalidate or extend an authenticated policy.
+            }
+        }
         if (restricted != null) checkRestricted(result.time)
-        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope,runtimeSelection)
+        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope,runtimeSelection,subscriptionUntilMs)
     }
     /** This pull never returns a policy for staging or changes the device session. */
     fun diagnosticWindow(current:SessionReply,active:Verified,scope:IdentityScope,

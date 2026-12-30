@@ -1446,6 +1446,12 @@ class TunnelService : VpnService() {
                 retire(false)
                 return
             }
+            // Handler delays use uptime. A local TLS lease uses elapsed time
+            // and can expire in deep sleep before the scheduled renewal runs.
+            if (!retiring && localRouteSession && dispatchReceipt != null && localRoutes.expired()) {
+                retire(false)
+                return
+            }
             policyTick()
             if (retiring) return
             val now = SystemClock.uptimeMillis()
@@ -2055,8 +2061,12 @@ class TunnelService : VpnService() {
             val selectedGeneration = boundGeneration
             val selected = checkNotNull(network)
             val selectedEpoch = epoch
+            // A timely renewal may keep the route, but cannot extend a DNS
+            // exchange that already entered under the previous deadline.
+            val localDeadline = if (localRouteSession) localRoutes.captureDeadline() else null
             fun current() = !destroyed && !retiring && boundGeneration == selectedGeneration &&
-                session == token && selected == network && selectedEpoch == epoch
+                session == token && selected == network && selectedEpoch == epoch &&
+                (localDeadline == null || localRoutes.allowsNewSocket(localDeadline))
             check(query.size in 12..4096 && current() && Recovery.current(store.checkpoint(), selectedGeneration))
             val response = physicalDns.exchange(current = ::current) { cancellation, answer ->
                 android.net.DnsResolver.getInstance().rawQuery(selected, query, android.net.DnsResolver.FLAG_NO_RETRY,
@@ -2065,8 +2075,7 @@ class TunnelService : VpnService() {
                         override fun onError(error: android.net.DnsResolver.DnsException) { answer.completeExceptionally(error) }
                     })
             }
-            check(Recovery.current(store.checkpoint(), selectedGeneration) && current())
-            check(response.size <= 65535)
+            check(response.size <= 65535 && Recovery.current(store.checkpoint(), selectedGeneration) && current())
             return response
         }
         override fun protect(fd: ParcelFileDescriptor, session: String): Boolean = fd.use {
@@ -2923,7 +2932,7 @@ class TunnelService : VpnService() {
                     response.onSuccess { (raw, time) -> runCatching { store.effectCurrent(generation) {
                         if (policies.read().journal.activationGeneration == activation && policies.read().binding == delivery) policies.received(raw, time, store.originalConfig())
                     } }
-                        .onFailure { store.event(store.read().optString("phase"), "policy_response_rejected", epoch) } }
+                        .onFailure { store.event(store.read().optString("phase"), "policy_response_rejected", epoch, generation) } }
                     reconcile()
                     handler.removeCallbacks(tick); handler.post(tick)
                 }
@@ -3019,7 +3028,7 @@ class TunnelService : VpnService() {
                 if (policies.read().journal != d.journal) return@post
                 PolicyChecks.record(batch,generation,currentEpoch,activation)
                 if (!batch.complete) {
-                    store.event(store.read().optString("phase"), "policy_checks_" + checkNotNull(batch.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), epoch)
+                    store.event(store.read().optString("phase"), "policy_checks_" + checkNotNull(batch.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), epoch, generation)
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now >= nextFastPolicyAdmission && batch.observations.any {
                         it.failure == io.syn443.health.Failure.WORKER_REJECTED || it.failure == io.syn443.health.Failure.WORKER_START_TIMEOUT
@@ -3088,12 +3097,15 @@ class TunnelService : VpnService() {
         // Framework callbacks may arrive on a Binder thread. Persist the revoked
         // intent first; confine ownership changes and the bounded drain to main.
         val generation = store.serialized {
+            val revoked = io.syn443.observability.EventCode.VPN_PERMISSION_REVOKED.wire
             val stopped = store.update {
                 store.put(it, Recovery.command(store.checkpoint(it), false))
                 OsIntentGate.command(this, it, false)
+                // Persist the cause with the intent, before journaling or draining.
+                it.put("phase", "Off").put("reason", revoked)
             }
             val current = store.checkpoint(stopped).generation
-            store.event("Off", "vpn_permission_revoked", stopped.optLong("networkEpoch"), current)
+            store.event("Off", revoked, stopped.optLong("networkEpoch"), current)
             current
         }
         handler.post {

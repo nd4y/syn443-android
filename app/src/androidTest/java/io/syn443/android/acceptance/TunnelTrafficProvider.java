@@ -82,12 +82,14 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
         boolean xhttpDns = "xhttp-dns6".equals(method);
+        boolean sshDns = "ssh-dns6".equals(method);
+        boolean sshDenied = "ssh-denied-dns6".equals(method);
         boolean signedV6 = "signed-probe-v6".equals(method);
         boolean signed = signedV6 || "signed-probe".equals(method);
         boolean display = "enrollmentDisplay".equals(method);
         boolean cut = "switchCut".equals(method);
         boolean switching = cut || "switchRecovered".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !xhttpDns && !display && !switching)
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !xhttpDns && !sshDns && !sshDenied && !display && !switching)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
@@ -142,9 +144,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 result.putString("result", arg + (cut ? "_cut" : "_recovered_udp6"));
                 return result;
             }
-            if (xhttpDns) {
+            if (xhttpDns || sshDns || sshDenied) {
                 stage = "dns_aaaa";
-                String answer = dns(arg, 28, Sample.XHTTP, trace);
+                String answer = dns(arg, 28, sshDenied ? Sample.SSH_DENIED : sshDns ? Sample.SSH : Sample.XHTTP, trace);
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 result.putString("result", arg + "_aaaa_" + answer);
@@ -747,7 +749,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         }
     }
 
-    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP, XHTTP }
+    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP, XHTTP, SSH, SSH_DENIED }
 
     private static void requireUnavailable(String token, int type, DnsTrace trace) throws IOException {
         String result = dns(token + ".overlay", type, Sample.UNAVAILABLE, trace);
@@ -760,9 +762,12 @@ public final class TunnelTrafficProvider extends ContentProvider {
         byte[] query = question(token, type);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
-            if (sample == Sample.XHTTP && !socket.getLocalAddress().equals(
+            if ((sample == Sample.XHTTP || sample == Sample.SSH || sample == Sample.SSH_DENIED) && !socket.getLocalAddress().equals(
                     InetAddresses.parseNumericAddress("192.0.2.1"))) throw new IOException();
-            socket.setSoTimeout(TIMEOUT_MS);
+            // The first exchange also establishes SSH, TLS and h2 through the host peer.
+            // Only the first successful SSH + TLS + h2 exchange owns the longer budget.
+            if (sample == Sample.SSH) socket.setSoTimeout(5000);
+            else socket.setSoTimeout(TIMEOUT_MS);
             socket.send(new DatagramPacket(query, query.length));
             trace.sent(socket.getLocalPort());
             byte[] bytes = new byte[512];
@@ -777,6 +782,13 @@ public final class TunnelTrafficProvider extends ContentProvider {
                     || wire.getShort(4) != 1 || reply.getLength() < query.length
                     || !Arrays.equals(Arrays.copyOfRange(query, 12, query.length), Arrays.copyOfRange(bytes, 12, query.length))) throw new IOException();
             int code = wire.getShort(2) & 15;
+            if (sample == Sample.SSH_DENIED) {
+                // A failed dial may surface as SERVFAIL instead of silence. Never
+                // accept an answer, an unrelated denial or an invalid envelope.
+                if (code != 2 || wire.getShort(6) != 0 || wire.getShort(8) != 0 ||
+                        wire.getShort(10) != 0 || reply.getLength() != query.length) throw new IOException();
+                return "denied";
+            }
             if (sample == Sample.UNAVAILABLE) {
                 if (wire.getShort(6) != 0 || (code != 2 && code != 3 && code != 5)) throw new IOException();
                 return "denied";

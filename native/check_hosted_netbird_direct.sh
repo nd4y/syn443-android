@@ -42,7 +42,7 @@ emit_direct_diagnostics() {
     done
     markers+=("b.diag-proof-p2p-shared-bridge-endpoints"
         "b.diag-proof-return-ready-shared-bridge-endpoints" "b.diag-proof-returned-shared-bridge-endpoints")
-    for phase in p2p relay returned cycle-vless cycle-direct; do
+    for phase in p2p relay returned cycle-vless cycle-failover cycle-direct; do
         for stage in sender-ready exact-deliveries status control-connected single-peer transport \
             handshake bidirectional-bytes owned-endpoints identity-valid; do
             markers+=("b.diag-proof-$phase-$stage")
@@ -58,7 +58,10 @@ emit_direct_diagnostics() {
     done
     markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready" "a.returned" "b.returned"
         "b.diag-proof-relay-identity-unchanged" "b.diag-proof-returned-identity-unchanged")
-    markers+=(b.cycle-vless-ready a.cycle-urltest a.cycle-vless b.cycle-vless a.cycle-blocked b.cycle-blocked
+    markers+=(b.cycle-vless-ready a.cycle-urltest a.cycle-vless b.cycle-vless
+        a.cycle-failover-start a.diag-cycle-failover-sdk-ingress b.diag-proof-cycle-failover-identity-unchanged
+        a.diag-cycle-failover-overlay-ready b.diag-proof-cycle-failover-wireguard-progress
+        b.cycle-failover-ready a.cycle-failover b.cycle-failover a.cycle-blocked b.cycle-blocked
         b.cycle-direct-ready a.cycle-direct b.cycle-direct b.diag-proof-cycle-direct-shared-bridge-endpoints
         b.diag-proof-cycle-vless-identity-unchanged b.diag-proof-cycle-direct-identity-unchanged)
     # A marker records a category seen at least once, not the current state.
@@ -69,7 +72,7 @@ emit_direct_diagnostics() {
         control-h2 probe-certificate probe-dns probe-timeout probe-eof probe-other probe-drained sdk-ingress stopped; do
         markers+=("a.diag-cycle-vless-$stage")
     done
-    for phase in cycle-vless cycle-direct; do
+    for phase in cycle-vless cycle-failover cycle-direct; do
         for stage in outbound-ready status-unavailable sdk-Configured sdk-Starting sdk-Started sdk-Recovering \
             sdk-NeedsAction sdk-unknown selected-route management-connected signal-connected relay-connected \
             target-observed target-not-connected other-peer transport-relayed transport-p2p sender-ready \
@@ -147,7 +150,7 @@ new_fixture_node() {
     local role="$1"
     shift
     docker create --name "$scope-$role" "${common[@]}" --env "SYN443_NETBIRD_DIRECT_ROLE=$role" "$@" \
-        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout=205s
+        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout=255s
 }
 
 prepare_id="$(new_fixture_node prepare --network none \
@@ -305,6 +308,9 @@ proof="$scratch/exchange/a.cycle-urltest"
 [[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
 # Both nodes must have already recorded this proof before cycle-vless.
 wait_direct_proof cycle-diagnostics 2
+# The same VLESS-bound SDK must deliver a new nonce through the surviving
+# group member before both working inputs are withdrawn.
+wait_direct_proof cycle-failover
 wait_direct_proof cycle-blocked
 wait_direct_proof cycle-direct
 for phase in interface registered vless restored; do
@@ -322,3 +328,4 @@ printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallb
 printf 'TestHostedNetBirdDirectBridge/local_registration_persists_without_setup PASS\n'
 printf 'TestHostedNetBirdDirectBridge/all_assigned_peers_and_service_over_vless PASS\n'
 printf 'TestHostedNetBirdDirectBridge/active_urltest_member_after_relay_delivery PASS\n'
+printf 'TestHostedNetBirdDirectBridge/same_sdk_urltest_failover_keeps_peer PASS\n'

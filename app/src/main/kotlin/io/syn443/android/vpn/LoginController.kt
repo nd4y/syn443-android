@@ -96,8 +96,27 @@ class LoginController private constructor(private val context:android.app.Applic
         override fun toString() = "InvitePreview([redacted])"
     }
     private var invitePreview:InvitePreview?=null
-    @Volatile private var invitePair=""
-    @Volatile private var inviteState=""
+    /** One atomic presentation. Neither the comparing code nor the key's
+     * thumbprint belongs in a public or ADB status response. */
+    private class InvitePresentation(val generation: Long, val key: String, reply: InvitationReply) {
+        val state = reply.state.state
+        val code = if (state == "pending_approval" && reply.state.error.isEmpty()) reply.state.pairCode else ""
+        val expiry = reply.state.expires
+        val time = reply.time
+
+        fun untilElapsedMs(boot: Int, now: Long): Long {
+            val upper = time.window(boot, now).upperMs
+            val remaining = Math.subtractExact(Math.multiplyExact(expiry, 1_000L), upper)
+            if (remaining <= 0L) return 0L
+            // The same upper drift bound as TrustedTime, even if the next
+            // controller status read stalls while the code is on screen.
+            val delta = minOf(remaining, 600_000L)
+            return Math.addExact(now, delta - (delta + 4_999L) / 5_000L)
+        }
+
+        override fun toString() = "InvitePresentation([redacted])"
+    }
+    @Volatile private var invitePresentation: InvitePresentation? = null
     internal val assignedRuntime=AssignedPolicyRuntime(::boot,::elapsed,{bootstrapTrust.adaptiveAuthorityFingerprint()}){overlayMaterials[it]}
     private val commands=Any()
     @Volatile private var commandEpoch=0L
@@ -118,7 +137,15 @@ class LoginController private constructor(private val context:android.app.Applic
     private val setup=AtomicFile(File(loginBase,if(namespace=="device-login-v1")"identity-bootstrap.json" else "$namespace-bootstrap.json"))
     private var observedStaleRefresh:Pair<Long,Long>?=null // Login worker only.
     @Volatile private var configured=false
-    private class ServiceEntry(val panel:Boolean,val expires:Long,val ticket:String)
+    private class ServiceEntry(d:ServiceDescriptor,val ticket:String) {
+        val panel=d.controlPanelOrigin.isNotEmpty()
+        val expires=d.expires
+        val admin=d.takeIf {panel && it.adminBootstrap!=null}?.copy(roots=d.roots.toMap())
+        // Deliberately distinct from the profile receipt. On cold start that
+        // receipt is empty, while old administrative launches must be stale.
+        val selection=admin?.let {java.util.UUID.randomUUID().toString().replace("-","")}
+        override fun toString()="ServiceEntry([redacted])"
+    }
     @Volatile private var selectedEntry:ServiceEntry?=null
     private class Portal(val ticket:String,val generation:Long,val until:Long,val origin:String)
     private var portal:Portal?=null
@@ -198,6 +225,11 @@ class LoginController private constructor(private val context:android.app.Applic
     // conflict is only a hint to read signed policy, never a grant or an ACK.
     private class OverlayConflict(val operation:OverlayOperation,val generation:Long,var pending:Boolean=true)
     private val overlayConflicts=mutableMapOf<String,OverlayConflict>()
+    // RAM-only hints rebuilt from the vault on the identity worker. The
+    // supervisor never reads the ledger or keeps a credential to retry an ACK.
+    private class OverlayAck(val operation:OverlayOperation,val generation:Long,var lastAttempt:Long,
+        var retry:ProvisioningRetry=ProvisioningRetry(),var throttled:Boolean=false)
+    private val overlayAcks=mutableMapOf<String,OverlayAck>() // guarded by commands
     private data class ActivationDelivery(val generation:Long,val hash:String,val retryAt:Long,val done:Boolean)
     private var activationDelivery:ActivationDelivery?=null
     private data class PanelHint(val intent:LoginIntent,val untilElapsed:Long)
@@ -1105,6 +1137,42 @@ class LoginController private constructor(private val context:android.app.Applic
         activeAdminContext(state) && adminContextBinding(state)==binding && owned!=null &&
             adminContextBinding(owned.first)==binding
     }
+    private fun serviceAdminAvailable(s:LoginIntent,entry:ServiceEntry)=
+        s.phase==LoginPhase.SIGNED_OUT && !s.maybeRegistered && s.deviceId.isEmpty() &&
+        s.keyAlias.isEmpty() && s.thumbprint.isEmpty() && s.ownerTag.isEmpty() &&
+        cancelledGeneration!=s.generation && cached==null && workingAlias.isEmpty() &&
+        configured && selectedEntry===entry && entry.selection!=null &&
+        entry.expires>System.currentTimeMillis()/1000
+
+    /** This alternative source has no device session, bootstrap refresh,
+     * registration or VPN side effect. Never hold the intent lock while
+     * verifying trust, decrypting storage, or reading managed configuration. */
+    internal fun adminServiceContext(service:AdminServiceEntry):AdminDeviceContext? {
+        adminContextWorker()
+        return try {
+            fun matches(entry:ServiceEntry):Boolean {
+                val s=journal.snapshot()
+                return s.generation==service.generation && entry.selection==service.selection &&
+                    serviceAdminAvailable(s,entry)
+            }
+            val (entry,epoch)=synchronized(commands) {
+                val current=selectedEntry ?:return null
+                if(!matches(current))return null
+                current to commandEpoch
+            }
+            if(hasExplicitSetup() || ManagedPolicyStore.get(context).managed())return null
+            val discovery=bootstrapTrust.selectedAdminDiscovery(entry.admin ?:return null) ?:return null
+            val binding=Identity.hash(Canonical.encode(buildJsonObject {
+                put("domain","syn443.admin-selected-service.v1")
+                put("generation",service.generation);put("epoch",epoch)
+                put("selection",service.selection);put("discovery",discovery.binding)
+            }).toByteArray(Charsets.UTF_8))
+            if(hasExplicitSetup())return null
+            synchronized(commands) {
+                if(epoch==commandEpoch && matches(entry))AdminDeviceContext(binding,discovery) else null
+            }
+        } catch(_:Exception){null}
+    }
     /** Worker-only ordinary context. Validation/KeyFactory happens outside the
      * command lock; only public intent fields and copied roots are captured there. */
     internal fun adminBootstrapContext():AdminBootstrapContext? {
@@ -1333,9 +1401,9 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    fun status():JSONObject = status(includeUnlink=false)
-    internal fun accountStatus():JSONObject = status(includeUnlink=true)
-    private fun status(includeUnlink:Boolean):JSONObject = runCatching {
+    fun status():JSONObject = status(privateAccount=false)
+    internal fun accountStatus():JSONObject = status(privateAccount=true)
+    private fun status(privateAccount:Boolean):JSONObject = runCatching {
         val s=journal.snapshot()
         val observation=unlinkObservation?.takeIf { it.generation==s.generation }
         val unlink=when {
@@ -1359,8 +1427,9 @@ class LoginController private constructor(private val context:android.app.Applic
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation)
             .put("configured",configured && (selected==null || available!=null))
             .also {
-                if(includeUnlink && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
+                if(privateAccount && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
                     it.put("profileReady",true).put("profileTicket",available.ticket).put("profilePanel",available.panel)
+                    if(serviceAdminAvailable(s,available))it.put("serviceAdminSelection",available.selection)
                 }
             }
             .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else loginFailure(s))
@@ -1374,13 +1443,33 @@ class LoginController private constructor(private val context:android.app.Applic
             .put("telemetryRouteAvailable", consent != null && telemetry != null &&
                 telemetry.selectionPolicy.isNotEmpty() && telemetry.selectionPolicy == s.policyHash)
             .put("telemetryRouteEnabled", consent?.routeSelection == true)
-            .also { if (includeUnlink && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
-            .put("inviteState",if(s.phase==LoginPhase.INVITING)inviteState else "").put("pairCode",if(s.phase==LoginPhase.INVITING)invitePair else "")
+            .also { if (privateAccount && consent != null) it.put("telemetryRouteTicket", selectionTicket(s, consent)) }
+            .also { result ->
+                val claim = invitePresentation?.takeIf {
+                    s.phase == LoginPhase.INVITING && it.generation == s.generation && it.key == s.thumbprint
+                }
+                result.put("inviteState", claim?.state.orEmpty())
+                if (privateAccount && claim != null && claim.code.isNotEmpty()) {
+                    val now = elapsed()
+                    val deadline = runCatching { claim.untilElapsedMs(boot(), now) }.getOrDefault(0L)
+                    if (now in 0L until deadline && journal.isCurrent(s) && invitePresentation === claim) {
+                        result.put("pairCode", claim.code)
+                        result.put("inviteThumbprint", claim.key)
+                        result.put("inviteUntilElapsedMs", deadline)
+                    }
+                }
+            }
             .put("assignedPolicy",assignedRuntime.status(s))
             .also { result ->
-                val current=(pending>0 || includeUnlink && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
+                val current=(pending>0 || privateAccount && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
                 result.put("cleanupPending",if(current)pending else 0)
-                if(current && includeUnlink && unlink!=null)result.put("unlinkResult",unlink.name)
+                if(current && privateAccount && unlink!=null)result.put("unlinkResult",unlink.name)
+                if(privateAccount && !stale && s.generation!=cancelledGeneration &&
+                    policyRenewalRetryable(result.optString("reason")) &&
+                    result.optJSONObject("assignedPolicy")?.opt("runtimeAuthorized")==false &&
+                    assignedRuntime.subscriptionExpired(s) && journal.isCurrent(s)) {
+                    result.put("subscriptionExpired",true)
+                }
             }
     }.getOrElse {JSONObject().put("phase","BLOCKED").put("reason","LOGIN_STORE_UNAVAILABLE")
         .put("busy",pendingCommands.get()>0)}
@@ -1447,7 +1536,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 it.expires>System.currentTimeMillis()/1000 }==true}
     }
     private fun selectEntry(d:ServiceDescriptor,id:String) {
-        selectedEntry=ServiceEntry(d.controlPanelOrigin.isNotEmpty(),d.expires,id)
+        selectedEntry=ServiceEntry(d,id)
         configured=true
     }
     private fun requireNoDeviceKey() {
@@ -1689,7 +1778,7 @@ class LoginController private constructor(private val context:android.app.Applic
             synchronized(commands) {
                 stillCurrent()
                 noVpn()
-                journal.commitRealm(s,target,next,accepted).also {
+                journal.commitRealm(s,target,next,accepted,response.subscriptionUntilMs).also {
                     cached = null
                     panelHint = null
                     panelPoll = null
@@ -1699,7 +1788,8 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         val persisted = payload(committed)
         completeRealmProfile(committed,persisted)
-        val result = assignedRuntime.prepare(committed,persisted,accepted,response)
+        val selected = checkNotNull(journal.readAssignmentWithExpiry(committed))
+        val result = assignedRuntime.prepare(committed,persisted,selected.state,response,selected.subscriptionUntilMs)
         state().serialized { synchronized(commands) {
             current(committed)
             noVpn()
@@ -2019,7 +2109,10 @@ class LoginController private constructor(private val context:android.app.Applic
                 save(pending.copy(reply=observed,time=observed.time))
             }
             val reply=checkNotNull(pending.reply)
-            synchronized(commands){current(state);invitePair=reply.state.pairCode;inviteState=reply.state.state}
+            synchronized(commands) {
+                current(state)
+                invitePresentation = InvitePresentation(state.generation, state.thumbprint, reply)
+            }
             if(reply.state.error in setOf("authorization_changed","reauthentication_required"))throw AuthException(AuthFailure.REAUTHENTICATE)
             if(reply.state.error=="unsupported_capabilities")throw AuthException(AuthFailure.ACCESS_DENIED)
             if(reply.state.state in setOf("expired","revoked"))throw AuthException(AuthFailure.ACCESS_DENIED)
@@ -2029,7 +2122,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val declared=Identity.objectJSON(pending.claim.body).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content}
             val session=LoginPayload(original.bootstrap,session=completed.session,advertisedCapabilities=CapabilityNegotiation.canonical(declared));val before=state
             val next=protect(before,session){hash->LoginRecovery.invited(before,before.generation,completed,hash)}
-            synchronized(commands){current(next);invitePair="";inviteState=""}
+            synchronized(commands){current(next);invitePresentation=null}
             registered=next to committedPayload(next)
         } finally {scope.cancel();synchronized(commands){if(activeScope===scope)activeScope=null}}
         registered.let {(next,payload)->withProtocol(next,payload.bootstrap){protocol,child->fetchAssignment(next,payload,protocol,child)}}
@@ -2129,19 +2222,22 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     private fun persistAssignment(s:LoginIntent,p:LoginPayload,next:AssignmentState,target:LoginIntent=s,
         delivery:PolicyReply?=null,canCommit:()->Boolean={true}):LoginIntent {
-        val runtime=assignedRuntime.prepare(target,p,next,delivery)
+        val confirmed = delivery?.takeIf { it.envelope == next.journal.desired }?.subscriptionUntilMs
         var accepted=target
-        journal.prepareAssignment(s,next).use {prepared->state().serialized {synchronized(commands) {
-            current(s);if(!canCommit())throw LoginStorageException(LoginStorageFailure.STALE)
-            journal.commitAssignment(s,prepared)
-            accepted=if(target==s)s else commit(s,target)
-            cached=accepted to p;assignedRuntime.publish(runtime)
-        }}}
+        journal.prepareAssignment(s,next,target,confirmed,carrySubscriptionExpiry=delivery==null).use { prepared ->
+            val runtime=assignedRuntime.prepare(target,p,next,delivery,prepared.subscriptionUntilMs)
+            state().serialized {synchronized(commands) {
+                current(s);if(!canCommit())throw LoginStorageException(LoginStorageFailure.STALE)
+                journal.commitAssignment(s,prepared)
+                accepted=if(target==s)s else commit(s,target)
+                cached=accepted to p;assignedRuntime.publish(runtime)
+            }}
+        }
         policyChanged()
         return accepted
     }
     private fun clearOverlays() {
-        synchronized(commands) { inventoryOffer=null;inventoryObservation=null;overlayConflicts.clear() }
+        synchronized(commands) { inventoryOffer=null;inventoryObservation=null;overlayConflicts.clear();overlayAcks.clear() }
         lastOverlayFetch=0L;overlayRetry=ProvisioningRetry()
         overlayAuthority=null
         overlayOwnership.set(null)
@@ -2165,15 +2261,46 @@ class LoginController private constructor(private val context:android.app.Applic
         ManagedOverlay.namespace(binding.address),{record->overlayAdmitted(binding,hash,generation) &&
             runCatching{OverlayEnrollments.requireIdentity(record,binding,generation)}.isSuccess},
         {overlayWindow(hash,generation).upperMs},if(namespace=="device-login-v1")"managed-overlay-v1" else namespace)
+    private fun trackOverlayAck(s:LoginIntent,namespace:String,record:OverlayEnrollment?,restored:Boolean=false) {
+        synchronized(commands) {
+            val previous=overlayAcks[namespace]
+            if(previous==null && record?.phase!=OverlayPhase.ERASED)return
+            current(s)
+            if(record?.phase!=OverlayPhase.ERASED || record.loginGeneration!=s.generation)overlayAcks.remove(namespace)
+            else if(previous?.operation!=record.operation || previous.generation!=s.generation)
+                // ERASED survives process death, but the last HTTP status does not.
+                // Wait the full throttle interval on recovery, even when a fresh
+                // policy arrives immediately. A newly observed erasure can send now.
+                overlayAcks[namespace]=OverlayAck(record.operation,s.generation,elapsed(),throttled=restored)
+        }
+    }
     private fun overlayProvisioner(s:LoginIntent,p:LoginPayload,binding:OverlayCredentialBinding,hash:String,
-        protocol:AuthProtocol?=null,scope:IdentityScope?=null,network:Boolean=true):ManagedOverlayProvisioner {
+        protocol:AuthProtocol?=null,scope:IdentityScope?=null,network:Boolean=true,ackOnly:OverlayAck?=null):ManagedOverlayProvisioner {
         fun delivery(operation:OverlayOperation,consume:Boolean):OverlayDeliveryReply {
             if(!network)throw AuthException(AuthFailure.TRANSPORT)
             current(s)
-            if(!consume)lastOverlayFetch=elapsed()
+            if(ackOnly!=null)require(consume)
+            val ack=if(!consume) {lastOverlayFetch=elapsed();null} else synchronized(commands) {
+                val pending=overlayAcks[operation.namespace]?.takeIf{it.operation==operation && it.generation==s.generation}
+                if(ackOnly!=null)require(pending===ackOnly)
+                if(pending!=null) {
+                    val now=elapsed()
+                    // A policy read may still proceed while a 429 forbids the
+                    // same acknowledgement, even under a newer grant.
+                    if(ackOnly==null && pending.throttled &&
+                        pending.retry.admit(s.generation,now,pending.lastAttempt,true)==null)
+                        throw AuthException(AuthFailure.THROTTLED)
+                    pending.lastAttempt=now
+                }
+                pending
+            }
             fun request(api:AuthProtocol,child:IdentityScope)=try {
                 api.overlay(operation,consume,binding,checkNotNull(p.session),child)
             } catch(e:AuthException) {
+                if(ack!=null)synchronized(commands) {
+                    ack.throttled=e.reason==AuthFailure.THROTTLED
+                    if(ack.throttled)ack.lastAttempt=elapsed()
+                }
                 if(!consume && e.reason==AuthFailure.CONFLICT)synchronized(commands) {
                     current(s)
                     val prior=overlayConflicts[operation.namespace]
@@ -2185,7 +2312,9 @@ class LoginController private constructor(private val context:android.app.Applic
             }
             val delivered=if(protocol!=null)request(protocol,checkNotNull(scope))
                 else withProtocol(s,p.bootstrap){api,child->request(api,child)}
-            adoptOverlayTime(s,p,binding,hash,delivered.time)
+            // The standalone retry only settles the vault. It cannot refresh
+            // the session or re-anchor the policy's offline permit.
+            if(ackOnly==null)adoptOverlayTime(s,p,binding,hash,delivered.time)
             return delivered
         }
         return ManagedOverlayProvisioner(overlayVault(binding,hash,s.generation),overlaySdkStorage(),binding,s.generation,p.bootstrap.roots,
@@ -2193,7 +2322,13 @@ class LoginController private constructor(private val context:android.app.Applic
             {checkNotNull(delivery(it,false).envelope)},{delivery(it,true);Unit})
     }
     private fun consumeOverlay(provisioner:ManagedOverlayProvisioner) {
-        runCatching{provisioner.acknowledge()}.exceptionOrNull()?.let {e->
+        runCatching{provisioner.acknowledge()}.onSuccess {record->
+            synchronized(commands) {
+                val pending=overlayAcks[record.operation.namespace]
+                if(pending?.operation==record.operation && pending.generation==record.loginGeneration)
+                    overlayAcks.remove(record.operation.namespace)
+            }
+        }.exceptionOrNull()?.let {e->
             if(e is AuthException && e.reason in setOf(AuthFailure.ACCESS_DENIED,AuthFailure.REAUTHENTICATE))throw e
             if(e is LoginStorageException && e.reason==LoginStorageFailure.STALE)throw e
         }
@@ -2269,6 +2404,7 @@ class LoginController private constructor(private val context:android.app.Applic
             }
             overlayAuthority=OverlayAuthority(commandEpoch,s.generation,checkNotNull(assignment.time),bindings.toMap())
             overlayConflicts.keys.retainAll(namespaces)
+            overlayAcks.keys.retainAll(namespaces)
             val keep=overlayMaterials.filter{(hash,material)->bindings[hash]==material.binding && material.authorized() &&
                 (targets!=null && material.namespace !in targets ||
                     material.namespace !in invalid && (material.launchMode!="enrolling" || material.namespace !in recovery) &&
@@ -2283,8 +2419,9 @@ class LoginController private constructor(private val context:android.app.Applic
         // the candidate (versions are ordered candidate, active). Once confirmed,
         // both configs can independently prepare the same keyless SDK identity.
         val confirmed=mutableMapOf<String,String>()
-        val selected=preparing.entries.groupBy{ManagedOverlay.namespace(it.value.address)}.values.flatMap{group->
+        val selected=preparing.entries.groupBy{ManagedOverlay.namespace(it.value.address)}.flatMap{(owned,group)->
             val first=group.first();val record=overlayVault(first.value,first.key,s.generation).snapshot()
+            trackOverlayAck(s,owned,record,restored=true)
             // A candidate and its active predecessor can both probe the same
             // sealed identity without replacing or consuming its pending operation.
             val canProbe=record!=null && record.operation.namespace in recovery && record.phase in setOf(
@@ -2315,10 +2452,12 @@ class LoginController private constructor(private val context:android.app.Applic
                 obsolete.values.forEach{it.close()}
             }
         }
+        val attempted=mutableSetOf<String>()
         for((hash,binding) in bindings) {
             if(hash !in selected)continue
             if(overlayMaterials[hash]?.let{!it.waiting && (it.available() || it.authorized() && overlayOwner?.hash==hash)}==true) {
-                if(network && overlayVault(binding,hash,s.generation).snapshot()?.phase==OverlayPhase.ERASED)
+                if(network && attempted.add(ManagedOverlay.namespace(binding.address)) &&
+                    overlayVault(binding,hash,s.generation).snapshot()?.phase==OverlayPhase.ERASED)
                     consumeOverlay(overlayProvisioner(s,p,binding,hash,protocol,scope))
                 continue
             }
@@ -2332,7 +2471,9 @@ class LoginController private constructor(private val context:android.app.Applic
                     current(s);material.requireCurrent()
                     val old=overlayMaterials[hash];overlayMaterials=(overlayMaterials+(hash to material)).toMap();old?.close();secret=null
                 }}catch(e:Exception){material.close();throw e}
-                if(network && record.phase==OverlayPhase.ERASED)
+                // prepare() can complete interrupted erasure locally.
+                trackOverlayAck(s,material.namespace,record)
+                if(network && record.phase==OverlayPhase.ERASED && attempted.add(material.namespace))
                     consumeOverlay(overlayProvisioner(s,p,binding,hash,protocol,scope))
             } catch(e:AuthException) {
                 if(e.reason !in setOf(AuthFailure.TRANSPORT,AuthFailure.THROTTLED,AuthFailure.UNAVAILABLE,
@@ -2354,7 +2495,8 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         // A delivery may have durably advanced the trusted time. Do not publish
         // the older argument over that freshly anchored worker view.
-        val prepared=assignedRuntime.prepare(s,p,checkNotNull(journal.readAssignment(s)))
+        val latestAssignment=checkNotNull(journal.readAssignmentWithExpiry(s))
+        val prepared=assignedRuntime.prepare(s,p,latestAssignment.state,subscriptionUntilMs=latestAssignment.subscriptionUntilMs)
         synchronized(commands){current(s);assignedRuntime.publish(prepared)}
         policyChanged()
     }
@@ -2397,6 +2539,7 @@ class LoginController private constructor(private val context:android.app.Applic
             fun text(key:String)=proof.getValue(key).let{require(it is kotlinx.serialization.json.JsonPrimitive && it.isString);it.content}
             val provisioner=overlayProvisioner(s,p,binding,hash)
             val registered=provisioner.registered(text("namespace"),text("identityEvidence"),::owned)
+            trackOverlayAck(s,registered.operation.namespace,registered)
             val material=OverlayRuntimeMaterial(binding,hash,s.generation,registered.identityEvidence,null,
                 {overlayAdmitted(binding,hash,s.generation)},{overlayWindow(hash,s.generation)})
             synchronized(commands) {
@@ -2515,7 +2658,8 @@ class LoginController private constructor(private val context:android.app.Applic
             }
         }
         if(interrupted==null && !assignmentRefreshDue(now-previous,remaining,force))return !force && visibleGeneration==null &&
-            (refreshOverlayCredential() || reportActivation() || syncDeviceSubscription() || syncTechnicalTelemetry() || syncRuntimeObservation())
+            (refreshOverlayCredential() || retryOverlayAck(s) || reportActivation() || syncDeviceSubscription() ||
+                syncTechnicalTelemetry() || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous &&
             (interrupted==null || interruptedRefreshFor(s)===interrupted && !refreshReplayExpired(s))},
@@ -3031,6 +3175,43 @@ class LoginController private constructor(private val context:android.app.Applic
             }
         }
     }
+    /** Only idle supervisor ticks between policy reads may admit one operation.
+     * acknowledge() re-reads ERASED under the current identity and commits by CAS.
+     * Never prepare a grant or refresh a session just to finish this cleanup. */
+    private fun retryOverlayAck(s:LoginIntent):Boolean {
+        lateinit var ack:OverlayAck
+        lateinit var material:OverlayRuntimeMaterial
+        return submitIfIdle(quiet=true,admit={
+            if(overlayAcks.isEmpty() || s.phase!=LoginPhase.POLICY_CACHED)false
+            else overlayMaterials.values.any {candidate->
+                val pending=overlayAcks[candidate.namespace] ?: return@any false
+                if(pending.generation!=s.generation || candidate.loginGeneration!=s.generation ||
+                    candidate.launchMode!="keyless")return@any false
+                val next=pending.retry.admit(s.generation,elapsed(),pending.lastAttempt,pending.throttled) ?: return@any false
+                if(!candidate.available() || runCatching {
+                    val session=checkNotNull(committedPayload(s).session)
+                    session.time.window(session.time.boot,elapsed()).upperMs>=session.session.accessUntilMs ||
+                        assignedRuntime.read(s).state.journal.phase=="applying"
+                }.getOrDefault(true))return@any false
+                ack=pending;material=candidate;pending.retry=next
+                true
+            }
+        }) {
+            current(s)
+            if(!material.available() || overlayMaterials[material.configHash]!==material)return@submitIfIdle
+            val p=committedPayload(s)
+            val session=checkNotNull(p.session)
+            if(session.time.window(boot(),elapsed()).upperMs>=session.session.accessUntilMs)return@submitIfIdle
+            try {
+                consumeOverlay(overlayProvisioner(s,p,material.binding,material.configHash,ackOnly=ack))
+            } catch(e:AuthException) {
+                // Optional cleanup preserves an earlier policy error, but a
+                // definitive server refusal still withdraws shared authority.
+                if(e.reason in setOf(AuthFailure.ACCESS_DENIED,AuthFailure.REAUTHENTICATE))handleSessionFailure(e.reason)
+                throw e
+            }
+        }
+    }
     /** Supervisor calls this only with desired On and an eligible physical
      * network. Reuse the bounded generation/backoff admission. Only a fetch
      * conflict can spend one retry on an early policy read for that operation. */
@@ -3394,8 +3575,8 @@ class LoginController private constructor(private val context:android.app.Applic
         val ready=protect(s,approved,stopped) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
         val payload=committedPayload(ready)
         // A metadata-only write keeps the lease and its activation ticket.
-        journal.readAssignment(ready)?.let {assignment->
-            val prepared=assignedRuntime.prepare(ready,payload,assignment)
+        journal.readAssignmentWithExpiry(ready)?.let { selected ->
+            val prepared=assignedRuntime.prepare(ready,payload,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
             synchronized(commands) {current(ready);assignedRuntime.publish(prepared)}
         }
         return ready to payload
@@ -3493,7 +3674,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     prepareOverlays(s,p,assignment,network=false);s=journal.snapshot();current(s)
                 } else {
                     prepareOverlays(s,p,assignment,network=false);s=journal.snapshot();current(s)
-                    val prepared=assignedRuntime.prepare(s,p,assignment)
+                    // Overlay recovery may itself advance the trusted clock.
+                    // Publish the current assignment and its own optional label.
+                    val selected=checkNotNull(journal.readAssignmentWithExpiry(s))
+                    val prepared=assignedRuntime.prepare(s,p,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
                     synchronized(commands) {current(s);assignedRuntime.publish(prepared)}
                     policyChanged()
                 }
@@ -3549,7 +3733,7 @@ class LoginController private constructor(private val context:android.app.Applic
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
-        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
+        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePresentation=null;val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
         telemetryAuthority=null;selectionGrant=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
         // Even unreadable storage must not leave an in-memory operation/network request active.
         activeScope?.cancel()

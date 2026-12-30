@@ -2,17 +2,21 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/protocol/group"
+	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 
 	netbird "io.syn443/engine-netbird"
@@ -152,6 +156,72 @@ func TestLocalGroupsAreIndexedAndBoundToOneLiveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied(r)
+}
+
+func TestLocalGroupsHideFailedURLTestChoiceBeforeNextScan(t *testing.T) {
+	var tcpCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tcpCalls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	dns, udpCalls := dnsWire(t, "udp")
+	udpURL := "udp://127.0.0.1:" + strconv.Itoa(dns["server_port"].(int)) + "?name=probe.example.invalid"
+	cfg := strings.Replace(selectorFixture, `"default":"first-exit"}`,
+		`"default":"first-exit"},{"type":"urltest","tag":"automatic","outbounds":["first-exit"],"url":"`+server.URL+`","udp_url":"`+udpURL+`"}`, 1)
+	allowed, resolver := netbird.DiagnosticsAllowed, netbird.PhysicalResolver
+	t.Cleanup(func() { netbird.DiagnosticsAllowed, netbird.PhysicalResolver = allowed, resolver })
+	r, err := NewRoutedRuntime(cfg, "", 0, dnsProtector{}, nil, "first", 1, 0, true)
+	if err != nil {
+		t.Fatal("local runtime unavailable")
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if r.Start() != nil {
+		t.Fatal("local runtime did not start")
+	}
+	outbound, _ := r.routes.lookup("automatic")
+	pool, ok := outbound.(*group.URLTest)
+	if !ok {
+		t.Fatal("automatic group missing")
+	}
+	until := time.Now().Add(5 * time.Second)
+	for pool.NowTCP() != "first-exit" || pool.NowUDP() != "first-exit" {
+		if time.Now().After(until) {
+			t.Fatal("initial group selection did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	read := func(tcp int) {
+		t.Helper()
+		var rows []localGroupView
+		if json.Unmarshal([]byte(r.LocalGroups()), &rows) != nil || len(rows) != 2 ||
+			rows[0] != (localGroupView{Index: 2, Size: 2, Selected: 1, UDP: 1, Manual: true}) ||
+			rows[1] != (localGroupView{Index: 3, Size: 1, Selected: tcp, UDP: 0}) {
+			t.Fatal("wrong manual or automatic selection after a group observation")
+		}
+	}
+	read(0)
+	streams, packets := tcpCalls.Load(), udpCalls.Load()
+	if streams == 0 || packets == 0 {
+		t.Fatal("both loopback probes must succeed before the dial")
+	}
+	// Port zero cannot have a listener. The caller stays live so the
+	// failed TCP connection retires only that transport's history.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	conn, err := pool.DialContext(ctx, "tcp", M.ParseSocksaddr("127.0.0.1:0"))
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("unexpected loopback connection")
+	}
+	if err == nil || ctx.Err() != nil {
+		t.Fatal("missing independent TCP failure")
+	}
+	read(-1)
+	read(-1)
+	if pool.NowTCP() != "first-exit" || tcpCalls.Load() != streams || udpCalls.Load() != packets {
+		t.Fatal("observation changed the published winner or rechecked a member")
+	}
 }
 
 func TestLocalGroupsObserveURLTestButCannotOverrideIt(t *testing.T) {

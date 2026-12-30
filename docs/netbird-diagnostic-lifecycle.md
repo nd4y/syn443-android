@@ -53,6 +53,12 @@ partial report with the completed results and the remaining peers unprobed.
 The report stays unchanged if a blocked SDK call returns later. Another batch
 can start after all original workers have exited.
 
+A peer result belongs to one diagnostic job and its original VPN instance.
+When that instance is replaced or diagnostic access expires during a probe,
+the returning worker discards both replies and failures. The cancelled job
+cannot advance the cursor into a new peer batch. The worker slot stays
+occupied until outstanding SDK calls have returned.
+
 ## UI cancellation deadline
 
 The peer screen sends the cancellation on an IO worker and shows the request
@@ -78,6 +84,12 @@ header and the job page before the outbound cancels the old job. Both samplers
 capture an epoch before reading and recheck it when publishing. Reports
 collected across a change or during overlapping updates are discarded. No
 report lock is held while reading the SDK or cancelling the job.
+
+The interface notification also clears both page numbers, their request
+receipts and the continuation cursor. This reset applies even if the old
+and new rosters both fit in the first window. After resampling, the first
+16 peers and the first 16 results of a new job must be visible without any
+selection from the old network.
 
 The next scheduled poll may show the previous job as stale history. Its job ID
 cannot cancel work in the new network. Only a fresh connection sample can

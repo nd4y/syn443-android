@@ -83,7 +83,7 @@ internal fun AdminUiModel.retireRegistration(device: String): AdminUiModel {
     // An old inventory row must not leave the editor or cached documents reachable.
     val remaining = page?.copy(devices = page.devices.filterNot { it.id == device })
     return withoutFavorite(device).copy(
-        page = remaining, selected = "", configuration = null, runtime = null, publication = null,
+        page = remaining, selected = "", configuration = null, runtime = null, publication = null, publicationDelta = null, historyError = "",
         showConfiguration = false, showRuntime = false, diagnostics = null, diagnosticError = "",
         editor = null, comparison = null, promotion = null, promotionDraftStatus = null,
         promotionError = "", promotionSealBinding = "", access = null, blockNotice = null, cardFilteredOut = false,

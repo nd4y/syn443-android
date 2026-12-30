@@ -22,6 +22,7 @@ elif mode=="policy":
     paths.extend((root/"core/policy/build/test-results/measurementScopeInteropTest").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/supportStatusInteropTest").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/localTrialInteropTest").glob("TEST-*.xml"))
+    paths.extend((root/"core/policy/build/test-results/subscriptionExpiryInteropTest").glob("TEST-*.xml"))
     minimum=31
 elif mode=="observability":
     paths=list((root/"core/observability/build/test-results/test").glob("TEST-*.xml"))
@@ -105,6 +106,7 @@ if mode == "emulator":
         ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
         ("io.syn443.android.AccountLifecycleTest", "recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives"),
         ("io.syn443.android.AccountLifecycleTest", "resumedAccountWaitsForFreshReadBeforeReenablingUnchangedPortal"),
+        ("io.syn443.android.AccountLifecycleTest", "managedSubscriptionExpiryFollowsOnlyTheCurrentAccountReply"),
         ("io.syn443.android.AccountStatusUpdatesTest", "identicalPayloadKeepsCompositionAndFailureRevokesPermissions"),
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
@@ -210,6 +212,52 @@ if mode=="policy":
     assert ("io.syn443.policy.LocalTrialGoInteropTest",
             "verifiesExactGoIssuedLocalTrialAndRejectsForeignAuthorityAndExpiredWindow") in identities, \
         "Required Go-issued local trial case missing"
+SUBSCRIPTION_EXPIRY_REQUIRED = {
+    "policy": [
+        ("io.syn443.policy.SubscriptionExpiryTest", "acceptsOnlyTheBoundConfigurationWithinTheWholeClockWindow"),
+        ("io.syn443.policy.SubscriptionExpiryTest", "rejectsSignerAliasChangedKeyAndReissuedPolicy"),
+        ("io.syn443.policy.SubscriptionExpiryTest", "rejectsChangedClaimsNoncanonicalDocumentsAndMalformedCompacts"),
+        ("io.syn443.policy.SubscriptionExpiryTest", "rejectsUnboundReleaseAndFractionalExpiry"),
+        ("io.syn443.policy.SubscriptionExpiryGoInteropTest", "acceptsExactGoSubscriptionExpiryOnlyInsidePolicyWindow"),
+    ],
+    "identity": [
+        ("io.syn443.identity.AuthProtocolTest", "policyAcceptsSubscriptionExpiryOnlyForTheExactVerifiedReply"),
+        ("io.syn443.identity.AuthProtocolTest", "subscriptionExpiryOptInSurvivesNonceRetryWithoutBorrowingFirstResponse"),
+    ],
+    "emulator": [
+        ("io.syn443.android.LoginJournalTest", "subscriptionExpiryFollowsOnlyExplicitTransitionsOfTheSelectedEnvelope"),
+        ("io.syn443.android.LoginJournalTest", "emptyDeliveryInvalidatesSubscriptionExpiryBeforeCleanupAndFencesLateCarry"),
+        ("io.syn443.android.LoginJournalTest", "unreadableSubscriptionExpiryLeavesTheLegacyAssignmentUsable"),
+        ("io.syn443.android.AccountLifecycleTest", "managedSubscriptionExpiryFollowsOnlyTheCurrentAccountReply"),
+        ("io.syn443.android.AssignedPolicyRuntimeContinuityTest", "subscriptionExpiryUsesTrustedLowerBoundWithoutAuthorizingOrPublishingStatus"),
+        ("io.syn443.android.AssignedPolicyRuntimeContinuityTest", "subscriptionExpiryRejectsMissingEvidenceReplacedPolicyOwnerAndClock"),
+        ("io.syn443.android.AssignedPolicyRuntimeContinuityTest", "subscriptionExpiryRequiresSettledActiveAssignmentAndRejectsRollback"),
+        ("io.syn443.android.LoginControllerTest", "committedSubscriptionExpiryUsesTrustedLowerBoundAndPrivateStatus"),
+        ("io.syn443.android.LoginControllerTest", "samePolicyWithoutExpiryReceiptClearsSubscriptionNotice"),
+    ],
+}
+if mode in SUBSCRIPTION_EXPIRY_REQUIRED:
+    required = SUBSCRIPTION_EXPIRY_REQUIRED[mode]
+    assert len(required) == {"policy": 5, "identity": 2, "emulator": 9}[mode]
+    assert len(required) == len(set(required)) and all(identities.count(key) == 1 for key in required), \
+        "Missing subscription expiry case"
+    minimum += len(required)
+    assert len(identities) >= minimum, "Missing additive subscription expiry evidence"
+
+OVERLAY_ERASURE_REQUIRED = (
+    ("io.syn443.android.LoginControllerTest", "periodicOverlayErasureRetryPreservesOperationAndBackoffWithoutPolicy"),
+    ("io.syn443.android.LoginControllerTest", "coldOverlayErasureRetryYieldsToDuePolicyAndSurvivesItsFailure"),
+    ("io.syn443.android.LoginControllerTest", "overlayErasureRetryHonorsDenialAndQueuedLogout"),
+    ("io.syn443.android.LoginControllerTest", "overlayErasureThrottleSurvivesGrantChangeForSamePeer"),
+    ("io.syn443.android.LoginControllerTest", "coldOverlayErasureWaitsThroughImmediatePolicyRefreshAfterThrottle"),
+)
+if mode == "emulator":
+    assert len(set(OVERLAY_ERASURE_REQUIRED)) == 5
+    assert all(identities.count(key) == 1 for key in OVERLAY_ERASURE_REQUIRED), \
+        "Missing or duplicate managed overlay erasure retry"
+    minimum += len(OVERLAY_ERASURE_REQUIRED)
+    assert len(identities) >= minimum, "Missing additive managed overlay erasure evidence"
+
 LOCAL_TRIAL_REQUIRED = {
     "policy": [
         ("io.syn443.policy.LocalTrialPermitTest", "sharedTrialVectorsMatchClosedPolicyModel"),
@@ -499,6 +547,8 @@ if mode=="emulator":
         ("io.syn443.android.PrototypeTest", "darkThemeByDefault"),
         ("io.syn443.android.PrototypeTest", "launchWindowUsesTheSameDarkSurfaceInBothSystemModes"),
         ("io.syn443.android.VpnPrimaryActionTest", "startRequiresKnownReadyStateAndStopDoesNotRequireReadiness"),
+        ("io.syn443.android.VpnPrimaryActionTest", "foregroundPollRejectsThePriorReplyWhenStopAndStartShareAFrame"),
+        ("io.syn443.android.VpnPrimaryActionTest", "foregroundPollStopsWithoutFramesAndDiscardsAnOldOpen"),
         ("io.syn443.android.VpnPrimaryActionTest", "homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess"),
@@ -1872,6 +1922,7 @@ NATIVE_HANDOVER_REQUIRED = {
         ("io.syn443.android.VpnLifecycleTest", "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"),
         ("io.syn443.android.VpnLifecycleTest", "secondUidAccountsConcurrentTcpUdpAcrossBothSwitches"),
         ("io.syn443.android.VpnLifecycleTest", "packagedXhttpCarriesSecondUidIpv6ThroughTun"),
+        ("io.syn443.android.VpnLifecycleTest", "packagedSshCarriesXhttpDnsFromSecondUidAndRejectsWrongPin"),
         ("io.syn443.android.VpnLifecycleTest", "runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback"),
         ("io.syn443.android.VpnLifecycleTest", "stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner"),
         ("io.syn443.android.TechnicalTelemetryDiskTest", "requiredProbeMeasurementStaysOnItsCommittedTransition"),
@@ -2037,6 +2088,8 @@ if mode in RECOVERY_RESERVE_REQUIRED:
 
 ADMIN_BROWSER_REQUIRED = [('io.syn443.android.AdminPanelBrowserTest', 'currentDeviceTargetBuildsDarkTitledCustomTabWithoutCredentialExtras'), ('io.syn443.android.AdminPanelBrowserTest', 'malformedOriginAndNoncanonicalDeviceCannotBecomeNavigationTarget'), ('io.syn443.android.AdminPanelBrowserTest', 'completeTargetRejectsInjectedPathQueryAuthorityAndFragment'), ('io.syn443.android.AdminPanelBrowserTest', 'unavailableBrowserFailsOneExactCustomTabLaunchWithoutAuthorityFallback'), ('io.syn443.android.LoginControllerTest', 'administrationEntryUsesTrustedMetadataAndCannotOutliveItsLoginGeneration'), ('io.syn443.android.LoginControllerTest', 'cancelledPrequeuePanelDiscoveryCannotExposeOldGenerationTarget')]
 ADMIN_BROWSER_REQUIRED += [
+    ('io.syn443.android.AdminPanelEntryTest', 'compactPanelChoiceRequiresOneExplicitDestinationAndSupportsCancel'),
+    ('io.syn443.android.AdminPanelEntryTest', 'panelChoiceCannotOutliveAccessSessionVisitOrComposition'),
     ('io.syn443.android.AdminPanelEntryTest', 'authorizedHomeActionOpensExactCustomTabAndSeparateLoginKeepsNativeRoute'),
     ('io.syn443.android.AdminPanelEntryTest', 'ordinaryAccountAndLostGrantGenerationForegroundOrCompositionNeverLaunchLatePanel'),
     ('io.syn443.android.AdminPanelEntryTest', 'busyDuplicateDeniedAndUnavailableBrowserNeverRetryOrFallback'),
@@ -2078,6 +2131,7 @@ ADMIN_AUTH_REQUIRED = {
         "optionalIdTokenAccessHashMustMatchBothInitialAndRotatedAccessTokens",
         "refreshMustRotateItsPairAndCanOnlyShortenTheRemainingSessionLease",
         "signedTokenSubstitutionsCannotTurnDeviceAudienceOrForeignClaimsIntoAdminAuthority",
+        "mobileConfirmationAcceptsOnlyAnExactDpopTypeAndBoundKeyAcrossRotation",
         "tokenReplyTypesBoundsDuplicateJsonSignatureAndExpiryConsistencyAreRequired",
         "issuerNonceChallengeIsOneRetryWithFreshProofAndIdenticalCodeRequest",
         "refreshNonceChallengeKeepsOneDispatchOwnerAndMissingOrStaleChallengeCannotRetry",
@@ -2093,7 +2147,7 @@ ADMIN_AUTH_REQUIRED = {
     }
 }
 if mode == "identity":
-    assert len(ADMIN_AUTH_REQUIRED) == 23 and ADMIN_AUTH_REQUIRED <= set(identities), "Missing separate administrative OAuth identity outcomes"
+    assert len(ADMIN_AUTH_REQUIRED) == 24 and ADMIN_AUTH_REQUIRED <= set(identities), "Missing separate administrative OAuth identity outcomes"
     verify_classes(root/"core/identity/build/reports/jacoco/test/jacocoTestReport.xml", {
         "io.syn443.identity.AdminIdentity", "io.syn443.identity.AdminIdentity.Companion", "io.syn443.identity.AdminPending",
         "io.syn443.identity.AdminProtocol", "io.syn443.identity.AdminIssuerState", "io.syn443.identity.AdminSession",
@@ -2117,6 +2171,113 @@ if mode == "identity":
 NATIVE_ADMIN_REQUIRED = {'identity': [('io.syn443.identity.AdminControlTest', 'threeReadActionsBindExactSignedOriginBodyAccessTokenAndFreshDpopProofs'), ('io.syn443.identity.AdminControlTest', 'paginationRequiresAtMostThirtyTwoUniqueOrderedDevicesAndExactContinuation'), ('io.syn443.identity.AdminControlTest', 'configurationPreservesTheEntireUtf8ReplyAndRejectsMismatchedOuterMetadata'), ('io.syn443.identity.AdminControlTest', 'runtimeReadsValidateRequestedIdentityReportClockAndRecentStaleNoneSemantics'), ('io.syn443.identity.AdminControlTest', 'expiredAccessCannotUseAnOtherwiseLiveRefreshFamilyOrStartAHiddenRefresh'), ('io.syn443.identity.AdminControlTest', 'foreignKeyBootClockLogoutConsumedAndUnguardedOwnersCannotSendControlRequests'), ('io.syn443.identity.AdminControlTest', 'revokedTrustDuringSigningOrResponseCannotDispatchOrPublishARead'), ('io.syn443.identity.AdminControlTest', 'cancellationAndLogoutDuringReadNeverPublishDataOrConsumeRefreshOwnership'), ('io.syn443.identity.AdminControlTest', 'finiteServerErrorsAndDpopNonceChallengesNeverRetryOrRotateTokens'), ('io.syn443.identity.AdminControlTest', 'replyBoundsDuplicateJsonWrongContentAndStaleDatesCannotReachThePrivateMailbox'), ('io.syn443.identity.AdminControlTest', 'newApiClockCanRejectAccessButCannotExtendLeaseOrRollBackItsAcceptedFloor'), ('io.syn443.identity.AdminControlTest', 'configurationInventoryAcceptsWideLayersAnd4096EffectiveOriginsWithoutTruncation'), ('io.syn443.identity.AdminControlTest', 'configurationJsonKeepsExactBoundsGrammarAndUnrelatedParserLimits')], 'emulator': [('io.syn443.android.AdminControllerTest', 'signedAdminLoginAndThreePrivateReadsKeepDeviceVpnAndPublicStatusUnchanged'), ('io.syn443.android.AdminControllerTest', 'foreignCallbackPreservesUnusedAttemptWhileDenialAndCodeReplayNeverReuseCredentials'), ('io.syn443.android.AdminControllerTest', 'revokedContextAfterRealSignedCodeDispatchCannotPublishLateSessionOrAdmitAnotherOwner'), ('io.syn443.android.AdminControllerTest', 'logoutDuringBlockedRotatingRefreshRetainsBusyUntilActualExitAndRejectsItsLatePair'), ('io.syn443.android.AdminControllerTest', 'exactReadCancellationAndMailboxExpiryNeverReleaseABlockedOwnerOrRetireAValidSession'), ('io.syn443.android.AdminControllerTest', 'recreatedReservedBrowserAuthenticatedAndRetiringRecordsRequireFreshOwnedKeyRetirement'), ('io.syn443.android.AdminControllerTest', 'corruptOrMissingAdminAesKeyNeverResetsTheJournalOrCreatesANewOwner'), ('io.syn443.android.AdminControllerTest', 'dueRefreshRotatesOnceWhileUncertainDeliveryCannotReplayTheOldPair'), ('io.syn443.android.AdminControllerTest', 'readDenialAndTransportFailurePreserveValidSessionButUnauthorizedReadRetiresIt'), ('io.syn443.android.AdminControllerTest', 'browserHandoffsExpireConsumeOnceAndCancelOnlyTheirBlockedFreshAuthorization'), ('io.syn443.android.AdminControllerTest', 'bootClockRollbackAndNewDeviceContextCannotBorrowAnAuthenticatedOwner'), ('io.syn443.android.AdminControllerTest', 'cancelledPublicationOfAnAlreadyReturnedRefreshRetiresItsConsumedFamilyImmediately'), ('io.syn443.android.AdminKeyJournalTest', 'adminOwnershipRetirementDeletesOnlyItsPersistedKeyAndPreservesDeviceSentinel'), ('io.syn443.android.AdminKeyJournalTest', 'recreatedAdminPhaseRecordsContainNoCredentialsAndRequireExplicitOwnedRetirement'), ('io.syn443.android.AdminKeyJournalTest', 'adminJournalCasRejectsStaleWritersInvalidCountersAliasesAndPhaseShortcuts'), ('io.syn443.android.AdminKeyJournalTest', 'adminJournalCiphertextRejectsTamperingTruncationOversizeAndForeignNamespace'), ('io.syn443.android.AdminKeyJournalTest', 'missingAdminAesKeyAndOrphanedAtomicWritesNeverResetOwnership'), ('io.syn443.android.AdminKeyJournalTest', 'adminKeystoreAndJournalRejectMainBinderWorkAndForeignAliases'), ('io.syn443.android.AdminKeyJournalTest', 'cancelledAdminKeyCreationCannotOutrunPersistedRetirementOrRecreateItsAlias'), ('io.syn443.android.AdminNativeUiTest', 'signedOutOffersSeparateAdminLoginAndFullPanelWithoutVpnActions'), ('io.syn443.android.AdminNativeUiTest', 'authorizedPageUsesExplicitNextCursorAndReadOnlyDeviceSelection'), ('io.syn443.android.AdminNativeUiTest', 'configurationAndStaleRuntimeStayReadOnlyCollapsedAndExplicitlyLastReported'), ('io.syn443.android.AdminNativeUiTest', 'busyReadBlocksAnotherReadButLeavesAdministrativeLogoutAvailable'), ('io.syn443.android.AdminNativeUiTest', 'unknownErrorsRenderFiniteRussianTextWithoutRawControllerReason'), ('io.syn443.android.AdminNativeUiTest', 'documentDecoderBoundsUtf8AndSplitsFullTextOffMainWithoutBreakingSurrogates'), ('io.syn443.android.AdminNativeUiTest', 'runtimeEvidenceDatesBothClocksAndExpiresWithoutClaimingLiveConnectivity'), ('io.syn443.android.AdminNativeUiTest', 'devicePageDecoderKeepsThirtyTwoRowBoundOrderingAndCursor'), ('io.syn443.android.AdminLoginBrowserTest', 'trustedControllerAdminLoginUsesDarkTitledCustomTabWithoutAppHeaders'), ('io.syn443.android.AdminLoginBrowserTest', 'unsafeOriginsInjectedFieldsDeviceCallbacksAndWeakProofsNeverBecomeBrowserIntents'), ('io.syn443.android.AdminLoginBrowserTest', 'explicitSeparateIssuerIsPreservedWithoutDeviceOrWebPanelFallback'), ('io.syn443.android.AdminLoginBrowserTest', 'unavailableBrowserAttemptsOneExactCustomTabAndDoesNotFallback'), ('io.syn443.android.AdminEntryControlsTest', 'separateAdminAccountDoesNotRequireWebGrantAndStaysCollapsedByDefault'), ('io.syn443.android.AdminEntryControlsTest', 'currentWebGrantShowsHomeShortcutAndUnprovisionedAccountCannotOfferSeparateLogin'), ('io.syn443.android.LoginControllerTest', 'signedAdminDiscoveryContextPreservesDeviceIdentityAndFencesTrustAndReauthentication'), ('io.syn443.android.LoginControllerTest', 'adminDiscoveryContextRejectsMainAndBinderNamedThreadsWithoutChangingDeviceState')]}
 if mode in NATIVE_ADMIN_REQUIRED:
     assert set(NATIVE_ADMIN_REQUIRED[mode]) <= set(identities), "Missing native administrative ownership, API, storage or UI outcomes"
+
+# Require both the controller and the phone UI. A host test cannot stand in for either.
+ADMIN_INVITATION_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AdminInvitationWireTest', 'recipientReadSendsOnlyTheCanonicalOwner'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'recipientBindsOwnerAndAcceptsOnlyTheBoundedServiceWindow'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'recipientRejectsMalformedForeignAndExtendedReplies'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'requestsUseClosedVersionOneEnvelopesAndPreservePairingDigits'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'issueReplyAuthenticatesOnlyTheBoundClosedLink'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'viewsRetainDeviceHistoryAndExposeOnlyKnownProvisioningProblems'),
+        ('io.syn443.identity.AdminInvitationWireTest', 'statusRejectsForeignMalformedOrContradictoryFields'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'lookupPinsServiceAndCapsTheDraftBeforeSeparateIssue'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'lookupRejectsMismatchedServiceClockAndExpiredAuthority'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'expiredRecipientReadCannotDispatchOrExtendAnIssue'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'signedServicePreviewAndExactIssueRecoveryUseFreshProofs'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'confirmationAndWithdrawalAreBoundToOneLiveResponse'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'mismatchedGrantKeyOrReceiptNeverPublishesAnInvitation'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'invitationAuthorityExpiresAtWriteAndIsNeverExtendedByAClockRollback'),
+        ('io.syn443.identity.AdminInvitationProtocolTest', 'invitationScopeChangeAndMfaDenialCannotReuseAnExistingReview'),
+    ],
+    'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'invitationBridgeTransfersOneReviewToTheIsolatedIssuer'),
+        ('io.syn443.android.AdminControllerTest', 'invitationBinderRefusesAnUnavailableSession'),
+        ('io.syn443.android.AdminControllerTest', 'invitationRecipientReviewBindsTheLatestOwnerGrantAndServerDeadline'),
+        ('io.syn443.android.AdminControllerTest', 'invitationIssueRecoversOnlyOnExplicitRetryOfTheExactSignedRequest'),
+        ('io.syn443.android.AdminControllerTest', 'invitationApprovalAndRevocationRequireSeparateCurrentServerReads'),
+        ('io.syn443.android.AdminControllerTest', 'invitationMailboxBindsExactScreenReceiptGenerationAndReviewDeadline'),
+        ('io.syn443.android.AdminControllerTest', 'invitationDiscardCancelAndLeaseDropLateResultsWithoutReleasingBusyOwner'),
+        ('io.syn443.android.AdminControllerTest', 'invitationDenialConsumesReviewAndFreshLoginCannotInheritOldAuthority'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'recipientLookupCarriesGrantHashOnlyInReview'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'commandsRoundTripOnlyTheirOwnTypedFields'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'commandsRejectInvalidValuesAndCrossActionFields'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'invitationViewsSeparateReviewDeliveryAndReadOnlyHistory'),
+        ('io.syn443.android.AdminInvitationIpcTest', 'invitationViewsRejectMalformedOrContradictoryData'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'qrRoundTripsWithQuietZoneAndMarksOnlyTheExplicitClipSensitive'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'narrowLinkRequiresAnExplicitTapAndRejectsLateOrRepeatedCopies'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'qrWidthBoundarySurvivesRepeatedResizesAndRemovalWithoutCopying'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'oversizedQrKeepsManualCopyAndConcealRetiresTheLink'),
+        ('io.syn443.android.AdminInvitationUiTest', 'checkedRecipientShowsTheActualDeadlineAndIssuesOnlyAfterReview'),
+        ('io.syn443.android.AdminInvitationUiTest', 'verifiedAndManualRecipientsNeverShareGrantOrHandle'),
+        ('io.syn443.android.AdminInvitationUiTest', 'staleOrReplacedRecipientReviewCannotIssueAnInvitation'),
+        ('io.syn443.android.AdminInvitationUiTest', 'inventoryOpensANewPrivateVisitAndRetiresItWhenTheLoginChanges'),
+        ('io.syn443.android.AdminInvitationUiTest', 'firstIssueRequiresReviewAndManualRetryKeepsTheOriginalRequest'),
+        ('io.syn443.android.AdminInvitationUiTest', 'phoneApprovalAndWithdrawalRequireSeparateFreshLookups'),
+        ('io.syn443.android.AdminInvitationUiTest', 'expiredConfirmationAndChangedOwnerCannotReuseAReview'),
+        ('io.syn443.android.AdminInvitationUiTest', 'sessionChangeOrClosingDiscardsLateInvitationResults'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'completedInvitationOpensOnlyFreshOwnerScopedCard'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'completedInvitationRejectsNeighboursAndChangedMembership'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'completedInvitationDropsLateRepliesOnPauseAndLoginChange'),
+        ('io.syn443.android.AdminInvitationUiTest', 'completedInvitationCannotBypassSelectedRecipient'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationRequiresExplicitStatusReadAfterReturn'),
+        ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationCannotCrossGenerationOrExpiry'),
+        ('io.syn443.android.InvitationPrivacyTest', 'pairingDetailsRequireAnExplicitTapOnEachForegroundVisit'),
+        ('io.syn443.android.InvitationPrivacyTest', 'changedOrExpiredApprovalHidesBothDetailsAndRejectsLateTaps'),
+    ],
+}
+if mode in ADMIN_INVITATION_REQUIRED:
+    assert set(ADMIN_INVITATION_REQUIRED[mode]) <= set(identities), "Missing mobile invitation outcomes"
+
+# Separate service login cannot borrow an enrolled device or an unsigned web hint.
+ADMIN_SELECTED_SERVICE_REQUIRED = [
+    ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRequiresExactStoredServiceAndNeverRepairsFiles'),
+    ('io.syn443.android.BootstrapTrustStoreTest', 'selectedAdminDiscoveryRejectsUnselectedProfilesAndStaleTrust'),
+    ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceNeverConsumesADeviceLoginOrPublicStatus'),
+    ('io.syn443.android.InvitationControllerTest', 'selectedAdminServiceCannotCrossARepeatedSelectionRecoveryOrOrdinaryStart'),
+    ('io.syn443.android.AdminControllerTest', 'selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin'),
+    ('io.syn443.android.AdminControllerTest', 'missingOrChangedServiceCannotBorrowDeviceDiscoveryOrPublishLateResults'),
+    ('io.syn443.android.ServiceAdminEntryTest', 'selectedServiceOpensOnlyItsNativeAdminWithoutStoppingVpn'),
+    ('io.syn443.android.ServiceAdminEntryTest', 'changedSelectionOrVisitRejectsLateNativeAdminActions'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'selectedServiceExtrasBelongOnlyToExplicitAdminLogin'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'selectedServicePortalRequiresTheSameSelectionBeforeAndAfterResolution'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'recreatedAdminScreenUsesOnlyTheControllerSelectedReturnRoute'),
+    ('io.syn443.android.AdminServiceBridgeTest', 'malformedServiceExtrasAndIntentsCannotDowngradeToOrdinaryLogin'),
+    ('io.syn443.android.AdminOperationRouteTest', 'browserAndServicePanelDropLateRepliesAcrossPauseAndResume'),
+]
+if mode == "emulator":
+    assert set(ADMIN_SELECTED_SERVICE_REQUIRED) <= set(identities), "Missing independent administrator entry outcomes"
+
+# Keep the signed foreground result and full inventory parsing separately verifiable.
+ADMIN_TRANSFER_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AdminControlTest', 'configurationCardAdmitsOnlyVerifiedLayerNumbersAndKeepsIntegerMetadata'),
+        ('io.syn443.identity.AdminHandoffTest', 'handoffUsesOnlyItsOwnAcceptedClockAndRejectsExpiryOrBootChange'),
+        ('io.syn443.identity.AdminHandoffTest', 'verifiedControlTimeCanOnlyShortenHandoffAndDriftBoundsTheLastMillisecond'),
+    ],
+    'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'selectedServiceExpiryBoundsPreparedBrowserAndCompletedRead'),
+        ('io.syn443.android.AdminServiceBridgeTest', 'goneBrowserHandoffRechecksTheSessionWithoutAnotherLaunch'),
+    ],
+}
+if mode in ADMIN_TRANSFER_REQUIRED:
+    assert set(ADMIN_TRANSFER_REQUIRED[mode]) <= set(identities), "Missing exact administrator delivery or inventory cases"
+
+# Resume without a fresh browser launch, retire stale inventory and fence
+# DNS exchanges when an optional home TLS proof elapses in deep sleep.
+ROUTE_RESUME_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.HomeWiFiProofTest', 'localTlsExpiryRetiresLateSuccessBeforeTimerAndAllowsFreshFallback'),
+        ('io.syn443.android.HomeWiFiProofTest', 'localDnsUsesOriginalDeadlineAcrossRenewalAndIgnoresUnscopedModes'),
+        ('io.syn443.android.AdminServiceBridgeTest', 'restoredServiceCannotAdoptAnotherSelectionEvenWithTheSameGeneration'),
+        ('io.syn443.android.AdminOperationRouteTest', 'browserResumeWithoutStopRefreshesOnlyPendingLogin'),
+        ('io.syn443.android.AdminOperationRouteTest', 'retiredServiceRequiresAnExplicitReturnInsteadOfRetryingLogin'),
+        ('io.syn443.android.AdminOperationRouteTest', 'inventoryWithdrawalDiscardsDetailsAndShortcutsWithoutSigningOut'),
+    ],
+}
+if mode in ROUTE_RESUME_REQUIRED:
+    assert set(ROUTE_RESUME_REQUIRED[mode]) <= set(identities), "Missing exact route resume and scope withdrawal outcomes"
 
 # Explicit anonymous service refresh is not a token, role or device-authority update.
 ADMIN_SERVICE_REFRESH_REQUIRED = {
@@ -2145,6 +2306,11 @@ if mode in ADMIN_SERVICE_REFRESH_REQUIRED:
 # Publication provenance is a separately requested exact historical read, never an activation signal.
 ADMIN_PUBLICATION_REQUIRED = {
     'identity': [
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'comparesAdjacentPublicationsWithoutExposingValues'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'separatesModeAndLifetimeFromSemanticChanges'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'rejectsStaleOrUnlinkedHistoryAndFalseProjections'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'truncatesOnlyAfterCountingFieldsAndRestrictions'),
+        ('io.syn443.identity.AdminPublicationDeltaTest', 'rejectsAmbiguousOrUnboundWireRows'),
         ('io.syn443.identity.AdminPublicationTest', 'publicationReadOptsInWithoutChangingLegacyHistoryOrCreatingAuthority'),
         ('io.syn443.identity.AdminPublicationTest', 'publicationFactsBindExactSelectedRevisionDeviceHashAndTrustedTime'),
         ('io.syn443.identity.AdminPublicationTest', 'publicationMetadataRejectsMalformedUnsolicitedFutureAndCrossScopeReplies'),
@@ -2153,6 +2319,13 @@ ADMIN_PUBLICATION_REQUIRED = {
         ('io.syn443.identity.AdminPublicationTest', 'publicationProtocolRejectsGoneScopeAndKeepsMalformedFailureClosed'),
     ],
     'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'publicationComparisonReadsOnlyTheBoundHistoryPairAndReturnsClosedFacts'),
+        ('io.syn443.android.AdminControllerTest', 'publicationComparisonDropsCancelledExpiredOrRetiredReads'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonRequiresOneExplicitReadAndShowsOriginsAndMetadata'),
+        ('io.syn443.android.AdminPublicationUiTest', 'firstPublicationExplainsWhyThereIsNoComparison'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonRejectsStaleAndForeignCardBindings'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonDiscardsALateReplyAfterSessionReplacement'),
+        ('io.syn443.android.AdminPublicationUiTest', 'historyComparisonClearsOnCardRefreshAndLogoutWithoutAutomaticRetry'),
         ('io.syn443.android.AdminControllerTest', 'publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts'),
         ('io.syn443.android.AdminControllerTest', 'publicationReadDropsCancelledLoggedOutLateOrMissingMetadata'),
         ('io.syn443.android.AdminPublicationUiTest', 'publicationFactsRequireOneExplicitActionAndKeepDesiredAndActiveLabelsSeparate'),
@@ -2163,7 +2336,7 @@ ADMIN_PUBLICATION_REQUIRED = {
     ],
 }
 if mode in ADMIN_PUBLICATION_REQUIRED:
-    assert set(ADMIN_PUBLICATION_REQUIRED[mode]) <= set(identities), "Missing exact publication provenance protocol, controller or foreground outcomes"
+    assert set(ADMIN_PUBLICATION_REQUIRED[mode]) <= set(identities), "Missing exact publication provenance or comparison protocol, controller or foreground outcomes"
 
 # Layer edits require exact encrypted ownership, current admin proof and explicit review.
 ADMIN_LAYER_EDITOR_REQUIRED = {
@@ -2437,6 +2610,10 @@ ADMIN_OPERATION_RECONCILE_REQUIRED = {
         ('io.syn443.android.AdminOperationRouteTest', 'favoritesRejectLateAccountChange'),
         ('io.syn443.android.AdminOperationRouteTest', 'busyLookupStopAndRapidResumeDropLateSealPermissionWithoutAutomaticReplay'),
         ('io.syn443.android.AdminOperationRouteTest', 'failedLookupRetainsLocalTextAndWebFallbackWhileReauthenticationClearsOnlyUiRam'),
+        ('io.syn443.android.AdminOperationRouteTest', 'browserAndServicePanelDropLateRepliesAcrossPauseAndResume'),
+        ('io.syn443.android.AdminOperationRouteTest', 'browserResumeWithoutStopRefreshesOnlyPendingLogin'),
+        ('io.syn443.android.AdminOperationRouteTest', 'retiredServiceRequiresAnExplicitReturnInsteadOfRetryingLogin'),
+        ('io.syn443.android.AdminOperationRouteTest', 'inventoryWithdrawalDiscardsDetailsAndShortcutsWithoutSigningOut'),
         ('io.syn443.android.AdminEditorOwnerMigrationTest', 'exactCurrentLegacyMigrationPreservesPendingBytesCasAndExistingAesKey'),
         ('io.syn443.android.AdminEditorOwnerMigrationTest', 'stableRecoveryAndClosedTombstonesStayReadOnlyUntilAnExplicitNewCreate'),
         ('io.syn443.android.AdminEditorOwnerMigrationTest', 'unknownPastFloorsForeignActorsAndMissingCurrentProofNeverRebindOrExposePending'),
@@ -2785,6 +2962,8 @@ OVERLAY_REPORT_REQUIRED = {
         'cancelledPeerAndRouteStartsKeepTheirDebtAndLeaveRecoveryCapacity',
     },
     'io.syn443.android.NetBirdProbeEvidenceTest': {
+        'echoTotalsCoverAllRetainedPagesAndPartialTail',
+        'inconsistentEchoTotalsNeverReplaceVisibleEvidence',
         'visibleOutcomesDoNotExtrapolateBetweenPagesOrChunks',
         'malformedOrRetiredJobsNeverPublishCurrentReplyTotals',
         'finishTimeBelongsToTheJobAndRequiresOrderedPlausibleTimestamps',
@@ -2806,6 +2985,7 @@ OVERLAY_REPORT_REQUIRED = {
         'malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded',
     },
     'io.syn443.android.NetBirdPagingUiTest': {
+        'recentEchoSummarySurvivesPagingAndExpiresWithoutANewRequest',
         'peerServiceExpiresIndependentlyOfEchoAndRouteChecks',
         'multipleAssignedResourcesShowOnlyCurrentNumberedChecksWithoutCommands',
         'onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands',
@@ -2834,7 +3014,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 38 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 41 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)
@@ -3188,6 +3368,10 @@ if mode == 'emulator':
             'validatesXhttpStringRangesAndBounds',
         },
         'LocalRouteActivityTest': {
+            'activityWindowIsStrictAndBoundToTheWholeSnapshot',
+            'markCountsFreshDecisionsAndNeverInfersAnAnswerOrMember',
+            'markRetiresOnMissingRegressedOrReassignedRowsAndReusedTotals',
+            'markBoundsLifetimeAndMarksOnlySaturatedProtocolsUnknown',
             'replyPathsFollowNestedGroupsAndOriginalRulePositions',
             'replyPathsRejectMalformedOrUncountedMetadata',
             'replyPathsRequireEveryDeclaredHopInOrder',
@@ -3195,6 +3379,14 @@ if mode == 'emulator':
             'replyPathsFitAllRulesAndDefaultAtMaximumCounts',
         },
         'LocalRouteControlsTest': {
+            'localActivityWithoutWindowKeepsOnlyCumulativeCounts',
+            'localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals',
+            'localActivityExpiredMarkReturnsToExplanationFromLastRule',
+            'localActivityMarkRejectsLateBaselineAcrossForegroundVisits',
+            'localActivityMarkResumesFromFreshStateAndResetsOnNewWindow',
+            'meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall',
+            'meshPreviewFitsNarrowViewportAtDoubleFontScale',
+            'invalidMeshPreviewBlocksInstallAndNeverEchoesInput',
             'localActivityReplyPathsFollowLatestSnapshotAndClearOnRefresh',
             'peerServicePreviewRequiresAnExplicitBooleanAndNeverShowsItsEndpoint',
             'previewStartsAtTopAndStatusRetryRequiresFreshConfirmation',
@@ -3207,6 +3399,9 @@ if mode == 'emulator':
             'busyImportCanBeCancelledAndReopenedWithANewRecipient',
             'bindsPreviewAndErasesEachCopy',
             'distinguishesManualGroupsAndAutomaticSelections',
+            'manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies',
+            'engineReplacementRequiresFreshExplicitReview',
+            'closedTransferExplainsHowToRestartWithoutReusingTheFile',
             'limitsWifiAccessToExplicitSteps',
             'pickerBoundsAndSafeErrors',
             'showsPublicRecipientAndRequiresReviewedDigest',
@@ -3237,6 +3432,11 @@ if mode == 'emulator':
             'preservesOrdinaryProfilesAndRedactsImportedAliases',
         },
         'LocalSubscriptionControlsTest': {
+            'backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible',
+            'subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus',
+            'shortManualReplyRestartsStatusReadsForTheRequestedSlot',
+            'idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges',
+            'providerUsageShowsOnlyFreshConsistentSubscriptionAmounts',
             'manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan',
             'separatesLastAttemptFromSuccessAndShowsEffectiveLimits',
             'panelFreshnessMessagesDistinguishOlderAndUnverifiedCopies',
@@ -3247,6 +3447,24 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'committedJournalChangesNotifyOnlyThePrivateSubscriptionUri',
+            'interruptedDailyReadShowsTheInheritedDeadlineAfterReboot',
+            'unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions',
+            'damagedJournalAllowsOfflineReplacementButNeverARead',
+            'directAdmissionSurvivesReimportWithoutCarryingOverAddresses',
+            'revokedReaderSurvivesReimportInBothSourceModes',
+            'legacyReplacementIsIdempotentAndPreservesCurrentProjection',
+            'readerAndProviderRestrictionsFollowTheirOwnIdentity',
+            'movedProviderKeepsDailyPauseAcrossReplacementAndReboot',
+            'reimportedLimitsRequireFreshPanelRenewalWithoutOldAddresses',
+            'currentBootDispatchSupersedesElapsedLegacyAndRebootedAttempts',
+            'sameBootIntervalsFollowElapsedAcrossWallJumpsAndProcessRestarts',
+            'interruptedDirectRefreshAndRollbackCompletionKeepModeSpecificDeadlines',
+            'legacyAndRebootedAttemptsUseWallWhileNewFailuresUseElapsed',
+            'responseTimePrecedesDecoderContentionAndCancellationClearsTheBody',
+            'delayedJournalCommitSeparatesResponseTimeFromSiblingMaintenance',
+            'countersNeverAuthorizeAccessAndOnlyBelongToTheirMeasuredSource',
+            'providerSamplesExpireOnEitherClockWithoutLosingAConfirmedAddress',
             'dispatchedReadKeepsItsIntervalAcrossProcessDeathAndSiblings',
             'overlappingReadsRemainScopedUntilTheirOwnSlotIsRetired',
             'movedSourceCannotOverlapByReaderOrProviderDuringRetirement',
@@ -3286,6 +3504,11 @@ if mode == 'emulator':
             'cancellationDuringNetworkSelectionOrDispatchNeverRecordsAnAttempt',
             'scheduleAndResponseLimitsFollowTheSelectedSources',
         },
+        'LocalSubscriptionPreviewTest': {
+            'twoSourcesCoverOnlyDistinctVlessExits',
+            'partialCoverageAndSourceCountsFitANarrowPreview',
+            'missingOrInconsistentMetadataNeverClaimsCoverage',
+        },
         'LocalSubscriptionWorkTest': {
             'manualReadNeverQueuesBehindPeriodicWorkOrChangesAnotherSlot',
             'delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots',
@@ -3307,6 +3530,8 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'meshPreviewTracksPreparedPeerAndRejectsChangedRegistration',
+            'preparedTransferReachesPackagedEngineOnBothNetworks',
             'importedMeshSelectorWarnsAcrossManualSelections',
             'nestedMeshSelectorPreservesFirstMatchForLaterMesh',
             'nonMeshSelectorOnlyShieldsItsDeclaredPrefix',

@@ -91,7 +91,8 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val failoverMeasurements: FailoverMeasurementBinding? = null,
         val measurementScopes: Map<String, VerifiedMeasurementScope> = emptyMap(),
         val measurementContinuity: MeasurementContinuity = MeasurementContinuity(),
-        val history: HistoryAdmission? = null) {
+        val history: HistoryAdmission? = null,
+        val subscriptionUntilMs: Long? = null) {
         override fun toString()="AssignedPolicyView([redacted])"
     }
     @Volatile private var value:Prepared?=null
@@ -126,7 +127,8 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         }
     }
 
-    fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState,delivery:PolicyReply?=null):Prepared {
+    fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState,delivery:PolicyReply?=null,
+                subscriptionUntilMs:Long?=null):Prepared {
         check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
         payload.requireBound(login)
         val currentBoot=boot();val now=elapsed()
@@ -187,8 +189,20 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
                 active.payload.contentHash, now, permit.deadlineElapsed,
                 state.time, active.payload.notBeforeMs, active.payload.offlineUntilMs)
         } else null
+        // A private label is admitted from the exact selected journal record.
+        // Never derive a provider deadline from an ordinary lease timeout.
+        val expiry = subscriptionUntilMs?.takeIf { until ->
+            val j = state.journal
+            until > 0L && until % 1000L == 0L && login.hasCachedPolicyPhase() &&
+                j.desired != null && j.active == j.desired && j.candidate == null &&
+                (j.phase == "committed" || j.phase == "degraded") &&
+                state.applyBoot == -1 && state.applyDeadlineElapsed == 0L &&
+                (active == null || active.payload.offlineUntilMs == until) &&
+                (delivery == null || delivery.envelope == j.desired && delivery.subscriptionUntilMs == until) &&
+                login.policyHash == Identity.hash(checkNotNull(j.desired).toByteArray(Charsets.UTF_8))
+        }
         return Prepared(login,state,candidate,candidateDeadline,permit,candidateBinding,permitBinding,lastWorking,
-            failoverMeasurements,scopes,continuity,history)
+            failoverMeasurements,scopes,continuity,history,expiry)
     }
     fun prepareOffline(login: LoginIntent, state: AssignmentState, permit: AssignmentPermit, roots: Map<String, String>): Prepared {
         check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
@@ -351,6 +365,19 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         require(permit.authorized(login,view.state,boot(),elapsed()).let{it.payload.contentHash==hash && usable(it)})
         return permit.deadlineElapsed
     }
+    // Only the private account view asks this question. The upper clock
+    // bound retires VPN authority first. The lower bound proves expiry later.
+    internal fun subscriptionExpired(login: LoginIntent): Boolean = runCatching {
+        val view = current(login)
+        val until = view.subscriptionUntilMs ?: return false
+        val currentBoot = boot()
+        val now = elapsed()
+        if (!login.hasCachedPolicyPhase() || LoginRecovery.refreshReplayExpired(login, currentBoot, now) ||
+            view.permit?.offlineOnly == true || view.candidate != null) return false
+        val window = checkNotNull(view.state.time).window(currentBoot, now)
+        window.lowerMs >= until && (view.permit == null || now >= view.permit.deadlineElapsed) && value === view
+    }.getOrDefault(false)
+
     fun status(login:LoginIntent):JSONObject = runCatching {
         val view=current(login);val now=elapsed()
         val currentBoot=boot()

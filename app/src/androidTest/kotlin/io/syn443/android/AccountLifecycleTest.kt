@@ -5,16 +5,24 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import io.syn443.android.vpn.LoginControls
@@ -136,6 +144,113 @@ class AccountLifecycleTest {
         assertTrue(returned.await(5, TimeUnit.SECONDS))
         awaitPanel(true)
         layout.verify()
+    }
+
+    @Test fun managedSubscriptionExpiryFollowsOnlyTheCurrentAccountReply() {
+        fun snapshot(expired: Boolean?, phase: String = "POLICY_CACHED", reason: String = "TRANSPORT") =
+            JSONObject().put("generation", 7).put("intentRevision", 12).put("phase", phase).put("reason", reason)
+                // Keep the synthetic renewal busy so no real account command is submitted.
+                .put("busy", true).put("canReauthenticate", phase == "NEEDS_REAUTH")
+                .put("assignedPolicy", JSONObject().put("phase", "committed")
+                    .put("runtimeAuthorized", false).put("candidateValidated", false))
+                .apply { if (expired != null) put("subscriptionExpired", expired) }.toString()
+        val account = AtomicReference<String?>(snapshot(true))
+        val scenario = compose.activityRule.scenario
+        val hold = AtomicInteger()
+        val previous = CountDownLatch(1)
+        val releasePrevious = CountDownLatch(1)
+        val resumed = CountDownLatch(1)
+        val releaseResumed = CountDownLatch(1)
+        scenario.onActivity { activity ->
+            activity.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Syn443Theme {
+                        Column(Modifier.size(280.dp, 280.dp).verticalScroll(rememberScrollState())) {
+                            LoginControls(vpnStopped = false) {
+                                val reply = account.get() ?: error("synthetic read failure")
+                                when {
+                                    hold.compareAndSet(1, 2) -> {
+                                        previous.countDown()
+                                        check(releasePrevious.await(15, TimeUnit.SECONDS))
+                                    }
+                                    hold.compareAndSet(2, 3) -> {
+                                        resumed.countDown()
+                                        check(releaseResumed.await(15, TimeUnit.SECONDS))
+                                    }
+                                }
+                                Bundle().apply { putString("json", reply) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val warning = compose.onNodeWithTag("auth-subscription-expired")
+        val hint = compose.onNodeWithTag("auth-subscription-renewal")
+        val phase = compose.onNodeWithTag("auth-phase")
+        fun awaitWarning(shown: Boolean) {
+            compose.mainClock.advanceTimeBy(1_100L)
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag("auth-subscription-expired")).fetchSemanticsNodes().size ==
+                    if (shown) 1 else 0
+            }
+            if (shown) {
+                warning.performScrollTo().assertIsDisplayed().assertTextEquals("Срок управляемой подписки истёк")
+                hint.performScrollTo().assertIsDisplayed().assertTextEquals("Чтобы продлить подписку, обратитесь к администратору.")
+            } else {
+                warning.assertDoesNotExist()
+                hint.assertDoesNotExist()
+            }
+        }
+        awaitWarning(true)
+        phase.assertTextEquals("Ожидаем действующую конфигурацию.")
+        compose.onNodeWithTag("auth-retry").assertTextEquals("Обновить конфигурацию").assertIsNotEnabled()
+        account.set(snapshot(false)) // Only the optional bit changes, with the same owner and policy.
+        awaitWarning(false)
+        phase.assertTextEquals("Ожидаем действующую конфигурацию.")
+        account.set(snapshot(true))
+        awaitWarning(true)
+        try {
+            hold.set(1)
+            compose.mainClock.advanceTimeBy(1_100L)
+            compose.waitUntil(5_000) { previous.count == 0L }
+            // PAUSE keeps the same deduplication history and the previous read in flight.
+            scenario.moveToState(Lifecycle.State.STARTED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            releasePrevious.countDown()
+            compose.waitUntil(5_000) { resumed.count == 0L }
+            warning.assertDoesNotExist()
+            hint.assertDoesNotExist()
+        } finally {
+            releasePrevious.countDown()
+            releaseResumed.countDown()
+        }
+        awaitWarning(true) // Only the new visit's identical reply may restore it.
+        account.set(JSONObject(snapshot(true)).apply { getJSONObject("assignedPolicy").remove("runtimeAuthorized") }.toString())
+        awaitWarning(false)
+        account.set(snapshot(true))
+        awaitWarning(true)
+        account.set(JSONObject(snapshot(true)).apply { getJSONObject("assignedPolicy").put("runtimeAuthorized", "false") }.toString())
+        awaitWarning(false)
+        account.set(snapshot(true))
+        awaitWarning(true)
+        account.set(snapshot(true, reason = "DENIED"))
+        awaitWarning(false)
+        account.set(snapshot(true))
+        awaitWarning(true)
+        account.set(snapshot(true, "NEEDS_REAUTH", "REFRESH_REPLAY_EXPIRED"))
+        awaitWarning(false)
+        phase.assertTextEquals("Войдите в тот же аккаунт Keycloak. Привязка устройства сохранится.")
+        account.set(snapshot(true))
+        awaitWarning(true)
+        account.set(null)
+        awaitWarning(false)
+        phase.assertDoesNotExist()
+        account.set(snapshot(true))
+        awaitWarning(true)
+        account.set(snapshot(null))
+        awaitWarning(false)
+        phase.assertTextEquals("Ожидаем действующую конфигурацию.")
     }
 
     @Test fun recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives() {

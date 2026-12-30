@@ -1,10 +1,19 @@
 package io.syn443.android
 
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.admin.AdminAccessView
+import io.syn443.android.admin.AdminInvitationIpc
+import io.syn443.android.admin.AdminInviteCommand
+import io.syn443.android.admin.AdminInviteView
 import io.syn443.android.admin.AdminRevocationIpc
 import io.syn443.android.admin.AdminInitialDraft
 import io.syn443.android.admin.AdminPublicationRef
@@ -21,6 +30,7 @@ import io.syn443.policy.Policy
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -62,10 +72,10 @@ class AdminControllerTest {
         fun hold() {entered.countDown();check(release.await(20,TimeUnit.SECONDS)) {"fixture_gate_deadline"}}
         fun reached()=assertTrue("actual worker did not reach the owned barrier",entered.await(15,TimeUnit.SECONDS))
     }
-    private class Call(val method:String,val url:String,val headers:Map<String,String>,val body:ByteArray?) {
+    private class Call(val method:String,val url:String,val headers:Map<String,String>,val body:ByteArray?,val maxBody:Int) {
         override fun toString()="SyntheticAdminCall([redacted])"
     }
-    private class Fixture(autoStart:Boolean=true):Closeable {
+    private class Fixture(autoStart:Boolean=true, private val initialElapsed:Long=1_000L):Closeable {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val namespace="test-controller-"+UUID.randomUUID().toString().replace("-","").take(24)
         val aes="syn443-admin-store-test-"+Identity.random()
@@ -79,12 +89,14 @@ class AdminControllerTest {
             AdminBootstrap.AUDIENCE,"https://controller-api.example.invalid",AdminBootstrap.ASSURANCE_ACR)
         val oidc=metadata.issuer+"/protocol/openid-connect"
         val device="synthetic-device"
-        @Volatile var elapsed=1000L
+        @Volatile var elapsed=initialElapsed
         @Volatile var boot=7
         @Volatile var enabled=true
         @Volatile var deviceBinding=Identity.hash("synthetic-device-context-one".toByteArray())
         @Volatile var onSource:(()->Unit)?=null
         @Volatile var onExchange:((Call)->Reply)?=null
+        @Volatile var selectedService: AdminServiceEntry? = null
+        val serviceReads = AtomicInteger()
         @Volatile var onMetadata:(()->AdminDeviceContext?)?=null
         val metadataCalls=AtomicInteger()
         private val calls=Collections.synchronizedList(mutableListOf<Call>())
@@ -99,12 +111,14 @@ class AdminControllerTest {
         private var thumbprint=""
         private var subject="synthetic-admin"
         private var tokenNumber=0
-        val wall:Long get()=NOW+elapsed-1000
+        val wall:Long get()=NOW+elapsed-initialElapsed
         private val descriptor=ServiceDescriptor(1,"syn443-client-bootstrap",1,1,"controller-service",
             "https://device-id.example.invalid/realms/device","syn443-android","https://device-api.example.invalid",
             mapOf("online" to Base64.getEncoder().encodeToString(online.public.encoded)),NOW/1000,NOW/1000,NOW/1000+86_400,
             adminBootstrap=metadata)
         private val manifest=signManifest(descriptor,anchor,offline)
+        fun invitationLink(service: String = descriptor.serviceId) = "syn443://enroll/v1?" + Identity.form(linkedMapOf(
+            "service" to service, "origin" to descriptor.apiOrigin, "code" to Identity.random(), "bootstrap" to manifest))
         private val floor=BootstrapTrust.descriptor(manifest,anchor,ServiceFloor(),NOW/1000).second
         private val projected=Bootstrap(descriptor.serviceId,descriptor.issuer,descriptor.clientId,descriptor.apiOrigin,
             descriptor.roots.toMap(),controlPanelOrigin=descriptor.controlPanelOrigin)
@@ -136,7 +150,7 @@ class AdminControllerTest {
                         ?.let {AdminDeviceContext(deviceBinding,it)}
                 }catch(error:AssertionError) {verifierFailure.compareAndSet(null,error);throw error}
             },IdentityExchange {method,url,headers,body,_,maxBody->
-                val call=Call(method,url,headers.toMap(),body?.copyOf());calls+=call
+                val call=Call(method,url,headers.toMap(),body?.copyOf(),maxBody);calls+=call
                 try {
                     assertFalse(headers.keys.any {it.equals("Origin",true)})
                     if(method=="POST")verifyProof(call)
@@ -145,7 +159,13 @@ class AdminControllerTest {
                     assertTrue(maxBody in 1..524_288)
                     reply
                 }catch(error:AssertionError) {verifierFailure.compareAndSet(null,error);throw error}
-            },{boot},{elapsed},refreshDiscovery={metadataCalls.incrementAndGet();onMetadata?.invoke()})
+            },{boot},{elapsed},refreshDiscovery={metadataCalls.incrementAndGet();onMetadata?.invoke()},
+                serviceSource = { requested ->
+                    serviceReads.incrementAndGet()
+                    val current = selectedService
+                    if (current == null || current.generation != requested.generation ||
+                        current.selection != requested.selection) null else verifiedContext()
+                })
             idle()
         }
         fun verifiedContext()=checkNotNull(BootstrapTrust.adminDiscovery(manifest,anchor,floor,projected,wall/1000))
@@ -615,6 +635,544 @@ class AdminControllerTest {
             f.signedOutKeyAbsent(owned.alias)
         }
     }
+    private class InviteScreen(val f: Fixture) {
+        val generation = f.gen()
+        val screen = id()
+        val owner = Identity.random()
+        val grant = Identity.random()
+        val invitation = Identity.random()
+        val thumb = Identity.random()
+        val prepare = AdminInviteCommand("prepare", owner, grant, minutes = 3)
+        val get = AdminInviteCommand("get", id = invitation)
+        val controller = f.controller
+
+        fun input(onScreen: String = screen) = Bundle().apply {
+            putLong("generation", generation)
+            putString("screen", onScreen)
+        }
+
+        fun start(command: AdminInviteCommand, operation: String = id(), onScreen: String = screen) =
+            controller.invitationIpc("admin-invitation-start", operation, input(onScreen).apply {
+                putBundle("command", AdminInvitationIpc.request(command))
+            })
+
+        fun discard(onScreen: String = screen) =
+            controller.invitationIpc("admin-invitation-discard", null, input(onScreen))
+
+        fun receive(operation: String, handle: String, onScreen: String = screen) =
+            controller.invitationIpc("admin-invitation-receive", operation, input(onScreen).apply {
+                putString("handle", handle)
+            })
+
+        fun submit(command: AdminInviteCommand): String = id().also { assertTrue(start(command, it)) }
+
+        fun read(operation: String): AdminInviteView {
+            f.phase("AUTHENTICATED")
+            val reply = controller.readResult(operation, generation)
+            assertEquals("done", reply.state)
+            val bytes = reply.bodyBytes()
+            return try {
+                assertFalse(Policy.utf8(bytes).contains(grant))
+                AdminInvitationIpc.decode(bytes).also { assertTrue(it.owner == owner) }
+            } finally { bytes.fill(0) }
+        }
+
+        fun complete(command: AdminInviteCommand): AdminInviteView {
+            val operation = submit(command)
+            val view = read(operation)
+            if (view.handle.isNotEmpty()) {
+                assertTrue(view.handle.matches(Regex("[0-9a-f]{32}")) && view.untilElapsedMs > f.elapsed)
+                assertTrue(receive(operation, view.handle))
+                assertFalse(controller.readCancel(operation, generation))
+                assertFalse(receive(operation, view.handle))
+            } else assertTrue(controller.readCancel(operation, generation))
+            assertEquals("gone", controller.readResult(operation, generation).state)
+            return view
+        }
+
+        fun failure(command: AdminInviteCommand, reason: String) {
+            val operation = submit(command)
+            f.phase("AUTHENTICATED")
+            val reply = controller.readResult(operation, generation)
+            assertEquals("failed", reply.state)
+            assertEquals(reason, reply.reason)
+            assertTrue(reply.bodyBytes().isEmpty())
+            assertTrue(controller.readCancel(operation, generation))
+        }
+
+        fun verify(call: Call, action: String, payload: JsonObject): String {
+            val envelope = Identity.objectJSON(Policy.utf8(checkNotNull(call.body)))
+            assertTrue(envelope.keys == setOf("version", "requestId", "action", "payload"))
+            assertTrue(envelope["version"] == JsonPrimitive(1))
+            assertTrue(envelope["action"] == JsonPrimitive("invite." + action))
+            assertTrue(envelope["payload"] == payload)
+            if (action == "recipient.get") assertEquals(1_024, call.maxBody)
+            val requestId = envelope.getValue("requestId").jsonPrimitive.content
+            assertTrue(requestId.length == 43)
+            return requestId
+        }
+    }
+
+    @Test fun invitationRecipientReviewBindsTheLatestOwnerGrantAndServerDeadline() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val otherOwner = Identity.random()
+            val oldGrant = Identity.random()
+            val currentGrant = Identity.random()
+            val observed = f.wall / 1000L
+            val maximum = observed + 45L
+            val link = f.invitationLink()
+            val gate = f.gate()
+            val requests = mutableSetOf<String>()
+            fun resolve(owner: String) = AdminInviteCommand("resolve", owner = owner, minutes = 10)
+            fun issue(view: AdminInviteView) = AdminInviteCommand("issue", handle = view.handle)
+            fun recipient(call: Call, owner: String, grantHash: String, until: Long): Reply {
+                val request = ui.verify(call, "recipient.get", buildJsonObject { put("owner", owner) })
+                assertTrue(requests.add(request))
+                return f.reply(Canonical.encode(buildJsonObject {
+                    put("owner", owner); put("grantHash", grantHash)
+                    put("observedAt", observed); put("maximumExpires", until)
+                    put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                }))
+            }
+            f.onExchange = { call ->
+                when (f.controlCalls()) {
+                    1 -> recipient(call, otherOwner, ui.grant, observed + 120L).also { gate.hold() }
+                    2 -> recipient(call, ui.owner, oldGrant, observed + 90L)
+                    3 -> recipient(call, ui.owner, currentGrant, maximum)
+                    4 -> {
+                        val request = ui.verify(call, "issue", buildJsonObject {
+                            put("owner", ui.owner); put("grantHash", currentGrant)
+                            put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                            put("expires", maximum)
+                        })
+                        assertTrue(requests.add(request))
+                        f.reply(Canonical.encode(buildJsonObject {
+                            put("id", ui.invitation); put("version", 1); put("expires", maximum); put("link", link)
+                        }))
+                    }
+                    else -> throw AssertionError("unexpected invitation dispatch")
+                }
+            }
+
+            val discarded = ui.submit(resolve(otherOwner))
+            gate.reached()
+            try {
+                assertTrue(ui.discard())
+                assertFalse(ui.start(resolve(ui.owner)))
+            } finally { gate.release.countDown() }
+            f.phase("AUTHENTICATED")
+            assertEquals("gone", f.controller.readResult(discarded, ui.generation).state)
+            val previous = ui.complete(resolve(ui.owner))
+            assertTrue(previous.state == "review" && previous.grantHash == oldGrant)
+            assertEquals(observed + 90L, previous.expires)
+            val operation = ui.submit(resolve(ui.owner))
+            val current = ui.read(operation)
+            assertTrue(current.state == "review" && current.grantHash == currentGrant)
+            assertTrue(current.handle.isNotEmpty() && current.handle != previous.handle && current.link.isEmpty())
+            assertTrue(current.serviceId == "controller-service" && current.revision == 1L)
+            assertEquals(maximum, current.expires)
+            // Fixed second-aligned clock, zero RTT, one second Date uncertainty and 9 ms drift allowance.
+            assertEquals(f.elapsed + 43_991L, current.untilElapsedMs)
+            assertFalse(ui.receive(operation, previous.handle))
+            assertFalse(ui.receive(discarded, current.handle))
+            assertFalse(ui.start(issue(previous)))
+            assertTrue(ui.receive(operation, current.handle))
+            assertFalse(ui.start(issue(previous)))
+            assertFalse(ui.start(issue(current), onScreen = id()))
+            assertEquals(3, f.controlCalls())
+            assertFalse(f.snapshot().toString().contains(currentGrant))
+
+            val issued = ui.complete(issue(current))
+            assertTrue(issued.state == "issued" && issued.id == ui.invitation && issued.link == link)
+            assertTrue(issued.grantHash.isEmpty() && issued.handle.isEmpty())
+            assertEquals(maximum, issued.expires)
+            assertFalse(ui.start(issue(current)))
+            assertEquals(4, f.controlCalls())
+            assertEquals(4, requests.size)
+            assertEquals(0, f.refreshCalls())
+        }
+    }
+
+    @Test fun invitationBridgeTransfersOneReviewToTheIsolatedIssuer() {
+        // The resolver checks elapsedRealtime itself. Anchor the synthetic session
+        // on that scale before login, independently of the emulator's uptime.
+        Fixture(initialElapsed = SystemClock.elapsedRealtime()).use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val observed = f.wall / 1000L
+            val maximum = observed + 180
+            val link = f.invitationLink()
+            f.onExchange = { call ->
+                when (f.controlCalls()) {
+                    1 -> {
+                        ui.verify(call, "recipient.get", buildJsonObject { put("owner", ui.owner) })
+                        f.reply(Canonical.encode(buildJsonObject {
+                            put("owner", ui.owner); put("grantHash", ui.grant)
+                            put("observedAt", observed); put("maximumExpires", maximum)
+                            put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                        }))
+                    }
+                    2 -> {
+                        ui.verify(call, "issue", buildJsonObject {
+                            put("owner", ui.owner); put("grantHash", ui.grant)
+                            put("serviceId", "controller-service"); put("bootstrapRevision", 1)
+                            put("expires", maximum)
+                        })
+                        f.reply(Canonical.encode(buildJsonObject {
+                            put("id", ui.invitation); put("version", 1); put("expires", maximum); put("link", link)
+                        }))
+                    }
+                    else -> throw AssertionError("unexpected invitation dispatch")
+                }
+            }
+
+            // In-process resolver only. Use the actual controller dispatch and mailbox,
+            // without registering this provider or changing the :controller singleton.
+            val events = Collections.synchronizedList(mutableListOf<String>())
+            val provider = object : ContentProvider() {
+                private var ticket: String? = null
+                override fun onCreate() = true
+                override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                    selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? = error("unused")
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = error("unused")
+                override fun getType(uri: Uri): String? = error("unused")
+                override fun update(uri: Uri, values: ContentValues?, selection: String?,
+                    selectionArgs: Array<out String>?): Int = error("unused")
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = error("unused")
+                override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+                    val reply = Bundle().apply { putBoolean("ok", true) }
+                    if (method == "admin-status") {
+                        check(arg == null && extras == null)
+                        reply.putString("json", ui.controller.status().toString())
+                        return reply
+                    }
+                    val operation = requireNotNull(arg)
+                    val input = requireNotNull(extras)
+                    check(input.getLong("generation", -1) == ui.generation)
+                    if (method == "admin-invitation-start") {
+                        check(ticket == null)
+                        ticket = operation
+                    }
+                    check(operation == ticket)
+                    when (method) {
+                        "admin-invitation-start", "admin-invitation-receive" -> {
+                            check(input.getString("screen") == ui.screen)
+                            val admitted = ui.controller.invitationIpc(method, operation, input)
+                            events.add("$method=$admitted")
+                            reply.putBoolean("admitted", admitted)
+                        }
+                        "admin-read-result" -> {
+                            check(input.keySet() == setOf("generation"))
+                            val result = ui.controller.readResult(operation, ui.generation)
+                            reply.putString("json", JSONObject().put("state", result.state).put("reason", result.reason).toString())
+                            if (result.state == "done") reply.putByteArray("body", result.bodyBytes())
+                        }
+                        "admin-read-cancel" -> {
+                            check(input.keySet() == setOf("generation"))
+                            val canceled = ui.controller.readCancel(operation, ui.generation)
+                            check(ui.controller.readResult(operation, ui.generation).state == "gone")
+                            ticket = null
+                            events.add("$method=$canceled")
+                            reply.putBoolean("admitted", canceled)
+                        }
+                        else -> error("unexpected invitation operation")
+                    }
+                    return reply
+                }
+            }
+            provider.attachInfo(f.context, ProviderInfo().apply { authority = "io.syn443.control" })
+            val bridge = ResolverAdminUiBridge(ContentResolver.wrap(provider))
+            fun send(command: AdminInviteCommand) = runBlocking {
+                bridge.invitation(ui.generation, ui.screen, command)
+            }
+            val review = send(AdminInviteCommand("resolve", owner = ui.owner, minutes = 10))
+            f.phase("AUTHENTICATED")
+            assertTrue(review.state == "review" && review.owner == ui.owner && review.grantHash == ui.grant)
+            assertTrue(review.handle.isNotEmpty() && review.link.isEmpty() && review.expires == maximum)
+            assertEquals(1, f.controlCalls())
+            val issue = AdminInviteCommand("issue", handle = review.handle)
+            val issued = send(issue)
+            f.phase("AUTHENTICATED")
+            assertTrue(issued.state == "issued" && issued.link == link && issued.id == ui.invitation)
+            assertTrue(issued.owner == ui.owner && issued.handle.isEmpty() && issued.grantHash.isEmpty())
+            assertEquals(2, f.controlCalls())
+            val failure = assertThrows(AdminUiFailure::class.java) { send(issue) }
+            assertEquals("REVIEW_EXPIRED", failure.code)
+            assertEquals(listOf(
+                "admin-invitation-start=true", "admin-invitation-receive=true", "admin-read-cancel=false",
+                "admin-invitation-start=true", "admin-read-cancel=true",
+                "admin-invitation-start=false", "admin-read-cancel=false",
+            ), events)
+            assertEquals(2, f.controlCalls())
+            assertEquals(0, f.refreshCalls())
+        }
+    }
+
+    @Test fun invitationBinderRefusesAnUnavailableSession() {
+        assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        // The actual :controller provider has no synthetic login. Only verify the
+        // refusal across Binder, with a generation outside the journal's domain.
+        val resolver = ApplicationProvider.getApplicationContext<Context>().contentResolver
+        val bridge = ResolverAdminUiBridge(resolver)
+        val generation = Long.MAX_VALUE
+        val status = runBlocking { bridge.status() }
+        assertNotEquals(AdminUiPhase.AUTHENTICATED, status.phase)
+        assertNotEquals(generation, status.generation)
+        val uri = "content://io.syn443.control".toUri()
+        val screen = id()
+        val operation = id()
+        val command = AdminInviteCommand("resolve", owner = Identity.random(), minutes = 1)
+        val input = Bundle().apply {
+            putLong("generation", generation)
+            putString("screen", screen)
+            putBundle("command", AdminInvitationIpc.request(command))
+        }
+        val denied = checkNotNull(resolver.call(uri, "admin-invitation-start", operation, input))
+        assertEquals(setOf("ok", "admitted"), denied.keySet())
+        assertTrue(denied.getBoolean("ok"))
+        assertFalse(denied.getBoolean("admitted", true))
+        val result = checkNotNull(resolver.call(uri, "admin-read-result", operation,
+            Bundle().apply { putLong("generation", generation) }))
+        assertEquals(setOf("ok", "json"), result.keySet())
+        assertTrue(result.getBoolean("ok"))
+        assertEquals("gone", JSONObject(result.getString("json")!!).getString("state"))
+        val failure = assertThrows(AdminUiFailure::class.java) {
+            runBlocking { bridge.invitation(generation, screen, command) }
+        }
+        assertEquals("REAUTHENTICATE", failure.code)
+    }
+
+    @Test fun invitationIssueRecoversOnlyOnExplicitRetryOfTheExactSignedRequest() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val review = ui.complete(ui.prepare)
+            assertEquals("review", review.state)
+            assertEquals("controller-service", review.serviceId)
+            assertEquals(1L, review.revision)
+            assertEquals(f.wall / 1000 + 180L, review.expires)
+            assertTrue(review.link.isEmpty() && review.handle.isNotEmpty())
+            val issue = AdminInviteCommand("issue", handle = review.handle)
+            val link = f.invitationLink()
+            val wrongService = f.invitationLink("different-service")
+            assertEquals(0, f.controlCalls())
+            val attempts = AtomicInteger()
+            var original: ByteArray? = null
+            f.onExchange = { call ->
+                ui.verify(call, "issue", buildJsonObject {
+                    put("owner", ui.owner); put("grantHash", ui.grant); put("serviceId", review.serviceId)
+                    put("bootstrapRevision", review.revision); put("expires", review.expires)
+                })
+                val bytes = checkNotNull(call.body)
+                if (original == null) original = bytes.copyOf()
+                // Fixture.verifyProof also rejects a repeated DPoP proof on identical bytes.
+                assertTrue(bytes.contentEquals(checkNotNull(original)))
+                val attempt = attempts.incrementAndGet()
+                if (attempt == 1) throw DeliveryException(DeliveryFailure.EOF)
+                f.reply(Canonical.encode(buildJsonObject {
+                    put("id", ui.invitation); put("version", 1); put("expires", review.expires)
+                    put("link", if (attempt == 2) wrongService else link)
+                }))
+            }
+            try {
+                ui.failure(issue, "TRANSPORT")
+                assertEquals(1, f.controlCalls())
+                f.elapsed += 1_000L
+                ui.failure(issue, "INVALID_REPLY")
+                assertEquals(2, f.controlCalls())
+                f.elapsed += 1_000L
+                val issued = ui.complete(issue)
+                assertEquals("issued", issued.state)
+                assertTrue(issued.id == ui.invitation && issued.version == 1L && issued.link == link)
+                assertTrue(issued.handle.isEmpty() && issued.untilElapsedMs > f.elapsed)
+                assertTrue(issued.expires == review.expires && !f.snapshot().toString().contains(link))
+                assertFalse(ui.start(issue))
+                assertEquals(3, f.controlCalls())
+                assertEquals(0, f.refreshCalls())
+            } finally { original?.fill(0) }
+        }
+    }
+
+    @Test fun invitationApprovalAndRevocationRequireSeparateCurrentServerReads() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val expires = f.wall / 1000 + 180L
+            val code = "000012"
+            fun approve(handle: String) = AdminInviteCommand("approve", handle = handle, pairCode = code)
+            fun revoke(handle: String) = AdminInviteCommand("revoke", handle = handle)
+            fun status(state: String, version: Long) = f.reply(Canonical.encode(buildJsonObject {
+                put("id", ui.invitation); put("owner", ui.owner); put("expires", expires)
+                put("state", state); put("version", version); put("thumbprint", ui.thumb); put("device", "")
+            }))
+            var step = 0
+            f.onExchange = { call ->
+                when (++step) {
+                    1, 3, 5 -> {
+                        ui.verify(call, "get", buildJsonObject { put("id", ui.invitation); put("version", 1) })
+                        when (step) {
+                            1 -> status("pending_approval", 2)
+                            3 -> status("provisioning", 3)
+                            else -> status("revoked", 4)
+                        }
+                    }
+                    2 -> {
+                        ui.verify(call, "approve", buildJsonObject {
+                            put("id", ui.invitation); put("version", 2); put("thumbprint", ui.thumb); put("pairCode", code)
+                        })
+                        status("provisioning", 3)
+                    }
+                    4 -> {
+                        ui.verify(call, "revoke", buildJsonObject { put("id", ui.invitation); put("version", 3) })
+                        status("revoked", 4)
+                    }
+                    else -> throw AssertionError("unexpected invitation dispatch")
+                }
+            }
+            assertFalse(ui.start(approve(id())))
+            assertFalse(ui.start(revoke(id())))
+            val pending = ui.complete(ui.get)
+            assertTrue(pending.state == "pending_approval" && pending.version == 2L && pending.thumbprint == ui.thumb)
+            assertTrue(pending.handle.isNotEmpty() && pending.id == ui.invitation)
+            val approved = ui.complete(approve(pending.handle))
+            assertTrue(approved.state == "provisioning" && approved.version == 3L)
+            assertTrue(approved.handle.isEmpty() && approved.link.isEmpty())
+            assertFalse(ui.start(approve(pending.handle)))
+            assertFalse(ui.start(revoke(pending.handle)))
+            val current = ui.complete(ui.get)
+            assertTrue(current.handle.isNotEmpty() && current.handle != pending.handle)
+            val revoked = ui.complete(revoke(current.handle))
+            assertTrue(revoked.state == "revoked" && revoked.version == 4L)
+            assertTrue(revoked.handle.isEmpty() && revoked.link.isEmpty())
+            assertFalse(ui.start(revoke(current.handle)))
+            val terminal = ui.complete(ui.get)
+            assertTrue(terminal.state == "revoked" && terminal.handle.isEmpty())
+            assertEquals(5, f.controlCalls())
+        }
+    }
+
+    @Test fun invitationMailboxBindsExactScreenReceiptGenerationAndReviewDeadline() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val controller = f.controller
+            val command = AdminInvitationIpc.request(ui.prepare)
+            val input = ui.input().apply { putBundle("command", command) }
+            fun admit(bundle: Bundle) = controller.invitationIpc("admin-invitation-start", id(), bundle)
+            assertFalse(admit(Bundle(input).apply { putLong("generation", -1L) }))
+            assertFalse(admit(Bundle(input).apply { putLong("generation", ui.generation + 1) }))
+            assertFalse(admit(Bundle(input).apply { putInt("generation", ui.generation.toInt()) }))
+            assertFalse(admit(Bundle(input).apply { putString("screen", "short") }))
+            assertFalse(admit(Bundle(input).apply { putString("handle", id()) }))
+            assertFalse(admit(Bundle(input).apply {
+                putBundle("command", Bundle(command).apply { putLong("minutes", 3L) })
+            }))
+            val operation = ui.submit(ui.prepare)
+            val review = ui.read(operation)
+            val foreign = id()
+            // Decoding the mailbox alone does not grant authority to issue.
+            assertFalse(ui.start(AdminInviteCommand("issue", handle = review.handle)))
+            assertFalse(controller.invitationIpc("admin-invitation-receive", operation, ui.input().apply {
+                putLong("generation", ui.generation + 1)
+                putString("handle", review.handle)
+            }))
+            assertFalse(ui.receive(id(), review.handle))
+            assertFalse(ui.receive(operation, id()))
+            assertFalse(ui.receive(operation, review.handle, foreign))
+            assertFalse(ui.discard(foreign))
+            assertTrue(controller.readCancel(operation, ui.generation))
+            assertFalse(ui.receive(operation, review.handle))
+            assertFalse(ui.start(AdminInviteCommand("issue", handle = review.handle)))
+
+            val active = ui.complete(ui.prepare)
+            val issue = AdminInviteCommand("issue", handle = active.handle)
+            assertFalse(ui.discard(foreign))
+            assertFalse(ui.start(issue, onScreen = foreign))
+            assertFalse(controller.invitationIpc("admin-invitation-discard", id(), ui.input()))
+            assertTrue(ui.discard())
+            assertFalse(ui.start(issue))
+            val expiring = ui.complete(ui.prepare)
+            f.elapsed = expiring.untilElapsedMs
+            assertFalse(ui.start(AdminInviteCommand("issue", handle = expiring.handle)))
+            assertEquals(0, f.controlCalls())
+        }
+    }
+
+    @Test fun invitationDiscardCancelAndLeaseDropLateResultsWithoutReleasingBusyOwner() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val original = f.record()
+            for (mode in listOf("discard", "cancel", "lease")) {
+                val gate = f.gate()
+                val before = f.controlCalls()
+                f.onExchange = { call ->
+                    ui.verify(call, "get", buildJsonObject { put("id", ui.invitation); put("version", 1) })
+                    gate.hold()
+                    f.reply(Canonical.encode(buildJsonObject {
+                        put("id", ui.invitation); put("owner", ui.owner); put("expires", f.wall / 1000 + 180L)
+                        put("state", "pending_approval"); put("version", 2); put("thumbprint", ui.thumb); put("device", "")
+                    }))
+                }
+                val operation = ui.submit(ui.get)
+                gate.reached()
+                try {
+                    assertFalse(ui.discard(id()))
+                    assertEquals("pending", f.controller.readResult(operation, ui.generation).state)
+                    when (mode) {
+                        "discard" -> assertTrue(ui.discard())
+                        "cancel" -> assertTrue(f.controller.readCancel(operation, ui.generation))
+                        "lease" -> f.elapsed += 60_001L
+                    }
+                    assertEquals("gone", f.controller.readResult(operation, ui.generation).state)
+                    assertTrue(f.snapshot().getBoolean("busy"))
+                    assertFalse(ui.start(ui.get))
+                } finally { gate.release.countDown() }
+                f.phase("AUTHENTICATED")
+                assertEquals("gone", f.controller.readResult(operation, ui.generation).state)
+                assertEquals(before + 1, f.controlCalls())
+            }
+            f.onExchange = null
+            assertEquals(original, f.record())
+            val review = ui.complete(ui.prepare)
+            assertTrue(review.handle.isNotEmpty())
+            assertTrue(ui.discard())
+        }
+    }
+
+    @Test fun invitationDenialConsumesReviewAndFreshLoginCannotInheritOldAuthority() {
+        Fixture().use { f ->
+            f.login()
+            val ui = InviteScreen(f)
+            val original = f.record()
+            val denied = AdminInviteCommand("issue", handle = ui.complete(ui.prepare).handle)
+            f.onExchange = { f.reply("""{"code":"catalog_denied"}""", 403) }
+            ui.failure(denied, "ACCESS_DENIED")
+            assertFalse(ui.start(denied))
+            assertEquals(original, f.record())
+            assertEquals(1, f.controlCalls())
+            val stale = AdminInviteCommand("issue", handle = ui.complete(ui.prepare).handle)
+            f.onExchange = { f.reply("""{"code":"catalog_reauthentication_required"}""", 403) }
+            val operation = ui.submit(stale)
+            f.phase("REAUTHENTICATE")
+            f.signedOutKeyAbsent(original.alias)
+            assertEquals("gone", f.controller.readResult(operation, ui.generation).state)
+            assertFalse(ui.start(stale))
+            f.onExchange = null
+            f.login()
+            assertFalse(f.controller.invitationIpc("admin-invitation-start", id(), ui.input().apply {
+                putLong("generation", f.gen())
+                putBundle("command", AdminInvitationIpc.request(stale))
+            }))
+            assertEquals(2, f.controlCalls())
+            assertEquals(0, f.refreshCalls())
+            f.assertVpnPreserved()
+        }
+    }
+
+
     private fun reviewedRegistration(f: Fixture, active: Boolean = true, cancel: Boolean = false):
         Pair<AdminAccessView, String> {
         val generation = f.gen()
@@ -957,6 +1515,178 @@ class AdminControllerTest {
             assertFalse(f.controller.readStart(id(),f.gen(),"devices",""))
         }
     }
+    @Test fun selectedServiceExpiryBoundsPreparedBrowserAndCompletedRead() {
+        for (read in listOf(false, true)) Fixture().use { f ->
+            val selected = AdminServiceEntry(21L, id())
+            f.selectedService = selected
+            f.enabled = false
+            // Start four seconds before the signed profile expires. The one-second Date
+            // precision and one millisecond of drift leave a 2,999 ms exclusive window.
+            f.elapsed += 86_396_000L
+            val end = f.elapsed + 2_999L
+            assertTrue(f.controller.start(f.gen(), selected))
+            f.phase("BROWSER")
+            val generation = f.record().generation
+            assertEquals(end, f.handoff().expiresAtElapsedMs)
+            val operation = id()
+            if (read) {
+                assertTrue(f.controller.callback(f.callback()))
+                f.phase("AUTHENTICATED")
+                assertTrue(f.controller.readStart(operation, generation, "devices", ""))
+                f.phase("AUTHENTICATED")
+            } else {
+                assertTrue(f.controller.prepareBrowser(operation, generation))
+                f.phase("BROWSER")
+            }
+            val requests = f.callCount()
+            val sourceReads = f.serviceReads.get()
+            if (read) {
+                f.elapsed = end - 1
+                val ready = f.controller.readResult(operation, generation)
+                assertEquals("done", ready.state)
+                assertTrue(ready.bodyBytes().isNotEmpty())
+            }
+            for (at in listOf(end, end - 1)) {
+                // Expiry consumes the handoff even if a later clock sample regresses.
+                f.elapsed = at
+                if (read) {
+                    val result = f.controller.readResult(operation, generation)
+                    assertEquals("gone", result.state)
+                    assertTrue(result.bodyBytes().isEmpty())
+                } else {
+                    val result = f.controller.browserResult(operation, generation)
+                    assertEquals("gone", result.state)
+                    assertNull(result.url)
+                }
+            }
+            assertEquals(if (read) 1 else 0, f.controlCalls())
+            assertEquals(requests, f.callCount())
+            assertEquals(sourceReads, f.serviceReads.get())
+        }
+    }
+
+    @Test fun selectedServiceOwnsLoginRefreshAndLogoutUntilExplicitDeviceLogin() {
+        Fixture().use { f ->
+            val selected = AdminServiceEntry(21L, id())
+            val deviceReads = AtomicInteger()
+            f.onSource = { deviceReads.incrementAndGet() }
+            f.enabled = false
+            f.selectedService = selected
+            assertFalse(f.controller.start(f.gen() + 1, selected))
+            assertEquals(0, f.serviceReads.get())
+            assertTrue(f.controller.start(f.gen(), selected))
+            f.phase("BROWSER")
+            val reserved = f.record()
+            val beforeBrowser = f.serviceReads.get()
+            assertTrue(beforeBrowser > 0)
+            assertFalse(f.controller.start(f.gen()))
+            f.handoff()
+            val beforeCallback = f.serviceReads.get()
+            assertTrue(beforeCallback > beforeBrowser)
+            val route=checkNotNull(f.controller.offerCallback(f.callback()))
+            assertSame(selected,route.service)
+            assertFalse(route.toString().contains(selected.selection))
+            f.phase("AUTHENTICATED")
+            assertNull(f.controller.offerCallback(f.callback()))
+            val beforeRead = f.serviceReads.get()
+            assertTrue(beforeRead > beforeCallback)
+            assertEquals("done", f.read().state)
+            assertTrue(f.serviceReads.get() > beforeRead)
+            f.elapsed = 275_000L
+            val beforeRefresh = f.serviceReads.get()
+            assertEquals("done", f.read().state)
+            assertTrue(f.serviceReads.get() > beforeRefresh)
+            assertEquals(1, f.refreshCalls())
+            assertEquals(2, f.controlCalls())
+            assertTrue(f.record().alias == reserved.alias)
+            assertFalse(f.snapshot().toString().contains(selected.selection))
+            assertTrue(f.controller.logout(reserved.generation))
+            f.phase("SIGNED_OUT")
+            f.signedOutKeyAbsent(reserved.alias)
+            assertFalse(f.controller.readStart(id(), reserved.generation, "devices", ""))
+            assertEquals(0, deviceReads.get())
+            assertEquals(0, f.metadataCalls.get())
+
+            val serviceReads = f.serviceReads.get()
+            f.selectedService = null
+            f.enabled = true
+            f.login()
+            assertTrue(f.gen() > reserved.generation)
+            assertTrue(f.record().alias != reserved.alias)
+            assertEquals("done", f.read().state)
+            assertTrue(deviceReads.get() > 0)
+            assertEquals(serviceReads, f.serviceReads.get())
+            f.assertVpnPreserved()
+        }
+    }
+
+    @Test fun missingOrChangedServiceCannotBorrowDeviceDiscoveryOrPublishLateResults() {
+        Fixture().use { f ->
+            val deviceReads = AtomicInteger()
+            f.onSource = { deviceReads.incrementAndGet() }
+            f.onMetadata = { f.verifiedContext() }
+            val first = AdminServiceEntry(21L, id())
+            for (deviceAvailable in listOf(false, true)) {
+                f.enabled = deviceAvailable
+                assertTrue(f.controller.start(f.gen(), first))
+                f.phase("REAUTHENTICATE")
+                f.assertNoAdminReservation()
+                assertEquals(0, f.callCount())
+                assertEquals(0, deviceReads.get())
+                assertEquals(0, f.metadataCalls.get())
+            }
+
+            // Even the same verified metadata on the ordinary path cannot replace a retired selection.
+            f.selectedService = first
+            assertTrue(f.controller.start(f.gen(), first))
+            f.phase("BROWSER")
+            val pending = f.record()
+            val second = AdminServiceEntry(first.generation + 1, first.selection)
+            f.selectedService = second
+            val handoff = id()
+            assertTrue(f.controller.prepareBrowser(handoff, pending.generation))
+            f.phase("REAUTHENTICATE")
+            assertEquals("gone", f.controller.browserResult(handoff, pending.generation).state)
+            f.signedOutKeyAbsent(pending.alias)
+
+            assertTrue(f.controller.start(f.gen(), second))
+            f.phase("BROWSER")
+            val browser = f.record()
+            f.handoff()
+            val third = AdminServiceEntry(second.generation, id())
+            f.selectedService = third
+            assertTrue(f.controller.callback(f.callback()))
+            f.phase("REAUTHENTICATE")
+            assertEquals(0, f.tokenCalls())
+            f.signedOutKeyAbsent(browser.alias)
+
+            assertTrue(f.controller.start(f.gen(), third))
+            f.phase("BROWSER")
+            f.handoff()
+            assertTrue(f.controller.callback(f.callback()))
+            f.phase("AUTHENTICATED")
+            val signedIn = f.record()
+            val gate = f.gate()
+            f.onExchange = { call -> f.normal(call).also { gate.hold() } }
+            val operation = id()
+            assertTrue(f.controller.readStart(operation, signedIn.generation, "devices", ""))
+            gate.reached()
+            assertEquals(1, f.controlCalls())
+            f.deviceBinding = Identity.hash("changed-synthetic-service-binding".toByteArray())
+            assertFalse(f.controller.start(f.gen()))
+            gate.release.countDown()
+            f.phase("REAUTHENTICATE")
+            val result = f.controller.readResult(operation, signedIn.generation)
+            assertEquals("gone", result.state)
+            assertTrue(result.bodyBytes().isEmpty())
+            f.signedOutKeyAbsent(signedIn.alias)
+            assertEquals(AdminKeyPhase.SIGNED_OUT, f.record().phase)
+            assertEquals(0, deviceReads.get())
+            assertEquals(0, f.metadataCalls.get())
+            assertEquals(1, f.controlCalls())
+        }
+    }
+
     @Test fun missingMetadataWaitsForFreshVerifiedSourceBeforeReservingAnAdminKey() {
         Fixture().use {f ->
             f.enabled=false;val trust=f.trustFingerprint();val gate=f.gate()
@@ -1223,6 +1953,248 @@ class AdminControllerTest {
         f.signedOutKeyAbsent(owned.alias)
         assertEquals(0, f.refreshCalls())
     }
+    private fun comparisonInput(f: Fixture) = Bundle().apply {
+        putLong("generation", f.gen())
+        putString("action", "comparison")
+        putString("target", f.device)
+        putLong("publicationRevision", 2L)
+        putString("publicationHash", "a".repeat(64))
+    }
+
+    // One inherited setting becomes a device override. Neither document is IPC data.
+    private fun comparisonHistory(f: Fixture, head: Boolean): JSONObject {
+        val template = JSONObject("""{
+            "schemaVersion":1,
+            "graph":{"balancers":{},"chains":{},"final":"direct","profiles":{}},
+            "network":{"dnsFinal":"system","dnsStrategy":"prefer_ipv4","requiredNetworks":["tcp"],"schemaVersion":1},
+            "activation":{"allowDegraded":false,"checks":[
+                {"id":"internet","required":true,"target":"https://health.example.invalid/generate_204","type":"https_204"}],
+                "timeoutSeconds":60}
+        }""")
+        val changes = JSONArray()
+        for (key in listOf("schemaVersion", "graph", "network", "activation")) {
+            changes.put(JSONObject().put("path", "/$key").put("operation", "set").put("value", template.get(key)))
+        }
+        val path = "/network/dnsStrategy"
+        val revision = if (head) 2L else 1L
+        val document = JSONObject(template.toString())
+        val overrides = JSONArray()
+        if (head) {
+            document.getJSONObject("network").put("dnsStrategy", "prefer_ipv6")
+            overrides.put(JSONObject().put("path", path).put("operation", "set").put("value", "prefer_ipv6"))
+        }
+        val permission = JSONObject().put("path", path).put("mode", "free")
+        val parent = JSONObject().put("id", "template-a").put("kind", "template").put("priority", 0)
+            .put("revision", 1).put("changes", changes).put("permissions", JSONArray().put(permission))
+        val active = JSONObject().put("id", f.device).put("kind", "device").put("priority", 0)
+            .put("revision", revision).put("changes", overrides).put("permissions", JSONArray())
+        val origin = JSONObject().put("layerId", "template-a").put("kind", "template").put("revision", 1)
+        val own = JSONObject().put("layerId", f.device).put("kind", "device").put("revision", revision)
+        val fields = JSONObject()
+        for (leaf in listOf("/activation/allowDegraded", "/activation/checks", "/activation/timeoutSeconds",
+            "/graph/balancers", "/graph/chains", "/graph/final", "/graph/profiles",
+            "/network/dnsFinal", path, "/network/requiredNetworks", "/network/schemaVersion", "/schemaVersion")) {
+            fields.put(leaf, if (head && leaf == path) own else origin)
+        }
+        val restriction = JSONObject().put("permission", permission).put("origin", origin)
+        val effective = JSONObject().put("document", document).put("fields", fields)
+            .put("restrictions", JSONArray().put(restriction))
+        return JSONObject().put("device", f.device).put("owner", Identity.hash("synthetic-owner".toByteArray()))
+            .put("state", "assigned").put("revision", revision).put("currentRevision", 2).put("historical", true)
+            .put("hash", (if (head) "a" else "b").repeat(64)).put("policyRevision", 0)
+            .put("mode", "wifi").put("approvalUntilMs", NOW + 3_600_000)
+            .put("layers", JSONArray().put(parent).put(active)).put("effective", effective).apply {
+                if (head) put("previous", JSONObject().put("revision", 1).put("hash", "b".repeat(64)))
+            }
+    }
+
+    @Test fun publicationComparisonReadsOnlyTheBoundHistoryPairAndReturnsClosedFacts() {
+        Fixture().use { f ->
+            f.login()
+            val generation = f.gen()
+            val original = f.record()
+            val controller = f.controller
+            val initial = f.callCount()
+            fun reject(change: Bundle.() -> Unit) {
+                assertFalse(controller.startAdminRead(id(), comparisonInput(f).apply(change)))
+            }
+            reject { putLong("publicationRevision", 1L) }
+            reject { putLong("publicationRevision", 9_007_199_254_740_992L) }
+            reject { putInt("publicationRevision", 2) }
+            reject { remove("publicationHash") }
+            reject { putString("publicationHash", "A".repeat(64)) }
+            reject { putString("prefix", "x") }
+            reject { putString("owner", Identity.random()) }
+            reject { putBoolean("includePrevious", true) }
+            reject { putLong("generation", generation + 1) }
+            assertEquals(initial, f.callCount())
+
+            val ids = mutableSetOf<String>()
+            fun read(head: JSONObject = comparisonHistory(f, true), prior: JSONObject = comparisonHistory(f, false),
+                status: Int = 200, expected: Int = 2): AdminController.ReadResult {
+                val before = f.controlCalls()
+                f.onExchange = { call ->
+                    assertEquals("POST", call.method)
+                    assertEquals(f.metadata.apiOrigin + "/v1/control/action", call.url)
+                    val envelope = Identity.objectJSON(Policy.utf8(checkNotNull(call.body)))
+                    assertEquals(setOf("action", "version", "requestId", "payload"), envelope.keys)
+                    assertEquals(JsonPrimitive(1), envelope["version"])
+                    assertEquals(JsonPrimitive("configuration.history.get"), envelope["action"])
+                    val requestId = envelope.getValue("requestId").jsonPrimitive.content
+                    assertTrue(Policy.decode64(requestId).size == 32 && ids.add(requestId))
+                    val first = f.controlCalls() - before == 1
+                    val payload = buildJsonObject {
+                        put("id", f.device)
+                        put("revision", if (first) 2 else 1)
+                        put("hash", (if (first) "a" else "b").repeat(64))
+                        if (first) put("includePrevious", true)
+                    }
+                    assertEquals(payload, envelope["payload"])
+                    if (first) f.reply(head.toString()) else if (status == 200) f.reply(prior.toString())
+                    else f.reply(status = status)
+                }
+                val operation = id()
+                assertTrue(controller.startAdminRead(operation, comparisonInput(f)))
+                f.phase("AUTHENTICATED")
+                assertEquals(before + expected, f.controlCalls())
+                val result = controller.readResult(operation, generation)
+                assertTrue(controller.readCancel(operation, generation))
+                assertEquals("gone", controller.readResult(operation, generation).state)
+                return result
+            }
+            val result = read()
+            assertEquals("done", result.state)
+            val bytes = result.bodyBytes()
+            assertTrue(bytes.size in 1..16_384)
+            val summary = Identity.objectJSON(Policy.utf8(bytes))
+            val decoded = AdminPublicationDelta.decode(bytes, f.device, 2L, "a".repeat(64))
+            assertEquals(summary, Identity.objectJSON(decoded.wireJson()))
+            assertEquals(setOf("device", "revision", "hash", "owner", "beforeMode", "afterMode",
+                "beforeUntilMs", "afterUntilMs", "total", "rows"), summary.keys)
+            assertEquals(JsonPrimitive(f.device), summary["device"])
+            assertEquals(JsonPrimitive(2), summary["revision"])
+            assertEquals(JsonPrimitive("a".repeat(64)), summary["hash"])
+            assertEquals(JsonPrimitive(Identity.hash("synthetic-owner".toByteArray())), summary["owner"])
+            for (key in listOf("beforeMode", "afterMode")) assertEquals(JsonPrimitive("wifi"), summary[key])
+            for (key in listOf("beforeUntilMs", "afterUntilMs")) assertEquals(JsonPrimitive(NOW + 3_600_000), summary[key])
+            assertEquals(JsonPrimitive(1), summary["total"])
+            val row = summary.getValue("rows").jsonArray.single().jsonObject
+            assertEquals(setOf("path", "kind"), row.keys)
+            assertEquals(JsonPrimitive("/network/dnsStrategy"), row["path"])
+            assertEquals(JsonPrimitive("changed_origin"), row["kind"])
+            fun failed(reply: AdminController.ReadResult, reason: String) {
+                assertEquals("failed", reply.state)
+                assertEquals(reason, reply.reason)
+                assertTrue(reply.bodyBytes().isEmpty())
+            }
+            failed(read(head = comparisonHistory(f, true).put("currentRevision", 3), expected = 1), "CONFLICT")
+            failed(read(prior = comparisonHistory(f, false).put("currentRevision", 3)), "CONFLICT")
+            failed(read(head = comparisonHistory(f, true).put("device", "foreign-device"), expected = 1), "INVALID_REPLY")
+            failed(read(prior = comparisonHistory(f, false).put("device", "foreign-device")), "INVALID_REPLY")
+            failed(read(prior = comparisonHistory(f, false).put("hash", "c".repeat(64))), "INVALID_REPLY")
+            failed(read(prior = comparisonHistory(f, false).put("owner", Identity.hash("other-owner".toByteArray()))),
+                "INVALID_REPLY")
+            failed(read(status = 403), "ACCESS_DENIED")
+            assertEquals(0, f.refreshCalls())
+            assertEquals(original, f.record())
+            f.assertVpnPreserved()
+        }
+    }
+
+    @Test fun publicationComparisonDropsCancelledExpiredOrRetiredReads() {
+        Fixture().use { f ->
+            f.login()
+            val generation = f.gen()
+            val controller = f.controller
+            val head = comparisonHistory(f, true).toString()
+            val prior = comparisonHistory(f, false).toString()
+            fun start(blockAfter: Int, gate: Gate?): String {
+                val before = f.controlCalls()
+                f.onExchange = { call ->
+                    val step = f.controlCalls() - before
+                    assertTrue(step in 1..2)
+                    assertEquals(f.metadata.apiOrigin + "/v1/control/action", call.url)
+                    f.reply(if (step == 1) head else prior).also {
+                        // Pause on the controller's post-response context check, outside the transport.
+                        if (step == blockAfter && gate != null) f.onSource = { f.onSource = null; gate.hold() }
+                    }
+                }
+                val operation = id()
+                assertTrue(controller.startAdminRead(operation, comparisonInput(f)))
+                return operation
+            }
+            for (step in 1..2) {
+                val before = f.controlCalls()
+                val gate = f.gate()
+                val operation = start(step, gate)
+                gate.reached()
+                assertTrue(controller.readCancel(operation, generation))
+                assertTrue(f.snapshot().getBoolean("busy"))
+                gate.release.countDown()
+                f.phase("AUTHENTICATED")
+                assertEquals(before + step, f.controlCalls())
+                assertEquals("gone", controller.readResult(operation, generation).state)
+            }
+            // Retire a completed comparison before the UI reads its first byte.
+            val beforeReady = f.controlCalls()
+            val ready = start(0, null)
+            f.phase("AUTHENTICATED")
+            assertEquals(beforeReady + 2, f.controlCalls())
+            assertTrue(controller.readCancel(ready, generation))
+            assertFalse(controller.readCancel(ready, generation))
+            val cancelled = controller.readResult(ready, generation)
+            assertEquals("gone", cancelled.state)
+            assertTrue(cancelled.bodyBytes().isEmpty())
+            val beforeExpiry = f.controlCalls()
+            val expiry = f.gate()
+            val expired = start(1, expiry)
+            expiry.reached()
+            f.elapsed += 60_001L
+            expiry.release.countDown()
+            f.phase("AUTHENTICATED")
+            assertEquals(beforeExpiry + 1, f.controlCalls())
+            assertEquals("gone", controller.readResult(expired, generation).state)
+
+            // The token has less time left than a fresh mailbox, but does not yet need rotation.
+            f.elapsed += 200_000L
+            val timely = start(0, null)
+            f.phase("AUTHENTICATED")
+            assertEquals("done", controller.readResult(timely, generation).state)
+            assertEquals(0, f.refreshCalls())
+            f.elapsed += 41_000L
+            assertEquals("gone", controller.readResult(timely, generation).state)
+
+            f.onExchange = null
+            assertEquals("done", f.read().state)
+            assertEquals(1, f.refreshCalls())
+            val beforeLogout = f.controlCalls()
+            val logout = f.gate()
+            val retiring = start(1, logout)
+            logout.reached()
+            assertTrue(controller.logout(generation))
+            assertEquals("gone", controller.readResult(retiring, generation).state)
+            logout.release.countDown()
+            f.phase("SIGNED_OUT")
+            assertEquals(beforeLogout + 1, f.controlCalls())
+            assertEquals("gone", controller.readResult(retiring, generation).state)
+
+            f.onExchange = null
+            f.login()
+            val nextGeneration = f.gen()
+            assertNotEquals(generation, nextGeneration)
+            val beforeChange = f.controlCalls()
+            val changed = f.gate()
+            val late = start(2, changed)
+            changed.reached()
+            f.deviceBinding = Identity.hash("changed-device-context".toByteArray())
+            changed.release.countDown()
+            f.phase("REAUTHENTICATE")
+            assertEquals(beforeChange + 2, f.controlCalls())
+            assertEquals("gone", controller.readResult(late, nextGeneration).state)
+            f.assertVpnPreserved()
+        }
+    }
+
     @Test fun publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts() {
         Fixture().use {f->
             restoreEditorIpc(f)

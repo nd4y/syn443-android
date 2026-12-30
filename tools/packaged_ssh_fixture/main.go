@@ -35,7 +35,16 @@ func fail(code string) {
 }
 
 func main() {
-	watchdog := time.AfterFunc(lifetime, func() { fail("deadline") })
+	tun := len(os.Args) == 2 && os.Args[1] == "tun"
+	if !tun && len(os.Args) != 1 {
+		fail("mode")
+	}
+	limit := lifetime
+	if tun {
+		// The single test may be anywhere in the 600-second lifecycle phase.
+		limit = 620 * time.Second
+	}
+	watchdog := time.AfterFunc(limit, func() { fail("deadline") })
 	defer watchdog.Stop()
 	defer func() {
 		if recover() != nil {
@@ -75,8 +84,13 @@ func main() {
 	if _, err := fmt.Printf("READY %d %s %s\n", listener.Addr().(*net.TCPAddr).Port, pin, wrongPin); err != nil {
 		fail("ready")
 	}
-	port := attempt(listener, host, pin, "SYN1")
-	attempt(listener, host, pin, "SYN2")
+	var port uint32
+	if tun {
+		serveTun(listener, host, pin)
+	} else {
+		port = attempt(listener, host, pin, "SYN1")
+		attempt(listener, host, pin, "SYN2")
+	}
 	if listener.SetDeadline(time.Now().Add(quiet)) != nil {
 		fail("quiet_deadline")
 	}
@@ -88,7 +102,12 @@ func main() {
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		fail("quiet_accept")
 	}
-	if _, err := fmt.Printf("PASS %d\n", port); err != nil {
+	if tun {
+		_, err = fmt.Println("PASS TUN")
+	} else {
+		_, err = fmt.Printf("PASS %d\n", port)
+	}
+	if err != nil {
 		fail("pass")
 	}
 }
@@ -157,6 +176,31 @@ func attempt(listener *net.TCPListener, host ssh.Signer, pin, marker string) uin
 	}
 
 	first := marker == "SYN1"
+	server, channels, requests := authenticate(c, host, pin, first, end)
+	if !first {
+		return 0
+	}
+	defer server.Close()
+	limit := time.NewTimer(time.Until(end))
+	defer limit.Stop()
+	channel, channelRequests, port := openForward(channels, requests, limit, 0)
+	if n, err := io.WriteString(channel, banner); err != nil || n != len(banner) {
+		fail("banner")
+	}
+	_ = channel.Close()
+
+	// The client can cache a transport after the channel closes. Bound its
+	// lifetime, then drain the mux so buffered extra opens cannot pass.
+	stop := time.AfterFunc(quiet, func() { _ = server.Close() })
+	defer stop.Stop()
+	drain(channels, requests, channelRequests, limit)
+	if !time.Now().Before(end) {
+		fail("connection_timeout")
+	}
+	return port
+}
+
+func authenticate(c net.Conn, host ssh.Signer, pin string, allow bool, end time.Time) (*ssh.ServerConn, <-chan ssh.NewChannel, <-chan *ssh.Request) {
 	var authenticated, authAttempted bool
 	config := &ssh.ServerConfig{
 		MaxAuthTries: 1,
@@ -165,7 +209,7 @@ func attempt(listener *net.TCPListener, host ssh.Signer, pin, marker string) uin
 		},
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			authAttempted = true
-			if !first || authenticated || meta.User() != "fixture" || !bytes.Equal(password, []byte(pin)) {
+			if !allow || authenticated || meta.User() != "fixture" || !bytes.Equal(password, []byte(pin)) {
 				return nil, errProtocol
 			}
 			authenticated = true
@@ -175,20 +219,21 @@ func attempt(listener *net.TCPListener, host ssh.Signer, pin, marker string) uin
 	wire := &observedWire{Conn: c, prefix: "SSH-2.0-"}
 	config.AddHostKey(observedSigner{host, &wire.signed})
 	server, channels, requests, err := ssh.NewServerConn(wire, config)
-	if !first {
+	if !allow {
 		var timeout net.Error
 		if err == nil || server != nil || authAttempted || !wire.sent.Load() || !wire.disconnected.Load() ||
 			!time.Now().Before(end) || errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
 			fail("wrong_pin")
 		}
-		return 0
+		return nil, nil, nil
 	}
 	if err != nil || !authenticated || !wire.sent.Load() {
 		fail("handshake")
 	}
-	defer server.Close()
-	limit := time.NewTimer(time.Until(end))
-	defer limit.Stop()
+	return server, channels, requests
+}
+
+func openForward(channels <-chan ssh.NewChannel, requests <-chan *ssh.Request, limit *time.Timer, expected uint32) (ssh.Channel, <-chan *ssh.Request, uint32) {
 	var open ssh.NewChannel
 	select {
 	case open = <-channels:
@@ -204,22 +249,18 @@ func attempt(listener *net.TCPListener, host ssh.Signer, pin, marker string) uin
 		OriginPort uint32
 	}
 	if open == nil || open.ChannelType() != "direct-tcpip" || ssh.Unmarshal(open.ExtraData(), &target) != nil ||
-		target.Host != "127.0.0.1" || target.Port < 1024 || target.Port > 65535 {
+		target.Host != "127.0.0.1" || target.Port < 1024 || target.Port > 65535 ||
+		(expected != 0 && target.Port != expected) {
 		fail("channel")
 	}
 	channel, channelRequests, err := open.Accept()
 	if err != nil {
 		fail("open")
 	}
-	if n, err := io.WriteString(channel, banner); err != nil || n != len(banner) {
-		fail("banner")
-	}
-	_ = channel.Close()
+	return channel, channelRequests, target.Port
+}
 
-	// The client can cache a transport after the channel closes. Bound its
-	// lifetime, then drain the mux so buffered extra opens cannot pass.
-	stop := time.AfterFunc(quiet, func() { _ = server.Close() })
-	defer stop.Stop()
+func drain(channels <-chan ssh.NewChannel, requests, channelRequests <-chan *ssh.Request, limit *time.Timer) {
 	for channels != nil || requests != nil || channelRequests != nil {
 		select {
 		case _, ok := <-channels:
@@ -241,8 +282,4 @@ func attempt(listener *net.TCPListener, host ssh.Signer, pin, marker string) uin
 			fail("channel_timeout")
 		}
 	}
-	if !time.Now().Before(end) {
-		fail("connection_timeout")
-	}
-	return target.Port
 }

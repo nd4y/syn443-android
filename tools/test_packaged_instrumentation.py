@@ -9,12 +9,14 @@ from unittest import mock
 import json
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from instrumentation_timing import HostReceiptTiming
 from run_packaged_instrumentation import (
     LIFECYCLE_COUNT,
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
+    SUBSCRIPTION_UI_IDENTITY, SUBSCRIPTION_UI_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint, VIDEO_UI_IDENTITY, VIDEO_UI_STAGES,
     VPN_LIFECYCLE_CLASS, VPN_PHASES, VPN_REASONS, vpn_lifecycle_snapshot,
     AC21_IDENTITY, ac21_checkpoint,
@@ -531,6 +533,41 @@ class InterruptedPhaseTest(unittest.TestCase):
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def _subscription_lines(self, stack, *, identity=SUBSCRIPTION_UI_IDENTITY, status=-2, known=True):
+        owner, name = identity
+        def emit(code):
+            return event(name, 2, code).replace('io.syn443.android.ExampleTest', owner)
+        raw = START + PASS + emit(1) + 'INSTRUMENTATION_STATUS: stack=' + stack + '\n' + emit(status) + END
+        inventory = {('io.syn443.android.ExampleTest', 'firstCase'), identity} if known else None
+        with redirect_stdout(io.StringIO()) as log:
+            suite = parse_run(raw, expected=inventory)
+        self.assertNotIn('private-data', log.getvalue())
+        self.assertNotIn('private-data', ET.tostring(suite, encoding='unicode'))
+        if status == -2:
+            self.assertEqual('failure', suite[1][0].tag)
+        return [s for s in log.getvalue().splitlines() if s.startswith('Subscription UI checkpoint:')]
+
+    def test_subscription_ui_reports_only_seven_named_stages_of_the_expected_failure(self):
+        names = ('INITIAL_READ', 'VISIBLE_SIGNAL', 'VISIBLE_RESULT', 'HIDDEN_SIGNAL',
+                 'HIDDEN_IDLE', 'RESUME_READ', 'RESUME_IDLE')
+        self.assertEqual(set(names), SUBSCRIPTION_UI_STAGES)
+        for stage in names:
+            stack = 'java.lang.AssertionError: SYN443_SUBSCRIPTION_STAGE ' + stage + '\nCaused by: private-data'
+            self.assertEqual(['Subscription UI checkpoint: ' + stage], self._subscription_lines(stack))
+
+    def test_subscription_ui_rejects_foreign_ambiguous_nonassertion_and_inexact_receipts(self):
+        owner, name = SUBSCRIPTION_UI_IDENTITY
+        header = 'java.lang.AssertionError: SYN443_SUBSCRIPTION_STAGE VISIBLE_RESULT'
+        for value in (header + ' private-data', 'VISIBLE_RESULT', header.lower(),
+                      header.replace('AssertionError', 'Exception'), header + '\nINSTRUMENTATION_STATUS: stack=' + header,
+                      'private-data\nINSTRUMENTATION_STATUS: stack=' + header):
+            self.assertEqual([], self._subscription_lines(value))
+        for identity in ((owner, 'otherCase'), ('io.syn443.android.OtherTest', name)):
+            self.assertEqual([], self._subscription_lines(header, identity=identity))
+        self.assertEqual([], self._subscription_lines(header, known=False))
+        for status in (0, -1, -3, -4):
+            self.assertEqual([], self._subscription_lines(header, status=status))
+
     def test_only_exact_video_cancel_checkpoint_is_printed(self):
         owner, name = VIDEO_UI_IDENTITY
         tag = "java.lang.AssertionError: SYN443_VIDEO_STAGE "
@@ -720,6 +757,10 @@ class PackagedInstrumentationTest(unittest.TestCase):
         dns = traffic.split('private static String dns(', 1)[1].split('private static void assignedHttp(', 1)[0]
         self.assertEqual(1, dns.count('new DatagramSocket()'))
         self.assertEqual(1, dns.count('socket.setSoTimeout(TIMEOUT_MS)'))
+        self.assertEqual(2, dns.count('socket.setSoTimeout('))
+        self.assertIn('if (sample == Sample.SSH) socket.setSoTimeout(5000);\n'
+                      '            else socket.setSoTimeout(TIMEOUT_MS);', dns)
+        self.assertIn('sshDenied ? Sample.SSH_DENIED : sshDns ? Sample.SSH : Sample.XHTTP', traffic)
         self.assertEqual(1, dns.count('socket.send('))
         self.assertEqual(1, dns.count('socket.receive('))
         self.assertLess(dns.index('socket.send('), dns.index('trace.sent(socket.getLocalPort())'))
@@ -896,6 +937,60 @@ class PackagedInstrumentationTest(unittest.TestCase):
             lines = self._ac21_report('private-token\n' + '\n'.join(candidates), identity)
             self.assertEqual([f'failure: {classname}.{test}'], lines)
 
+    def test_invitation_timeout_reports_only_the_first_owned_helper(self):
+        returned = ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationCannotCrossGenerationOrExpiry')
+        ui = ('io.syn443.android.AdminInvitationUiTest', 'staleOrReplacedRecipientReviewCannotIssueAnInvitation')
+        head = ('androidx.compose.ui.test.ComposeTimeoutException: private-data\n'
+                '\tat androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.'
+                'waitUntil(ComposeUiTest.android.kt:901)\n'
+                '\tat androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:512)\n')
+        for case, owner, helper, stage in (
+            (returned, 'AdminInvitationReturnTest', 'install', 'install'),
+            (returned, 'AdminInvitationReturnTest', 'enter', 'enter'),
+            (returned, 'AdminInvitationReturnTest', 'issue', 'issue'),
+            (returned, 'AdminInvitationReturnTest', 'await', 'await'),
+            (returned, 'AdminInvitationReturnTest', 'returnToForm', 'return_to_form'),
+            (returned, 'AdminInvitationUiTestKt', 'invitationField', 'focus'),
+            (ui, 'AdminInvitationUiTestKt', 'clickInvitationButton', 'touch'),
+            (ui, 'AdminInvitationUiTestKt', 'activateInvitationButton', 'semantic_action'),
+            (ui, 'AdminInvitationUiTestKt', 'enterInvitationText', 'input'),
+            (ui, 'AdminInvitationUiTest', 'waitForVersion', 'await_version'),
+            (ui, 'AdminInvitationUiTest', 'waitFor', 'await'),
+        ):
+            name, method = case
+            file = name.rsplit('.', 1)[1] + '.kt'
+            stack = (head + f'\tat io.syn443.android.{owner}.{helper}({owner.removesuffix("Kt")}.kt:142)\n'
+                     f'\tat {name}.click({file}:143)\n\tat {name}.{method}({file}:412)')
+            with self.subTest(helper=helper):
+                self.assertEqual(self._ac21_report(stack, case), [
+                    f'failure: {name}.{method}', 'Test failure category: compose_timeout',
+                    'Test source line: 412', 'Invitation UI checkpoint: ' + stage,
+                ])
+
+    def test_invitation_timeout_rejects_foreign_ambiguous_and_inexact_frames(self):
+        case = ('io.syn443.android.AdminInvitationReturnTest', 'recentInvitationCannotCrossGenerationOrExpiry')
+        head = 'androidx.compose.ui.test.ComposeTimeoutException: private-data\n'
+        frame = '\tat io.syn443.android.AdminInvitationReturnTest.issue(AdminInvitationReturnTest.kt:171)'
+        for invalid in (
+            'private-data' + frame, frame + ' private-data', frame.replace('171', '0'), frame.replace('171', '12345'),
+            frame.replace('.issue(', '.issueLater('), frame.replace('.issue(', '.issue$default('),
+            frame.replace('ReturnTest.kt', 'UiTest.kt'), frame.replace('ReturnTest.issue', 'UiTestKt.issue'),
+            frame.replace('io.syn443.', 'io.other.'), frame.replace('ReturnTest', 'UiTest').replace('issue', 'open'),
+            '\tat androidx.compose.ui.test.Other.waitUntil(Other.kt:16)',
+            'Caused by: private-data', '    Suppressed: private-data', frame + '\nINSTRUMENTATION_STATUS: stack=' + head.rstrip(),
+        ):
+            lines = self._ac21_report(head + invalid + '\n' + frame, case)
+            self.assertFalse(any('Invitation UI checkpoint:' in line or 'private-data' in line for line in lines))
+        for identity, stack, code in (
+            (('io.syn443.android.ExampleTest', case[1]), head + frame, -2),
+            ((case[0], 'anotherCase'), head + frame, -2),
+            ((case[0], 'staleOrReplacedRecipientReviewCannotIssueAnInvitation'), head + frame, -2),
+            (case, 'java.lang.AssertionError: private-data\n' + frame, -2),
+            (case, head + frame, 0), (case, head + frame, -1), (case, head + frame, -3),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('Invitation UI checkpoint:' in line or 'private-data' in line for line in lines))
+
     def test_resource_checkpoint_keeps_original_timeout_and_prints_only_closed_owned_fields(self):
         for fields in (
             'button=disabled result=absent error=absent lifecycle=RESUMED',
@@ -1036,6 +1131,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn("choices=(1200, 1500), default=1200", runner)
         self.assertIn('collect_instrumentation(command, timeout=seconds, timing=timing)', runner)
         self.assertIn('args.timeout_seconds, ordinary)', runner)
+        self.assertIn('INVITATION_SECONDS, invitation)', runner)
         self.assertIn('LOCAL_ROUTE_SECONDS, local_routes)', runner)
         self.assertIn('ADMIN_LOGIN_SECONDS, admin_login)', runner)
         self.assertIn('LIFECYCLE_SECONDS, lifecycle)', runner)
