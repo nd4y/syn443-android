@@ -89,6 +89,27 @@ or policy activation. It cannot grant permission to start an engine or replace
 the signed policy. The component accepts no token, configuration, credential,
 endpoint or wall clock. The session owns its lifecycle and persistence.
 
+## Receiving a retained trial
+
+An active screen can create a v2 device statement from its confirmed baseline,
+current signed service descriptor and independently reviewed intent. Reopen
+the installed descriptor with the exact trust anchor and floor at both clock
+bounds. A missing, changed or interrupted installation cannot be repaired
+by a trial read.
+
+The identity client sends the same canonical statement to the witness and
+delivery endpoints. Each POST requires its own DPoP proof. A nonce challenge
+requires a new proof over unchanged bytes. The receipt is bound to the exact
+enrolled session and expires with the earliest applicable authority. Recheck
+ownership and time before dispatch, on receipt and after the consumer returns.
+The client verifies the independent trial, POLICY signature, candidate bytes
+and a restore reserve strictly above 48 seconds. The candidate is borrowed
+only for the callback and cleared even on cancellation.
+
+These primitives do not construct the administrator's original preview or
+start a tunnel. An independently checked intent and a current running VPN
+receipt are still necessary before a foreground trial can be offered.
+
 ## Management-path verification before a trial
 
 The controller requires a fresh, one-use observation of a signed service

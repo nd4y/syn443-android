@@ -8,6 +8,7 @@ import android.util.AtomicFile
 import io.syn443.identity.*
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
+import io.syn443.policy.TrustedTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
@@ -215,6 +216,58 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
     }
     /** Compatibility projection only. Device Bootstrap and its authority are unchanged. */
     internal fun adminBootstrap(expected:Bootstrap):AdminBootstrap?=adminDiscovery(expected)?.metadata
+
+    internal class TrialBootstrap(
+        val anchor:TrustAnchor, val floor:ServiceFloor, val descriptor:String,
+        val anchorHash:String, val serviceAuthority:String,
+    ) {
+        override fun toString()="TrialBootstrap([redacted])"
+    }
+
+    /** Observe only committed trust. A preview, packaged default or pending installation
+     * upgrade cannot stand in for the exact retained descriptor of the logged-in device. */
+    internal fun localTrialBootstrap(expected:Bootstrap,lowerMs:Long,upperMs:Long):TrialBootstrap? {
+        worker()
+        return synchronized(lock) {trialBootstrapLocked(expected,lowerMs,upperMs)}
+    }
+
+    internal fun localTrialBootstrapCurrent(
+        expected:Bootstrap,lowerMs:Long,upperMs:Long,snapshot:TrialBootstrap,
+    ):Boolean {
+        worker()
+        return synchronized(lock) {
+            val current=trialBootstrapLocked(expected,lowerMs,upperMs) ?: return@synchronized false
+            current.anchor==snapshot.anchor && current.floor==snapshot.floor &&
+                current.descriptor==snapshot.descriptor && current.anchorHash==snapshot.anchorHash &&
+                current.serviceAuthority==snapshot.serviceAuthority
+        }
+    }
+
+    private fun trialBootstrapLocked(expected:Bootstrap,lowerMs:Long,upperMs:Long):TrialBootstrap? {
+        return try {
+            require(lowerMs in 1..upperMs && upperMs<=TrustedTime.MAX)
+            val device=expected.copy(roots=expected.roots.toMap())
+            require(device.tlsCaDer.isEmpty() && device.apiOrigin==device.controlPanelOrigin)
+            Identity.controlOrigin(device.apiOrigin)
+            val authority=Identity.bootstrapAuthority(device)
+            val state=readRecord(readOnly=true) ?: return null
+            val installation=installed()
+            validate(state,installation)
+            require(state.installationHash==installationHash(installation) && lowerMs/1000>=state.timeFloor)
+            val floor=state.floors[device.serviceId] ?: return null
+            val retained=readAdminDescriptor(device.serviceId,readOnly=true) ?: return null
+            require(retained.floor==floor)
+            // Match LocalTrialPreflight.Evidence.authority at both trusted time bounds.
+            fun discovery(ms:Long)=checkNotNull(BootstrapTrust.adminDiscovery(
+                retained.manifest,state.anchor,floor,device,ms/1000))
+            val first=discovery(lowerMs)
+            val last=discovery(upperMs)
+            require(first.binding==last.binding && first.metadata==last.metadata &&
+                first.metadata.apiOrigin==device.apiOrigin)
+            // The witness hashes the live four-field anchor, including lastTransition.
+            TrialBootstrap(state.anchor,floor,retained.manifest,installationHash(state.anchor),authority)
+        }catch(_:Exception){null}
+    }
 
     /** Administrative lookup and refresh cannot drive an installation upgrade.
      * A pending upgrade must first pass the existing ordinary trust flow. */

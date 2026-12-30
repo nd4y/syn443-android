@@ -20,7 +20,8 @@ SCRIPT = Path(__file__).with_name("prepare-operation-wire-conformance.sh").read_
 PIN = re.search(r"^SYN443_OPERATION_SOURCE_SHA=([0-9a-f]{40})$", SCRIPT, re.M)[1]
 URL = "https://codeload.github.com/nd4y/syn443-control-plane/tar.gz/" + PIN
 PROGRAM = compile(SCRIPT.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0], "<operation-wire>", "exec")
-CONTRACTS = ("local-trial.schema.json", "local-trial-vectors.json", "control-openapi.json", "enrollment-openapi.json")
+CONTRACTS = ("local-trial.schema.json", "local-trial-vectors.json", "control-openapi.json", "enrollment-openapi.json",
+             "local-trial-bootstrap-witness-v2.json", "local-trial-delivery-device-openapi.json")
 LIMIT = 16 * 1024 * 1024
 
 
@@ -145,6 +146,11 @@ class OperationWireDownload(unittest.TestCase):
         self.check_download(reply(b"x" * (LIMIT + 1)), failure="source_size")
         self.check_download(reply(b"never-print"), failure="archive_rejected")
         self.check_download(reply(specimen(prefix="different")), failure="archive_rejected")
+
+    def test_trial_witness_or_delivery_drift_stops_before_producer_use(self):
+        for name in ("local-trial-bootstrap-witness-v2.json", "local-trial-delivery-device-openapi.json"):
+            with self.subTest(contract=name):
+                self.check_download(reply(specimen(drift=name)), failure="contract_drift")
 
     def test_control_openapi_drift_is_not_retried(self):
         self.check_download(reply(specimen(drift="control-openapi.json")), failure="contract_drift")

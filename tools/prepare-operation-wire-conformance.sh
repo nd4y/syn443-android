@@ -26,7 +26,7 @@ case " $* " in
   *) echo 'subscription_expiry_interop_command_required' >&2; exit 1 ;;
 esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=35e2876afcd5246e0391b10381a98b340bff6cc1
+SYN443_OPERATION_SOURCE_SHA=c1cff8e3b052c445a72465311f807756b573e259
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
@@ -62,7 +62,7 @@ import urllib.error
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-if source != '35e2876afcd5246e0391b10381a98b340bff6cc1':
+if source != 'c1cff8e3b052c445a72465311f807756b573e259':
     raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
@@ -173,7 +173,8 @@ try:
         raise ValueError('missing local trial signer fixture')
     if not (destination / 'internal/policy/subscription_expiry_interop_test.go').is_file():
         raise ValueError('missing subscription expiry signer fixture')
-    for name in ('local-trial.schema.json', 'local-trial-vectors.json', 'control-openapi.json', 'enrollment-openapi.json'):
+    for name in ('local-trial.schema.json', 'local-trial-vectors.json', 'control-openapi.json', 'enrollment-openapi.json',
+                 'local-trial-bootstrap-witness-v2.json', 'local-trial-delivery-device-openapi.json'):
         contract = Path('contracts/v1') / name
         if (destination / contract).read_bytes() != contract.read_bytes():
             raise SystemExit('operation_conformance_contract_drift')

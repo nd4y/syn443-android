@@ -24,6 +24,28 @@ assert local_trial["schemaVersion"] == 1
 assert len({case["name"] for case in local_trial["cases"]}) == len(local_trial["cases"]) == 36
 print("Local trial: shared schema and 36 distinct permit cases locked")
 
+# Delivery always uses the same canonical device assertion with a fresh proof.
+import base64
+proof_name = "local-trial-bootstrap-witness-v2.json"
+delivery_name = "local-trial-delivery-device-openapi.json"
+assert {proof_name, delivery_name} <= lock["files"].keys()
+signed_input = json.loads((root / "contracts/v1" / proof_name).read_bytes())
+wire = json.dumps(signed_input["request"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+assert len(wire) <= 1024
+assert base64.urlsafe_b64encode(hashlib.sha256(wire).digest()).rstrip(b"=").decode() == signed_input["bodyHash"]
+delivery = json.loads((root / "contracts/v1" / delivery_name).read_bytes())
+assert list(delivery["paths"]) == ["/v1/device/local-trial/delivery"]
+post = delivery["paths"]["/v1/device/local-trial/delivery"]["post"]
+assert post["security"] == [{"deviceDPoP": []}]
+assert post["x-syn443-max-request-bytes"] == 1024 and post["x-syn443-max-success-response-bytes"] == 353718
+schema = post["requestBody"]["content"]["application/json"]["schema"]
+assert schema["additionalProperties"] is False
+assert set(schema["properties"]) == set(schema["required"]) == set(signed_input["request"])
+assert schema["properties"]["targetDevice"]["pattern"] == "^[a-zA-Z0-9_-]{24,64}$"
+assert schema["properties"]["schemaVersion"]["const"] == signed_input["request"]["schemaVersion"] == 2
+assert post["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"] == "no-store"
+print("Device trial requests use locked witness bytes and the enrolled delivery contract")
+
 route_graph=json.loads((root/"contracts/v1/route-graph-vectors.json").read_text())
 assert route_graph["schemaVersion"]==1
 route_names=[c["name"] for c in route_graph["validCases"]+route_graph["invalidCases"]]
