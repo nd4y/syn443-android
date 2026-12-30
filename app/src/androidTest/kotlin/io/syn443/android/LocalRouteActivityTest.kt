@@ -1,7 +1,9 @@
 package io.syn443.android
 
+import io.syn443.android.vpn.LocalActivityPeriod
 import io.syn443.android.vpn.LocalRouteActivity
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalRouteReadback
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +14,113 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalRouteActivityTest {
+    private fun observed(vararg rows: JSONObject) = JSONObject()
+        .put("activityWindow", "a".repeat(32))
+        .put("digest", "b".repeat(64))
+        .put("activity", JSONArray(rows.toList()))
+
+    private fun rowAt(rule: Int, tcp: Int, udp: Int = 0, exit: Int = 0) = JSONObject()
+        .put("rule", rule).put("outbound", exit).put("tcp", tcp).put("udp", udp)
+
+    @Test fun markCountsFreshDecisionsAndNeverInfersAnAnswerOrMember() {
+        val period = LocalActivityPeriod()
+        val owner = Any()
+        val old = observed(rowAt(-1, 1))
+        period.start(owner, old, 0)
+        val previous = period.ticket
+        period.clear()
+        period.start(owner, old, 1)
+        val ticket = period.ticket
+        // Reads in flight at the tap, even a previous mark in the same window,
+        // must not contribute the first observation.
+        period.accept(null, owner, old, 2)
+        period.accept(previous, owner, old, 3)
+        assertNull(period.change)
+        val initial = rowAt(-1, 6, 1)
+        period.accept(ticket, owner, observed(initial), 4)
+        assertTrue(period.change?.byRule?.isEmpty() == true)
+        initial.put("tcp", 100)
+        val reply = rowAt(-1, 6, 1).put("tcpReply", JSONArray().put(2)).put("tcpAnswered", 1)
+        period.accept(ticket, owner, observed(reply), 5)
+        assertTrue(period.change?.byRule?.isEmpty() == true)
+        period.pause()
+        assertNull(period.change)
+        // The default and a newly active rule can appear in either order.
+        period.accept(ticket, owner, observed(rowAt(9, 3, 5), rowAt(-1, 7, 1)), 6)
+        val shown = checkNotNull(period.change)
+        assertTrue(shown.total.tcp == 4L && shown.total.udp == 5L)
+        assertTrue(shown.byRule.getValue(-1).tcp == 1L && shown.byRule.getValue(-1).udp == 0L)
+        assertTrue(shown.byRule.getValue(9).tcp == 3L && shown.byRule.getValue(9).udp == 5L)
+        period.clear()
+        period.accept(ticket, owner, old, 7)
+        assertNull(period.change)
+        assertNull(period.ticket)
+    }
+
+    @Test fun markRetiresOnMissingRegressedOrReassignedRowsAndReusedTotals() {
+        val owner = Any()
+        val old = observed(rowAt(1, 1))
+        for (next in listOf(
+            observed(rowAt(1, 7, 1)), // Lost a row which appeared only after the mark.
+            observed(rowAt(1, 2, 1), rowAt(3, 2)), // Still above the baseline, but behind the prior sample.
+            observed(rowAt(1, 6), rowAt(3, 2)),
+            observed(rowAt(1, 6, 1, exit = 1), rowAt(3, 2)),
+            observed(rowAt(1, 6, 1), rowAt(3, 2)).put("activityWindow", "1".repeat(32)),
+            observed(rowAt(1, 6, 1), rowAt(3, 2)).put("digest", "0".repeat(64)),
+            observed(rowAt(1, 6, 1), rowAt(3, 2)).apply { remove("activityWindow") },
+            observed(rowAt(1, 6, 1), rowAt(3, 2)).apply { remove("activity") },
+        )) {
+            val p = LocalActivityPeriod()
+            p.start(owner, old, 0)
+            p.accept(p.ticket, owner, old, 0)
+            val higher = observed(rowAt(1, 6, 1), rowAt(3, 2))
+            p.accept(p.ticket, owner, higher, 1)
+            assertTrue(p.change?.total?.tcp == 7L)
+            val ticket = p.ticket
+            p.accept(ticket, owner, next, 2)
+            p.accept(ticket, owner, higher, 3)
+            assertEquals(LocalActivityPeriod.Phase.RESET, p.phase)
+            assertNull(p.change)
+            assertNull(p.ticket)
+        }
+        val p = LocalActivityPeriod()
+        p.start(owner, old, 0)
+        p.accept(p.ticket, Any(), old, 0)
+        assertEquals(LocalActivityPeriod.Phase.RESET, p.phase)
+        p.start(owner, old, 1)
+        p.pause()
+        assertNull(p.ticket)
+        assertEquals(LocalActivityPeriod.Phase.RESET, p.phase)
+    }
+
+    @Test fun markBoundsLifetimeAndMarksOnlySaturatedProtocolsUnknown() {
+        val p = LocalActivityPeriod()
+        val owner = Any()
+        val high = Int.MAX_VALUE - 1
+        val flows = observed(rowAt(0, high, 1), rowAt(1, high, 1))
+        p.start(owner, observed(), 10)
+        p.accept(p.ticket, owner, observed(), 11)
+        p.accept(p.ticket, owner, flows, 12)
+        assertTrue(p.change?.total?.tcp == 2L * high)
+        val capped = observed(rowAt(0, Int.MAX_VALUE, 2), rowAt(1, high, 1))
+        p.accept(p.ticket, owner, capped, 300_009)
+        val last = checkNotNull(p.change)
+        assertNull(last.total.tcp)
+        assertNull(last.byRule.getValue(0).tcp)
+        assertTrue(last.total.udp == 3L && last.byRule.getValue(1).tcp == high.toLong())
+        p.accept(p.ticket, owner, capped, 300_010)
+        assertNull(p.change)
+        assertEquals(LocalActivityPeriod.Phase.EXPIRED, p.phase)
+        p.start(owner, capped, 1)
+        p.accept(p.ticket, owner, capped, 2)
+        assertNull(checkNotNull(p.change).total.tcp)
+        p.accept(p.ticket, owner, capped, 1)
+        assertNull(p.change)
+        assertEquals(LocalActivityPeriod.Phase.EXPIRED, p.phase)
+        p.start(owner, flows, Long.MAX_VALUE)
+        assertNull(p.ticket)
+    }
+
     private fun node(type: String, via: String? = null) = JSONObject().put("type", type).apply {
         if (via != null) put("detour", via)
     }
@@ -26,7 +135,48 @@ class LocalRouteActivityTest {
         val out = exits.keys.indexOf(top)
         val wire = """{"rules":1,"flows":[{"rule":-1,"outbound":$out,"tcp":$tcp,"udp":$udp,$fields}]}"""
         val rules = JSONArray().put(JSONObject().put("outbound", top))
-        return LocalRouteActivity.decode(wire, intArrayOf(0), rules, exits, top)
+        return LocalRouteActivity.decode(wire, intArrayOf(0), rules, exits, top)?.flows
+    }
+
+    @Test fun activityWindowIsStrictAndBoundToTheWholeSnapshot() {
+        val rules = JSONArray().put(JSONObject().put("outbound", "only"))
+        val exits = mapOf("only" to node("direct"))
+        val first = """{"rule":-1,"outbound":0,"tcp":1,"udp":0}"""
+        fun decode(extra: String, rows: String = first) = LocalRouteActivity.decode(
+            """{"rules":1,"flows":[$rows]$extra}""", intArrayOf(0), rules, exits, "only",
+        )
+        val id = "0123456789abcdef".repeat(2)
+        val field = ",\"window\":\"$id\""
+        val valid = requireNotNull(decode(field))
+        assertTrue(valid.window == id)
+        assertFalse(valid.toString().contains(id))
+        val row = valid.flows.getJSONObject(0)
+        assertEquals(1, row.getInt("tcp"))
+        assertFalse(row.has("window") || row.has("activityWindow"))
+        val empty = LocalRouteReadback(JSONArray(), decode(field, ""), null)
+        assertTrue(empty.active && empty.activity?.window == id)
+        assertFalse(empty.toString().contains(id))
+        val legacy = requireNotNull(decode(""))
+        assertNull(legacy.window)
+        assertEquals(1, legacy.flows.getJSONObject(0).getInt("tcp"))
+        for (bad in listOf("null", "true", "1", "[]", "{}")) {
+            assertNull(decode(",\"window\":$bad"))
+        }
+        for (bad in listOf("", " $id", id.drop(1), id + "a", id.uppercase(),
+            id.dropLast(1) + "g", id.dropLast(1) + "\u0430")) {
+            assertNull(decode(",\"window\":\"$bad\""))
+        }
+        assertNull(decode(field + field))
+        assertNull(decode(field + ",\"extra\":1"))
+        assertNull(decode(field.replace("window", "Window")))
+        assertNull(decode(field, first.dropLast(1) + field + "}"))
+        val invalid = decode(field, "$first," + """{"rule":0,"outbound":1,"tcp":0,"udp":1}""")
+        assertNull(invalid)
+        val groups = JSONArray().put(JSONObject().put("index", 0))
+        val fallback = LocalRouteReadback(groups, invalid, null)
+        assertTrue(fallback.active && fallback.groups === groups)
+        assertNull(fallback.activity)
+        assertFalse(LocalRouteReadback(JSONArray(), invalid, null).active)
     }
 
     @Test fun replyPathsFollowNestedGroupsAndOriginalRulePositions() {
@@ -178,7 +328,7 @@ class LocalRouteActivityTest {
         }
         val wire = """{"rules":512,"flows":[$rows]}"""
         assertTrue(wire.length <= 65_536)
-        val view = requireNotNull(LocalRouteActivity.decode(wire, origins, rules, exits, "n63"))
+        val view = requireNotNull(LocalRouteActivity.decode(wire, origins, rules, exits, "n63")).flows
         assertEquals(513, view.length())
         for (i in 0 until view.length()) {
             val row = view.getJSONObject(i)
@@ -191,7 +341,12 @@ class LocalRouteActivityTest {
         }
         val counted = wire.replace(counts, """$counts,"tcpAnswered":536870911,"udpAnswered":536870911""")
         assertTrue(counted.length in 65_537..98_304)
-        val largest = requireNotNull(LocalRouteActivity.decode(counted.padEnd(98_304), origins, rules, exits, "n63"))
+        val id = "f".repeat(32)
+        val withWindow = counted.dropLast(1) + ",\"window\":\"$id\"}"
+        assertTrue(withWindow.length in 65_537..98_304)
+        val maximum = requireNotNull(LocalRouteActivity.decode(withWindow.padEnd(98_304), origins, rules, exits, "n63"))
+        assertTrue(maximum.window == id && maximum.flows.length() == 513)
+        val largest = requireNotNull(LocalRouteActivity.decode(counted.padEnd(98_304), origins, rules, exits, "n63")).flows
         assertEquals(513, largest.length())
         for (i in 0 until largest.length()) {
             val row = largest.getJSONObject(i)
@@ -201,6 +356,7 @@ class LocalRouteActivityTest {
             }
         }
         assertNull(LocalRouteActivity.decode(counted.padEnd(98_305), origins, rules, exits, "n63"))
+        assertNull(LocalRouteActivity.decode(withWindow.padEnd(98_305), origins, rules, exits, "n63"))
         // Five actual proxies are invalid even though a five-index path fits on the wire.
         exits["n59"] = node("vless")
         assertNull(snapshot(exits, "n63", "\"tcpReply\":$path"))

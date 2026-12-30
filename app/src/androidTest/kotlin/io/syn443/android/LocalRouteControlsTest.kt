@@ -24,6 +24,7 @@ import io.syn443.android.vpn.LocalMeshPreview
 import io.syn443.android.vpn.LocalRecipientDocument
 import io.syn443.android.vpn.LocalRouteGroups
 import io.syn443.android.vpn.LocalActivityButton
+import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalRoutePicker
 import io.syn443.android.vpn.LocalRouteTransfer
@@ -697,6 +698,157 @@ class LocalRouteControlsTest {
             button.assertIsEnabled().performClick()
         }
         ui.runOnIdle { assertEquals(expected, actions) }
+    }
+
+    private class ActivityState(var window: String?) {
+        val current = mutableStateOf(true)
+        val digest = "d".repeat(64)
+        var tcp = 7
+        var udp = 3
+        var otherTcp = 2
+        var beforeReply: suspend () -> Unit = {}
+
+        // Each read returns independent JSON, just like a new controller reply.
+        fun reply() = JSONObject().put("ok", true).put("available", true).put("installed", true)
+            .put("writable", false).put("active", true).put("digest", digest)
+            .put("activity", JSONArray()
+                .put(JSONObject().put("rule", 2).put("match", "app").put("kind", "direct")
+                    .put("outbound", 0).put("tcp", tcp).put("udp", udp))
+                .put(JSONObject().put("rule", 5).put("match", "ip").put("kind", "vless")
+                    .put("outbound", 1).put("tcp", otherTcp).put("udp", 1)))
+            .apply { window?.let { put("activityWindow", it) } }
+    }
+
+    private fun activityPanel(window: String? = "0123456789abcdef".repeat(2)): ActivityState {
+        val state = ActivityState(window)
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    LocalRouteControls(Uri.EMPTY, current = state.current.value, generation = 7L, desiredOn = true,
+                        revision = state.digest, networkEpoch = 4L, engineActive = true,
+                        subscriptionCall = { action, extras ->
+                            assertEquals("state", action)
+                            assertNull(extras)
+                            state.beforeReply()
+                            state.reply()
+                        }, legacyImport = { fail("unexpected import") })
+                }
+            }
+        }
+        activityNode("open").performScrollTo().assertIsEnabled().performClick()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 9 · UDP 4")
+        assertActivityIdsHidden(state)
+        return state
+    }
+
+    private fun activityNode(suffix: String) = ui.onNodeWithTag("local-activity-$suffix")
+
+    private fun activityItem(suffix: String): SemanticsNodeInteraction {
+        activityNode("list").performScrollToNode(hasTestTag("local-activity-$suffix"))
+        return activityNode(suffix).assertIsDisplayed()
+    }
+
+    private fun assertActivityIdsHidden(state: ActivityState, previousWindow: String? = null) {
+        for (value in listOfNotNull(state.digest, state.window, previousWindow)) {
+            ui.onNodeWithText(value, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription(value, substring = true, useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
+    @Test fun localActivityWithoutWindowKeepsOnlyCumulativeCounts() {
+        val state = activityPanel(window = null)
+        activityNode("list").performScrollToIndex(0)
+        activityNode("mark").assertDoesNotExist()
+        activityNode("clear").assertDoesNotExist()
+        ui.runOnIdle { state.tcp = 12 }
+        activityNode("refresh").performClick()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 14 · UDP 4")
+        activityNode("mark").assertDoesNotExist()
+        activityNode("mark-reset").assertDoesNotExist()
+        activityNode("delta-totals").assertDoesNotExist()
+        activityItem("row-2")
+        activityNode("delta-2").assertDoesNotExist()
+        assertActivityIdsHidden(state)
+    }
+
+    @Test fun localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals() {
+        val state = activityPanel()
+        // Advance the controller at the click, without giving a poll a chance to update the visible counts.
+        activityItem("mark").assertTextContains("Поставить отметку").assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick) { click ->
+                state.tcp = 15
+                state.udp = 7
+                assertTrue(click())
+            }
+        activityItem("clear").assertIsEnabled()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 17 · UDP 8")
+        activityItem("delta-totals").assertTextContains("TCP +0 · UDP +0", substring = true)
+        activityNode("refresh").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            state.tcp = 20
+            state.udp = 13
+            state.otherTcp = 4
+            assertTrue(click())
+        }
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 24 · UDP 14")
+        activityItem("delta-totals").assertTextContains("TCP +7 · UDP +6", substring = true)
+        assertActivityIdsHidden(state)
+        activityItem("delta-2").assertTextEquals("С отметки · TCP +5 · UDP +6")
+        activityItem("delta-5").assertTextEquals("С отметки · TCP +2 · UDP +0")
+        assertActivityIdsHidden(state)
+        activityItem("clear").performClick()
+        activityItem("mark").assertIsEnabled()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 24 · UDP 14")
+        activityNode("clear").assertDoesNotExist()
+        activityNode("mark-reset").assertDoesNotExist()
+        activityNode("delta-totals").assertDoesNotExist()
+        activityItem("row-2")
+        activityNode("delta-2").assertDoesNotExist()
+    }
+
+    @Test fun localActivityMarkResumesFromFreshStateAndResetsOnNewWindow() {
+        val state = activityPanel()
+        activityItem("mark").performClick()
+        activityItem("delta-totals").assertTextContains("TCP +0 · UDP +0", substring = true)
+        ui.runOnIdle { state.current.value = false }
+        activityNode("list").assertDoesNotExist()
+        activityNode("open").assertDoesNotExist()
+
+        val reading = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        try {
+            ui.runOnIdle {
+                state.beforeReply = { reading.complete(Unit); resume.await() }
+                state.current.value = true
+            }
+            ui.waitUntil(5_000L) { reading.isCompleted }
+            activityNode("open").assertDoesNotExist()
+            activityNode("totals").assertDoesNotExist()
+            ui.runOnIdle { state.tcp = 10; state.udp = 8 }
+        } finally { resume.complete(Unit) }
+
+        ui.waitUntil(5_000L) { ui.onAllNodesWithTag("local-activity-open").fetchSemanticsNodes().isNotEmpty() }
+        activityNode("open").performScrollTo().assertIsEnabled().performClick()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 12 · UDP 9")
+        activityItem("delta-totals").assertTextContains("TCP +3 · UDP +5", substring = true)
+        activityItem("delta-2").assertTextEquals("С отметки · TCP +3 · UDP +5")
+        assertActivityIdsHidden(state)
+        // The generation, interface and digest match and both counters grew, but the engine window changed.
+        val previousWindow = state.window
+        activityNode("refresh").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            state.window = "fedcba9876543210".repeat(2)
+            state.tcp = 18
+            state.udp = 11
+            assertTrue(click())
+        }
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 20 · UDP 12")
+        activityItem("mark-reset")
+        assertActivityIdsHidden(state, previousWindow)
+        activityItem("mark").assertIsEnabled()
+        activityNode("clear").assertDoesNotExist()
+        activityNode("delta-totals").assertDoesNotExist()
+        activityItem("row-2")
+        activityNode("delta-2").assertDoesNotExist()
+        assertActivityIdsHidden(state, previousWindow)
     }
 
     @Test fun localActivityIsRefreshableAndSeparatesSelectionFromDelivery() {

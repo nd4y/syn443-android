@@ -368,7 +368,9 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     }
 
     /** Project only positions in the original document. Never copy a rule, UID or label to a counter. */
-    fun activity(origins: IntArray, wire: String): JSONArray? =
+    fun activity(origins: IntArray, wire: String): JSONArray? = activitySnapshot(origins, wire)?.flows
+
+    fun activitySnapshot(origins: IntArray, wire: String): LocalRouteActivity.Snapshot? =
         LocalRouteActivity.decode(wire, origins, rules, branches, route.optString("final", outputs.getJSONObject(0).getString("tag")))
 
     // Defaults can change live, and a mode edit need not change any server.

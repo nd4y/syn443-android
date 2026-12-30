@@ -50,7 +50,9 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -273,6 +275,17 @@ internal fun LocalRouteControls(
     var state by remember(current, generation, desiredOn, revision, networkEpoch, engineActive) {
         mutableStateOf<JSONObject?>(null)
     }
+    // Only numeric baselines can span a trip to another app. Names and
+    // snapshots leave composition when the screen is no longer visible.
+    val period = remember { LocalActivityPeriod() }
+    val periodOwner = remember(uri, generation, desiredOn, revision, networkEpoch, engineActive) { Any() }
+    val periodDeadline = period.deadline
+    LaunchedEffect(periodDeadline) {
+        if (periodDeadline != null) {
+            delay((periodDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            period.expire(SystemClock.elapsedRealtime())
+        }
+    }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -283,12 +296,25 @@ internal fun LocalRouteControls(
     fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
     suspend fun subscription(action: String, extras: Bundle? = null): JSONObject =
         subscriptionCall?.invoke(action, extras) ?: withContext(Dispatchers.IO) { resolver.localRoutes(uri, action, extras) }
-    LaunchedEffect(current, generation, desiredOn, revision, networkEpoch, engineActive, refresh, busy) {
-        if (!current || busy) return@LaunchedEffect
+    LaunchedEffect(current, periodOwner, refresh, busy) {
+        if (!current) {
+            period.pause()
+            return@LaunchedEffect
+        }
+        if (busy || !engineActive || !desiredOn) period.invalidate()
+        if (busy) return@LaunchedEffect
         var waitingChecks = 0
         do {
             val started = wallMs()
+            val ticket = period.ticket
             val reply = subscription("state")
+            currentCoroutineContext().ensureActive()
+            if (period.phase == LocalActivityPeriod.Phase.REQUESTED && ticket !== period.ticket)
+                return@LaunchedEffect
+            if (reply.opt("ok") == true && reply.opt("available") == true &&
+                reply.opt("installed") == true && reply.opt("active") == true) {
+                period.accept(ticket, periodOwner, reply, SystemClock.elapsedRealtime())
+            } else period.invalidate()
             state = reply
             if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
             val sources = reply.optJSONArray("subscriptions")
@@ -410,7 +436,16 @@ internal fun LocalRouteControls(
                 if (current && desiredOn && engineActive && !busy && snapshot.opt("active") == true) {
                     snapshot.optJSONArray("activity")?.let { flows ->
                         key(digest, generation, networkEpoch) {
-                            LocalActivityButton(flows, snapshot.optJSONObject("activityLabels")) { refresh++ }
+                            LocalActivityButton(
+                                flows, snapshot.optJSONObject("activityLabels"),
+                                period.takeIf { LocalActivityPeriod.windowOf(snapshot) != null },
+                                start = {
+                                    if (state === snapshot && !busy) {
+                                        period.start(periodOwner, snapshot, SystemClock.elapsedRealtime())
+                                        refresh++
+                                    }
+                                },
+                            ) { refresh++ }
                         }
                     }
                 }

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,24 +56,26 @@ func localReplyWireRuntime(t *testing.T, nodes []map[string]any) *Runtime {
 	return r
 }
 
-// Decode the public contract independently of the observer's implementation.
+// Encode the expected contract independently of the observer's implementation.
 type localReplyWireRow struct {
-	Rule, Outbound, TCP, UDP int
-	TCPReply, UDPReply       []int
-	TCPAnswered, UDPAnswered int
+	Rule        int   `json:"rule"`
+	Outbound    int   `json:"outbound"`
+	TCP         int   `json:"tcp"`
+	UDP         int   `json:"udp"`
+	TCPReply    []int `json:"tcpReply,omitempty"`
+	UDPReply    []int `json:"udpReply,omitempty"`
+	TCPAnswered int   `json:"tcpAnswered,omitempty"`
+	UDPAnswered int   `json:"udpAnswered,omitempty"`
 }
 
 func localReplyWireMatches(r *Runtime, want ...localReplyWireRow) bool {
-	var report struct {
-		Rules int
-		Flows []localReplyWireRow
-	}
-	return json.Unmarshal([]byte(r.LocalActivity()), &report) == nil &&
-		report.Rules == 1 && reflect.DeepEqual(report.Flows, want)
+	rows, err := json.Marshal(want)
+	return err == nil && activityPayload(r) == `{"rules":1,"flows":`+string(rows)+"}"
 }
 
 func localReplyWireSwitch(t *testing.T, r *Runtime, pending localReplyWireRow) {
 	t.Helper()
+	_, before := splitActivitySnapshot(r.LocalActivity())
 	if !localReplyWireMatches(r, pending) {
 		t.Fatal("the request must count once without claiming an answer")
 	}
@@ -82,7 +83,8 @@ func localReplyWireSwitch(t *testing.T, r *Runtime, pending localReplyWireRow) {
 		t.Fatal("could not switch the live selector")
 	}
 	var groups []localGroupView
-	if json.Unmarshal([]byte(r.LocalGroups()), &groups) != nil || len(groups) == 0 ||
+	_, after := splitActivitySnapshot(r.LocalActivity())
+	if before == "" || before != after || json.Unmarshal([]byte(r.LocalGroups()), &groups) != nil || len(groups) == 0 ||
 		groups[0].Index != 1 || !groups[0].Manual || groups[0].Selected != 1 || groups[0].UDP != 1 ||
 		!localReplyWireMatches(r, pending) {
 		t.Fatal("selector switch lost the pending decision or manufactured a reply")
@@ -193,7 +195,7 @@ func TestLocalReplyTCPKeepsSelectedChainAcrossSwitch(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	start := entry.calls.Load()
-	if start == 0 || r.LocalActivity() != `{"rules":1,"flows":[]}` {
+	if start == 0 || activityPayload(r) != `{"rules":1,"flows":[]}` {
 		t.Fatal("URLTest did not use the entry or leaked into TUN activity")
 	}
 	target, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})

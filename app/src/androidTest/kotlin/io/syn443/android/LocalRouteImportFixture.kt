@@ -180,6 +180,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
             check(!reviewed.has("meshPreview") && !confirmed.has("meshPreview"))
+            check(!reviewed.has("activityWindow") && !confirmed.has("activityWindow"))
             check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
             if (datagram) {
                 for (i in 0..1) {
@@ -197,13 +198,21 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
 
         data class Counts(val tcp: Int = 0, val udp: Int = 0)
         var rotated = false
+        var activityWindow: String? = null
         val appRule = if (datagram) 2 else 1
         val selected = if (datagram) plan.select(0, 1) else plan
         fun decisions(expected: LocalRoutePlan, starting: Boolean = false,
                       state: JSONObject = call("state", Bundle())): Counts? {
             if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
             check(state.opt("ok") == true && state.opt("digest") == expected.digest)
-            if (state.opt("active") != true) return null
+            if (state.opt("active") != true) {
+                check(!state.has("activityWindow"))
+                return null
+            }
+            // Only compare counters from one continuous native network window.
+            val window = state.opt("activityWindow")
+            check(window is String && window.matches(Regex("[0-9a-f]{32}")))
+            if (activityWindow == null) activityWindow = window else check(activityWindow == window)
             val groups = state.getJSONArray("groups")
             if (datagram) {
                 check(groups.length() == 1)
@@ -232,6 +241,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             var counts = Counts()
             for (i in 0 until flows.length()) {
                 val row = flows.getJSONObject(i)
+                check(!row.has("window") && !row.has("activityWindow"))
                 val rule = row.getInt("rule")
                 // Hijacked DNS must never appear as an outbound TUN flow.
                 if (datagram) check(rule == appRule)

@@ -98,9 +98,10 @@ internal class LocalRouteController(private val context: Context) {
             val snapshot = if (running) readback?.groups ?: JSONArray() else null
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
             val description = plan?.describe(snapshot) ?: JSONObject()
-            readback?.flows?.let { flows ->
-                description.put("activity", flows)
-                val labels = requireNotNull(plan).activityLabels(flows)
+            readback?.activity?.let { activity ->
+                description.put("activity", activity.flows)
+                activity.window?.let { description.put("activityWindow", it) }
+                val labels = requireNotNull(plan).activityLabels(activity.flows)
                 if (labels.length() > 0) description.put("activityLabels", labels)
             }
             if (plan != null && !pending && plan.overlayTags.isNotEmpty()) {

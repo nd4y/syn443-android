@@ -77,7 +77,7 @@ func TestLocalReplyIgnoresIncompleteAndAmbiguousChoices(t *testing.T) {
 	read := func() uint64 { return r.activity.window.Load().rows[0].tcpReply.Load() }
 	if r.activity.ObserveRoutedFlow("internal", nil, exits[0], true) != nil ||
 		r.activity.ObserveRoutedFlow(C.TypeTun, &activityTestRule{}, exits[0], false) != nil ||
-		r.LocalActivity() != `{"rules":0,"flows":[]}` {
+		activityPayload(r) != `{"rules":0,"flows":[]}` {
 		t.Fatal("non-application data acquired a trace")
 	}
 	for i, choices := range [][][2]int{
@@ -88,7 +88,7 @@ func TestLocalReplyIgnoresIncompleteAndAmbiguousChoices(t *testing.T) {
 		prior.Selected(exits[0], exits[4])
 		prior.Reply(3)
 		confirmed := uint64(i+1)<<35 | 5
-		if read() != confirmed || r.LocalActivity() != fmt.Sprintf(`{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":%d,"udp":0,"tcpReply":[4],"tcpAnswered":%d}]}`, 2*i+1, i+1) {
+		if read() != confirmed || activityPayload(r) != fmt.Sprintf(`{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":%d,"udp":0,"tcpReply":[4],"tcpAnswered":%d}]}`, 2*i+1, i+1) {
 			t.Fatal("failed to restore the path and its cumulative count")
 		}
 		flow := start()
@@ -102,7 +102,7 @@ func TestLocalReplyIgnoresIncompleteAndAmbiguousChoices(t *testing.T) {
 		}
 		flow.Reply(1)
 		flow.Reply(2)
-		if read() != uint64(i+1)<<35 || r.LocalActivity() != fmt.Sprintf(`{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":%d,"udp":0}]}`, 2*i+2) {
+		if read() != uint64(i+1)<<35 || activityPayload(r) != fmt.Sprintf(`{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":%d,"udp":0}]}`, 2*i+2) {
 			t.Fatalf("ambiguous response changed the count or exposed a path in case %d", i)
 		}
 	}
@@ -121,7 +121,25 @@ func TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate(t *testing.T) {
 		}
 		return f
 	}
-	start(false, false).Reply(3)
+	// Recreate the same nonzero totals in another window. A late first
+	// response from the old session must leave that new snapshot untouched.
+	late := start(false, false)
+	before, previous := splitActivitySnapshot(r.LocalActivity())
+	a.reset()
+	current := start(false, false)
+	late.Reply(3)
+	after, next := splitActivitySnapshot(r.LocalActivity())
+	if before != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":0}]}` ||
+		after != before || previous == next {
+		t.Fatal("equal totals concealed a reset or acquired a retired reply")
+	}
+	// A new runtime with the same plan must not restart a predictable sequence.
+	other, targets := replyChoiceFixture(t)
+	other.activity.ObserveRoutedFlow(C.TypeTun, nil, targets[0], false)
+	if payload, id := splitActivitySnapshot(other.LocalActivity()); payload != before || id == previous || id == next {
+		t.Fatal("independent runtimes shared a counter window")
+	}
+	current.Reply(3)
 	start(true, true).Reply(5)
 	old := start(false, false)
 	a.reset()
@@ -130,14 +148,14 @@ func TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate(t *testing.T) {
 	old.Reply(1)
 	tcp.Reply(4)
 	udp.Reply(8)
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":1,"tcpReply":[3,1],"udpReply":[4],"tcpAnswered":1,"udpAnswered":1}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":1,"tcpReply":[3,1],"udpReply":[4],"tcpAnswered":1,"udpAnswered":1}]}` {
 		t.Fatal("stale path, lost projection or crossed protocols")
 	}
 	start(false, false).Reply(5)
 	tcp.Reply(9)
 	udp.Reply(12)
 	tcp.Selected(exits[0], exits[4])
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":2,"udp":1,"tcpReply":[4],"udpReply":[4],"tcpAnswered":2,"udpAnswered":1}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":2,"udp":1,"tcpReply":[4],"udpReply":[4],"tcpAnswered":2,"udpAnswered":1}]}` {
 		t.Fatal("extra bytes of an older stream republished a previous path")
 	}
 	// Order by the observation of a first reply, not the order of the
@@ -146,7 +164,7 @@ func TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate(t *testing.T) {
 	later.Reply(3)
 	early.Reply(2)
 	later.Reply(4)
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":4,"udp":1,"tcpReply":[3,1],"udpReply":[4],"tcpAnswered":4,"udpAnswered":1}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":4,"udp":1,"tcpReply":[3,1],"udpReply":[4],"tcpAnswered":4,"udpAnswered":1}]}` {
 		t.Fatal("late first reply followed a selector snapshot instead of its own flow")
 	}
 	// Saturation must not freeze the selected path.
@@ -154,7 +172,7 @@ func TestLocalReplyRetiresWithWindowAndKeepsTransportsSeparate(t *testing.T) {
 	row.udp.Store(536870911)
 	row.udpReply.Store(uint64(536870911)<<35 | 5)
 	start(true, true).Reply(1)
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":4,"udp":536870912,"tcpReply":[3,1],"udpReply":[3,1],"tcpAnswered":4,"udpAnswered":536870911}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":4,"udp":536870912,"tcpReply":[3,1],"udpReply":[3,1],"tcpAnswered":4,"udpAnswered":536870911}]}` {
 		t.Fatal("saturated count prevented publication of a new path")
 	}
 	stopped := start(true, true)
@@ -182,7 +200,7 @@ func TestLocalReplyExcludesNestedDialAndSharedCarrier(t *testing.T) {
 		t.Fatal("selected members claimed an unobserved reply")
 	}
 	reply(5)
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":0,"udp":1,"udpReply":[3,1],"udpAnswered":1}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":0,"udp":1,"udpReply":[3,1],"udpAnswered":1}]}` {
 		t.Fatal("nested selection was not associated with its application")
 	}
 	nodes := []probeOutbound{
@@ -210,7 +228,7 @@ func TestLocalReplyExcludesNestedDialAndSharedCarrier(t *testing.T) {
 		if f != nil {
 			f.Selected(ids[1], ids[2])
 			f.Reply(1)
-			if live.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":0,"tcpReply":[2,0],"tcpAnswered":1}]}` {
+			if activityPayload(live) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":1,"udp":0,"tcpReply":[2,0],"tcpAnswered":1}]}` {
 				t.Fatal("a per-flow carrier lost its direct entry")
 			}
 		}
@@ -240,7 +258,7 @@ func TestLocalReplyBoundsAndConcurrentObservation(t *testing.T) {
 		}
 	}
 	start(59).Reply(1)
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":59,"tcp":1,"udp":0,"tcpReply":[63,62,61,60,59],"tcpAnswered":1}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":59,"tcp":1,"udp":0,"tcpReply":[63,62,61,60,59],"tcpAnswered":1}]}` {
 		t.Fatal("incorrect maximum-length path")
 	}
 	// Put ordinal 64 in the highest hop field and seed the counter one
@@ -254,7 +272,7 @@ func TestLocalReplyBoundsAndConcurrentObservation(t *testing.T) {
 	row.tcpReply.Store(uint64(536870910)<<35 | row.tcpReply.Load()&localReplyPathMask)
 	for range 2 {
 		r.activity.ObserveRoutedFlow(C.TypeTun, nil, exits[63], false).Reply(2)
-		if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":63,"tcp":2147483647,"udp":0,"tcpReply":[62,61,60,59,63],"tcpAnswered":536870911}]}` {
+		if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":63,"tcp":2147483647,"udp":0,"tcpReply":[62,61,60,59,63],"tcpAnswered":536870911}]}` {
 			t.Fatal("answer or decision counter overflowed into the path")
 		}
 	}
@@ -263,7 +281,7 @@ func TestLocalReplyBoundsAndConcurrentObservation(t *testing.T) {
 	row.tcp.Store(1)
 	for _, word := range []uint64{1 << 35, 1, 2<<35 | 1, 1<<35 | 65, 1<<35 | 128, 1<<35 | 129} {
 		row.tcpReply.Store(word)
-		if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":63,"tcp":1,"udp":0}]}` {
+		if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":63,"tcp":1,"udp":0}]}` {
 			t.Fatal("invalid reply pair reached the snapshot")
 		}
 	}
@@ -287,7 +305,7 @@ func TestLocalReplyBoundsAndConcurrentObservation(t *testing.T) {
 	}
 	close(ready)
 	wg.Wait()
-	if r.LocalActivity() != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":64,"udp":64,"tcpReply":[4],"udpReply":[4],"tcpAnswered":64,"udpAnswered":64}]}` {
+	if activityPayload(r) != `{"rules":0,"flows":[{"rule":-1,"outbound":0,"tcp":64,"udp":64,"tcpReply":[4],"udpReply":[4],"tcpAnswered":64,"udpAnswered":64}]}` {
 		t.Fatal("concurrent first replies lost or duplicated a session")
 	}
 	r.activity.reset()
@@ -309,7 +327,7 @@ func TestLocalReplyBoundsAndConcurrentObservation(t *testing.T) {
 					r.activity.reset()
 				}
 				raw := r.LocalActivity()
-				if raw != "" && !json.Valid([]byte(raw)) {
+				if _, id := splitActivitySnapshot(raw); raw != "" && (id == "" || !json.Valid([]byte(raw))) {
 					t.Error("torn activity snapshot")
 				}
 			}

@@ -97,11 +97,11 @@ internal class LocalRouteRuntime(
     fun readback(plan: LocalRoutePlan, groups: JSONArray, wire: String,
                  describe: (LocalRoutePlan) -> JSONArray): LocalRouteReadback? {
         val launch = rendered ?: return null
-        val flows = plan.activity(launch.order, wire)
-        val rows = if (plan.subscriptions.isNotEmpty() && (flows != null || groups.length() > 0)) {
+        val activity = plan.activitySnapshot(launch.order, wire)
+        val rows = if (plan.subscriptions.isNotEmpty() && (activity != null || groups.length() > 0)) {
             describe(launch.plan)
         } else null
-        return if (rendered === launch) LocalRouteReadback(groups, flows, rows) else null
+        return if (rendered === launch) LocalRouteReadback(groups, activity, rows) else null
     }
 
     private val updates = object : BroadcastReceiver() {

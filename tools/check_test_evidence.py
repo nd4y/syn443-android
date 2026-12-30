@@ -3317,6 +3317,10 @@ if mode == 'emulator':
             'validatesXhttpStringRangesAndBounds',
         },
         'LocalRouteActivityTest': {
+            'activityWindowIsStrictAndBoundToTheWholeSnapshot',
+            'markCountsFreshDecisionsAndNeverInfersAnAnswerOrMember',
+            'markRetiresOnMissingRegressedOrReassignedRowsAndReusedTotals',
+            'markBoundsLifetimeAndMarksOnlySaturatedProtocolsUnknown',
             'replyPathsFollowNestedGroupsAndOriginalRulePositions',
             'replyPathsRejectMalformedOrUncountedMetadata',
             'replyPathsRequireEveryDeclaredHopInOrder',
@@ -3324,6 +3328,9 @@ if mode == 'emulator':
             'replyPathsFitAllRulesAndDefaultAtMaximumCounts',
         },
         'LocalRouteControlsTest': {
+            'localActivityWithoutWindowKeepsOnlyCumulativeCounts',
+            'localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals',
+            'localActivityMarkResumesFromFreshStateAndResetsOnNewWindow',
             'meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall',
             'meshPreviewFitsNarrowViewportAtDoubleFontScale',
             'invalidMeshPreviewBlocksInstallAndNeverEchoesInput',

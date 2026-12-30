@@ -230,6 +230,24 @@ the engine nor exercises enrollment, connectivity or a physical handover.
 Only the synthetic input in tooling is eligible for instrumentation arguments.
 Real captures must stay in memory on the operator host and off CI.
 
+## Local decisions since a mark
+
+Run the native activity and first-reply cases with and without race
+detection. Require a random, process-local window marker on every active
+read, including an empty one. Network resets and a new engine must have
+different markers even for equal totals. Late replies cannot move between
+windows. The packaged TCP and UDP drivers compare observations within one
+window across selection and address updates. The wire reader still supports
+a legacy snapshot for cumulative display only.
+
+Exercise the mark through the local screen with a fresh baseline read,
+another application in the foreground, a changed window with higher totals
+and manual clearing. Verify that late reads, an altered rule, a missing
+row, a decreasing count and a five-minute deadline retire the comparison.
+Test the maximum of 513 rows, totals above a signed 32-bit value and
+independent TCP and UDP saturation. No mark, window marker or delta belongs
+in a transfer file, telemetry or a diagnostic export.
+
 ## Local route import in a fresh emulator install
 
 Each supported API runs two test-only driver calls after ordinary instrumentation.
