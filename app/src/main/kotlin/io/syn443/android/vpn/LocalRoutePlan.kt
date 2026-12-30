@@ -288,6 +288,15 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         mesh?.let { require(branches.getValue(it).has("setup_key")) }
     }
 
+    fun meshPreview(registration: LocalMeshMaterial.Registration): JSONObject? {
+        require((mesh == null) == (registration == LocalMeshMaterial.Registration.NONE))
+        if (mesh == null) return null
+        // Report the checked branch itself. A URLTest group need not have a VLESS winner.
+        fun type(network: String) = branches.getValue(networks.getValue(network)).text("type")
+        return JSONObject().put("wifi", type("wifi")).put("cellular", type("cellular"))
+            .put("registration", if (registration == LocalMeshMaterial.Registration.EXISTING) "existing" else "required")
+    }
+
     private fun project(cellular: Boolean): JSONObject {
         val config = JSONObject(raw)
         config.remove("local_routes")
@@ -359,7 +368,9 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     }
 
     /** Project only positions in the original document. Never copy a rule, UID or label to a counter. */
-    fun activity(origins: IntArray, wire: String): JSONArray? =
+    fun activity(origins: IntArray, wire: String): JSONArray? = activitySnapshot(origins, wire)?.flows
+
+    fun activitySnapshot(origins: IntArray, wire: String): LocalRouteActivity.Snapshot? =
         LocalRouteActivity.decode(wire, origins, rules, branches, route.optString("final", outputs.getJSONObject(0).getString("tag")))
 
     // Defaults can change live, and a mode edit need not change any server.

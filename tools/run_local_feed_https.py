@@ -85,7 +85,7 @@ def validate_request(data, step, port, ca):
     else:
         token = base64.urlsafe_b64encode(hashlib.sha256(ca).digest()).rstrip(b"=")
         expected.update({b"accept": b"application/json", b"user-agent": b"SYN443-Address/1",
-                         b"authorization": b"Bearer " + token})
+                         b"authorization": b"Bearer " + token, b"syn443-accept-usage": b"v1"})
     # Exact maps also reject conditional headers, body framing and credentials
     # crossing from one origin to the other, regardless of field-name casing.
     if headers != expected:
@@ -96,13 +96,16 @@ def response(step):
     # Exit addresses are payload only. The runner never resolves or dials them.
     headers = ["HTTP/1.1 200 OK", "Connection: close"]
     if ORIGINS[step] == DIRECT:
-        headers.extend(["Content-Type: text/plain", "Content-Encoding: gzip"])
+        headers.extend(["Content-Type: text/plain", "Content-Encoding: gzip",
+                        "Subscription-Userinfo: upload=5; download=7; total=20"])
         body = gzip.compress((MATERIAL.replace("@_", "@8.8.8.8") + "\n").encode("utf-8"), mtime=0)
     else:
         headers.append("Content-Type: application/json")
         if step >= 2:
             age = 60000 if step == 2 else 0
-            headers.extend([f"SYN443-Feed-Age-Ms: {age}", "SYN443-Feed-Access: v1;quota=ok;expires=0"])
+            used = 3 if step == 2 else 19
+            headers.extend([f"SYN443-Feed-Age-Ms: {age}", "SYN443-Feed-Access: v1;quota=ok;expires=0",
+                            f"SYN443-Feed-Usage: v1;used={used};total=20;ageMs={age}"])
         exit_row = {"key": EXIT_KEY, "server": "9.9.9.9" if step == 3 else "1.1.1.1"}
         body = json.dumps({"version": 1, "exits": [exit_row]}, separators=(",", ":")).encode("ascii")
     headers.append(f"Content-Length: {len(body)}")

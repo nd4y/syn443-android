@@ -1,17 +1,35 @@
 # Trusted mobile administrative browser
 
-The administrative entry opens the existing responsive PatternFly control panel
+The web option opens the existing responsive PatternFly control panel
 in an AndroidX Custom Tab. The toolbar/navigation colors come from the app, the
 tab requests the dark scheme and visible title, and ordinary browser Back/Close
-returns to the app. AndroidX Browser is pinned to1.10.0.
+returns to the app. AndroidX Browser is pinned to 1.10.0.
 
 The home action `Администрирование` and the matching item in `Приложение`
-use the current device session's server-proven discovery grant. They share
-a single pending request. A second tap in the same frame has no extra effect. A tap reads the existing same-UID navigation
-endpoint off the main thread and directly opens that Custom Tab. Ordinary
-accounts without a grant have neither shortcut. The service portal displayed
-before device login has its own signed profile and independent browser login.
+use the current device session's server-proven discovery grant. On a
+provisioned device either shortcut opens one shared choice. The native
+option starts the independently authenticated administrator screen. The
+web option checks the same-UID navigation endpoint off the main thread,
+then opens the authorized Custom Tab. While provisioning is incomplete
+only the web option is available and the shortcut still opens it directly.
+Dismissing the choice makes no request. A repeated tap cannot start a second
+navigation. Changing the account, visit or permission retires stale actions.
+Ordinary accounts without a grant have neither shortcut. A signed profile
+can offer the web portal before device login. If the selected profile also
+provides signed native administrator metadata, the account screen offers
+**Войти как администратор в приложении**. This explicit action works with
+a running local VPN and leaves the device enrollment journal alone. The operator
+authenticates with the mobile Keycloak client. The server still checks permissions.
+
+The current controller owns the return route. If Android recreates the screen
+during login, only the original signed selection can supply that route. The
+callback URI supplies no selection. Both browser actions require the same
+resumed visit from tap to launch. The full panel in this mode opens the signed
+portal without a device fragment. An obsolete selection cannot switch to the
+ordinary device workflow.
 Collapsed account settings retain a separate native administrator sign-in.
+Returning from the background disables that action until the current visit
+has a fresh account snapshot. An ordinary web grant is unnecessary.
 Neither action substitutes for the browser's own authorization.
 
 The home continuation belongs to the current resumed screen and login generation.
@@ -45,9 +63,9 @@ inspect intents and scoped discovery; they do not establish actual browser
 rendering, Keycloak authentication or a live administrative card. Those remain
 physical acceptance steps.
 
-The home and menu entries share three `AdminPanelEntryTest` Compose outcomes and
+The home and menu entries share five `AdminPanelEntryTest` Compose outcomes and
 `LoginControllerTest.expiredAdministrativeGrantCannotLaunchOfflineOrSurviveExplicitDenial`
-to that mandatory API29/35/37 inventory. They cover the actual button-to-Custom-Tab
+in the mandatory API29/35/37 inventory. They cover the actual button-to-Custom-Tab
 intent and separate native callback, absent/revoked/foreign/paused/disposed scope,
 duplicate taps, denied targets, missing browsers and expired cached discovery.
 The fixtures intercept the browser intent; actual responsive panel rendering and

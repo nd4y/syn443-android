@@ -93,6 +93,118 @@ class BootstrapTrustStoreTest {
         }}
     }
 
+    private fun AdminFixture.selectedTicket(expected:ServiceDescriptor,source:BootstrapTrustStore=store()):AdminDiscovery? {
+        val before=trustBytes()
+        return source.selectedAdminDiscovery(expected).also {unchanged(before)}
+    }
+
+    @Test fun selectedAdminDiscoveryRequiresExactStoredServiceAndNeverRepairsFiles() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val profile=f.descriptor.copy(controlPanelOrigin="https://panel.example.invalid")
+            val raw=f.manifest(profile)
+            assertNull(f.selectedTicket(store.previewService(raw)))
+            assertTrue(f.trustBytes().isEmpty())
+            val selected=store.selectService(raw)
+            val first=checkNotNull(f.selectedTicket(selected,store))
+            assertEquals(f.metadata,first.metadata)
+            assertEquals(first.binding,checkNotNull(f.selectedTicket(f.store().selectedService())).binding)
+            val bootstrap=store.defaultBootstrap()
+            assertEquals(first.binding,checkNotNull(store.adminDiscovery(bootstrap)).binding)
+            for(other in listOf(selected.copy(revision=2),selected.copy(expires=selected.expires+1),
+                selected.copy(controlPanelOrigin="https://other.example.invalid"),
+                selected.copy(adminBootstrap=f.metadata.copy(apiOrigin="https://other-admin.example.invalid")),
+                selected.copy(roots=mapOf("other" to selected.roots.values.single())))) {
+                assertNull(f.selectedTicket(other))
+            }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertThrows(IllegalStateException::class.java) {store.selectedAdminDiscovery(selected)}
+            }
+            val binder=Executors.newSingleThreadExecutor {r->Thread(r,"Binder:synthetic-service")}
+            try {
+                binder.submit {assertThrows(IllegalStateException::class.java) {store.selectedAdminDiscovery(selected)}}
+                    .get(5,TimeUnit.SECONDS)
+            } finally {binder.shutdownNow();check(binder.awaitTermination(5,TimeUnit.SECONDS))}
+
+            val cache=f.caches().single()
+            for(file in listOf(cache,f.journal)) {
+                val complete=file.readBytes()
+                for(suffix in listOf(".bak",".new")) {
+                    val pending=File(file.path+suffix)
+                    pending.writeBytes(complete)
+                    assertNull(f.selectedTicket(selected))
+                    check(pending.delete())
+                }
+                check(file.delete())
+                assertNull(f.selectedTicket(selected))
+                file.writeBytes(byteArrayOf(1))
+                assertNull(f.selectedTicket(selected))
+                file.writeBytes(complete)
+            }
+            assertEquals(first.binding,checkNotNull(f.selectedTicket(selected)).binding)
+            // Independently signed identical content has the same floor and device projection.
+            // An ordinary cache refresh must not silently replace the selected signed bytes.
+            val otherSignature=f.manifest(profile)
+            assertTrue(raw!=otherSignature)
+            assertEquals(bootstrap,store.acceptDefaultDescriptor(otherSignature))
+            assertEquals(first.binding,checkNotNull(store.adminDiscovery(bootstrap)).binding)
+            assertNull(f.selectedTicket(selected))
+            assertEquals(first.binding,checkNotNull(f.selectedTicket(store.selectService(otherSignature))).binding)
+        }}
+    }
+
+    @Test fun selectedAdminDiscoveryRejectsUnselectedProfilesAndStaleTrust() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val withoutPanel=store.selectService(f.manifest())
+            assertNotNull(store.adminDiscovery(store.defaultBootstrap()))
+            assertNull(f.selectedTicket(withoutPanel))
+        }}
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val profile=f.descriptor.copy(controlPanelOrigin="https://panel.example.invalid")
+            val bootstrap=store.acceptDefaultDescriptor(f.manifest(profile))
+            assertNotNull(store.adminDiscovery(bootstrap))
+            assertNull(f.selectedTicket(profile))
+            val browserOnly=profile.copy(revision=2,adminBootstrap=null)
+            assertNull(f.selectedTicket(store.selectService(f.manifest(browserOnly))))
+            val full=profile.copy(revision=3)
+            val raw=f.manifest(full)
+            store.selectService(raw)
+            val bundled=BootstrapTrustStore(f.context,f.namespace,testProfile=InstallationProfile(1,f.anchor,raw))
+            assertNull(f.selectedTicket(full,bundled))
+            f.lookupNow=f.now-60
+            val first=checkNotNull(f.selectedTicket(full)) // committed signed time floor
+            f.lookupNow=full.expires-1
+            assertEquals(first.binding,checkNotNull(f.selectedTicket(full)).binding)
+            f.lookupNow=full.expires
+            assertNull(f.selectedTicket(full))
+            f.lookupNow=f.now
+            val newer=full.copy(revision=4)
+            val update=f.manifest(newer)
+            assertEquals(bootstrap,store.acceptDefaultDescriptor(update))
+            assertNull(f.selectedTicket(full))
+            assertNull(f.selectedTicket(newer))
+            val current=checkNotNull(f.selectedTicket(store.selectService(update)))
+            assertNotEquals(first.binding,current.binding)
+
+            val next=pair()
+            val anchor=TrustAnchor("next",Base64.getEncoder().encodeToString(next.public.encoded),2)
+            val transition=RootTransition(1,"syn443-root-transition",f.anchor.id,anchor.id,anchor.spki,2,f.now,f.now,f.now+3600)
+            val body=Canonical.json.encodeToJsonElement(transition)
+            val rotation=RootRotation(signed(f.root,f.anchor.id,body,"syn443-root-transition+jws"),
+                signed(next,anchor.id,body,"syn443-root-transition+jws"))
+            val replacement=f.manifest(newer.copy(revision=5,rootEpoch=2),next,anchor.id)
+            val upgrade=InstallationProfile(2,anchor,replacement,InstallationUpgrade(f.anchor,rotation))
+            assertNull(f.selectedTicket(newer,BootstrapTrustStore(f.context,f.namespace,testProfile=upgrade)))
+            assertEquals(current.binding,checkNotNull(f.selectedTicket(newer)).binding)
+            store.rotate(Canonical.json.encodeToString(rotation))
+            assertNull(f.selectedTicket(newer))
+        }}
+    }
+
     @Test fun realmChangeRequiresAnExactNewerSignatureAndCannotUseNormalSelection() {
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         AdminFixture().use {f -> f.worker {

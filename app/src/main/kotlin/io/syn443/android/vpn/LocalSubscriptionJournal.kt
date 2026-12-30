@@ -17,7 +17,17 @@ internal class LocalSubscriptionPoll(val timing: LocalSubscriptionTiming, val pr
 
 /** Called while holding StateStore. This journal cannot change the approved route
  * definition or its revision. Only a new engine can apply a changed address. */
-internal class LocalSubscriptionJournal(directory: File, private val key: () -> SecretKey) {
+internal class LocalSubscriptionJournal(
+    directory: File,
+    boot: () -> Int = { 0 },
+    private val elapsed: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val key: () -> SecretKey,
+) {
+    // One monotonic clock per boot bounds the lifetime across process death.
+    // Unknown boot context hides optional usage, never the address decision.
+    private val currentBoot by lazy { runCatching { boot() }.getOrDefault(-1) }
+    private fun millis(seconds: Long?) =
+        seconds?.let { java.util.concurrent.TimeUnit.SECONDS.toMillis(it) } ?: System.currentTimeMillis()
     private val file = AtomicFile(File(directory, "vpn-local-addresses.enc"))
     private val aad = "syn443/approved-addresses/v1".toByteArray()
 
@@ -36,7 +46,13 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     }
 
     private fun write(state: JSONObject) {
-        val raw = state.toString().toByteArray()
+        var raw = state.toString().toByteArray()
+        // Optional numbers must never crowd out the lease or dispatch fence.
+        if (raw.size > 131072 - 12 - 16) {
+            raw.fill(0)
+            for (id in state.keys()) state.optJSONObject(id)?.remove("usage")
+            raw = state.toString().toByteArray()
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.ENCRYPT_MODE, key())
             updateAAD(aad)
@@ -55,29 +71,105 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     }
 
     private fun JSONObject.entry(source: LocalSubscription): JSONObject =
-        optJSONObject(source.id) ?: JSONObject()
+        LocalSubscriptionGuards.entry(this, source)
+
+    fun prepareReplacement(previous: LocalRoutePlan, next: LocalRoutePlan? = null) {
+        if (previous.subscriptions.isEmpty() && (next == null || next.subscriptions.isEmpty())) return
+        val state = try { read() } catch (failure: Exception) {
+            // A profile with no sources cannot dispatch a request. Leave the
+            // damaged file untouched. A later source still has to read it.
+            if (next != null && next.subscriptions.isEmpty()) return
+            throw failure
+        }
+        val tagged = previous.subscriptions.filter { s ->
+            val row = state.optJSONObject(s.id)
+            row != null && LocalSubscriptionGuards.bind(row, s)
+        }
+        if (tagged.isEmpty()) return
+        write(state)
+        val saved = read()
+        for (s in tagged) {
+            val row = saved.getJSONObject(s.id)
+            check(!LocalSubscriptionGuards.bind(row, s))
+            check(row.toString() == state.getJSONObject(s.id).toString())
+        }
+    }
+
+    private fun JSONObject.replaceUsage(
+        evidence: LocalSubscriptionRefresh.Usage?, source: LocalSubscription, now: Long, exhausted: Boolean,
+        maintenanceAtMs: Long, maintenanceTick: Long,
+    ) {
+        remove("usage")
+        val sample = evidence ?: return
+        val observed = sample.observedAtMs
+        val period = source.minutes * 60_000L
+        if (sample.bytes.spent != exhausted || optBoolean("quotaBlocked") != exhausted ||
+            optLong("expiredThrough", 0L) > 0L || observed !in 1L..(253_402_300_799_999L - period) ||
+            now !in observed until (observed + period)) return
+        val bound = optLong("until", 0L)
+        val valid = if (bound in 1L..253_402_300_799L) minOf(bound * 1000L, observed + period) else observed + period
+        if (maintenanceAtMs !in now until valid || currentBoot < 0) return
+        // Time waiting for the store and decoder counts against freshness.
+        // A slower wall clock must not extend the elapsed lifetime.
+        val delay = maintenanceAtMs - now
+        if (maintenanceTick < delay) return
+        val sampled = sample.receivedElapsedMs ?: maintenanceTick
+        if (sampled !in 0L..maintenanceTick) return
+        val receivedElapsedMs = minOf(sampled, maintenanceTick - delay)
+        if (receivedElapsedMs > Long.MAX_VALUE - period ||
+            maintenanceTick - receivedElapsedMs >= valid - now) return
+        put("usage", JSONObject().put("used", sample.bytes.used.toString()).put("total", sample.bytes.total.toString())
+            .put("boot", currentBoot).put("receivedElapsedMs", receivedElapsedMs)
+            .put("observedAtMs", observed).put("receivedAtMs", now).put("validUntilMs", valid))
+    }
+
+    // A newer restriction can only shorten both display windows. An earlier
+    // wall clock cannot extend the elapsed lifetime or revive retired numbers.
+    private fun JSONObject.retireUsage(nowMs: Long): Boolean {
+        val sample = optJSONObject("usage") ?: return false
+        val received = sample.optLong("receivedAtMs", 0L)
+        val prior = sample.optLong("validUntilMs", 0L)
+        val bound = optLong("until", 0L)
+        val cutoff = if (bound in 1L..253_402_300_799L) minOf(prior, bound * 1000L) else prior
+        val origin = sample.optLong("receivedElapsedMs", -1L)
+        val tick = elapsed()
+        if (optString("result") == "denied" || optLong("expiredThrough", 0L) > 0L ||
+            received <= 0L || nowMs !in received until cutoff ||
+            currentBoot < 0 || currentBoot != sample.optInt("boot", -1) ||
+            origin !in 0L..tick || tick - origin >= cutoff - received) {
+            remove("usage")
+            return true
+        }
+        if (cutoff == prior) return false
+        sample.put("validUntilMs", cutoff)
+        return true
+    }
 
     // Clock corrections never restore an already retired address set. Keep
     // this separate from restrictionAt: passage of time is not a new
     // provider observation and must not date an inherited deadline.
-    private fun JSONObject.retireExpired(nowSeconds: Long): Boolean {
+    private fun JSONObject.retireExpired(nowMs: Long): Boolean {
+        val nowSeconds = nowMs / 1000
         val until = optLong("until", 0L)
         // The last attempt can be proof of expiry even in a journal from
         // the earlier format, before the clock was moved backwards.
         val seen = maxOf(nowSeconds, optLong("attempt", 0L) / 1000)
-        if (optString("result") == "denied" || until <= 0L || until > seen ||
-            until <= optLong("expiredThrough", 0L)) return false
+        if (until <= 0L || until > seen ||
+            until <= optLong("expiredThrough", 0L)) return retireUsage(nowMs)
+        remove("usage")
+        // A replaced reader may share the same provider. Retire the term
+        // independently, without turning a 410 into a renewable failure.
         put("expiredThrough", until)
-        put("result", "expired")
+        if (optString("result") != "denied") put("result", "expired")
         remove("addresses")
         return true
     }
 
-    private fun observed(sources: List<LocalSubscription>, nowSeconds: Long): JSONObject {
+    private fun observed(sources: List<LocalSubscription>, nowMs: Long): JSONObject {
         val state = read()
         var changed = false
         for (s in sources) {
-            if (state.optJSONObject(s.id)?.retireExpired(nowSeconds) == true) changed = true
+            if (LocalSubscriptionGuards.provider(state, s)?.retireExpired(nowMs) == true) changed = true
         }
         // StateStore serializes this one transition with completion of reads.
         // No write on ordinary status polls or subsequent cold opens.
@@ -96,11 +188,16 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         }
     }
 
-    fun describe(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000,
-                 running: Boolean = false, activePlan: LocalRoutePlan? = null): JSONArray {
+    fun describe(plan: LocalRoutePlan, nowSeconds: Long? = null,
+                 running: Boolean = false, activePlan: LocalRoutePlan? = null): JSONArray =
+        describeAt(plan, millis(nowSeconds), running, activePlan)
+
+    internal fun describeAt(plan: LocalRoutePlan, nowMs: Long,
+                            running: Boolean = false, activePlan: LocalRoutePlan? = null): JSONArray {
+        val nowSeconds = nowMs / 1000
         val result = JSONArray()
         if (plan.subscriptions.isEmpty()) return result
-        val state = try { observed(plan.subscriptions, nowSeconds) } catch (_: Exception) {
+        val state = try { observed(plan.subscriptions, nowMs) } catch (_: Exception) {
             for (s in plan.subscriptions) {
                 val item = s.describe().put("result", "failed")
                 if (running) item.put("vpnAddresses", "unknown")
@@ -109,7 +206,7 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             return result
         }
         // Use the very same encrypted snapshot and time as the status rows.
-        // The only permitted maintenance is retiring elapsed cached addresses.
+        // Maintenance only retires elapsed addresses and stale counters.
         // Never start work, advance a request or expose a server identifier.
         val display = display(plan, activePlan.takeIf { running }, state, nowSeconds)
         for (s in plan.subscriptions) {
@@ -126,13 +223,33 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                 item.put("attemptedAtMs", it)
             }
             if (blocked != "denied") {
+                // Display a projected local time for the same delay used by
+                // WorkManager and admission. Never shift the actual timestamps.
+                val tick = elapsed()
+                val period = s.minutes * 60_000L
+                val knownClock = sameMode && row.clock("attempt") != null ||
+                    row.clock(s.dispatchKey) != null || !s.isPanel && row.clock("directAttempt") != null
+                // After a reboot the UI cannot infer an inherited longer
+                // reservation from the newly requested interval.
+                val inherited = row.interval(s.dispatchKey, period) > period ||
+                    !s.isPanel && row.interval("directAttempt", period) > period
+                if (knownClock || inherited) {
+                    val remaining = row.timing(s, nowMs, tick)?.delayMs ?: 0L
+                    if (nowMs in 1L..(253_402_300_799_999L - remaining))
+                        item.put("nextAttemptAtMs", if (remaining > 0) nowMs + remaining else 0L)
+                }
                 // A panel response can replace the last observation without
                 // granting a second direct call to the upstream provider.
                 if (!sameMode && !s.isPanel) {
                     val direct = row.optLong("directAttempt", 0L)
-                    val period = s.minutes * 60_000L
-                    if (direct in 1L..(253_402_300_799_999L - period) && (direct + period - 1L) / 1000L >= nowSeconds) {
-                        item.put("directAllowedAtMs", direct + period)
+                    if (inherited || row.clock("directAttempt") != null || row.clock(s.dispatchKey) != null) {
+                        val delay = row.timing(s, nowMs, tick)?.delayMs ?: 0L
+                        if (delay > 0 && nowMs in 1L..(253_402_300_799_999L - delay))
+                            item.put("directAllowedAtMs", nowMs + delay)
+                    } else {
+                        val span = row.interval("directAttempt", period)
+                        if (direct in 1L..(253_402_300_799_999L - span) && (direct + span - 1L) / 1000L >= nowSeconds)
+                            item.put("directAllowedAtMs", direct + span)
                     }
                 }
                 row.optLong(s.dispatchKey, 0L).takeIf { it > 0L }?.let {
@@ -142,6 +259,15 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                     item.put("effectiveUntilSeconds", it)
                 }
                 if (row.optBoolean("quotaBlocked")) item.put("quotaBlocked", true)
+                row.optJSONObject("usage")?.let { sample ->
+                    val duration = sample.getLong("validUntilMs") - sample.getLong("receivedAtMs")
+                    val end = sample.getLong("receivedElapsedMs") + duration
+                    item.put("usage", JSONObject().apply {
+                        for (name in listOf("used", "total", "observedAtMs", "receivedAtMs", "validUntilMs"))
+                            put(name, sample.get(name))
+                        put("validUntilElapsedMs", end)
+                    })
+                }
             }
             // Preserve a more precise refusal after a clock rollback. It
             // cannot carry a confirmed copy or release the expired projection.
@@ -161,19 +287,86 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         return result
     }
 
+    // Each elapsed observation belongs to one boot and its own wall stamp.
+    // A previous app version can replace the wall field without updating a
+    // companion clock. Never let a leftover clock date the replacement.
+    private fun JSONObject.witness(key: String): JSONObject? {
+        val stamp = optJSONObject(key + "Clock") ?: return null
+        if (stamp.optInt("boot", -1) < 0 || stamp.optLong("tick", -1L) < 0L ||
+            stamp.optLong("wall", -1L) != optLong(key, 0L)) return null
+        return stamp
+    }
+
+    private fun JSONObject.clock(key: String): Long? =
+        witness(key)?.takeIf { it.getInt("boot") == currentBoot }?.getLong("tick")
+
+    private fun JSONObject.attempt(key: String, wall: Long, tick: Long?, minutes: Int) {
+        put(key, wall)
+        put(key + "Minutes", minutes)
+        if (tick != null && tick >= 0L && currentBoot >= 0) {
+            put(key + "Clock", JSONObject().put("boot", currentBoot).put("wall", wall).put("tick", tick))
+        } else remove(key + "Clock")
+    }
+
+    // A replacement may lengthen an existing reservation but cannot shorten
+    // the interval already promised at dispatch or completion.
+    private fun JSONObject.interval(key: String, period: Long): Long {
+        val prior = optLong(key + "Minutes", 0L)
+        return if (prior in 60L..10080L) maxOf(period, prior * 60_000L) else period
+    }
+
+    private fun JSONObject.remaining(key: String, period: Long, wall: Long, tick: Long): Long? {
+        val at = optLong(key, 0L).takeIf { it > 0L } ?: return null
+        val stamp = clock(key)
+        // Rebooted and legacy attempts retain the previous wall-clock policy.
+        val age = when {
+            stamp != null -> if (tick >= stamp) tick - stamp else 0L
+            wall >= at -> wall - at
+            else -> 0L
+        }
+        return (interval(key, period) - age).coerceAtLeast(0L)
+    }
+
+    private fun replacement(state: JSONObject, plan: LocalRoutePlan, now: Long): JSONObject =
+        LocalSubscriptionGuards.replacement(state, plan.subscriptions) { old ->
+            // Inactive credentials need no timing data after the longest
+            // supported interval. Keep revocation, spent quota and expiry
+            // evidence until explicit renewal, even on a later reimport.
+            for (key in listOf("directAttempt", "pendingDirect", "pendingPanel")) {
+                if (old.has(key) && old.remaining(key, 10080L * 60_000L, now, elapsed()) == 0L) {
+                    old.remove(key)
+                    old.remove(key + "Clock")
+                    old.remove(key + "Minutes")
+                }
+            }
+            if (!old.optBoolean("quotaBlocked") && !old.has("until") && !old.has("expiredThrough")) {
+                // Outdated positive timestamps alone are not restrictions.
+                // Keep the entire age range accepted by the panel decoder.
+                for (field in listOf("directAt", "panelAt", "restrictionAt")) {
+                    if (old.optLong(field, 0L) < now - Int.MAX_VALUE.toLong()) old.remove(field)
+                }
+            }
+        }
+
     // Only an explicit revocation disables renewal. Base each interval on this
     // source's actual attempt, including failures, never on a sibling's wakeup.
-    private fun JSONObject.timing(source: LocalSubscription, now: Long): LocalSubscriptionTiming? {
+    private fun JSONObject.timing(source: LocalSubscription, now: Long, tick: Long = elapsed()): LocalSubscriptionTiming? {
         if (optString("result") == "denied") return null
-        val completed = if (optString("mode") == source.mode) optLong("attempt", 0L) else 0L
-        val direct = if (source.isPanel) 0L else optLong("directAttempt", 0L)
-        val last = maxOf(completed, optLong(source.dispatchKey, 0L), direct)
-        val first = last <= 0L
-        // Never grant another first attempt after a backward clock adjustment.
-        // Re-evaluate the clock after at most one source period.
-        val elapsed = if (now >= last) now - last else 0L
-        val delay = if (first) 0L else (source.minutes * 60_000L - elapsed).coerceAtLeast(0L)
-        return LocalSubscriptionTiming(source.index, source.minutes.toLong(), delay, first)
+        val period = source.minutes * 60_000L
+        val pending = remaining(source.dispatchKey, period, now, tick)
+        // Admission already satisfied every older fence for this mode, even
+        // one written by an older client or on the previous boot. A backward
+        // date correction cannot turn that superseded wall date into a new
+        // restriction after the process dies awaiting the current reply.
+        // The reservation itself still supersedes older attempts after
+        // reboot. Only the elapsed measurement requires a matching boot.
+        if (pending != null && witness(source.dispatchKey) != null)
+            return LocalSubscriptionTiming(source.index, source.minutes.toLong(), pending, false)
+        val completed = if (optString("mode") == source.mode) remaining("attempt", period, now, tick) else null
+        val direct = if (source.isPanel) null else remaining("directAttempt", period, now, tick)
+        val delay = maxOf(completed ?: 0L, pending ?: 0L, direct ?: 0L)
+        return LocalSubscriptionTiming(source.index, source.minutes.toLong(), delay,
+            completed == null && pending == null && direct == null)
     }
 
     private val LocalSubscription.dispatchKey get() = if (isPanel) "pendingPanel" else "pendingDirect"
@@ -181,27 +374,30 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     // Called at the HTTP write boundary under StateStore, after TLS. A stopped
     // process may never record a result. Keep the prior projection and limits,
     // and account for that single attempt even if its mode changes and returns.
-    fun admit(plan: LocalRoutePlan, index: Int, now: Long): Boolean {
-        require(now > 0L)
+    fun admit(plan: LocalRoutePlan, index: Int, now: Long, dispatchElapsedMs: Long? = null): Boolean {
+        require(now > 0L && (dispatchElapsedMs == null || dispatchElapsedMs >= 0L))
         val source = plan.subscriptions[index]
-        val state = observed(plan.subscriptions, now / 1000)
-        val row = state.entry(source)
-        if (row.timing(source, now)?.delayMs != 0L) return false
-        val clean = JSONObject()
-        for (s in plan.subscriptions) clean.put(s.id, if (s === source) row else state.entry(s))
-        row.put(source.dispatchKey, now)
+        val state = observed(plan.subscriptions, now)
+        val clean = replacement(state, plan, now)
+        val row = clean.getJSONObject(source.id)
+        if (row.timing(source, now, dispatchElapsedMs ?: elapsed())?.delayMs != 0L) return false
+        row.attempt(source.dispatchKey, now, dispatchElapsedMs, source.minutes)
         write(clean)
-        // Do not dispatch on an unconfirmed AtomicFile replacement.
-        return read().entry(source).optLong(source.dispatchKey, 0L) == now
+        // The same wall instant can recur. Both pieces of the reservation
+        // must survive the AtomicFile replacement before any request is sent.
+        val saved = read().entry(source)
+        return saved.optLong(source.dispatchKey, 0L) == now &&
+            saved.optInt(source.dispatchKey + "Minutes") == source.minutes &&
+            saved.clock(source.dispatchKey) == row.clock(source.dispatchKey)
     }
 
     fun schedule(plan: LocalRoutePlan, now: Long): List<LocalSubscriptionTiming> {
-        val state = observed(plan.subscriptions, now / 1000)
+        val state = observed(plan.subscriptions, now)
         return plan.subscriptions.mapNotNull { state.entry(it).timing(it, now) }
     }
 
     fun poll(source: LocalSubscription, now: Long): LocalSubscriptionPoll? {
-        val row = observed(listOf(source), now / 1000).entry(source)
+        val row = observed(listOf(source), now).entry(source)
         return LocalSubscriptionPoll(row.timing(source, now) ?: return null, row.optLong("until", 0L))
     }
 
@@ -211,10 +407,11 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
         return if (row.timing(source, now)?.delayMs == 0L) row.optLong("until", 0L) else null
     }
 
-    fun project(plan: LocalRoutePlan, nowSeconds: Long = System.currentTimeMillis() / 1000): LocalRoutePlan {
+    fun project(plan: LocalRoutePlan, nowSeconds: Long? = null): LocalRoutePlan {
         if (plan.subscriptions.isEmpty()) return plan
-        val state = observed(plan.subscriptions, nowSeconds)
-        return project(plan, patches(plan, state, nowSeconds)).plan
+        val now = millis(nowSeconds)
+        val state = observed(plan.subscriptions, now)
+        return project(plan, patches(plan, state, now / 1000)).plan
     }
 
     private fun patches(plan: LocalRoutePlan, state: JSONObject, nowSeconds: Long): Map<Int, Map<String, String>> {
@@ -304,14 +501,19 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
     }
 
     fun record(plan: LocalRoutePlan, index: Int, update: LocalSubscriptionRefresh.Observation,
-               selected: LocalRoutePlan? = plan) =
+               selected: LocalRoutePlan? = plan, maintenanceAtMs: Long = update.at) =
         record(plan, index, update.result, update.at, update.expiry, update.patch, update.quotaVerified,
-            update.evidenceTimeMs, update.bounds, update.reportedExpiry, selected)
+            update.evidenceTimeMs, update.bounds, update.reportedExpiry, selected, update.usage, maintenanceAtMs,
+            update.attemptElapsedMs)
 
     fun record(plan: LocalRoutePlan, index: Int, result: String, now: Long,
                expiry: Long = 0, patch: Map<String, String>? = null, quotaVerified: Boolean = false,
                evidenceTimeMs: Long? = null, bounds: LocalSubscriptionRefresh.Bounds? = null,
-               reportedExpiry: Long = 0, selected: LocalRoutePlan? = plan) {
+               reportedExpiry: Long = 0, selected: LocalRoutePlan? = plan,
+               usage: LocalSubscriptionRefresh.Usage? = null, maintenanceAtMs: Long = now,
+               attemptElapsedMs: Long? = null) {
+        require(attemptElapsedMs == null || attemptElapsedMs >= 0L)
+        val maintenanceTick = if (usage == null) 0L else elapsed()
         val source = plan.subscriptions[index]
         require(result in setOf("ok", "changed", "failed", "denied", "expired", "exhausted"))
         require((patch != null) == (result == "ok") && now > 0 && expiry >= 0)
@@ -321,22 +523,35 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             require(bounds.quotaAt in 0L..now && bounds.expiryAt in 0L..now)
             require(evidenceTimeMs == minOf(bounds.quotaAt, bounds.expiryAt))
         }
-        val state = read()
-        val clean = JSONObject()
-        // Discard all previous source scopes on the next commit.
+        val clean = replacement(read(), plan, maintenanceAtMs)
         for (s in plan.subscriptions) {
-            val current = state.entry(s)
-            current.retireExpired(now / 1000)
-            clean.put(s.id, current)
+            val current = clean.getJSONObject(s.id)
+            // Observation time belongs to this slot alone. Siblings may have
+            // finished in the opposite order while this writer awaited the lock.
+            current.retireExpired(if (s.index == index) now else maintenanceAtMs)
         }
-        val row = clean.entry(source)
+        val row = clean.getJSONObject(source.id)
         require(row.optString("result") != "denied")
-        // A reply belongs to exactly one mode. Keep a newer dispatch fence
-        // if the wall clock moved backwards while the request was in flight.
-        if (now >= row.optLong(source.dispatchKey, 0L)) row.remove(source.dispatchKey)
+        // A reply can release only a reservation for its own mode.
+        val dispatched = row.clock(source.dispatchKey)
+        val finished = if (attemptElapsedMs != null && dispatched != null)
+            attemptElapsedMs >= dispatched else now >= row.optLong(source.dispatchKey, 0L)
+        if (finished) {
+            row.remove(source.dispatchKey)
+            row.remove(source.dispatchKey + "Clock")
+            row.remove(source.dispatchKey + "Minutes")
+        }
         val priorDirect = if (row.optString("mode") == LocalSubscription.DIRECT) row.optLong("attempt", 0L) else 0L
-        val latestDirect = maxOf(priorDirect, row.optLong("directAttempt", 0L), if (source.isPanel) 0L else now)
-        if (latestDirect > 0L) row.put("directAttempt", latestDirect)
+        val lastDirect = row.optLong("directAttempt", 0L)
+        if (!source.isPanel && attemptElapsedMs != null && currentBoot >= 0) {
+            // A successful panel read must not erase the provider's cooldown.
+            val older = row.clock("directAttempt")
+            if (older == null || attemptElapsedMs >= older)
+                row.attempt("directAttempt", now, attemptElapsedMs, source.minutes)
+        } else if (priorDirect > lastDirect || !source.isPanel && now >= lastDirect) {
+            val original = if (source.isPanel) row.clock("attempt") else null
+            row.attempt("directAttempt", maxOf(priorDirect, if (source.isPanel) 0L else now), original, source.minutes)
+        }
         val expiredThrough = row.optLong("expiredThrough", 0L)
         val previous = row.optLong("until", 0)
         val shortens = expiry > 0 && (previous == 0L || expiry < previous)
@@ -367,6 +582,8 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                     row.put("quotaBlocked", true)
                     row.remove("addresses")
                     row.noteRestriction(bounds.quotaAt)
+                    row.replaceUsage(usage.takeIf { bounds.quotaAt > renewAfter }, source, now, true,
+                        maintenanceAtMs, maintenanceTick)
                 }
                 if (bounds.expiryAt > projectionAt && confirmsLimit) {
                     row.put("until", expiry)
@@ -375,9 +592,11 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
                 }
             }
             val comparable = clockValid && observed in 1L..floor
-            row.put("attempt", now).put("mode", source.mode)
-                .put("result", if (comparable) "panel_stale" else "panel_unverified")
-            row.retireExpired(now / 1000)
+            if (!clockValid || !comparable && (bounds == null || bounds.quotaAt <= projectionAt))
+                row.remove("usage")
+            row.attempt("attempt", now, attemptElapsedMs, source.minutes)
+            row.put("mode", source.mode).put("result", if (comparable) "panel_stale" else "panel_unverified")
+            row.retireExpired(maintenanceAtMs)
             return write(clean)
         }
         // An omitted expiry or inherited ceiling can look usable again
@@ -426,8 +645,18 @@ internal class LocalSubscriptionJournal(directory: File, private val key: () -> 
             rejected -> "failed"
             else -> result
         }
-        row.put("attempt", now).put("mode", source.mode).put("result", status)
-        row.retireExpired(now / 1000)
+        // A late panel read cannot relabel a newer direct sample. Keep
+        // counters only for the same accepted projection or confirmed block.
+        val measured = when {
+            !clockValid -> null
+            status == "ok" && quotaVerified -> usage
+            result == "exhausted" && (!source.isPanel || (bounds?.quotaAt ?: observed) > renewAfter) -> usage
+            else -> null
+        }
+        row.replaceUsage(measured, source, now, status == "exhausted", maintenanceAtMs, maintenanceTick)
+        row.attempt("attempt", now, attemptElapsedMs, source.minutes)
+        row.put("mode", source.mode).put("result", status)
+        row.retireExpired(maintenanceAtMs)
         write(clean)
     }
 }

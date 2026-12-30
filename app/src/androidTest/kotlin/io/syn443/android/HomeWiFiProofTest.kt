@@ -3,6 +3,8 @@ package io.syn443.android
 import io.syn443.android.vpn.HomeProofScope
 import io.syn443.android.vpn.HomeWiFiHandshake
 import io.syn443.android.vpn.HomeWiFiMonitor
+import io.syn443.android.vpn.LocalHomeProjection
+import io.syn443.android.vpn.PhysicalDnsQueries
 import io.syn443.policy.HomeWiFiProof
 import io.syn443.policy.Policy
 import io.syn443.recovery.RouteScope
@@ -79,5 +81,101 @@ class HomeWiFiProofTest {
         now+=30000;val retry=checkNotNull(state.begin(scope));retry.cancel={}
         state.observe(scope.copy(revision=6));state.finish(retry,true,now)
         assertEquals(0L,state.deadline(scope));assertEquals(0L,state.deadline(scope.copy(revision=6)))
+    }
+
+    @Test fun localTlsExpiryRetiresLateSuccessBeforeTimerAndAllowsFreshFallback() {
+        val scope = HomeProofScope(RouteScope(1, 2, 0, "local", "config"), 4, 0, "local", 0)
+        for (first in listOf("callback", "binder", "tick")) {
+            var uptime = 500L
+            var sleep = 0L
+            val elapsed = { uptime + sleep }
+            val projection = LocalHomeProjection(elapsed)
+            val home = projection.monitor
+            home.observe(scope)
+            projection.finish(checkNotNull(home.begin(scope)), true, elapsed())
+            assertTrue(projection.launch(home.deadline(scope)))
+            val deadline = projection.captureDeadline()
+            uptime += HomeWiFiMonitor.REFRESH_MS
+            val pending = checkNotNull(home.begin(scope))
+            val observed = elapsed() // successful handshake, delivery still queued
+            val nextTimer = uptime + 1_000L
+            sleep = deadline - observed
+            assertEquals(deadline, elapsed())
+            assertTrue(uptime < nextTimer)
+            when (first) {
+                "binder" -> assertFalse(projection.allows())
+                "tick" -> assertTrue(projection.expired())
+            }
+            // This observation would still be young enough for the monitor alone.
+            projection.finish(pending, true, observed)
+            assertTrue(pending.retired)
+            assertEquals(0L, home.deadline(scope))
+            assertFalse(projection.retain(observed + HomeWiFiMonitor.VALID_MS))
+            assertFalse(projection.allows())
+
+            // Same handle, new fallback projection. A fresh check can promote
+            // it only by requesting another render after the worker exits.
+            home.observe(scope)
+            val fresh = checkNotNull(home.begin(scope))
+            assertFalse(projection.launch(home.deadline(scope)))
+            assertTrue(projection.allows())
+            assertFalse(projection.allows(deadline))
+            projection.finish(fresh, true, elapsed())
+            assertFalse(projection.retain(home.deadline(scope)))
+            assertTrue(projection.launch(home.deadline(scope)))
+            assertTrue(projection.allows())
+        }
+    }
+
+    @Test fun localDnsUsesOriginalDeadlineAcrossRenewalAndIgnoresUnscopedModes() {
+        var uptime = 500L
+        var sleep = 0L
+        val elapsed = { uptime + sleep }
+        val projection = LocalHomeProjection(elapsed)
+        val home = projection.monitor
+        val scope = HomeProofScope(RouteScope(1, 2, 0, "local", "config"), 4, 0, "local", 0)
+        val dns = PhysicalDnsQueries(elapsedMillis = elapsed)
+        val answer = ByteArray(12)
+        fun exchange(captured: Long, onCleanup: () -> Unit = {}) =
+            dns.exchange({ projection.allows(captured) }) { signal, result ->
+                signal.setOnCancelListener { onCleanup() }
+                result.complete(answer)
+            }
+
+        // SSID-only has no TLS deadline even after a long suspend.
+        assertFalse(projection.launch(0L))
+        val unrestricted = projection.captureDeadline()
+        sleep += 2 * HomeWiFiMonitor.VALID_MS
+        assertTrue(projection.retain(0L))
+        assertArrayEquals(answer, exchange(unrestricted))
+
+        home.observe(scope)
+        projection.finish(checkNotNull(home.begin(scope)), true, elapsed())
+        assertTrue(projection.launch(home.deadline(scope)))
+        uptime += HomeWiFiMonitor.VALID_MS - 1
+        val original = projection.captureDeadline()
+        assertArrayEquals(answer, exchange(original))
+        assertThrows(IllegalStateException::class.java) {
+            exchange(original) {
+                projection.finish(checkNotNull(home.begin(scope)), true, elapsed())
+                assertTrue(projection.retain(home.deadline(scope)))
+                sleep++ // only one millisecond of the DNS budget, exactly the old TLS deadline
+            }
+        }
+        assertEquals(original, elapsed())
+        assertFalse(projection.allows(original))
+        assertTrue(projection.captureDeadline() > original)
+        assertArrayEquals(answer, exchange(projection.captureDeadline()))
+
+        // An ordinary negative result still preserves the monitor's retry delay.
+        uptime += HomeWiFiMonitor.REFRESH_MS
+        projection.finish(checkNotNull(home.begin(scope)), false, elapsed())
+        assertFalse(projection.retain(home.deadline(scope)))
+        assertTrue(projection.expired())
+        home.observe(scope)
+        assertNull(home.begin(scope))
+        assertFalse(projection.launch(home.deadline(scope)))
+        sleep += 2 * HomeWiFiMonitor.VALID_MS
+        assertArrayEquals(answer, exchange(projection.captureDeadline()))
     }
 }

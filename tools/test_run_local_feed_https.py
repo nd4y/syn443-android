@@ -20,7 +20,7 @@ HWID = b"X-HWID: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 AUTH = b"Authorization: Bearer " + TOKEN
 PANEL = (b"GET /v1/local/addresses HTTP/1.1\r\nHost: panel.example.invalid:24317\r\n"
          b"Connection: close\r\nAccept-Encoding: gzip\r\nAccept: application/json\r\n"
-         b"User-Agent: SYN443-Address/1\r\n" + AUTH + b"\r\n\r\n")
+         b"User-Agent: SYN443-Address/1\r\nSYN443-Accept-Usage: v1\r\n" + AUTH + b"\r\n\r\n")
 DIRECT = (b"GET /source HTTP/1.1\r\nHost: access.example.invalid:24317\r\nConnection: close\r\n"
           b"Accept-Encoding: gzip\r\nAccept: */*\r\nUser-Agent: SYN443-Subscription/1\r\n" + HWID + b"\r\n\r\n")
 OK = b"INSTRUMENTATION_RESULT: localFeed=ok\r\nINSTRUMENTATION_CODE: -1\r\n"
@@ -83,9 +83,11 @@ class LocalFeedHttpsTest(unittest.TestCase):
             if step == 1:
                 self.assertIn("Content-Type: text/plain", lines)
                 self.assertIn("Content-Encoding: gzip", lines)
+                self.assertIn("Subscription-Userinfo: upload=5; download=7; total=20", lines)
                 self.assertEqual(gzip.decompress(body), (material.replace("@_", "@8.8.8.8") + "\n").encode())
             else:
                 self.assertIn("Content-Type: application/json", lines)
+                self.assertNotIn(b"Subscription-Userinfo", headers)
                 address = "9.9.9.9" if step == 3 else "1.1.1.1"
                 self.assertEqual(json.loads(body), {"version": 1, "exits": [{"key": key, "server": address}]})
             if step < 2:
@@ -93,6 +95,8 @@ class LocalFeedHttpsTest(unittest.TestCase):
             else:
                 self.assertIn("SYN443-Feed-Access: v1;quota=ok;expires=0", lines)
                 self.assertIn("SYN443-Feed-Age-Ms: " + ("60000" if step == 2 else "0"), lines)
+                usage = "3;total=20;ageMs=60000" if step == 2 else "19;total=20;ageMs=0"
+                self.assertIn("SYN443-Feed-Usage: v1;used=" + usage, lines)
 
     def test_wrong_origin_order_path_and_cross_origin_credentials_rejected(self):
         for step, data in (
@@ -102,6 +106,10 @@ class LocalFeedHttpsTest(unittest.TestCase):
             (0, PANEL.replace(TOKEN, TOKEN + b"=")), (1, DIRECT.replace(HWID, AUTH)),
             (0, PANEL.replace(AUTH, AUTH + b"\r\n" + HWID)), (1, DIRECT.replace(HWID, HWID + b"\r\n" + AUTH)),
             (0, PANEL.replace(AUTH, AUTH + b"\r\n" + AUTH.lower())),
+            (0, PANEL.replace(b"SYN443-Accept-Usage: v1\r\n", b"")),
+            (0, PANEL.replace(b"Usage: v1", b"Usage: v2")),
+            (0, PANEL.replace(AUTH, AUTH + b"\r\nSYN443-Accept-Usage: v1")),
+            (1, DIRECT.replace(HWID, HWID + b"\r\nSYN443-Accept-Usage: v1")),
             (1, DIRECT.replace(HWID, HWID + b"\r\nCookie: synthetic")),
             (0, PANEL.replace(b"gzip", b"identity")), (1, DIRECT.replace(b"close", b"keep-alive")),
             (1, DIRECT.replace(b"gzip", b"gzip, identity")), (1, DIRECT.replace(b"gzip", b"br")),

@@ -6,10 +6,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
@@ -299,6 +304,133 @@ class LocalSubscriptionControlsTest {
         ui.runOnIdle { assertTrue(changes.isEmpty()) }
     }
 
+    @Test fun providerUsageShowsOnlyFreshConsistentSubscriptionAmounts() {
+        val base = 1_800_000_000_000L
+        var now = base
+        val started = 5_000_000L
+        var tick = started
+        val observed = base - 180_000L
+        val date = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.ROOT)
+            .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(observed))
+        fun row(index: Int, result: String = "ok", used: String = "1250000000", total: String = "2000000000",
+                until: Long = base + 600_000L) = source(index, if (index == 1) "direct" else "panel", result, base)
+            .put("usage", JSONObject().put("used", used).put("total", total).put("observedAtMs", observed)
+                .put("receivedAtMs", base - 1_000L).put("validUntilMs", until)
+                .put("validUntilElapsedMs", started + (until - base)))
+        fun node(index: Int, field: String) = ui.onNodeWithTag("local-subscription-$index-$field")
+        fun hidden(index: Int) {
+            for (field in listOf("usage", "remaining", "usage-time")) node(index, field).assertDoesNotExist()
+        }
+        val panel = row(0, until = base + 4_000L).put("effectiveUntilSeconds", base / 1000 + 4)
+        val spent = row(1, "exhausted", "13", "10").put("quotaBlocked", true)
+        sources.value = JSONArray().put(panel).put(spent)
+        ui.setContent {
+            Syn443Theme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                        LocalSubscriptionControls(sources.value, digest, writable = true, showVpnAddresses = false,
+                            usageClock = { now }, usageElapsed = { tick }) { changes.add(it) }
+                    }
+                }
+            }
+        }
+        ui.onAllNodesWithText("Данные провайдера по всей подписке").assertCountEquals(2)
+        node(0, "usage").performScrollTo().assertIsDisplayed().assertTextEquals("Использовано 1,25 ГБ из 2 ГБ")
+            .assertContentDescriptionEquals("Использовано 1250000000 байт из 2000000000 байт")
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+        node(0, "usage-time").assertTextEquals("Показание от $date")
+        node(1, "usage").assertTextEquals("Использовано 13 Б из 10 Б")
+        node(1, "remaining").assertTextEquals("Осталось 0 Б")
+        node(1, "result").assertTextEquals("Лимит трафика исчерпан")
+        node(1, "quota").assertDoesNotExist()
+
+        // No snapshot change or VPN polling. Only the first item expires.
+        ui.runOnIdle { now = base + 4_000L }
+        ui.mainClock.advanceTimeBy(4_100L)
+        hidden(0)
+        node(1, "remaining").assertTextEquals("Осталось 0 Б")
+        val unlimited = row(1, "waiting", "0", "0")
+        val large = row(0, "panel_stale", "18446744073709551614", "18446744073709551615")
+            .put("effectiveUntilSeconds", 9_007_199_254_740_991L)
+        ui.runOnIdle { sources.value = JSONArray().put(unlimited).put(large) }
+        node(1, "usage").assertTextEquals("Использовано 0 Б")
+        node(1, "remaining").assertTextEquals("Лимит не указан")
+        node(0, "usage").assertContentDescriptionEquals(
+            "Использовано 18446744073709551614 байт из 18446744073709551615 байт")
+        node(0, "remaining").assertTextEquals("Осталось 1 Б")
+        val switching = row(0).apply { remove("result") }
+        ui.runOnIdle {
+            now = base + 2_000L // Still after receipt, but earlier than the previous display.
+            sources.value = JSONArray().put(switching)
+        }
+        hidden(0)
+        ui.runOnIdle {
+            now = base + 5_000L
+            // Binder delivers parsed JSON, not the same JSONObject instance.
+            // Reusing the instance here would not update the Compose state.
+            val same = JSONArray().put(switching)
+            assertEquals(sources.value, same)
+            val fresh = JSONArray(same.toString())
+            assertNotEquals(sources.value, fresh)
+            sources.value = fresh
+        }
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+
+        // No new sample at all. Stay hidden during rollback and restore
+        // locally when both clocks permit this exact reading again.
+        ui.runOnIdle {
+            now = base + 2_000L
+            tick = started + 9_000L
+            sources.value = JSONArray(sources.value.toString())
+        }
+        hidden(0)
+        ui.runOnIdle { now = base + 4_000L; tick += 2_000L }
+        ui.mainClock.advanceTimeBy(2_000L)
+        hidden(0)
+        ui.runOnIdle { now = base + 5_000L; tick += 1_000L }
+        ui.mainClock.advanceTimeBy(1_100L)
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+
+        fun malformed(field: String, value: Any) = row(0).apply { getJSONObject("usage").put(field, value) }
+        val invalid = listOf(
+            row(0, "denied"), row(0, "expired"), row(0, "failed"), row(0, "panel_unverified"),
+            row(0, "exhausted").put("quotaBlocked", true), row(0, "ok", "10", "10"),
+            row(0, "exhausted", "10", "10"), row(0).put("quotaBlocked", "false"),
+            row(0).put("effectiveUntilSeconds", base / 1000 + 6), row(0).put("effectiveUntilSeconds", Long.MAX_VALUE),
+            row(0).put("minutes", "60"), row(0, until = now),
+            malformed("used", 1), malformed("used", "01"), malformed("total", "+9"),
+            malformed("total", "18446744073709551616"), malformed("observedAtMs", base),
+            malformed("observedAtMs", 0), malformed("receivedAtMs", now + 1), malformed("receivedAtMs", "1"),
+            malformed("validUntilMs", observed + 3_600_001L), malformed("validUntilMs", now.toDouble()),
+            malformed("validUntilElapsedMs", 0), malformed("validUntilElapsedMs", "1"),
+            malformed("validUntilElapsedMs", started + 700_000L),
+            malformed("url", "private-source"),
+        )
+        for (batch in invalid.chunked(4)) {
+            ui.runOnIdle {
+                sources.value = JSONArray().apply {
+                    batch.forEachIndexed { index, item -> put(item.put("index", index)) }
+                }
+            }
+            node(0, "summary").assertExists()
+            ui.onAllNodesWithText("Данные провайдера по всей подписке").assertCountEquals(0)
+            ui.onAllNodesWithText("Использовано ", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        }
+        // The wall clock moved back during sleep, but still looks newer
+        // than the last visible timestamp. Elapsed time ends this receipt.
+        ui.runOnIdle {
+            now = base + 9_000L
+            tick = started + 595_000L
+            sources.value = JSONArray().put(row(0))
+        }
+        node(0, "remaining").assertTextEquals("Осталось 750 МБ")
+        ui.runOnIdle { tick = started + 600_000L }
+        ui.mainClock.advanceTimeBy(5_100L)
+        hidden(0)
+        ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
     @Test fun manualRefreshTargetsOneEligibleSourceWithoutEditingThePlan() {
         val requests = mutableListOf<Bundle>()
         val request: (Bundle) -> Unit = { requests.add(it) }
@@ -361,6 +493,18 @@ class LocalSubscriptionControlsTest {
             node(0, "refresh").assertDoesNotExist()
             node(0, "refresh-status").assertDoesNotExist()
         }
+        // A wall-clock correction must not resurrect the stale request date.
+        ui.runOnIdle {
+            sources.value = JSONArray().put(direct().put("manualRefresh", "early")
+                .put("attemptedAtMs", at + 86_400_000L).put("unconfirmedAtMs", at + 99_000L)
+                .put("nextAttemptAtMs", at))
+        }
+        node(1, "refresh-status").performScrollTo().assertTextContains(time, substring = true)
+        ui.runOnIdle {
+            sources.value = JSONArray().put(direct().put("manualRefresh", "early")
+                .put("attemptedAtMs", at + 86_400_000L).put("nextAttemptAtMs", 0L))
+        }
+        node(1, "refresh-status").performScrollTo().assertTextEquals("Интервал обновления прошёл. Можно повторить запрос.")
         ui.runOnIdle {
             sources.value = JSONArray().put(direct().put("directAllowedAtMs", at)
                 .put("unconfirmedAtMs", at - 3_600_000L))
@@ -386,6 +530,148 @@ class LocalSubscriptionControlsTest {
         ui.runOnIdle { available.value = false }
         node(0, "refresh").assertDoesNotExist()
         ui.onAllNodesWithText("private", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    private fun installed(rows: JSONArray) = JSONObject().put("ok", true).put("available", true)
+        .put("writable", true).put("installed", true).put("digest", digest).put("subscriptions", rows)
+
+    private var clockEvent: (() -> Unit)? = null
+
+    private fun routes(wallMs: () -> Long, call: suspend (String, Bundle?) -> JSONObject) {
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    LocalRouteControls(Uri.EMPTY, current = true, generation = 7L, desiredOn = false,
+                        revision = digest, wallMs = wallMs, subscriptionCall = call,
+                        observeClock = { notifyClock ->
+                            DisposableEffect(notifyClock) {
+                                clockEvent = notifyClock
+                                onDispose { clockEvent = null }
+                            }
+                        },
+                        legacyImport = { fail("unexpected import") })
+                }
+            }
+        }
+    }
+
+    @Test fun shortManualReplyRestartsStatusReadsForTheRequestedSlot() {
+        val at = 1_800_000_000_000L
+        var reads = 0
+        var requests = 0
+        var finished = false
+        routes({ at }) { action, extras ->
+            // No suspension between click and reply. Compose can miss both
+            // transitions of busy, so the reply itself must re-arm status.
+            when (action) {
+                "state" -> {
+                    assertNull(extras)
+                    reads++
+                }
+                "refresh-subscription" -> {
+                    requests++
+                    val input = checkNotNull(extras)
+                    assertEquals(7L, input.getLong("generation"))
+                    assertEquals(1, input.getInt("index"))
+                    assertEquals("direct", input.getString("mode"))
+                    assertEquals(digest, input.getString("digest"))
+                }
+                else -> error("unexpected command")
+            }
+            val direct = source(1, "direct", if (finished) "failed" else "ok", at)
+            if (requests > 0) direct.put("manualRefresh", if (finished) "recorded" else "running")
+            installed(JSONArray().put(direct).put(source(0, "panel", "ok", at)))
+        }
+        val refresh = ui.onNodeWithTag("local-subscription-1-refresh").performScrollTo().assertIsEnabled()
+        val feedback = ui.onNodeWithTag("local-subscription-1-refresh-status")
+        ui.runOnIdle { assertEquals(1, reads) }
+        try {
+            ui.mainClock.autoAdvance = false
+            refresh.performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+            ui.mainClock.advanceTimeBy(160L)
+            feedback.assertTextEquals("Проверяем адреса…")
+            refresh.assertIsNotEnabled()
+            ui.onNodeWithTag("local-subscription-0-refresh").assertIsEnabled()
+            ui.runOnIdle {
+                assertEquals(1, requests)
+                assertEquals(2, reads)
+                finished = true
+            }
+            ui.mainClock.advanceTimeBy(1_600L)
+            feedback.assertTextEquals("Ручная проверка завершена.")
+            refresh.assertIsEnabled()
+            ui.onNodeWithTag("local-subscription-1-result").assertTextEquals("Не удалось обновить подписку")
+            ui.onNodeWithTag("local-subscription-0-result").assertTextEquals("Подписка обновлена")
+            ui.onNodeWithTag("local-subscription-0-refresh-status").assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(40_000L)
+            ui.runOnIdle {
+                assertEquals(1, requests)
+                assertEquals(3, reads)
+            }
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges() {
+        val base = 1_800_000_000_000L
+        val first = base + 4_000L
+        val second = base + 12_000L
+        // The wall clock moves backwards during the very first read,
+        // before there is a displayed source or clock-event subscription.
+        var now = second + 1
+        val reads = mutableListOf<Long>()
+        routes({ now }) { action, extras ->
+            assertEquals("state", action)
+            assertNull(extras)
+            if (reads.isEmpty()) now = base
+            reads.add(now)
+            val a = source(0, "panel", if (now >= first) "expired" else "ok", base)
+                .put("effectiveUntilSeconds", first / 1000)
+            val b = source(1, "direct", if (now >= second) "expired" else "ok", base)
+                .put("effectiveUntilSeconds", second / 1000)
+            // A simultaneous expiry must share the same local read. A denial
+            // and an unrepresentable bound must never schedule work.
+            val spent = source(2, result = if (now >= first) "expired" else "exhausted", at = base)
+                .put("effectiveUntilSeconds", first / 1000).put("quotaBlocked", true)
+            val revoked = source(3, result = "denied").put("effectiveUntilSeconds", base / 1000 + 1)
+            val failed = source(4, result = "failed").put("effectiveUntilSeconds", Long.MAX_VALUE)
+            installed(JSONArray().put(b).put(a).put(spent).put(revoked).put(failed))
+        }
+        fun node(slot: Int, field: String = "result") = ui.onNodeWithTag("local-subscription-$slot-$field")
+        node(0).assertTextEquals("Подписка обновлена")
+        node(2).assertTextEquals("Лимит трафика исчерпан")
+        // A denied slot has an earlier timestamp. It must not wake the reader.
+        ui.runOnIdle { now = base + 1_000L }
+        ui.mainClock.advanceTimeBy(1_100L)
+        ui.runOnIdle {
+            assertEquals(listOf(base), reads)
+            now = base - 2_000L
+        }
+        ui.mainClock.advanceTimeBy(3_100L)
+        // The original alarm fired early after rollback. Wait for the
+        // remaining six seconds without reading or fabricating expiry.
+        ui.runOnIdle { assertEquals(listOf(base), reads); now = first }
+        node(0).assertTextEquals("Подписка обновлена")
+        ui.mainClock.advanceTimeBy(6_100L)
+        ui.runOnIdle { assertEquals(listOf(base, first), reads) }
+        node(0).assertTextEquals("Срок подписки истёк")
+        node(1).assertTextEquals("Подписка обновлена")
+        node(2).assertTextEquals("Срок подписки истёк")
+        node(2, "quota").assertTextEquals("Лимит трафика исчерпан")
+        node(3).assertTextEquals("Доступ к подписке запрещён")
+        node(3, "refresh").assertDoesNotExist()
+        node(4).assertTextEquals("Не удалось обновить подписку")
+        // A wall-clock jump must not wait for the remaining eight seconds.
+        ui.runOnIdle {
+            now = second
+            checkNotNull(clockEvent).invoke()
+        }
+        ui.mainClock.advanceTimeBy(160L)
+        node(1).assertTextEquals("Срок подписки истёк")
+        ui.mainClock.advanceTimeBy(60_000L)
+        ui.runOnIdle {
+            assertEquals(listOf(base, first, second), reads)
+            assertNull(clockEvent)
+        }
     }
 
     @Test fun localRefreshButtonNamesTheStatusOnly() {

@@ -23,6 +23,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -139,6 +140,8 @@ internal class LocalSubscriptionCommands {
 internal object LocalSubscriptionWork {
     private const val LEGACY = "local-subscription-refresh"
     private const val PREFIX = "$LEGACY-v2-"
+    private const val FIRST_JITTER_MS = 60_000L
+    private const val COMMIT_TOLERANCE_MS = 30_000L
     private val slots = 0 until LocalSubscription.MAX_SOURCES
     private val commands = LocalSubscriptionCommands()
     // Debug-only same-UID observation. An existing pair of jobs can look
@@ -169,10 +172,22 @@ internal object LocalSubscriptionWork {
     }
 
     internal sealed interface Operation
-    internal class Install(val timing: LocalSubscriptionTiming, val policy: ExistingPeriodicWorkPolicy) : Operation
+    internal class Install(val timing: LocalSubscriptionTiming, val policy: ExistingPeriodicWorkPolicy) : Operation {
+        // Draw once, only for new work before the provider has ever been contacted.
+        // UPDATE keeps the existing worker's calendar, including retries.
+        val initialDelayMs = if (timing.firstAttempt && timing.delayMs == 0L && policy != ExistingPeriodicWorkPolicy.UPDATE)
+            Random.nextLong(1L, FIRST_JITTER_MS + 1L) else timing.delayMs
+    }
     internal class Cancel(val id: UUID) : Operation
     internal enum class Outcome { APPLIED, STALE, FAILED }
     internal class Changes(val installs: List<Install>, val retire: List<UUID>, val legacy: List<UUID>)
+
+    private fun waitingForFirstRead(job: WorkInfo, timing: LocalSubscriptionTiming, now: Long): Boolean =
+        timing.firstAttempt && timing.delayMs == 0L &&
+            job.state == WorkInfo.State.ENQUEUED && job.runAttemptCount == 0 &&
+            job.periodicityInfo?.repeatIntervalMillis == TimeUnit.MINUTES.toMillis(timing.minutes) &&
+            job.initialDelayMillis in 1L..FIRST_JITTER_MS &&
+            job.nextScheduleTimeMillis - now in 1L..(job.initialDelayMillis + COMMIT_TOLERANCE_MS)
 
     internal fun changes(desired: List<LocalSubscriptionTiming>, existing: List<WorkInfo>, now: Long,
                          hints: LocalSubscriptionCommands.Hints = LocalSubscriptionCommands.Hints()): Changes {
@@ -196,6 +211,8 @@ internal object LocalSubscriptionWork {
                 // An early worker is about to finish. Re-arm only that UUID's
                 // slot for the remainder instead of losing a full period.
                 hints.early[slot] == job.id -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+                // A restart or mode edit must not draw a new delay for an existing first read.
+                waitingForFirstRead(job, timing, now) -> continue
                 slot in hints.edited -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
                 // A crash between saving the mode and scheduling it can leave a
                 // delayed job. Preserve running, network-waiting and retry jobs.
@@ -204,7 +221,7 @@ internal object LocalSubscriptionWork {
                 // Tolerate WorkManager commit latency to avoid continuous rearming.
                 job.state == WorkInfo.State.ENQUEUED && job.runAttemptCount == 0 &&
                     job.nextScheduleTimeMillis > now && (timing.firstAttempt ||
-                    job.nextScheduleTimeMillis - now > timing.delayMs + 30_000L) ->
+                    job.nextScheduleTimeMillis - now > timing.delayMs + COMMIT_TOLERANCE_MS) ->
                     ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
                 job.periodicityInfo?.repeatIntervalMillis != TimeUnit.MINUTES.toMillis(timing.minutes) ->
                     ExistingPeriodicWorkPolicy.UPDATE
@@ -220,7 +237,7 @@ internal object LocalSubscriptionWork {
         val request = PeriodicWorkRequestBuilder<LocalSubscriptionWorker>(timing.minutes, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
-            .setInitialDelay(timing.delayMs, TimeUnit.MILLISECONDS)
+            .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
             .setInputData(input(app))
             .addTag(tag)
             .build()
@@ -270,11 +287,11 @@ internal object LocalSubscriptionWork {
                 jobs.addListener({
                     try {
                         val existing = jobs.get()
-                        val now = System.currentTimeMillis()
-                        val (target, desired) = store.serialized {
+                        val (target, desired, now) = store.serialized {
                             val live = store.subscriptionTarget()
-                            val schedule = if (live == null) emptyList() else store.subscriptionSchedule(live, now)
-                            live to schedule
+                            val at = System.currentTimeMillis()
+                            val schedule = if (live == null) emptyList() else store.subscriptionSchedule(live, at)
+                            Triple(live, schedule, at)
                         }
                         applyChanges(changes(desired, existing, now, hints), {
                             LifecycleAccess.unlocked(app) &&

@@ -31,7 +31,7 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 36, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 40, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)

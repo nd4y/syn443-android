@@ -1,5 +1,140 @@
 # Testing and release gates
 
+## Source usage and scheduling
+
+Exercise a second import with an unrelated routing change. Verify isolation
+of approved addresses, usage and success times from direct dispatch limits,
+source-specific revocation and renewal evidence. Include a lost reply,
+credential rotation on either side, a skipped profile, reordered slots, a
+shorter requested interval and reboot. Upgrade a legacy encrypted record
+twice and verify both interrupted replacement and the original projection.
+Check the manual deadline after reboot, repeated replacement with inactive
+timers and a damaged cache when switching to an offline profile. A revoked
+reader must retain its denial while the replacement observes a provider
+expiry. A new reservation admitted after clock rollback must supersede the
+old interval even if the device reboots before receiving a reply.
+
+The local subscription inventory requires 55 journal, 12 scheduling and
+11 control outcomes on each emulator. Verify fresh and spent uint64 counters,
+independent quota ages, missing or contradictory evidence, separate readers,
+clock rollback, process restart, elapsed lifetime and reboot. The 280 dp UI
+case uses 200% font scale. Confirm a single pending timer retires each source
+even with VPN off. Return a manual refresh result before the next frame and
+check only the requested source is fetched. At the nearest subscription
+deadline require a local journal read without another network request.
+Repeat after clock changes. On a backward clock adjustment, hide traffic
+amounts until the last displayed clock reading is reached. Check recovery
+both with a freshly parsed copy of the same reply and without any reply.
+The elapsed deadline must still hide the amount even if wall time is behind.
+The host TLS test sends one legacy panel reply, a gzip
+provider response and two panel receipts. It rejects a usage request header
+on a direct connection and verifies the accepted measurements after reopening
+the encrypted journal. The cold scheduling scenario checks an initial bounded
+delay and verifies that recorded attempts retain their exact next due time.
+A separate encrypted-journal case commits two responses out of receipt order
+at millisecond precision. It checks both lifetime bounds after a delayed
+write, a real backward adjustment, cold reopen and an already expired lease.
+A second case holds the decoder lock through receipt. The response time must
+precede the wait. Cancelling a waiting reader must clear the response body.
+Jump the wall clock in both directions. Reopen the encrypted journal between
+admission, completion and the next possible dispatch. Check the last millisecond
+of both periods, mode changes, a failed read, the reboot path and older records.
+Reopen the journal after the first dispatch on a simulated new boot, without
+recording a reply. A previous date must never restart the wait on rollback.
+For an independent administrator login, pause the activity with account
+settings expanded. The button must remain disabled until a fresh account
+frame is available, even when the generation has not changed.
+
+## Mobile invitations
+
+Actions requires 15 named JVM outcomes and 33 instrumentation outcomes
+for the wire format, signed discovery, invitation lifetime, bounded Binder
+messages, controller, QR delivery and on-device admin screens. Missing,
+duplicated and foreign-class substitutions fail the evidence checks.
+Five invitation classes each retain the 90% line coverage requirement.
+The recipient lookup accepts the exact account, signed service ID and
+revision only. A 280 dp screen with 200% font scale verifies the displayed
+expiration. Changing owners and switching to manual entry retire the review.
+Stop and resume the activity with an issued invitation. Verify that only
+an explicit status check reads it again and that no QR code is restored.
+Open the completed device only on request. Check the exact recipient,
+membership before and after the reads, revision changes, a paused visit
+and a replaced login. A nearby match must never open another card.
+Resize a QR from one pixel too narrow to the exact module threshold,
+remove it and repeat. Neither resizing nor removal may copy a link.
+Replace the session, expire a captured action and confirm that neither
+can dispatch a stale request. The recipient must explicitly reveal the
+pairing details on each visit. Both values disappear together on expiry,
+including when a controller read stalls.
+
+The pinned Control Plane produces a fresh signed test enrollment link.
+The Android administrative protocol verifies that link and processes
+pending approval, provisioning, a temporary failure, readiness and
+withdrawal. A recipient read supplies the current grant and limits the
+draft lifetime before a separate issue request. Go checks the exact seven request envelopes against the
+catalog schema, including the leading zeros in the approval code, the
+positive lookup version and the final observed version. A separate
+negative case sends version zero to the schema validator. Another rejects a grant in the owner-only lookup. The test
+fixtures use disposable keys and local synthetic endpoints only.
+
+On a disposable emulator the Android bridge crosses a wrapped in-process
+resolver for the positive case. A synthetic authenticated controller hands
+off one review and accepts one issue. Returning the first result must not
+cancel the transferred review, and a duplicate issue must not reach the
+server. A second case crosses the actual Binder boundary and verifies a
+refusal for an unavailable session. The successful exchange uses a test
+provider, so this pair does not establish a live cross-process login.
+
+Physical acceptance still requires scanning between two test phones,
+a scoped account, confirmation on the receiving phone, an independent
+status check, and inspection of the system clipboard preview. Never
+withdraw a real registration to test invitation withdrawal.
+
+## Late invitation actions
+
+Use real clicks on enabled controls. For a late event, capture the very same
+handler supplied to the button before the dialog or the foreground visit
+ends. A detached Compose node no longer owns a valid accessibility action.
+The debug-only composition observer forgets each handler on disposal. The
+test holds one old reference and invokes it on the UI thread after checking
+the old control has been retired. Check the command list, QR state, code
+and fingerprint after each event. No observer exists in the release build.
+
+## Native administration over HTTPS
+
+The JVM and APK job requires the Android protocol to complete a disposable
+Keycloak login and refresh. The focused Native administrator HTTPS workflow
+also runs on test/native-admin-* branches when the protocol or fixture
+changes. It can be started manually for a selected revision. It uses no
+deployment secrets or release signing and uploads no artifacts. Both paths
+run tools/run_admin_keycloak.py on a hosted Linux runner. See
+[the protocol checks](mobile-admin-bootstrap.md#https-login-conformance-in-actions).
+
+## Separate sign-in on a phone with a local VPN
+
+Thirteen mandatory emulator cases cover the signed service selection, read-only
+trust store, account journal, independent administrator login, portal and callback
+routing, and foreground changes. A repeated selection or a recreated controller
+invalidates a previous launch. The UI tests offer the administrator action with
+the local VPN on. Confirm on hardware that browser Back returns to the current
+screen, that a new visit requires a new tap, and that the VPN owner, configuration,
+routing and device registration stay unchanged through login and logout.
+The portal-only descriptor must still offer browser access without native sign-in.
+
+## Returning to the browser and the current network
+
+Four additional emulator cases cover a browser return without a stop,
+a stale service selection after controller recreation, retiring the screen
+instead of retrying against that selection, and dropping card contents and
+favorites on an authoritative list withdrawal. The API fixture separately
+tests scoped and complete withdrawal without ending the OIDC session.
+
+Two local home cases advance elapsed time across an uptime pause, deliver
+a late TLS success, and check a DNS response against its original deadline
+even after a valid early renewal. The native tests compare the TCP and UDP
+choices on screen to the next dial after a failure, before the next scan.
+No Android alarm is added. Real Wi-Fi handover still requires hardware.
+
 ## Mobile administrative entry and card refresh
 
 Five mandatory AdminOperationRouteTest cases cover registration withdrawal.
@@ -35,6 +170,13 @@ Custom Tab intent. Card checks include a second page, a truncated prefix
 with 32 other matches, late owner change, a runtime denial and recovery
 from a short controller busy state. A device that leaves the issue filter
 keeps its updated row and loses the hidden card and its actions.
+
+AdminActivationInventoryTest now checks the selected assignment, issued
+revision and explicit provenance against the device receipt. Matching numbers
+alone cannot confirm delivery. Checks include different counters, restricted
+activation, rollback with and without a previous policy, a missing source or
+clock, malformed states, owner changes and independent expiry in both orders.
+The Compose scenario checks the selected lines and drops them on filtering.
 
 Two required AdminOperationRouteTest cases cover the independent receipt
 deadlines. One pauses a visible activity, advances the device clock, resumes
@@ -74,6 +216,42 @@ checks request counts, permission denial, cancellation, and a fresh MFA
 challenge. A narrow, large-font UI fixture checks the seven counters,
 their accessible collection and the absence of private identifiers.
 
+## Capture to packaged engine
+
+The local route phase on each disposable Actions emulator receives one
+deterministic, synthetic capture converted by the real Python sender. The
+runner supplies the exact bytes and digest only to this phase, without a
+file, a device export or an APK asset. A missing input fails the check.
+The Android reader verifies the digest, both selector choices, ordered DNS
+and routing, the installed and absent package mapping, and rejection of a
+different UID. After a storage round trip the same document must construct
+and close the packaged Go runtime twice. The Wi-Fi projection uses direct
+NetBird. The mobile projection uses VLESS through a URLTest group.
+The fixture has a WireGuard endpoint and incoming connections remain blocked.
+
+This checks compatibility through engine construction. It neither starts
+the engine nor exercises enrollment, connectivity or a physical handover.
+Only the synthetic input in tooling is eligible for instrumentation arguments.
+Real captures must stay in memory on the operator host and off CI.
+
+## Local decisions since a mark
+
+Run the native activity and first-reply cases with and without race
+detection. Require a random, process-local window marker on every active
+read, including an empty one. Network resets and a new engine must have
+different markers even for equal totals. Late replies cannot move between
+windows. The packaged TCP and UDP drivers compare observations within one
+window across selection and address updates. The wire reader still supports
+a legacy snapshot for cumulative display only.
+
+Exercise the mark through the local screen with a fresh baseline read,
+another application in the foreground, a changed window with higher totals
+and manual clearing. Verify that late reads, an altered rule, a missing
+row, a decreasing count and a five-minute deadline retire the comparison.
+Test the maximum of 513 rows, totals above a signed 32-bit value and
+independent TCP and UDP saturation. No mark, window marker or delta belongs
+in a transfer file, telemetry or a diagnostic export.
+
 ## Local route import in a fresh emulator install
 
 Each supported API runs two test-only driver calls after ordinary instrumentation.
@@ -84,6 +262,16 @@ and leaves another replacement at the preview step. The host stops the package,
 verifies the controller is absent and starts the second phase. The chosen member
 and base document must survive. The uncommitted review must be lost before its
 ten-minute expiry. A newly reviewed replacement must allow both home modes.
+
+For NetBird, compare the preview with the checked Wi-Fi and cellular
+branches. Test single VLESS, automatic selection and a document without
+an overlay. A confirmed receipt can survive a temporary change of peer.
+A pending setup still needs enrollment. A stale registration decision
+must fail before changing the document, selector, schedule or pending read.
+Exercise both receipt states in the import dialog, including 280 dp with
+double font scale. Malformed summaries block confirmation and never echo
+untrusted values. A replacement with the same digest resets confirmation
+when the registration decision changes.
 
 This fixture never starts a VPN, uses a real subscription or registers a peer.
 It runs only on the disposable Actions AVD, between two fresh installations.
@@ -508,13 +696,15 @@ index. It checks the first new answer, stale cancellation and remote cache
 invalidation without a warm-up. These tests do not establish how often
 packets are lost on a real TUN. AC15 and AC21 still require device evidence.
 
-The [direct administrative home entry](mobile-admin-browser.md) requires three
+The [administrative home entry](mobile-admin-browser.md) requires five
 `AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
 in `LoginControllerTest`, in addition to all six earlier trusted-browser roots.
 The API29/35/37 checker requires each exact method; Python verifies the additive
-inventory against the actual test sources. They cover one explicit browser
-launch, native separate-account entry, denied/stale/paused/disposed navigation
-and no duplicate or automatic fallback. They do not authenticate a real browser.
+inventory against the actual test sources. Check the native and full web
+destinations, dismissal, the compact layout at 200% font scale, independent
+administrator login and a single explicit browser launch. Denied, stale,
+paused and disposed actions must never retry or open another destination.
+The emulator intercepts the intent before a real browser login.
 
 The account lifecycle tests require an initial grant, revocation, actual
 Activity recreation during an unfinished read and a fresh grant from the
@@ -623,15 +813,21 @@ Python roots cover CLI limits, ZIP/manifest validation and lost-ACK behavior.
 The gate rejects any missing new outcome or source inventory drift. Compilation
 and execution remain Actions-only; physical collection/export is separate.
 
-[Bounded NetBird report views](netbird-report-views.md) require 38 named
+[Bounded NetBird report views](netbird-report-views.md) require 41 named
 Android outcomes plus the separate path checks. Three model cases and two
 profile cases verify that the selection for future dials can differ from the
 leaf serving open TCP connections. They exercise stale and contradictory
 evidence, display changes and byte limits. Both native streams must include
-36 source-bound module roots and five bridge roots plus both package
+39 source-bound module roots and five bridge roots plus both package
 completions. The hosted VLESS peer also requires at least one tracked TCP
 connection through its expected exit. The direct peer must report no VLESS
 socket observation. Physical carrier checks remain separate.
+
+Three native tests follow explicit 1,024 + 1,024 + 1 peer windows, verify
+terminal job eligibility and reject malformed or contradictory echo counts.
+Three Android cases compare the same job across pages, cover partial tails
+and reject contradictory counts while retaining valid page evidence. A new
+snapshot must not prolong the finished check in the UI.
 The optional local peer service has seven named native tests in both Go
 streams. They require a single dial on the captured SDK, a uniquely assigned
 peer, no application writes and no success after cancellation or a network,
@@ -718,20 +914,32 @@ each failure. A cold read rejects both a backward time step and an attempt
 one millisecond before the deadline. The exact deadline permits a retry.
 
 The packaged view test uses the actual public Runtime constructor without
-starting it. Each emulator runs six bounded instrumentation phases on the
+starting it. Each emulator runs seven bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 A slow API 37 run reached the 25-minute limit with 1,159 of 1,179 ordinary
-cases completed. The 48 administration UI methods in ten classes now run
+cases completed. The 57 administration UI methods in eleven classes now run
 in their own mandatory 6-minute phase immediately after the ordinary suite.
+A later API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
+The invitation UI and return classes took 157 and 89 seconds respectively.
+All 23 invitation tests in four classes now follow the administration UI
+in a mandatory 7-minute phase. The outer deadline has not changed. The
+runner rejects missing or duplicate methods before combining the reports.
 All 24 chat storage methods run next with a 4-minute budget. They include
 real media encoding and an encrypted 25 MiB round trip. A slow ordinary
 suite on API 29 reached its deadline after 1,056 completions. Timing the
 storage work separately helps isolate its contribution.
+The publication comparison requires five JVM tests and seven instrumented
+methods covering adjacent revisions, identity and origin checks, bounded
+results, and cancellation or replacement of the selected card. The UI
+counts field and restriction changes separately, shows at most eight rows,
+and distinguishes the network mode and the approval deadline. The report
+contains no setting values and does not attest activation on a device.
+
 The 15 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case
-stops the run. Only the exact union of all six source inventories can
+stops the run. Only the exact union of all seven source inventories can
 produce the final JUnit report. There is no retry of an interrupted phase.
 Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.
@@ -1422,8 +1630,10 @@ All endpoints are local fixtures.
 
 ### Packaged VLESS and SSH
 
-On API 35 the Actions runner prepares a separate loopback SSH peer using
-the same pinned SSH module as the engine. A fresh instrumentation install
+On APIs 29, 35 and 37 the Actions runner prepares a separate loopback SSH peer using
+the same pinned SSH module as the engine. The device SDK must match the specific
+job before and after the exchange. A missing matrix value or a different
+supported image fails the check. A fresh instrumentation install
 runs two independent JNI checks through a VLESS entry in the emulator.
 The peer creates a temporary Ed25519 host key and a second unrelated public
 pin. Only public test values and the loopback port cross ADB.
@@ -1795,7 +2005,13 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 240 Go run/pass pairs in each of the
+The Native mesh checks workflow exercises the native build before a full
+Android run on test/mesh-route-* branches. It runs the same pinned setup,
+ordinary and race suites as the native build in CI. It uses no deployment
+credentials and publishes no binaries. Full pull request CI still requires
+the separate hosted NetBird, APK and emulator jobs.
+
+The native transport matrix requires 241 Go run/pass pairs in each of the
 ordinary and race streams. Thirty-one cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop
@@ -1810,6 +2026,15 @@ then initiates independent flows back to the same ports on the client.
 Both must reach the real guard after decryption without reaching the local
 listeners. The original sockets must still exchange new payloads afterwards.
 Neither a failed peer dial nor a handshake alone satisfies these assertions.
+
+A fifth case uses an IPv6 DNS server inside the remote WireGuard
+network stack. An independent resolver handles a control outside the
+private suffix. The same private AAAA question must arrive three times
+from the encrypted peer, producing an address, NXDOMAIN and a new address.
+Each response must carry the original transaction ID. Every exchange
+checks the URLTest UDP selection and the VLESS source on the outer socket.
+The physical resolver count must remain at one. This is native loopback
+coverage. It does not exercise Android TUN or a radio handover.
 
 Six of the local results bind observed replies to the flow that selected
 the path. Loopback VLESS servers delay their first echo across a live group

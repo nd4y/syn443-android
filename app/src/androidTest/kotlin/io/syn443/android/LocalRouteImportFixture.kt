@@ -87,8 +87,21 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             description(reply, selected, member = 1)
             state(base, selected)
 
-            // Leave a valid review in :controller. The host now force-stops the entire app.
+            // These are previews only. Neither replacing the transport nor omitting
+            // NetBird may change the installed peer, selected group or revision.
             failure = "pending_failed"
+            val vless = document(uid, root = LocalRoutePlanTest().document(cellularExit = "hop2"))
+            LocalRouteTransfer().use { transfer ->
+                description(preview(transfer, vless), vless, preview = true, meshCellular = "vless")
+            }
+            state(base, selected)
+            val plain = document(uid, root = LocalRoutePlanTest().withoutMesh())
+            LocalRouteTransfer().use { transfer ->
+                description(preview(transfer, plain), plain, preview = true, meshCellular = null)
+            }
+            state(base, selected)
+
+            // Leave a valid review in :controller. The host now force-stops the entire app.
             LocalRouteTransfer().use { transfer ->
                 description(preview(transfer, replacement), replacement, preview = true)
             }
@@ -166,6 +179,8 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
+            check(!reviewed.has("meshPreview") && !confirmed.has("meshPreview"))
+            check(!reviewed.has("activityWindow") && !confirmed.has("activityWindow"))
             check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
             if (datagram) {
                 for (i in 0..1) {
@@ -183,13 +198,21 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
 
         data class Counts(val tcp: Int = 0, val udp: Int = 0)
         var rotated = false
+        var activityWindow: String? = null
         val appRule = if (datagram) 2 else 1
         val selected = if (datagram) plan.select(0, 1) else plan
         fun decisions(expected: LocalRoutePlan, starting: Boolean = false,
                       state: JSONObject = call("state", Bundle())): Counts? {
             if (starting && state.opt("ok") == false && state.opt("error") == "stale") return null
             check(state.opt("ok") == true && state.opt("digest") == expected.digest)
-            if (state.opt("active") != true) return null
+            if (state.opt("active") != true) {
+                check(!state.has("activityWindow"))
+                return null
+            }
+            // Only compare counters from one continuous native network window.
+            val window = state.opt("activityWindow")
+            check(window is String && window.matches(Regex("[0-9a-f]{32}")))
+            if (activityWindow == null) activityWindow = window else check(activityWindow == window)
             val groups = state.getJSONArray("groups")
             if (datagram) {
                 check(groups.length() == 1)
@@ -218,6 +241,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             var counts = Counts()
             for (i in 0 until flows.length()) {
                 val row = flows.getJSONObject(i)
+                check(!row.has("window") && !row.has("activityWindow"))
                 val rule = row.getInt("rule")
                 // Hijacked DNS must never appear as an outbound TUN flow.
                 if (datagram) check(rule == appRule)
@@ -418,8 +442,8 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         return LocalRoutePlan.parse(root.toString())
     }
 
-    private fun document(uid: Int, replacement: Boolean = false): LocalRoutePlan {
-        val root = LocalRoutePlanTest().document()
+    private fun document(uid: Int, replacement: Boolean = false,
+                         root: JSONObject = LocalRoutePlanTest().document()): LocalRoutePlan {
         val options = root.getJSONObject("local_routes")
         if (replacement) options.put("source_sha256", "b".repeat(64)).put("metered", true)
         val binding = options.getJSONArray("applications").getJSONObject(0)
@@ -543,16 +567,25 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
     }
 
     private fun description(value: JSONObject, plan: LocalRoutePlan?, member: Int = 0,
-                            preview: Boolean = false, installed: Boolean = plan != null) {
+                            preview: Boolean = false, installed: Boolean = plan != null,
+                            meshCellular: String? = "urltest") {
         val fields = mutableSetOf("ok", "available", "writable", "active", "installed")
         check(value.opt("ok") == true && value.opt("available") == true && value.opt("writable") == true)
         check(value.opt("active") == false && value.opt("installed") == installed)
         if (plan != null) {
             fields += setOf("digest", "groups", "homeMode", "subscriptions", "tlsAvailable", "hasHome",
                 "routes", "dnsRules", "applications")
+            val hasMesh = meshCellular != null
+            check(plan.overlayTags.isNotEmpty() == hasMesh)
+            if (preview && meshCellular != null) {
+                fields += "meshPreview"
+                checkMeshPreview(value.optJSONObject("meshPreview"), meshCellular, "required")
+            }
             if (!preview) {
-                fields += "meshEnrolled"
-                check(value.opt("meshEnrolled") == false)
+                if (hasMesh) {
+                    fields += "meshEnrolled"
+                    check(value.opt("meshEnrolled") == false)
+                }
                 if (plan.subscriptions.isNotEmpty()) {
                     fields += "scheduleEditsApplied"
                     check(value.getLong("scheduleEditsApplied") >= 0)
@@ -560,7 +593,8 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             }
             check(value.opt("digest") == plan.digest && value.opt("homeMode") == plan.homeMode)
             check(value.opt("hasHome") == true && value.opt("tlsAvailable") == true)
-            check(value.opt("routes") == 8 && value.opt("dnsRules") == 3 && value.opt("applications") == 1)
+            check(value.opt("routes") == (if (hasMesh) 8 else 6))
+            check(value.opt("dnsRules") == (if (hasMesh) 3 else 2) && value.opt("applications") == 1)
             val subscriptions = value.getJSONArray("subscriptions")
             check(subscriptions.length() == plan.subscriptions.size)
             plan.subscriptions.forEachIndexed { index, expected ->
@@ -589,7 +623,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
                 check(item.getJSONArray("members").toString() == JSONArray(members).toString())
             }
             group(0, 1, "pool", -1, listOf("hop2", "hop3"))
-            group(1, 6, "pick", member, listOf("pool", "lan"))
+            group(1, if (hasMesh) 6 else 5, "pick", member, listOf("pool", "lan"))
         }
         check(value.keys().asSequence().toSet() == fields)
     }

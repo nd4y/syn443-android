@@ -15,7 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
-/** Disposable API 35 AVD. The local VLESS entry has exactly one permitted upstream. */
+/** Disposable Actions AVD, API 29, 35 or 37. The local VLESS entry has exactly one permitted upstream. */
 internal class PackagedSshFixture {
     var stage: String = "setup"
         private set
@@ -36,7 +36,8 @@ internal class PackagedSshFixture {
     }
 
     fun run(args: Bundle): Int {
-        check(BuildConfig.DEBUG && Build.VERSION.SDK_INT == 35 && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        check(BuildConfig.DEBUG && Build.VERSION.SDK_INT in setOf(29, 35, 37) &&
+            Build.HARDWARE in setOf("ranchu", "goldfish"))
         check(args.keySet() == setOf("packagedSshPort", "packagedSshHost", "packagedSshOther"))
         val rawPort = checkNotNull(args.getString("packagedSshPort"))
         val port = rawPort.toInt()

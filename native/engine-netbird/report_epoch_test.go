@@ -78,6 +78,7 @@ func TestDiagnosticEpochRetiresRunningPageAndAcceptsNewJob(t *testing.T) {
 	}
 	c, j := readEpochReport(t)
 	if !c.ManagementConnected || c.View.Page != 1 || j.View.Page != 1 || j.State != "running" ||
+		c.View.Request != "old-peers" || j.View.Request != "old-job" ||
 		!validDiagnosticID(j.JobID) || j.Stale || j.Coverage.Planned != 17 || j.Coverage.Checked != 0 {
 		t.Fatal("fixture lacks active paged work")
 	}
@@ -92,7 +93,14 @@ func TestDiagnosticEpochRetiresRunningPageAndAcceptsNewJob(t *testing.T) {
 	if !current || next == epoch || !d.publishDiagnosticReport(o, next, o.diagnosticsSnapshot()) {
 		t.Fatal("new sampler epoch unavailable")
 	}
-	_, cancelled := readEpochReport(t)
+	if sample, keep := d.sampleConnectionReport(o); !keep || !sample.connected || sample.epoch != next {
+		t.Fatal("fresh roster unavailable")
+	}
+	fresh, cancelled := readEpochReport(t)
+	if fresh.View.Page != 0 || fresh.View.Request != "" || fresh.View.Shown != 16 ||
+		cancelled.View.Page != 0 || cancelled.View.Request != "" {
+		t.Fatal("resampling restored a previous network's page or request")
+	}
 	if !cancelled.Stale || cancelled.State != "cancelled" || cancelled.JobID != "" || cancelled.Coverage.Checked != 0 {
 		t.Fatal("old job became current after cancellation")
 	}
@@ -103,6 +111,9 @@ func TestDiagnosticEpochRetiresRunningPageAndAcceptsNewJob(t *testing.T) {
 		t.Fatal("new job rejected")
 	}
 	_, finished := readEpochReport(t)
+	if finished.View.Page != 0 || finished.View.Request != "" || finished.View.Shown != 16 {
+		t.Fatal("new job inherited a previous network's diagnostic selection")
+	}
 	if finished.Stale || finished.Coverage.Checked != 17 || finished.State != "completed" || p.maximum.Load() > 4 {
 		t.Fatal("new bounded job was not independently visible")
 	}

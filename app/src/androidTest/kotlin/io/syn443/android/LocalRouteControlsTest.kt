@@ -11,15 +11,20 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import io.syn443.android.vpn.LocalMeshPreview
 import io.syn443.android.vpn.LocalRecipientDocument
 import io.syn443.android.vpn.LocalRouteGroups
 import io.syn443.android.vpn.LocalActivityButton
+import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalRoutePicker
 import io.syn443.android.vpn.LocalRouteTransfer
@@ -431,6 +436,131 @@ class LocalRouteControlsTest {
         notice.assertDoesNotExist()
     }
 
+    private fun meshFields(cellular: String = "vless", registration: String = "required") =
+        JSONObject().put("wifi", "direct").put("cellular", cellular).put("registration", registration)
+
+    private fun importPreview(mesh: Any? = null) = JSONObject().put("ok", true).put("digest", "a".repeat(64)).apply {
+        if (mesh != null) put("meshPreview", mesh)
+    }
+
+    private fun assertMeshPreview(cellular: String, registration: String): SemanticsNodeInteraction {
+        val path = if (cellular == "vless") "Мобильная сеть - через VLESS."
+            else "Мобильная сеть - автоматический выбор в группе."
+        val peer = if (registration == "required") "Потребуется регистрация нового пира."
+            else "Будет использована сохранённая регистрация пира."
+        ui.onNodeWithTag("local-mesh-preview-error").assertDoesNotExist()
+        return ui.onNodeWithTag("local-mesh-preview").performScrollTo().assertIsDisplayed()
+            .assertTextContains("NetBird по Wi-Fi - напрямую.", substring = true)
+            .assertTextContains(path, substring = true)
+            .assertTextContains(peer, substring = true)
+    }
+
+    @Test fun meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall() {
+        val recipient = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
+        val review = mutableStateOf<JSONObject?>(null)
+        val confirmed = mutableListOf<String>()
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog(recipient, review.value, installed = false, enabled = true, busy = false,
+                    cancel = {}, choose = { review.value = importPreview() }, confirm = { confirmed.add(it) })
+            }
+        }
+        ui.onNodeWithTag("local-routes-pick").assertIsEnabled().performClick()
+        ui.onNodeWithTag("local-mesh-preview").assertDoesNotExist()
+        ui.onNodeWithTag("local-mesh-preview-error").assertDoesNotExist()
+        val checked = ui.onNodeWithTag("local-routes-reviewed")
+        val install = ui.onNodeWithTag("local-routes-install")
+        checked.performScrollTo().assertIsOff().assertIsEnabled().performClick()
+        install.assertIsEnabled()
+        // The same file can have different peer registration status by the next review.
+        for ((cellular, registration) in listOf("vless" to "required", "vless" to "existing",
+            "urltest" to "existing", "urltest" to "required")) {
+            ui.runOnIdle { review.value = importPreview(meshFields(cellular, registration)) }
+            ui.onNodeWithTag("local-routes-file-digest").assertTextEquals("a".repeat(64))
+            assertMeshPreview(cellular, registration)
+            install.assertIsNotEnabled()
+            checked.performScrollTo().assertIsOff().assertIsEnabled().performClick()
+            checked.assertIsOn()
+            install.assertIsEnabled()
+        }
+        ui.runOnIdle { assertTrue(confirmed.isEmpty()) }
+        install.performClick()
+        ui.runOnIdle { assertEquals(listOf("a".repeat(64)), confirmed) }
+    }
+
+    @Test fun meshPreviewFitsNarrowViewportAtDoubleFontScale() {
+        val review = mutableStateOf(importPreview(meshFields("urltest", "existing")))
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                Syn443Theme {
+                    Column(Modifier.width(280.dp).testTag("mesh-preview-column").verticalScroll(rememberScrollState())) {
+                        LocalMeshPreview(review.value)
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("mesh-preview-column").assertWidthIsEqualTo(280.dp)
+        for ((cellular, registration) in listOf("urltest" to "existing", "vless" to "required")) {
+            ui.runOnIdle { review.value = importPreview(meshFields(cellular, registration)) }
+            val node = assertMeshPreview(cellular, registration)
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
+            assertTrue(layout.lineCount > 1)
+            assertFalse(layout.didOverflowHeight || layout.multiParagraph.didExceedMaxLines)
+            assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
+            for (line in 0 until layout.lineCount) {
+                assertFalse(layout.isLineEllipsized(line))
+                val width = layout.getLineRight(line) - layout.getLineLeft(line)
+                assertTrue(width in 0f..layout.size.width.toFloat())
+                val top = layout.getLineTop(line)
+                val bottom = layout.getLineBottom(line)
+                assertTrue(top >= 0f && top <= bottom && bottom <= layout.size.height.toFloat())
+            }
+        }
+        ui.runOnIdle { review.value = importPreview() }
+        ui.onNodeWithTag("local-mesh-preview").assertDoesNotExist()
+        ui.onNodeWithTag("local-mesh-preview-error").assertDoesNotExist()
+    }
+
+    @Test fun invalidMeshPreviewBlocksInstallAndNeverEchoesInput() {
+        val review = mutableStateOf(importPreview(meshFields()))
+        val marker = "synthetic-untrusted"
+        var cancelled = 0
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog("", review.value, installed = true, enabled = true, busy = false,
+                    cancel = { cancelled++ }, choose = { fail("unexpected file selection") },
+                    confirm = { fail("invalid preview reached install") })
+            }
+        }
+        val checked = ui.onNodeWithTag("local-routes-reviewed")
+        val install = ui.onNodeWithTag("local-routes-install")
+        checked.performScrollTo().assertIsEnabled().performClick()
+        install.assertIsEnabled()
+        for (invalid in listOf(JSONObject.NULL, marker, JSONArray().put(marker),
+            meshFields().apply { remove("wifi") }, meshFields().apply { remove("cellular") },
+            meshFields().apply { remove("registration") }, meshFields().put("extra", marker),
+            meshFields().put("wifi", marker), meshFields(cellular = marker), meshFields(registration = marker),
+            meshFields().put("cellular", true), meshFields().put("registration", JSONObject.NULL))) {
+            ui.runOnIdle { review.value = importPreview(invalid) }
+            ui.onNodeWithTag("local-mesh-preview").assertDoesNotExist()
+            ui.onNodeWithTag("local-mesh-preview-error").performScrollTo().assertIsDisplayed()
+                .assertTextContains("Не удалось проверить параметры NetBird", substring = true)
+            ui.onNodeWithText(marker, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription(marker, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            checked.performScrollTo().assertIsOff().assertIsNotEnabled()
+            install.assertIsNotEnabled().performTouchInput { click() }
+        }
+        ui.runOnIdle { review.value = importPreview(meshFields()) }
+        assertMeshPreview("vless", "required")
+        checked.performScrollTo().assertIsOff().assertIsEnabled()
+        install.assertIsNotEnabled()
+        ui.onNodeWithTag("local-routes-cancel").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(1, cancelled) }
+    }
+
     @Test fun showsPublicRecipientAndRequiresReviewedDigest() {
         val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
         val review = mutableStateOf<JSONObject?>(null)
@@ -568,6 +698,157 @@ class LocalRouteControlsTest {
             button.assertIsEnabled().performClick()
         }
         ui.runOnIdle { assertEquals(expected, actions) }
+    }
+
+    private class ActivityState(var window: String?) {
+        val current = mutableStateOf(true)
+        val digest = "d".repeat(64)
+        var tcp = 7
+        var udp = 3
+        var otherTcp = 2
+        var beforeReply: suspend () -> Unit = {}
+
+        // Each read returns independent JSON, just like a new controller reply.
+        fun reply() = JSONObject().put("ok", true).put("available", true).put("installed", true)
+            .put("writable", false).put("active", true).put("digest", digest)
+            .put("activity", JSONArray()
+                .put(JSONObject().put("rule", 2).put("match", "app").put("kind", "direct")
+                    .put("outbound", 0).put("tcp", tcp).put("udp", udp))
+                .put(JSONObject().put("rule", 5).put("match", "ip").put("kind", "vless")
+                    .put("outbound", 1).put("tcp", otherTcp).put("udp", 1)))
+            .apply { window?.let { put("activityWindow", it) } }
+    }
+
+    private fun activityPanel(window: String? = "0123456789abcdef".repeat(2)): ActivityState {
+        val state = ActivityState(window)
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    LocalRouteControls(Uri.EMPTY, current = state.current.value, generation = 7L, desiredOn = true,
+                        revision = state.digest, networkEpoch = 4L, engineActive = true,
+                        subscriptionCall = { action, extras ->
+                            assertEquals("state", action)
+                            assertNull(extras)
+                            state.beforeReply()
+                            state.reply()
+                        }, legacyImport = { fail("unexpected import") })
+                }
+            }
+        }
+        activityNode("open").performScrollTo().assertIsEnabled().performClick()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 9 · UDP 4")
+        assertActivityIdsHidden(state)
+        return state
+    }
+
+    private fun activityNode(suffix: String) = ui.onNodeWithTag("local-activity-$suffix")
+
+    private fun activityItem(suffix: String): SemanticsNodeInteraction {
+        activityNode("list").performScrollToNode(hasTestTag("local-activity-$suffix"))
+        return activityNode(suffix).assertIsDisplayed()
+    }
+
+    private fun assertActivityIdsHidden(state: ActivityState, previousWindow: String? = null) {
+        for (value in listOfNotNull(state.digest, state.window, previousWindow)) {
+            ui.onNodeWithText(value, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription(value, substring = true, useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
+    @Test fun localActivityWithoutWindowKeepsOnlyCumulativeCounts() {
+        val state = activityPanel(window = null)
+        activityNode("list").performScrollToIndex(0)
+        activityNode("mark").assertDoesNotExist()
+        activityNode("clear").assertDoesNotExist()
+        ui.runOnIdle { state.tcp = 12 }
+        activityNode("refresh").performClick()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 14 · UDP 4")
+        activityNode("mark").assertDoesNotExist()
+        activityNode("mark-reset").assertDoesNotExist()
+        activityNode("delta-totals").assertDoesNotExist()
+        activityItem("row-2")
+        activityNode("delta-2").assertDoesNotExist()
+        assertActivityIdsHidden(state)
+    }
+
+    @Test fun localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals() {
+        val state = activityPanel()
+        // Advance the controller at the click, without giving a poll a chance to update the visible counts.
+        activityItem("mark").assertTextContains("Поставить отметку").assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick) { click ->
+                state.tcp = 15
+                state.udp = 7
+                assertTrue(click())
+            }
+        activityItem("clear").assertIsEnabled()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 17 · UDP 8")
+        activityItem("delta-totals").assertTextContains("TCP +0 · UDP +0", substring = true)
+        activityNode("refresh").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            state.tcp = 20
+            state.udp = 13
+            state.otherTcp = 4
+            assertTrue(click())
+        }
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 24 · UDP 14")
+        activityItem("delta-totals").assertTextContains("TCP +7 · UDP +6", substring = true)
+        assertActivityIdsHidden(state)
+        activityItem("delta-2").assertTextEquals("С отметки · TCP +5 · UDP +6")
+        activityItem("delta-5").assertTextEquals("С отметки · TCP +2 · UDP +0")
+        assertActivityIdsHidden(state)
+        activityItem("clear").performClick()
+        activityItem("mark").assertIsEnabled()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 24 · UDP 14")
+        activityNode("clear").assertDoesNotExist()
+        activityNode("mark-reset").assertDoesNotExist()
+        activityNode("delta-totals").assertDoesNotExist()
+        activityItem("row-2")
+        activityNode("delta-2").assertDoesNotExist()
+    }
+
+    @Test fun localActivityMarkResumesFromFreshStateAndResetsOnNewWindow() {
+        val state = activityPanel()
+        activityItem("mark").performClick()
+        activityItem("delta-totals").assertTextContains("TCP +0 · UDP +0", substring = true)
+        ui.runOnIdle { state.current.value = false }
+        activityNode("list").assertDoesNotExist()
+        activityNode("open").assertDoesNotExist()
+
+        val reading = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        try {
+            ui.runOnIdle {
+                state.beforeReply = { reading.complete(Unit); resume.await() }
+                state.current.value = true
+            }
+            ui.waitUntil(5_000L) { reading.isCompleted }
+            activityNode("open").assertDoesNotExist()
+            activityNode("totals").assertDoesNotExist()
+            ui.runOnIdle { state.tcp = 10; state.udp = 8 }
+        } finally { resume.complete(Unit) }
+
+        ui.waitUntil(5_000L) { ui.onAllNodesWithTag("local-activity-open").fetchSemanticsNodes().isNotEmpty() }
+        activityNode("open").performScrollTo().assertIsEnabled().performClick()
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 12 · UDP 9")
+        activityItem("delta-totals").assertTextContains("TCP +3 · UDP +5", substring = true)
+        activityItem("delta-2").assertTextEquals("С отметки · TCP +3 · UDP +5")
+        assertActivityIdsHidden(state)
+        // The generation, interface and digest match and both counters grew, but the engine window changed.
+        val previousWindow = state.window
+        activityNode("refresh").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            state.window = "fedcba9876543210".repeat(2)
+            state.tcp = 18
+            state.udp = 11
+            assertTrue(click())
+        }
+        activityNode("totals").assertTextEquals("Записей - 2 · TCP 20 · UDP 12")
+        activityItem("mark-reset")
+        assertActivityIdsHidden(state, previousWindow)
+        activityItem("mark").assertIsEnabled()
+        activityNode("clear").assertDoesNotExist()
+        activityNode("delta-totals").assertDoesNotExist()
+        activityItem("row-2")
+        activityNode("delta-2").assertDoesNotExist()
+        assertActivityIdsHidden(state, previousWindow)
     }
 
     @Test fun localActivityIsRefreshableAndSeparatesSelectionFromDelivery() {

@@ -80,7 +80,7 @@ class AdminIdentity internal constructor(metadata:AdminBootstrap,val serviceBind
         val access=claims(accessToken,keys,AdminBootstrap.AUDIENCE,time)
         require(access.getValue("azp").text()==AdminBootstrap.CLIENT_ID)
         val confirmation=access.getValue("cnf").jsonObject
-        require(confirmation.keys==setOf("jkt") && confirmation.getValue("jkt").text()==thumbprint)
+        requireDpopConfirmation(confirmation,thumbprint)
         val scopes=scope(access.getValue("scope").text())
         require(scopes.containsAll(setOf("openid","syn443.control")) && "offline_access" !in scopes)
         val actual=access.getValue("sub").text()
@@ -101,9 +101,15 @@ class AdminIdentity internal constructor(metadata:AdminBootstrap,val serviceBind
                 val digest=MessageDigest.getInstance("SHA-256").digest(accessToken.toByteArray(Charsets.US_ASCII))
                 require(it.text()==Identity.encode(digest.copyOfRange(0,16)))
             }
-            id["cnf"]?.let {val cnf=it.jsonObject;require(cnf.keys==setOf("jkt") && cnf.getValue("jkt").text()==thumbprint)}
+            id["cnf"]?.let { requireDpopConfirmation(it.jsonObject,thumbprint) }
         }
         return TokenIdentity(actual,access.getValue("exp").integer())
+    }
+    private fun requireDpopConfirmation(cnf: JsonObject, thumbprint: String) {
+        // Keycloak may explicitly label the same DPoP binding. A different
+        // method, extra member or null marker must never be treated as DPoP.
+        require(cnf.getValue("jkt").text() == thumbprint)
+        require(cnf.size == 1 || cnf.size == 2 && cnf.getValue("kc-jkt-type").text() == "DPoP")
     }
     private fun claims(raw:String,keys:Map<String,RSAPublicKey>,audience:String,time:TimeWindow):JsonObject {
         require(raw.length in 1..16_384 && raw.all {it.code in 33..126})

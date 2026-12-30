@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ENTRY = 'io.syn443.android.AdminPanelEntryTest'
 CONTROLLER = 'io.syn443.android.LoginControllerTest'
 REQUIRED = {
+    (ENTRY, 'compactPanelChoiceRequiresOneExplicitDestinationAndSupportsCancel'),
+    (ENTRY, 'panelChoiceCannotOutliveAccessSessionVisitOrComposition'),
     (ENTRY, 'authorizedHomeActionOpensExactCustomTabAndSeparateLoginKeepsNativeRoute'),
     (ENTRY, 'ordinaryAccountAndLostGrantGenerationForegroundOrCompositionNeverLaunchLatePanel'),
     (ENTRY, 'busyDuplicateDeniedAndUnavailableBrowserNeverRetryOrFallback'),
@@ -30,7 +32,7 @@ class MobileAdminEntryEvidenceTest(unittest.TestCase):
                 rows.extend(ast.literal_eval(statement.value))
         return source, rows
 
-    def test_four_actual_outcomes_are_required_with_all_six_prior_browser_roots(self):
+    def test_six_actual_outcomes_are_required_with_all_six_prior_browser_roots(self):
         source, rows = self.inventory()
         self.assertEqual(len(rows), len(set(rows)))
         self.assertTrue(REQUIRED <= set(rows))

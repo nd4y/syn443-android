@@ -39,6 +39,7 @@ type localPeerSocket struct {
 	mu        sync.Mutex
 	socket    *net.UDPConn
 	invalid   atomic.Bool
+	received  atomic.Uint32
 }
 
 func (b *localPeerSocket) BatchSize() int { return 1 }
@@ -67,6 +68,7 @@ func (b *localPeerSocket) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) 
 		if err != nil {
 			return 0, err
 		}
+		b.received.Add(1)
 		sizes[0], eps[0] = n, ep
 		return 1, nil
 	}
@@ -128,6 +130,15 @@ func (a *localPeerDecisions) Match(m *adapter.InboundContext) bool {
 
 func localPeerClient(t *testing.T, client, server wgtypes.Key, port int, decisions *localPeerDecisions) adapter.Outbound {
 	t.Helper()
+	_, tunnel := localPeerRuntime(t, client, server, port, decisions, dnsProtector{exchange: func([]byte) ([]byte, error) {
+		return nil, errors.New("physical DNS forbidden")
+	}}, nil)
+	return tunnel
+}
+
+func localPeerRuntime(t *testing.T, client, server wgtypes.Key, port int, decisions *localPeerDecisions,
+	protector Protector, configure func(map[string]any)) (*Runtime, adapter.Outbound) {
+	t.Helper()
 	type obj = map[string]any
 	inbound, carrier := vlessWireNodes(t, []string{"h2", "http/1.1"}, nil, nil)
 	wireConfiguredBox(t, []obj{inbound}, []obj{{"type": "direct", "tag": "egress", "inet4_bind_address": "127.0.0.2"}})
@@ -139,7 +150,7 @@ func localPeerClient(t *testing.T, client, server wgtypes.Key, port int, decisio
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = probe.Close() })
-	raw, err := json.Marshal(obj{
+	config := obj{
 		"log": obj{"disabled": true},
 		"dns": obj{"servers": []obj{{"type": "local", "tag": "physical"}}, "final": "physical"},
 		"endpoints": []obj{{
@@ -156,13 +167,15 @@ func localPeerClient(t *testing.T, client, server wgtypes.Key, port int, decisio
 				"url": httpProbe.URL + "/probe", "udp_url": "udp://" + probe.LocalAddr().String() + "?name=" + udpProbeQuestion},
 		},
 		"route": obj{"final": "ordinary"},
-	})
+	}
+	if configure != nil {
+		configure(config)
+	}
+	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal("cannot encode peer configuration")
 	}
-	r, err := NewRoutedRuntime(string(raw), "", 0, dnsProtector{exchange: func([]byte) ([]byte, error) {
-		return nil, errors.New("physical DNS forbidden")
-	}}, nil, "first", 1, 0, true)
+	r, err := NewRoutedRuntime(string(raw), "", 0, protector, nil, "first", 1, 0, true)
 	if err != nil {
 		t.Fatal("cannot create peer runtime")
 	}
@@ -201,7 +214,7 @@ func localPeerClient(t *testing.T, client, server wgtypes.Key, port int, decisio
 	if !ok || tunnel.Type() != "wireguard" {
 		t.Fatal("missing userspace endpoint")
 	}
-	return tunnel
+	return r, tunnel
 }
 
 func localPeerRoundTrip(t *testing.T, tcp, udp, peerTCP net.Conn, peerUDP net.PacketConn, token string) {

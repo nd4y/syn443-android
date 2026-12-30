@@ -22,7 +22,7 @@ case " $* " in
   *) echo 'local_trial_interop_command_required' >&2; exit 1 ;;
 esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=abc4d0121e0a778b2c116ad94c6150f0834b0447
+SYN443_OPERATION_SOURCE_SHA=37bede5e7fa25e69486fc8d5029db243ab4344a3
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
@@ -52,7 +52,7 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-if source != 'abc4d0121e0a778b2c116ad94c6150f0834b0447':
+if source != '37bede5e7fa25e69486fc8d5029db243ab4344a3':
     raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
@@ -120,6 +120,7 @@ fi
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestSupportStatusGoInteropSpecimen$' ./internal/policy
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestLocalTrialGoInteropSpecimen$' ./internal/policy
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestConsoleRevocationApplyBindsConfirmationAndSeparateReview$' ./internal/chatweb
+  GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestRevocationApplySchemaRequiresExactReviewAndConfirmationFields$' ./internal/catalog
 )
 python3 - <<'PY'
 import os

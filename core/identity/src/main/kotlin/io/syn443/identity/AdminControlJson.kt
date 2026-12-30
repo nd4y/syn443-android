@@ -40,7 +40,8 @@ internal object AdminControlJson {
             }
             error("admin_configuration_json_string")
         }
-        private fun value(depth:Int,path:Int):JsonElement {
+        // Kotlin null requests the bounded layer codec. A JSON null remains JsonNull.
+        private fun value(depth:Int,path:Int):JsonElement? {
             require(depth<=MAX_DEPTH)
             return when(peek()) {
                 '{'->{
@@ -54,7 +55,7 @@ internal object AdminControlJson {
                             path==EFFECTIVE && key=="fields"->EFFECTIVE_FIELDS
                             else->OTHER
                         }
-                        fields[key]=value(depth+1,child)
+                        fields[key]=value(depth+1,child) ?: return null
                         if(peek()=='}')break
                         take(',')
                     }
@@ -63,7 +64,7 @@ internal object AdminControlJson {
                 '['->{
                     take('[');val items=arrayListOf<JsonElement>()
                     if(peek()!=']')while(true) {
-                        require(items.size<MAX_MEMBERS);items.add(value(depth+1,OTHER))
+                        require(items.size<MAX_MEMBERS);items.add(value(depth+1,OTHER) ?: return null)
                         if(peek()==']')break
                         take(',')
                     }
@@ -79,6 +80,7 @@ internal object AdminControlJson {
                     val start=at;if(text[at]=='-')at++
                     require(at<text.length && text[at] in '0'..'9')
                     if(text[at]=='0')at++ else while(at<text.length && text[at] in '0'..'9')at++
+                    if(at<text.length && text[at] in ".eE")return null
                     require(at-start<=17)
                     val number=text.substring(start,at).toLong();require(number in -MAX_INTEGER..MAX_INTEGER)
                     JsonPrimitive(number)
@@ -86,7 +88,39 @@ internal object AdminControlJson {
             }
         }
         fun parse():JsonElement {
-            val result=value(0,ROOT);whitespace();require(at==text.length);return result
+            val result=value(0,ROOT) ?: return layeredInventory(text)
+            whitespace();require(at==text.length);return result
+        }
+    }
+
+    // Only the original set values and permission choices can preserve decimal
+    // spellings. Reuse the layer parser and its closed schema for that case.
+    private fun layeredInventory(raw: String): JsonObject {
+        val document = AdminLayerJson.document(raw, inventory = true)
+        val root = document.root.jsonObject
+        for ((key, value) in root) {
+            if (key != "layers" && key != "effective") requireIntegers(value)
+        }
+        val effective = root.getValue("effective").jsonObject
+        val settings = effective.getValue("document")
+        require(settings is JsonObject && document.raw(settings).toByteArray(Charsets.UTF_8).size <= 262_144)
+        requireIntegers(settings)
+        val device = AdminLayerValues.text(root.getValue("device"))
+        require(AdminControl.id(device))
+        // project checks all layer metadata, including revision, priority and
+        // range bounds. Every mirrored choice must match its original layer.
+        val projected = AdminLayerProjector.project(document, root.getValue("layers").jsonArray, device)
+        require(projected.wireJson() == AdminLayerValues.go(effective))
+        return root
+    }
+
+    private fun requireIntegers(value: JsonElement) {
+        when (value) {
+            is JsonObject -> value.values.forEach(::requireIntegers)
+            is JsonArray -> value.forEach(::requireIntegers)
+            is JsonPrimitive -> if (!value.isString && value != JsonNull && value.booleanOrNull == null) {
+                require(value.content.toLongOrNull()?.let { it in -MAX_INTEGER..MAX_INTEGER } == true)
+            }
         }
     }
 }
