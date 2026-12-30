@@ -3,6 +3,7 @@ package io.syn443.android
 import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
+import io.syn443.android.vpn.LocalTrialDeviceIntent
 import io.syn443.android.vpn.LocalTrialJournal
 import io.syn443.android.vpn.LocalTrialPreflight
 import io.syn443.android.vpn.LocalTrialSession
@@ -16,6 +17,7 @@ import io.syn443.recovery.LocalTrialLifecycle.End
 import io.syn443.recovery.LocalTrialLifecycle.Phase
 import io.syn443.recovery.LocalTrialLifecycle.Record
 import io.syn443.recovery.LocalTrialLifecycle.Report
+import io.syn443.recovery.LocalTrialLifecycle.VerifiedWindow
 import io.syn443.recovery.LocalTrialRestoreCheck.Result
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -129,6 +131,8 @@ class LocalTrialSessionTest {
 
         fun journal() = LocalTrialJournal.isolatedForTest(context, namespace)
         fun review(bytes: ByteArray = candidate) = LocalTrialSession.review(journal(), permit, bytes, ::fresh)
+        fun reviewAgain(original: LocalTrialJournal.Binding, bytes: ByteArray = candidate) =
+            LocalTrialSession.reviewAgain(journal(), permit, bytes, original, ::fresh)
         fun resume() = LocalTrialSession.interrupted(journal(), ::fresh)
 
         fun proof(session: LocalTrialSession<Owner>): LocalTrialPreflight.Proof {
@@ -219,6 +223,144 @@ class LocalTrialSessionTest {
             assertNotEquals(Phase.RESTORED, session.phase)
             f.assertClosed()
             assertFalse(session.claimRestore())
+        }
+    }
+
+    @Test fun repeatedReviewKeepsBothDeadlinesAndRequiresFreshPreflight() {
+        Fixture().use { f ->
+            val initial = checkNotNull(f.review())
+            val original = initial.journalBinding
+            assertSame(original.verifiedWindow, initial.trialWindow)
+            val previousProof = f.proof(initial)
+            assertTrue(initial.stop())
+            f.elapsed += 2_000
+            var samples = 0
+            val refused = checkNotNull(LocalTrialSession.reviewAgain(f.journal(), f.permit, f.candidate, original) {
+                samples++
+                f.fresh()
+            })
+            assertEquals(1, samples)
+            assertEquals(Phase.REVIEW, refused.phase)
+            assertEquals(f.elapsed, refused.trialWindow.observedElapsedMs)
+            assertEquals(TRIAL_END, refused.trialWindow.trialDeadlineMs)
+            assertEquals(RESTORE_END, refused.trialWindow.restoreDeadlineMs)
+            assertFalse(refused.confirm(true, previousProof))
+            assertEquals(End.PREFLIGHT_FAILED, refused.end)
+            assertNull(f.journal().read())
+
+            val next = checkNotNull(f.reviewAgain(original, f.candidate.copyOf()))
+            val proof = f.proof(next)
+            assertNotSame(previousProof, proof)
+            assertNull(f.journal().read())
+            assertTrue(next.confirm(true, proof))
+            val claimed = checkNotNull(f.journal().read())
+            assertEquals(Record.CANDIDATE_CLAIMED, claimed.record)
+            assertEquals(original.copy(verifiedWindow = next.trialWindow), claimed.binding)
+            assertTrue(next.stop())
+            f.assertClosed()
+        }
+    }
+
+    @Test fun repeatedReviewShortensBothDeadlinesBeforeDurableClaim() {
+        Fixture().use { f ->
+            val initial = checkNotNull(f.review())
+            val original = initial.journalBinding
+            assertTrue(initial.stop())
+            f.elapsed += 4_000
+            f.clockOffset = 2_000
+            val next = checkNotNull(f.reviewAgain(original))
+            val window = next.trialWindow
+            assertSame(window, next.journalBinding.verifiedWindow)
+            assertEquals(TRIAL_END - 2_000, window.trialDeadlineMs)
+            assertEquals(RESTORE_END - 2_000, window.restoreDeadlineMs)
+            assertEquals(60_000L, window.restoreDeadlineMs - window.trialDeadlineMs)
+            assertEquals(TRIAL_END, original.verifiedWindow.trialDeadlineMs)
+            assertEquals(RESTORE_END, original.verifiedWindow.restoreDeadlineMs)
+            val proof = f.proof(next)
+            f.elapsed += 500
+            assertTrue(next.confirm(true, proof))
+            val claimed = checkNotNull(f.journal().read())
+            assertEquals(next.journalBinding, claimed.binding)
+            assertEquals(ELAPSED + 4_000, claimed.binding.verifiedWindow.observedElapsedMs)
+            assertEquals(f.elapsed, claimed.lastElapsedMs)
+
+            // Simulate process loss after the write. Only the shortened restore
+            // remains possible, with neither a candidate nor a transferable proof.
+            f.owner = null
+            f.binding = null
+            f.elapsed = window.trialDeadlineMs
+            val resumed = checkNotNull(f.resume())
+            assertEquals(claimed.binding, resumed.journalBinding)
+            assertFalse(resumed.confirm(true, proof))
+            assertTrue(resumed.released(null, true, true, true))
+            assertTrue(resumed.claimRestore())
+            f.owner = f.restored
+            assertTrue(resumed.dispatchBaseline(f.restored))
+            val batch = checkNotNull(resumed.ready(f.restored))
+            f.elapsed = window.restoreDeadlineMs
+            assertEquals(Result.UNVERIFIED, resumed.complete(batch, booleanArrayOf(true, true)))
+            f.assertClosed()
+        }
+    }
+
+    @Test fun repeatedReviewRejectsChangedBindingsAndContext() {
+        Fixture().use { f ->
+            val context = Identity.random()
+            fun baseline() = f.ordinary(LocalTrialDeviceIntent.hash(context, f.service.assignment.activationGeneration,
+                f.boot, f.service.checkpoint, f.evidence.baselineEnvelopeHash))
+            f.baseline = baseline()
+            val original = checkNotNull(f.review()).journalBinding
+            val inconsistent = with(original.verifiedWindow) {
+                VerifiedWindow(boot, networkEpoch, observedElapsedMs, trialDeadlineMs, restoreDeadlineMs - 1,
+                    baselineRequiredCount)
+            }
+            for (changed in listOf(
+                original.copy(trialHash = Identity.random()), original.copy(permitHash = Identity.random()),
+                original.copy(baselineEnvelopeHash = Identity.random()), original.copy(baselineContentHash = "0".repeat(64)),
+                original.copy(baselinePolicyRevision = original.baselinePolicyRevision + 1),
+                original.copy(createdAtMs = original.createdAtMs - 1_000),
+                original.copy(trialUntilMs = original.trialUntilMs + 1_000),
+                original.copy(restoreUntilMs = original.restoreUntilMs + 1_000),
+                original.copy(verifiedWindow = inconsistent),
+            )) assertNull(f.reviewAgain(changed))
+            assertNull(f.reviewAgain(original, f.candidate.copyOf().also { it[0] = 32 }))
+            f.boot++
+            assertNull(f.reviewAgain(original))
+            f.boot--
+            f.epoch++
+            assertNull(f.reviewAgain(original))
+            f.epoch--
+            f.baseline = with(baseline()) { Baseline(envelopeHash, contentHash, revision, 1, intentHash) }
+            assertNull(f.reviewAgain(original))
+            f.service.assignment = f.service.assignment.copy(activationGeneration = f.service.assignment.activationGeneration + 1)
+            f.baseline = baseline()
+            assertNotEquals(original.intentHash, checkNotNull(f.baseline).intentHash)
+            assertNull(f.reviewAgain(original))
+            assertNull(f.journal().read())
+        }
+    }
+
+    @Test fun repeatedReviewRejectsRegressedProjectionAndExpiredWindow() {
+        Fixture().use { f ->
+            val original = checkNotNull(f.review()).journalBinding
+            f.elapsed = ELAPSED - 1
+            f.clockOffset = 1 // Same authenticated time, but earlier elapsed sample.
+            assertNull(f.reviewAgain(original))
+            f.elapsed = ELAPSED + 500
+            f.clockOffset = -1 // A newer upper bound still trails the original projection by one millisecond.
+            assertNotNull(f.review())
+            assertNull(f.reviewAgain(original))
+            f.clockOffset = 0
+            val next = checkNotNull(f.reviewAgain(original))
+            f.elapsed = TRIAL_END - 1
+            assertNotNull(f.reviewAgain(next.journalBinding))
+            f.elapsed++
+            f.clockOffset = -1
+            assertNotNull(f.review())
+            assertNull(f.reviewAgain(next.journalBinding))
+            f.clockOffset = 0
+            assertNull(f.reviewAgain(original))
+            assertNull(f.journal().read())
         }
     }
 

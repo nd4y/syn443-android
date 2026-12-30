@@ -299,6 +299,10 @@ LOCAL_TRIAL_REQUIRED = {
         ("io.syn443.android.LocalTrialSessionTest", "staleConsentOrCandidateCannotCrossTheDispatchBoundary"),
         ("io.syn443.android.LocalTrialSessionTest", "changedIntentAndRegressedTimePreventRecovery"),
         ("io.syn443.android.LocalTrialSessionTest", "stopConsumesThePermitAndBlocksLaterCallbacks"),
+        ("io.syn443.android.LocalTrialSessionTest", "repeatedReviewKeepsBothDeadlinesAndRequiresFreshPreflight"),
+        ("io.syn443.android.LocalTrialSessionTest", "repeatedReviewShortensBothDeadlinesBeforeDurableClaim"),
+        ("io.syn443.android.LocalTrialSessionTest", "repeatedReviewRejectsChangedBindingsAndContext"),
+        ("io.syn443.android.LocalTrialSessionTest", "repeatedReviewRejectsRegressedProjectionAndExpiredWindow"),
         ("io.syn443.android.TrialEngineHostTest", "invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost"),
         ("io.syn443.android.TrialEngineHostTest", "signedTrialHostCannotOutliveItsOriginalBootDeadline"),
     ],
@@ -2044,6 +2048,28 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.AdminTrialConsentTest", "trialConsentKeyboardConfirmsOnceAtLargeTextWithoutPublishing"),
         ("io.syn443.android.AdminTrialConsentTest", "trialConsentExcludesPublicationAndRejectsLateOrRepeatedTaps"),
         ("io.syn443.android.AdminTrialConsentTest", "trialConsentRetiresOnPauseFocusBusyAndReviewChanges"),
+        ("io.syn443.android.AdminTrialReviewSealTest", "trialSealNeedsTheWinningClaimAndAnotherLiveCapture"),
+        ("io.syn443.android.AdminTrialReviewSealTest", "trialSealRejectsChangedReviewMarkersAndDeadline"),
+        ("io.syn443.android.AdminTrialReviewSealTest", "trialSealCannotReviveLostForegroundSessionOrTime"),
+        ("io.syn443.android.AdminTrialReviewSealTest", "trialSealSerializesIssuanceAndHonorsConcurrentRevocation"),
+        ("io.syn443.android.LocalTrialRuntimePinTest", "runtimePinMatchesAppliedEpochWithoutStorageReads"),
+        ("io.syn443.android.LocalTrialRuntimePinTest", "runtimePinRejectsReplacedOwnerEpochOrLeasePermanently"),
+        ("io.syn443.android.LocalTrialRuntimePinTest", "runtimePinChecksBothSidesOfEveryLiveSnapshot"),
+        ("io.syn443.android.LocalTrialRuntimePinTest", "runtimePinRetiresOnRollbackExpiryAndConcurrentClose"),
+        ("io.syn443.android.LocalTrialHandoffSlotTest", "handoffSlotTransfersOnlyTheFirstInstance"),
+        ("io.syn443.android.LocalTrialHandoffSlotTest", "handoffSlotRetiresLateDeliveriesAfterEmptyTakeOrClose"),
+        ("io.syn443.android.LocalTrialHandoffSlotTest", "handoffSlotChoosesOneConsumerAgainstConcurrentClose"),
+        ("io.syn443.android.LocalTrialHandoffSlotTest", "handoffSlotCancellationClosesTheDelayedWorkerDelivery"),
+        ("io.syn443.android.LocalTrialHandoffSlotTest", "handoffSlotCleansOutsideTheLockAndRedactsFailures"),
+        ("io.syn443.android.LocalTrialBytesTest", "trialBytesAcceptOnlyBoundedCopiesAndCanonicalDigests"),
+        ("io.syn443.android.LocalTrialBytesTest", "trialBytesBorrowOnceFromAnIndependentRedactedCopy"),
+        ("io.syn443.android.LocalTrialBytesTest", "trialBytesCloseBeforeUseAndReentrantCloseAreTerminal"),
+        ("io.syn443.android.LocalTrialBytesTest", "trialBytesPropagateCallbackFailureAndEraseItsBuffer"),
+        ("io.syn443.android.LocalTrialBytesTest", "trialBytesConcurrentCloseSuppressesResultWithoutTouchingActiveCopy"),
+        ("io.syn443.android.LocalTrialHandoffWindowTest", "handoffUsesBothOriginalDeadlinesAfterLoginWorkerReturns"),
+        ("io.syn443.android.LocalTrialHandoffWindowTest", "handoffChargesEveryIncreaseInTheConservativeClockBound"),
+        ("io.syn443.android.LocalTrialHandoffWindowTest", "handoffRejectsExpiryRegressionRebootAndDifferentReserve"),
+        ("io.syn443.android.LocalTrialHandoffWindowTest", "handoffDropsVerifiedBytesOnLateRetirementWithoutClaimingJournal"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapMatchesWitnessAndBothTimeBounds"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapFencesReplacedFloorDescriptorAndRoot"),
@@ -2052,7 +2078,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 49}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 71}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

@@ -364,7 +364,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('recovery', 13, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
-            ('emulator', 17, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 21, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing verified trial lifecycle outcomes')
 
     def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):
@@ -421,7 +421,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
             ('identity', 56, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 49, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 71, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
         root = Path(__file__).resolve().parent.parent
@@ -443,7 +443,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                          'AdminTrialAccessTest': 3, 'LocalTrialLoginTest': 3, 'LocalTrialRuntimeTest': 6,
                          'LocalTrialClockTest': 3, 'LocalTrialDeviceIntentTest': 4, 'LocalTrialHandoffTest': 5,
                          'AdminTrialRouteTest': 4, 'AdminTrialUiTest': 3, 'AdminTrialIpcTest': 4,
-                         'AdminTrialConsentTest': 4},
+                         'AdminTrialConsentTest': 4, 'AdminTrialReviewSealTest': 4,
+                         'LocalTrialRuntimePinTest': 4, 'LocalTrialHandoffSlotTest': 5,
+                         'LocalTrialBytesTest': 5, 'LocalTrialHandoffWindowTest': 4},
         }
         for mode, _, folder in groups:
             expected = []

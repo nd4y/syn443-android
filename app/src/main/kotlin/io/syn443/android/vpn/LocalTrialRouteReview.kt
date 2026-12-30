@@ -5,10 +5,13 @@ import android.os.SystemClock
 import io.syn443.host.NativeDispatchOwner.DispatchReceipt
 import io.syn443.identity.AdminLayerOwnership
 import io.syn443.identity.Identity
+import io.syn443.identity.LocalTrialConfirmation
 import io.syn443.identity.LocalTrialIntent
 import io.syn443.identity.LocalTrialWitness
 import io.syn443.identity.TimeWindow
 import io.syn443.identity.TrustedTime
+import io.syn443.policy.LocalTrialBinding
+import io.syn443.policy.VerifiedLocalTrialPermit
 import io.syn443.recovery.Checkpoint
 import io.syn443.recovery.LocalTrialLifecycle.Record
 
@@ -31,11 +34,49 @@ internal class LocalTrialClock(private val session: TrustedTime) {
     }
 }
 
-/** An explicit, read-only path check. Only a Boolean may leave the login
- * worker. In particular there is no candidate, confirmation, publication
- * or acknowledgement in the administrative mailbox. */
+/** No candidate, token or proof ever crosses an administrative mailbox.
+ * checkPath is the only public-facing operation for the checkOnly protocol.
+ * The two-visit handoff requires an independently enabled execution mode. */
 internal object LocalTrialRouteReview {
-    fun checkPath(context: Context, admin: AdminTrialAccess): Boolean {
+    fun checkPath(context: Context, admin: AdminTrialAccess): Boolean =
+        runVisit(context, admin) { it.verify(null) }
+
+    fun prepare(context: Context, admin: AdminTrialAccess): LocalTrialOffer? {
+        val slot = LocalTrialHandoffSlot<LocalTrialOffer>()
+        try {
+            if (!runVisit(context, admin) { it.verify(slot) }) return null
+            val offer = slot.take() ?: return null
+            if (admin.current() && offer.available()) return offer
+            offer.close()
+            return null
+        } finally {
+            slot.close()
+        }
+    }
+
+    /** Caller must have a new foreground scope and an explicit confirmation.
+     * Even a rejected visit consumes the offer. Only allow the consumer to
+     * run after the login worker has relinquished its credentials. */
+    fun confirm(
+        context: Context, admin: AdminTrialAccess, offer: LocalTrialOffer,
+        consume: (LocalTrialPrepared) -> Boolean,
+    ): Boolean {
+        val slot = LocalTrialHandoffSlot<LocalTrialPrepared>()
+        try {
+            if (!offer.begin(admin) || !runVisit(context, admin) { it.confirm(offer, slot) }) return false
+            val value = slot.take() ?: return false
+            return try {
+                value.available(admin) && consume(value)
+            } finally {
+                value.close()
+            }
+        } finally {
+            offer.close()
+            slot.close()
+        }
+    }
+
+    private fun runVisit(context: Context, admin: AdminTrialAccess, action: (Attempt) -> Boolean): Boolean {
         LocalTrialPreflight.worker()
         if (!admin.current()) return false
         val login = LoginController.get(context)
@@ -50,7 +91,7 @@ internal object LocalTrialRouteReview {
             val running = service.captureLocalTrialRuntime(::held) ?: return@run false
             if (running.generation != generation || running.boot != device.boot ||
                 running.journal != device.journal || !held()) return@run false
-            Attempt(context, admin, device, running, service, ::held).verify()
+            action(Attempt(context, admin, device, running, service, ::held))
         }
     }
 
@@ -100,7 +141,24 @@ internal object LocalTrialRouteReview {
             return Sample(owner, checkpoint, at, now)
         }
 
-        fun verify(): Boolean {
+        private fun Sample.trusted() = TrustedTime(device.boot, at, time.lowerMs, time.upperMs)
+
+        private fun frame(
+            permit: VerifiedLocalTrialPermit, binding: LocalTrialBinding, observed: TrustedTime, intentHash: String,
+        ): LocalTrialSession.Frame<DispatchReceipt> {
+            val installed = device.installed
+            val live = sample(observed)
+            require(LocalTrialDeviceIntent.hash(device, live.checkpoint) == intentHash)
+            val evidence = LocalTrialPreflight.Evidence(device.bootstrap, installed.anchor, installed.floor,
+                installed.descriptor, device.journal, live.checkpoint, running.generation,
+                System.currentTimeMillis(), running.leaseDeadlineMs, running.baselineHash)
+            val baseline = LocalTrialSession.Baseline(permit.baselineEnvelopeHash, running.baselineHash,
+                device.journal.maxRevision, running.requiredCount, intentHash)
+            return LocalTrialSession.Frame(device.boot, running.networkEpoch, live.at, true,
+                running.owner, baseline, binding, live.time.lowerMs, live.time.upperMs, evidence)
+        }
+
+        fun verify(destination: LocalTrialHandoffSlot<LocalTrialOffer>?): Boolean {
             val installed = device.installed
             val trust = LocalTrialWitness.InstalledBootstrap(installed.floor.serviceId, installed.floor.revision,
                 installed.floor.hash, installed.anchorHash, installed.serviceAuthority)
@@ -122,33 +180,96 @@ internal object LocalTrialRouteReview {
                 { check(current()); beforeReview.owner }, { check(current()); device.journal }, ::fence)
             val beforeDelivery = sample(receipt.time)
             var deliveryTime: TrustedTime? = null
-            val checked = api.readReviewedLocalTrial(session, device.scope, inspection,
-                { check(current()); beforeDelivery.owner }, { check(current()); device.journal }, ::fence
-            ) { permit, binding, bytes, observed ->
-                deliveryTime = observed
-                fun frame(): LocalTrialSession.Frame<DispatchReceipt> {
-                    val live = sample(observed)
-                    require(LocalTrialDeviceIntent.hash(device, live.checkpoint) == intentHash)
-                    val evidence = LocalTrialPreflight.Evidence(device.bootstrap, installed.anchor, installed.floor,
-                        installed.descriptor, device.journal, live.checkpoint, running.generation,
-                        System.currentTimeMillis(), running.leaseDeadlineMs, running.baselineHash)
-                    val baseline = LocalTrialSession.Baseline(permit.baselineEnvelopeHash, running.baselineHash,
-                        device.journal.maxRevision, running.requiredCount, intentHash)
-                    return LocalTrialSession.Frame(device.boot, running.networkEpoch, live.at, true,
-                        running.owner, baseline, binding, live.time.lowerMs, live.time.upperMs, evidence)
+            var saved: LocalTrialJournal.Binding? = null
+            var pending: LocalTrialConfirmation? = null
+            try {
+                val checked = api.readReviewedLocalTrial(session, device.scope, inspection,
+                    { check(current()); beforeDelivery.owner }, { check(current()); device.journal }, ::fence
+                ) { permit, binding, bytes, observed ->
+                    deliveryTime = observed
+                    val trial = checkNotNull(LocalTrialSession.review(journal, permit, bytes) {
+                        frame(permit, binding, observed, intentHash)
+                    })
+                    try {
+                        val passed = trial.runPreflight(bytes, service, ::current) != null && current()
+                        if (passed && destination != null) {
+                            saved = trial.journalBinding
+                            pending = inspection.confirmation(permit, observed)
+                        }
+                        passed
+                    } finally {
+                        // REVIEW has no transition claim. Never persist the candidate.
+                        check(trial.stop())
+                    }
                 }
-                val trial = checkNotNull(LocalTrialSession.review(journal, permit, bytes, ::frame))
-                try {
-                    trial.runPreflight(bytes, service, ::current) != null && current()
-                } finally {
-                    // REVIEW has no transition claim. Never persist the candidate.
-                    check(trial.stop())
+                if (!checked) return false
+                val last = sample(checkNotNull(deliveryTime))
+                if (last.time.upperMs >= inspection.trialUntilMs ||
+                    LocalTrialDeviceIntent.hash(device, last.checkpoint) != intentHash || !current()) return false
+                if (destination == null) return true
+                val original = saved?.atHandoff(last.trusted()) ?: return false
+                val seal = admin.preview.seal() ?: return false
+                val pin = LocalTrialRuntimePin.capture(running, SystemClock.elapsedRealtime()) ?: return false
+                val offer = LocalTrialOffer(seal, checkNotNull(pending), original, pin)
+                if (!current() || !offer.available()) {
+                    offer.close()
+                    return false
                 }
+                pending = null
+                return destination.put(offer)
+            } finally {
+                pending?.invalidate()
             }
-            if (!checked) return false
-            val last = sample(checkNotNull(deliveryTime))
-            return last.time.upperMs < inspection.trialUntilMs &&
-                LocalTrialDeviceIntent.hash(device, last.checkpoint) == intentHash && current()
         }
+
+        fun confirm(offer: LocalTrialOffer, destination: LocalTrialHandoffSlot<LocalTrialPrepared>): Boolean {
+            val original = offer.original
+            fun pinned() = current() && offer.current(admin, running)
+            fun sameIntent(live: Sample) =
+                LocalTrialDeviceIntent.hash(device, live.checkpoint) == original.intentHash && pinned()
+
+            if (!pinned()) return false
+            val first = sample()
+            if (!sameIntent(first)) return false
+            var copy: LocalTrialBytes? = null
+            try {
+                val result = api.readConfirmedLocalTrial(session, device.scope, offer.confirmation,
+                    { check(pinned()); first.owner }, { check(pinned()); device.journal },
+                    { boot, at -> fence(boot, at); check(pinned()) },
+                ) { permit, binding, bytes, observed ->
+                    check(pinned() && copy == null)
+                    val review = checkNotNull(LocalTrialSession.reviewAgain(journal, permit, bytes, original) {
+                        frame(permit, binding, observed, original.intentHash)
+                    })
+                    try {
+                        check(pinned())
+                        copy = checkNotNull(LocalTrialBytes.copyOf(bytes, permit.candidateContentHash))
+                        Reread(permit, binding, review.journalBinding, observed)
+                    } finally {
+                        check(review.stop())
+                    }
+                }
+                val last = sample(result.observed)
+                if (!sameIntent(last)) return false
+                val observation = last.trusted()
+                val saved = result.saved.atHandoff(observation) ?: return false
+                val pin = LocalTrialRuntimePin.capture(running, SystemClock.elapsedRealtime()) ?: return false
+                val value = LocalTrialPrepared(offer.seal, pin, result.permit, result.binding, saved,
+                    observation, checkNotNull(copy))
+                if (!pinned() || !value.available(admin)) {
+                    value.close()
+                    return false
+                }
+                copy = null
+                return destination.put(value)
+            } finally {
+                copy?.close()
+            }
+        }
+
+        private class Reread(
+            val permit: VerifiedLocalTrialPermit, val binding: LocalTrialBinding,
+            val saved: LocalTrialJournal.Binding, val observed: TrustedTime,
+        )
     }
 }

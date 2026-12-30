@@ -927,15 +927,15 @@ each failure. A cold read rejects both a backward time step and an attempt
 one millisecond before the deadline. The exact deadline permits a retry.
 
 The packaged view test uses the actual public Runtime constructor without
-starting it. Each emulator runs nine bounded instrumentation phases on the
+starting it. Each emulator runs ten bounded instrumentation phases on the
 same verified APK pair. The ordinary suite has 20 minutes (25 on API 37).
 An API 37 run reached its limit after 1,133 of 1,170 ordinary methods.
 Three completed classes accounted for 196 seconds of host observations.
 The five-minute state_ui phase runs 33 methods from AccountNavigationTest,
 NetBirdProfileStateTest, PackagedSharedIngressTest and AdminEditorRouteTest.
-The other 62 administration UI methods in thirteen classes have their own
-six-minute phase. Moving the six editor navigation methods keeps both
-budgets unchanged after an API 37 run stopped at 61 of 64 methods.
+The other 51 administration UI methods in ten classes have their own
+six-minute phase. The editor and trial dialog run together later.
+This keeps the six editor navigation methods in state_ui.
 An earlier API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
 The invitation UI and return classes took 157 and 89 seconds respectively.
 One secure dialog replaces its invitation four times without resizing.
@@ -944,7 +944,7 @@ each change the old copy and conceal callbacks must have no effect. The
 test counts one dialog disposal. The original host-destruction scenario
 remains independent.
 All 24 invitation tests in four classes now follow the administration UI
-in a mandatory 7-minute phase. The outer deadline has not changed. The
+in a mandatory 7-minute phase. The
 runner rejects missing or duplicate methods before combining the reports.
 All 24 chat storage methods run next with a 4-minute budget. They include
 real media encoding and an encrypted 25 MiB round trip. A slow ordinary
@@ -957,11 +957,13 @@ counts field and restriction changes separately, shows at most eight rows,
 and distinguishes the network mode and the approval deadline. The report
 contains no setting values and does not attest activation on a device.
 
-The 16 local route classes have 6 minutes. Login and administration share
-10 minutes. A 90-second phase for the temporary engine precedes the
-10-minute VPN lifecycle suite. The overall job deadlines are unchanged. The host reports the count and elapsed time
-of each completed phase. An interruption, failure, missing or repeated case
-stops the run. Only the exact union of all nine source inventories can
+The 16 local route classes have 6 minutes. The editor_ui phase allows
+5 minutes for AdminEditorUiTest, AdminTrialUiTest, AdminTrialRouteTest and
+AdminTrialConsentTest. Login and operation routing share 10 minutes.
+A 90-second phase for the temporary engine precedes the 10-minute VPN
+lifecycle suite. The host reports the count and elapsed time of each
+completed phase. An interruption, failure, missing or repeated case
+stops the run. Only the exact union of all ten source inventories can
 produce the final JUnit report. There is no retry of an interrupted phase.
 Paging tests temporarily advance frames, preserve the eight-second pending
 window and restore clock mode on failure.
@@ -1107,13 +1109,14 @@ instrumentation parser can confirm timings, and only checked-in
 case start from a long observed active interval without inventing old timestamps.
 The main invocation keeps its 1200/1500-second budget and 8 MiB raw bound.
 All 30 `VpnLifecycleTest` methods run in a separate 600-second invocation.
-All nine phases share the same shell deadline of 2,880 seconds on API 29
-and 35 or 3,180 seconds on API 37. The complete job allows 120 minutes on
-API 29, 110 on API 35 and 120 on API 37. All three APIs remain mandatory.
-On API 29, a 90-minute job completed instrumentation and 14 of the 19
-enrolled checks before cancellation. The outer limit now leaves 72 minutes
-for setup, traffic, the first WorkManager interval and report processing.
-The individual VPN deadlines and recovery targets are unchanged.
+All ten phases share a shell deadline of 3,600 seconds on API 29 and 35
+or 3,900 seconds on API 37. The complete job allows 180 minutes on API 29
+and 37, and 195 minutes on API 35 for the additional database journeys.
+All three APIs remain mandatory. One API 37 job took 3,169.558 seconds
+for eight phases before the addition of the engine host. Its outer limit
+of 120 minutes stopped the run after 17 of 19 enrollment checks. These
+limits include boot, real WorkManager intervals, traffic and evidence
+collection. Individual VPN deadlines and recovery targets are unchanged.
 
 The browser return test observes the request job across pause and resume.
 It checks that the button is disabled while pending and becomes usable
@@ -2033,7 +2036,7 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 49 outcomes for this group. Four check the installed
+Each emulator must report 71 outcomes for this group. Four check the installed
 bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
 next twelve cover trusted time, the original VPN intent and bounded
@@ -2044,6 +2047,14 @@ looking at the same live review and both time bounds must be valid.
 The checks cover the keyboard, large text, window focus, cancellation
 and competing publication. No production service offers a switch until
 it can own the transition and recovery.
+
+Four tests bind the second visit to the original review. Four more pin
+the dispatch receipt, generation, activation, applied network and lease.
+Five exercise one-use worker transfers and another five check verified
+byte copies, including cancellation during use. Four reproject both
+absolute cutoffs. The lifecycle gate additionally requires four repeated
+reviews with a signed synthetic permit and an isolated journal. A failed
+or discarded review must not create a durable claim.
 Three identity tests in the operation suite require the exact negotiated
 capability or a safe return to ordinary editing. A new session with the same identifiers must
 never revive a closed operation. Test fixtures use synthetic accounts and
@@ -2620,13 +2631,12 @@ replace the required evidence for an unavailable chain.
 
 ## Instrumentation time budgets
 
-Run the login controller, admin editor and operation route tests in one
-separate instrumentation process with a shared 600 second limit. The original
-main and VPN lifecycle deadlines remain independent. Require the exact union
-of the three disjoint result sets, including every source method in its
-expected class. An incomplete phase fails the run. The host job has room
-for the extra process on all three API levels. Actual device deadlines do
-not change.
+The login controller and operation route share a 600-second process.
+Run the four editor and trial UI classes in their own 300-second process.
+Both must emit exactly the expected methods without retries or skips.
+Require the union of all ten disjoint result sets, including every source
+method in its own class. An incomplete phase fails the run. Actual device
+deadlines do not change.
 
 ## In-app support archive review
 

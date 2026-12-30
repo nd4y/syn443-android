@@ -440,15 +440,11 @@ jobs:
   emulator:
     needs: jvm-and-apk
     runs-on: ubuntu-24.04
-    # Cold API37 image/tool preparation consumed 20+ minutes on a measured run.
-    # Runtime activation/probe/restart deadlines remain unchanged.
-    # Includes the unshortened first 15-minute WorkManager interval.
-    # API 37 uploaded 1,042 results before a 90-minute cancellation. Allow runner cleanup after upload.
-    # API 35 reached 80 minutes after support status but before the final enrolled checks.
-    # Reserve a dedicated 600 seconds for the three slower login and admin classes.
-    # API 29 completed instrumentation in 38 minutes but reached only 14 of
-    # 19 enrolled checks before the 90-minute job cut off the remaining evidence.
-    timeout-minutes: ${{ matrix.api == 35 && 110 || 120 }}
+    # API 37 used 52m50s for instrumentation and reached 17 of 19 enrolled
+    # checks before the 120-minute job ended. Allow cold boot, all external
+    # VPN checks, the full WorkManager interval and sanitized report uploads.
+    # API 35 also prepares and runs the AC26 and AC27 server fixtures.
+    timeout-minutes: ${{ matrix.api == 35 && 195 || 180 }}
     strategy:
       fail-fast: false
       matrix:

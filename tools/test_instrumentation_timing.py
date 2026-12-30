@@ -17,6 +17,7 @@ from instrumentation_timing import HostReceiptTiming, LIFECYCLE_CLASS, MAX_OUTPU
 from run_packaged_instrumentation import (
     AC21_IDENTITY, ADMIN_LOGIN_CLASSES, ADMIN_UI_CLASSES, ADMIN_UI_COUNT, ADMIN_UI_SECONDS,
     CHAT_STORAGE_CLASS, CHAT_STORAGE_SECONDS, INVITATION_CLASSES, INVITATION_COUNT, INVITATION_SECONDS,
+    EDITOR_UI_CLASSES, EDITOR_UI_COUNTS, EDITOR_UI_SECONDS,
     LOCAL_ROUTE_CLASSES, LOCAL_ROUTE_SECONDS, STATE_UI_CLASSES, STATE_UI_SECONDS, InstrumentationInterrupted,
     TRIAL_HOST_CLASS, TRIAL_HOST_SECONDS,
     deadline_failure, main, parse_run, phase_inventory, run_phase, source_inventory,
@@ -242,10 +243,15 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual(360, LOCAL_ROUTE_SECONDS)
         self.assertEqual('io.syn443.android.ChatStorageTest', CHAT_STORAGE_CLASS)
         self.assertEqual(240, CHAT_STORAGE_SECONDS)
-        self.assertEqual(13, len(set(ADMIN_UI_CLASSES)))
-        self.assertIn('io.syn443.android.AdminTrialConsentTest', ADMIN_UI_CLASSES)
-        self.assertEqual(62, ADMIN_UI_COUNT)
+        self.assertEqual(10, len(set(ADMIN_UI_CLASSES)))
+        self.assertEqual(51, ADMIN_UI_COUNT)
         self.assertEqual(360, ADMIN_UI_SECONDS)
+        editor_classes = tuple('io.syn443.android.' + name for name in (
+            'AdminEditorUiTest', 'AdminTrialUiTest', 'AdminTrialRouteTest', 'AdminTrialConsentTest',
+        ))
+        self.assertEqual(editor_classes, EDITOR_UI_CLASSES)
+        self.assertEqual(dict(zip(editor_classes, (18, 3, 4, 4), strict=True)), EDITOR_UI_COUNTS)
+        self.assertEqual(300, EDITOR_UI_SECONDS)
         state_classes = tuple('io.syn443.android.' + name for name in (
             'AccountNavigationTest', 'NetBirdProfileStateTest', 'PackagedSharedIngressTest', 'AdminEditorRouteTest',
         ))
@@ -265,13 +271,16 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual(INVITATION_COUNT, len(invitation))
         self.assertEqual(set(invitation_classes), {owner for owner, _ in invitation})
         self.assertEqual(invitation, phase_inventory(observed)[3])
+        editor_ui = {identity for identity in observed if identity[0] in editor_classes}
+        self.assertEqual(29, len(editor_ui))
+        self.assertEqual(editor_ui, phase_inventory(observed)[6])
         self.assertEqual('io.syn443.android.TrialEngineHostTest', TRIAL_HOST_CLASS)
         self.assertEqual(90, TRIAL_HOST_SECONDS)
         trial_host = {identity for identity in observed if identity[0] == TRIAL_HOST_CLASS}
         self.assertEqual(2, len(trial_host))
         self.assertEqual(trial_host, phase_inventory(observed)[-2])
         excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS,
-                    *ADMIN_UI_CLASSES, *invitation_classes, *state_classes, TRIAL_HOST_CLASS)
+                    *ADMIN_UI_CLASSES, *invitation_classes, *state_classes, *editor_classes, TRIAL_HOST_CLASS)
         # Report in reverse filter order. Neither receipts nor XML depend on set iteration.
         phases = (
             ('ordinary', 'notClass', ','.join(excluded), (('io.syn443.android.ExampleTest', 'firstCase'),)),
@@ -283,6 +292,7 @@ class InstrumentationTimingTest(unittest.TestCase):
              tuple((CHAT_STORAGE_CLASS, f'chatCase{i}') for i in reversed(range(24)))),
             ('local_routes', 'class', ','.join(LOCAL_ROUTE_CLASSES),
              tuple((owner, 'localCase') for owner in reversed(LOCAL_ROUTE_CLASSES))),
+            ('editor_ui', 'class', ','.join(editor_classes), tuple(sorted(editor_ui, reverse=True))),
             ('admin_login', 'class', ','.join(ADMIN_LOGIN_CLASSES),
              tuple((owner, 'adminCase') for owner in reversed(ADMIN_LOGIN_CLASSES))),
             ('trial_host', 'class', TRIAL_HOST_CLASS, tuple(sorted(trial_host, reverse=True))),
@@ -295,7 +305,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         scenarios.extend((1500, index, False) for index in range(len(phases)))
         for seconds, stop, invalid in scenarios:
             with self.subTest(seconds=seconds, stop=stop, invalid=invalid), tempfile.TemporaryDirectory() as temp:
-                budgets = (seconds, 300, 360, 420, 240, 360, 600, 90, 600)
+                budgets = (seconds, 300, 360, 420, 240, 360, 300, 600, 90, 600)
                 argv = ['run_packaged_instrumentation.py', 'run']
                 if seconds != 1200:
                     argv.extend(['--timeout-seconds', str(seconds)])
@@ -315,7 +325,12 @@ class InstrumentationTimingTest(unittest.TestCase):
                     self.assertEqual(1, command.count('class') + command.count('notClass'))
                     self.assertEqual(budgets[index], timeout)
                     self.assertEqual(timeout * 1000, timing.budget_ms)
-                    self.assertIn('api29-open', command)
+                    self.assertEqual(1, command.count('syn443CiFixtureWifi'))
+                    wifi = command.index('syn443CiFixtureWifi')
+                    self.assertEqual(['-e', 'syn443CiFixtureWifi', 'api29-open'], command[wifi - 1:wifi + 2])
+                    if name == 'editor_ui':
+                        self.assertEqual(['-e', 'class', selection, 'io.syn443.android.test/io.syn443.android.EnrollmentDriver'],
+                                         command[wifi + 2:])
                     self.assertEqual(int(name == 'trial_host'), command.count('syn443CiTrialHost'))
                     if name == 'trial_host':
                         self.assertEqual(['-e', 'syn443CiFixtureWifi', 'api29-open',
@@ -350,7 +365,8 @@ class InstrumentationTimingTest(unittest.TestCase):
                     if invalid:
                         # A valid suite can outlive an unusable diagnostic clock.
                         timing.valid = index != 0
-                        timing.elapsed_ms = (5, 5.0, '5', None, True, False, -1, -0.5, MAX_RECEIPT_MS + 1)[index]
+                        timing.elapsed_ms = (5, 5.0, '5', None, True, False, -1, -0.5,
+                                             MAX_RECEIPT_MS + 1, 2 ** 63)[index]
                     if index == stop:
                         raise subprocess.TimeoutExpired(command, timeout, output=observed)
                     return subprocess.CompletedProcess(command, 0, stdout=observed)
