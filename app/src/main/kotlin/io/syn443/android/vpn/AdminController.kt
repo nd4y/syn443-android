@@ -64,7 +64,8 @@ internal class AdminController private constructor(private val context:Applicati
     }
     private class Mailbox(val id:String,val generation:Long,var createdAt:Long,var expiresAt:Long,
         var state:String="pending",var reason:String="",var body:ByteArray=ByteArray(0),
-        var review:RevocationReview?=null, val inviteScreen:String="", var invitation:InvitationReview?=null)
+        var review:RevocationReview?=null, val inviteScreen:String="", var invitation:InvitationReview?=null,
+        val trialScreen: AdminTrialScreen? = null)
     private class InvitationReview(
         val epoch: Long, val admin: Owner, val session: AdminSession, val screen: String,
         val created: Long, val until: Long, val draft: AdminInvitationIssue? = null,
@@ -172,6 +173,7 @@ internal class AdminController private constructor(private val context:Applicati
     private fun publishRecord(record:AdminKeyRecord)=synchronized(commands) {generation=maxOf(generation,record.generation)}
     private fun clearMailbox() {
         mailbox?.let {
+            it.trialScreen?.close()
             if (it.inviteScreen.isNotEmpty()) uiDeadline.removeCallbacks(expireInviteResult)
             it.body.fill(0)
         }
@@ -1009,8 +1011,30 @@ internal class AdminController private constructor(private val context:Applicati
         editorOperationStart(id,expectedGeneration,refreshAccess=false,reviewUntilElapsed=command.reviewDeadline.takeIf {command.save}) { coordinator,access ->
             io.syn443.android.admin.AdminPromotionWire.encode(coordinator.promotionDraft(command,access))
         }
+    private interface EditorAccess : AdminEditorCoordinator.Access {
+        fun trial(preview: AdminTrialPreview): AdminTrialAccess
+    }
+
+    /** Explicit foreground review only. The caller supplies one permanently
+     * revocable screen check and returns only its bounded presentation model. */
+    internal fun startLocalTrialReview(
+        id: String, expectedGeneration: Long, documentBinding: String, localRevision: Long,
+        reviewBinding: String, reviewDeadline: Long, attached: () -> Boolean,
+        work: (AdminTrialAccess) -> ByteArray,
+    ): Boolean {
+        val screen = AdminTrialScreen(attached)
+        if (!screen.current()) return false
+        return editorOperationStart(id, expectedGeneration, refreshAccess = false,
+            reviewUntilElapsed = reviewDeadline, trialScreen = screen) { coordinator, access ->
+            val reviewed = coordinator.captureTrialPreview(documentBinding, localRevision, reviewBinding, reviewDeadline, access)
+                ?: throw AdminException(AdminFailure.CANCELLED)
+            access.trial(reviewed).run(work)
+        }
+    }
+
     private fun editorOperationStart(id:String,expectedGeneration:Long,refreshAccess:Boolean,reviewUntilElapsed:Long?=null,
-        work:(AdminEditorCoordinator,AdminEditorCoordinator.Access)->ByteArray):Boolean {
+        trialScreen: AdminTrialScreen? = null,
+        work:(AdminEditorCoordinator,EditorAccess)->ByteArray):Boolean {
         if(!operationID.matches(id))return false
         val selected=synchronized(commands) {
             if(busy || retirementRequested || phase!=Phase.AUTHENTICATED || generation!=expectedGeneration)return false
@@ -1024,13 +1048,20 @@ internal class AdminController private constructor(private val context:Applicati
                 if(reviewUntilElapsed<=now)return false
                 minOf(now+60_000,reviewUntilElapsed-1)
             }
-            clearMailbox();mailbox=Mailbox(id,expectedGeneration,now,until)
-            busy=true;activeRead=id;epoch to owned
+            val deadline = if (trialScreen == null) until else {
+                val session = checkNotNull(owned.session)
+                if (now >= session.accessUntilElapsedMs || now >= session.sessionUntilElapsedMs) return false
+                minOf(until, session.accessUntilElapsedMs - 1, session.sessionUntilElapsedMs - 1)
+            }
+            val ticket = Mailbox(id,expectedGeneration,now,deadline,trialScreen=trialScreen)
+            clearMailbox();mailbox=ticket
+            busy=true;activeRead=id;Triple(epoch,owned,ticket)
         }
         return enqueue {
-            val (admitted,owned)=selected
+            val (admitted,owned,operation)=selected
             try {withScope(admitted) {scope->
                 fun checkedSession(refresh:Boolean):AdminSession {
+                    if (trialScreen != null && refresh) throw AdminException(AdminFailure.CANCELLED)
                     context(admitted,owned.binding)
                     var session=checkNotNull(owned.session)
                     val now=elapsed()
@@ -1049,8 +1080,18 @@ internal class AdminController private constructor(private val context:Applicati
                 }
                 // Local recovery checks the original session first. An explicit
                 // server recheck refreshes only when the coordinator sends a read.
-                checkedSession(refreshAccess && editorCoordinator?.localRecoveryOnly()!=true)
-                val access=object:AdminEditorCoordinator.Access {
+                val original = checkedSession(refreshAccess && editorCoordinator?.localRecoveryOnly()!=true)
+                val access=object:EditorAccess {
+                    override fun trialForeground(): (() -> Boolean)? {
+                        val screen = trialScreen ?: return null
+                        return { !scope.isCancelled && screen.current() && !scope.isCancelled }
+                    }
+                    override fun trial(preview: AdminTrialPreview): AdminTrialAccess {
+                        check(trialScreen != null && !refreshAccess)
+                        val trial = AdminTrialScope(scope, operation.createdAt, operation.expiresAt,
+                            this@AdminController::elapsed, preview::current)
+                        return AdminTrialAccess(preview, owned.protocol, original, trial)
+                    }
                     override fun ownership()=owned.protocol.layerOwnership(checkedSession(false))
                     override fun check() {checkedSession(false)}
                     override fun action(request:AdminLayerRequest)=owned.protocol.layerAction(request,checkedSession(true),scope)
@@ -1079,10 +1120,13 @@ internal class AdminController private constructor(private val context:Applicati
                 try {
                     require(body.size in 1..524_288);access.check()
                     context(admitted,owned.binding)
+                    // Work has closed its transport. A canceled mailbox still
+                    // independently prevents delivery of a late result.
+                    if (trialScreen != null && !trialScreen.current()) throw AdminException(AdminFailure.CANCELLED)
                     synchronized(commands) {
                         val ticket=mailbox;val ended=elapsed()
-                        if(current(admitted) && ticket?.id==id && ticket.generation==expectedGeneration && ended in ticket.createdAt..ticket.expiresAt) {
-                            ticket.body=body.copyOf();ticket.state="done"
+                        if(current(admitted) && ticket===operation && operation.generation==expectedGeneration && ended in operation.createdAt..operation.expiresAt) {
+                            operation.body=body.copyOf();operation.state="done"
                         }
                     }
                 }finally {body.fill(0)}
@@ -1090,6 +1134,8 @@ internal class AdminController private constructor(private val context:Applicati
                 if(error is AdminException && error.reason in setOf(AdminFailure.REAUTHENTICATE,AdminFailure.SESSION_EXPIRED))
                     requestRetirement(admitted,finite(error))
                 else synchronized(commands) {mailbox?.takeIf {it.id==id && it.generation==expectedGeneration}?.let {it.state="failed";it.reason=finite(error)}}
+            } finally {
+                trialScreen?.close()
             }
         }
     }

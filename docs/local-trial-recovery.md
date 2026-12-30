@@ -122,9 +122,26 @@ rounding tick. It checks the original deadlines and ownership at each
 step and waits for issuance only after verifying the signature. A frozen
 clock, late reply or lost foreground invalidates the operation.
 
-These interfaces still need the current running VPN receipt and controller
-integration. Successful delivery alone cannot start, publish or acknowledge
-a candidate.
+Successful delivery alone cannot start, publish or acknowledge a candidate.
+
+## Controller ownership
+
+The editor keeps the reviewed document, revision, owner and deadline together.
+An initial configuration or replay cannot grant an operation. Closing the
+screen or consuming the one allowed admission prevents another attempt.
+A new login must start a new review even for the same administrator.
+
+The device worker accepts an operation only while idle. It rechecks the
+installed discovery record, device session and the exact committed activation
+report before lending its proof key. A request may write only while it owns
+the child transport. A normal HTTP return closes that child. The parent
+operation must still be live when the result reaches the caller.
+
+The service captures the current dispatch and applied network, a committed
+assignment and a complete successful batch of real response checks for the
+same path. It rejects a pending change, offline-only authority or a different
+lease. Storage and link checks run outside the HTTP write guard. Reusing the
+same generation after an owner has been retired cannot revive its receipt.
 
 ## Management-path verification before a trial
 
@@ -176,8 +193,7 @@ cancellation, boot and epoch changes, absent READY, clock regression, the
 exclusive deadline, incomplete batches and failed checks. The hosted gates also require a Go-issued compact, shared contract vectors,
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
-The production caller still needs the independent administrative review,
-delivery and foreground consent. The check must run with a live runtime
-receipt. Starting the candidate, enforcing a rollback deadline outside that
+The production caller still needs to combine these owners for delivery,
+service verification and foreground consent. Starting the candidate, enforcing a rollback deadline outside that
 runtime and restoring a disconnected phone still require integration and
 physical acceptance.
