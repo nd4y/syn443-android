@@ -1991,6 +1991,17 @@ through the original primary. The case checks the existing engine process,
 policy activation and enrollment throughout. These observations cover the
 assigned internal route on Wi-Fi.
 
+## WireGuard during proxy group startup
+
+The host runs the patched URLTest group in both ordinary and race modes.
+`TestURLTestConcurrentStartupAndRetirement` releases a first packet and
+initialization from one barrier. It requires one probe and a registered
+ticker, then races a further packet and startup with cancellation. The
+probe must stop, its callback must be unregistered and late touches must
+leave the group retired. The bridge separately runs
+`TestWireGuardEndpointUsesVerifiedURLTestDatagramPath` with a real
+WireGuard endpoint and a verified datagram selection.
+
 ## Recovery priority and trial admission
 
 On each emulator, require ten named tests for report admission, queued
