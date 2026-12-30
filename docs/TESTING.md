@@ -2494,3 +2494,20 @@ Another loses the engine after a setup attempt and reaches expiration.
 Both preserve the original device identity. A separate Compose scenario
 opens the resource panel twice. One tap requests a measurement, both visits
 show the same result and a timeout fails the test without another request.
+
+### Confirmed managed subscription expiry
+
+The ordinary JVM policy and identity suites cover signature purpose, key and
+device binding, precise clock bounds, duplicate headers, nonce challenges
+and independent policy delivery. Actions also runs
+`:core:policy:subscriptionExpiryInteropTest` against a freshly signed Go
+specimen under the operation fixture directory. The enrollment OpenAPI
+document is checked byte for byte before running the producer.
+
+Each emulator verifies the protected journal and replacement behavior, the
+real controller with a local synthetic policy service, the lower clock bound
+after permit retirement, and the account screen after a delayed reply and
+at double font size. The evidence checker requires all 16 named outcomes
+across the three suites. A test from another class cannot replace a missing
+result. No real device, provider response or administrative session is
+included in these tests.

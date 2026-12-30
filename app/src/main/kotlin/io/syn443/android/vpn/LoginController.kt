@@ -1459,6 +1459,12 @@ class LoginController private constructor(private val context:android.app.Applic
                 val current=(pending>0 || privateAccount && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
                 result.put("cleanupPending",if(current)pending else 0)
                 if(current && privateAccount && unlink!=null)result.put("unlinkResult",unlink.name)
+                if(privateAccount && !stale && s.generation!=cancelledGeneration &&
+                    policyRenewalRetryable(result.optString("reason")) &&
+                    result.optJSONObject("assignedPolicy")?.opt("runtimeAuthorized")==false &&
+                    assignedRuntime.subscriptionExpired(s) && journal.isCurrent(s)) {
+                    result.put("subscriptionExpired",true)
+                }
             }
     }.getOrElse {JSONObject().put("phase","BLOCKED").put("reason","LOGIN_STORE_UNAVAILABLE")
         .put("busy",pendingCommands.get()>0)}
@@ -1767,7 +1773,7 @@ class LoginController private constructor(private val context:android.app.Applic
             synchronized(commands) {
                 stillCurrent()
                 noVpn()
-                journal.commitRealm(s,target,next,accepted).also {
+                journal.commitRealm(s,target,next,accepted,response.subscriptionUntilMs).also {
                     cached = null
                     panelHint = null
                     panelPoll = null
@@ -1777,7 +1783,8 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         val persisted = payload(committed)
         completeRealmProfile(committed,persisted)
-        val result = assignedRuntime.prepare(committed,persisted,accepted,response)
+        val selected = checkNotNull(journal.readAssignmentWithExpiry(committed))
+        val result = assignedRuntime.prepare(committed,persisted,selected.state,response,selected.subscriptionUntilMs)
         state().serialized { synchronized(commands) {
             current(committed)
             noVpn()
@@ -2210,14 +2217,17 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     private fun persistAssignment(s:LoginIntent,p:LoginPayload,next:AssignmentState,target:LoginIntent=s,
         delivery:PolicyReply?=null,canCommit:()->Boolean={true}):LoginIntent {
-        val runtime=assignedRuntime.prepare(target,p,next,delivery)
+        val confirmed = delivery?.takeIf { it.envelope == next.journal.desired }?.subscriptionUntilMs
         var accepted=target
-        journal.prepareAssignment(s,next).use {prepared->state().serialized {synchronized(commands) {
-            current(s);if(!canCommit())throw LoginStorageException(LoginStorageFailure.STALE)
-            journal.commitAssignment(s,prepared)
-            accepted=if(target==s)s else commit(s,target)
-            cached=accepted to p;assignedRuntime.publish(runtime)
-        }}}
+        journal.prepareAssignment(s,next,target,confirmed,carrySubscriptionExpiry=delivery==null).use { prepared ->
+            val runtime=assignedRuntime.prepare(target,p,next,delivery,prepared.subscriptionUntilMs)
+            state().serialized {synchronized(commands) {
+                current(s);if(!canCommit())throw LoginStorageException(LoginStorageFailure.STALE)
+                journal.commitAssignment(s,prepared)
+                accepted=if(target==s)s else commit(s,target)
+                cached=accepted to p;assignedRuntime.publish(runtime)
+            }}
+        }
         policyChanged()
         return accepted
     }
@@ -2435,7 +2445,8 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         // A delivery may have durably advanced the trusted time. Do not publish
         // the older argument over that freshly anchored worker view.
-        val prepared=assignedRuntime.prepare(s,p,checkNotNull(journal.readAssignment(s)))
+        val selected=checkNotNull(journal.readAssignmentWithExpiry(s))
+        val prepared=assignedRuntime.prepare(s,p,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
         synchronized(commands){current(s);assignedRuntime.publish(prepared)}
         policyChanged()
     }
@@ -3475,8 +3486,8 @@ class LoginController private constructor(private val context:android.app.Applic
         val ready=protect(s,approved,stopped) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
         val payload=committedPayload(ready)
         // A metadata-only write keeps the lease and its activation ticket.
-        journal.readAssignment(ready)?.let {assignment->
-            val prepared=assignedRuntime.prepare(ready,payload,assignment)
+        journal.readAssignmentWithExpiry(ready)?.let { selected ->
+            val prepared=assignedRuntime.prepare(ready,payload,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
             synchronized(commands) {current(ready);assignedRuntime.publish(prepared)}
         }
         return ready to payload
@@ -3574,7 +3585,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     prepareOverlays(s,p,assignment,network=false);s=journal.snapshot();current(s)
                 } else {
                     prepareOverlays(s,p,assignment,network=false);s=journal.snapshot();current(s)
-                    val prepared=assignedRuntime.prepare(s,p,assignment)
+                    // Overlay recovery may itself advance the trusted clock.
+                    // Publish the current assignment and its own optional label.
+                    val selected=checkNotNull(journal.readAssignmentWithExpiry(s))
+                    val prepared=assignedRuntime.prepare(s,p,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
                     synchronized(commands) {current(s);assignedRuntime.publish(prepared)}
                     policyChanged()
                 }

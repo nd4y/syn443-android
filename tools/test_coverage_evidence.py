@@ -1539,6 +1539,29 @@ class CoverageEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 exec(gate, {'mode': 'emulator', 'identities': list((cases - {missing}) | {('other', missing[1])})})
 
+    def test_subscription_expiry_requires_each_exact_result_and_source(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        tree = ast.parse(source)
+        declared, guard = [n for n in tree.body if isinstance(n, (ast.Assign, ast.If))
+                           and any(isinstance(c, ast.Name) and c.id == 'SUBSCRIPTION_EXPIRY_REQUIRED'
+                                   for c in ast.walk(n))]
+        required = ast.literal_eval(declared.value)
+        self.assertEqual({'policy': 5, 'identity': 2, 'emulator': 9}, {k: len(v) for k, v in required.items()})
+        gate = compile(ast.Module(body=[declared, guard], type_ignores=[]), '<subscription-expiry>', 'exec')
+        for mode, keys in required.items():
+            src = 'app/src/androidTest/kotlin' if mode == 'emulator' else f'core/{mode}/src/test/kotlin'
+            for owner, method in keys:
+                code = (root / src / (owner.replace('.', '/') + '.kt')).read_text(encoding='utf-8')
+                self.assertEqual(1, re.findall(r'@Test\s+fun\s+(\w+)\s*\(', code).count(method))
+            full = list(keys) + [('example', 'prior')]
+            scope = {'mode': mode, 'minimum': 1, 'identities': full}
+            exec(gate, scope)
+            self.assertEqual(scope['minimum'], len(full))
+            for bad in [keys, *[full[:i] + [('other', key[1])] + full[i + 1:] for i, key in enumerate(keys)]]:
+                with self.assertRaises(AssertionError):
+                    exec(gate, {'mode': mode, 'minimum': 1, 'identities': bad})
+
     def test_expressive_controls_require_exact_class_and_method_for_each_screen(self):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
@@ -1553,7 +1576,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             code = (tests / (suite + '.kt')).read_text(encoding='utf-8')
             cases.update(('io.syn443.android.' + suite, name)
                          for name in re.findall(r'@Test\s+fun\s+(\w+)', code))
-        self.assertEqual(len(cases), 21)
+        self.assertEqual(len(cases), 22)
         scope = {'mode': 'emulator', 'identities': list(cases)}
         exec(gate, scope)
         self.assertEqual(scope['expressive_controls'], cases)

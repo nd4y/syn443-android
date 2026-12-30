@@ -22,6 +22,7 @@ elif mode=="policy":
     paths.extend((root/"core/policy/build/test-results/measurementScopeInteropTest").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/supportStatusInteropTest").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/localTrialInteropTest").glob("TEST-*.xml"))
+    paths.extend((root/"core/policy/build/test-results/subscriptionExpiryInteropTest").glob("TEST-*.xml"))
     minimum=31
 elif mode=="observability":
     paths=list((root/"core/observability/build/test-results/test").glob("TEST-*.xml"))
@@ -105,6 +106,7 @@ if mode == "emulator":
         ("io.syn443.android.AccountNavigationTest", "signedServiceKeepsPortalSeparateFromDeviceLoginAndRevokesItsShortcut"),
         ("io.syn443.android.AccountLifecycleTest", "recreatedAccountIgnoresLatePortalGrantUntilANewGrantArrives"),
         ("io.syn443.android.AccountLifecycleTest", "resumedAccountWaitsForFreshReadBeforeReenablingUnchangedPortal"),
+        ("io.syn443.android.AccountLifecycleTest", "managedSubscriptionExpiryFollowsOnlyTheCurrentAccountReply"),
         ("io.syn443.android.AccountStatusUpdatesTest", "identicalPayloadKeepsCompositionAndFailureRevokesPermissions"),
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
@@ -210,6 +212,38 @@ if mode=="policy":
     assert ("io.syn443.policy.LocalTrialGoInteropTest",
             "verifiesExactGoIssuedLocalTrialAndRejectsForeignAuthorityAndExpiredWindow") in identities, \
         "Required Go-issued local trial case missing"
+SUBSCRIPTION_EXPIRY_REQUIRED = {
+    "policy": [
+        ("io.syn443.policy.SubscriptionExpiryTest", "acceptsOnlyTheBoundConfigurationWithinTheWholeClockWindow"),
+        ("io.syn443.policy.SubscriptionExpiryTest", "rejectsSignerAliasChangedKeyAndReissuedPolicy"),
+        ("io.syn443.policy.SubscriptionExpiryTest", "rejectsChangedClaimsNoncanonicalDocumentsAndMalformedCompacts"),
+        ("io.syn443.policy.SubscriptionExpiryTest", "rejectsUnboundReleaseAndFractionalExpiry"),
+        ("io.syn443.policy.SubscriptionExpiryGoInteropTest", "acceptsExactGoSubscriptionExpiryOnlyInsidePolicyWindow"),
+    ],
+    "identity": [
+        ("io.syn443.identity.AuthProtocolTest", "policyAcceptsSubscriptionExpiryOnlyForTheExactVerifiedReply"),
+        ("io.syn443.identity.AuthProtocolTest", "subscriptionExpiryOptInSurvivesNonceRetryWithoutBorrowingFirstResponse"),
+    ],
+    "emulator": [
+        ("io.syn443.android.LoginJournalTest", "subscriptionExpiryFollowsOnlyExplicitTransitionsOfTheSelectedEnvelope"),
+        ("io.syn443.android.LoginJournalTest", "emptyDeliveryInvalidatesSubscriptionExpiryBeforeCleanupAndFencesLateCarry"),
+        ("io.syn443.android.LoginJournalTest", "unreadableSubscriptionExpiryLeavesTheLegacyAssignmentUsable"),
+        ("io.syn443.android.AccountLifecycleTest", "managedSubscriptionExpiryFollowsOnlyTheCurrentAccountReply"),
+        ("io.syn443.android.AssignedPolicyRuntimeContinuityTest", "subscriptionExpiryUsesTrustedLowerBoundWithoutAuthorizingOrPublishingStatus"),
+        ("io.syn443.android.AssignedPolicyRuntimeContinuityTest", "subscriptionExpiryRejectsMissingEvidenceReplacedPolicyOwnerAndClock"),
+        ("io.syn443.android.AssignedPolicyRuntimeContinuityTest", "subscriptionExpiryRequiresSettledActiveAssignmentAndRejectsRollback"),
+        ("io.syn443.android.LoginControllerTest", "committedSubscriptionExpiryUsesTrustedLowerBoundAndPrivateStatus"),
+        ("io.syn443.android.LoginControllerTest", "samePolicyWithoutExpiryReceiptClearsSubscriptionNotice"),
+    ],
+}
+if mode in SUBSCRIPTION_EXPIRY_REQUIRED:
+    required = SUBSCRIPTION_EXPIRY_REQUIRED[mode]
+    assert len(required) == {"policy": 5, "identity": 2, "emulator": 9}[mode]
+    assert len(required) == len(set(required)) and all(identities.count(key) == 1 for key in required), \
+        "Missing subscription expiry case"
+    minimum += len(required)
+    assert len(identities) >= minimum, "Missing additive subscription expiry evidence"
+
 LOCAL_TRIAL_REQUIRED = {
     "policy": [
         ("io.syn443.policy.LocalTrialPermitTest", "sharedTrialVectorsMatchClosedPolicyModel"),

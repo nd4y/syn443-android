@@ -145,9 +145,10 @@ internal class AssignedPolicyContinuityFixture(val raw: String, initialConfirmat
         state=Assignments.finish(state, login, payload, listOf(true), true, boot, elapsed)
         check(state.journal.phase=="committed")
     }
-    fun publish(): AssignedPolicyRuntime.Prepared {
+    fun publish(subscriptionUntilMs: Long? = null, snapshot: AssignmentState = state,
+                delivery: PolicyReply? = pendingDelivery): AssignedPolicyRuntime.Prepared {
         val prepared=worker.submit<AssignedPolicyRuntime.Prepared> {
-            runtime.prepare(login, payload, state, pendingDelivery)
+            runtime.prepare(login, payload, snapshot, delivery, subscriptionUntilMs = subscriptionUntilMs)
         }.get(30, TimeUnit.SECONDS)
         pendingDelivery=null
         runtime.publish(prepared)
@@ -197,9 +198,9 @@ internal class AssignedPolicyContinuityFixture(val raw: String, initialConfirmat
         activate()
         publish()
     }
-    fun finishActivation() {
-        state = Assignments.finish(state, login, payload, listOf(true), true, boot, elapsed)
-        check(state.journal.phase == "committed")
+    fun finishActivation(healthy: Boolean = true) {
+        state = Assignments.finish(state, login, payload, listOf(healthy), true, boot, elapsed)
+        check(state.journal.phase == if (healthy) "committed" else "degraded")
         publish()
     }
     fun measurementBinding() = runtime.failoverMeasurementBinding(login, checkNotNull(state.journal.active), runtime.ticket(login))
@@ -214,6 +215,141 @@ class AssignedPolicyRuntimeContinuityTest {
     private fun replacement(b: AdaptivePolicyBinding, revision: Long=b.revision, authority: String=b.semanticAuthority,
         deadline: Long=b.leaseDeadlineElapsed, boot: Int=b.boot)=
         AdaptivePolicyBinding(revision, b.contentHash, authority, deadline, boot)
+
+    // Search the real trusted clock so the boundary includes its drift allowance.
+    private fun AssignedPolicyContinuityFixture.confirmedExpiryElapsed(): Long {
+        val clock = checkNotNull(state.time)
+        val until = policy.offlineUntilMs
+        var low = clock.elapsedMs
+        var high = low + 86_400_000L
+        while (low < high) {
+            val mid = low + (high - low) / 2
+            if (clock.window(boot, mid).lowerMs < until) low = mid + 1 else high = mid
+        }
+        assertEquals(until, clock.window(boot, low).lowerMs)
+        assertEquals(until - 1, clock.window(boot, low - 1).lowerMs)
+        return low
+    }
+
+    private fun AssignedPolicyContinuityFixture.assertExpiry(expected: Boolean, intent: LoginIntent = login) {
+        assertEquals(expected, runtime.subscriptionExpired(intent))
+        val status = runtime.status(intent)
+        assertFalse(status.has("subscriptionExpired"))
+        if (expected) {
+            assertFalse(status.getBoolean("runtimeAuthorized"))
+            assertNull(runtime.allowed(intent, state.journal.active))
+        }
+    }
+
+    @Test fun subscriptionExpiryUsesTrustedLowerBoundWithoutAuthorizingOrPublishingStatus() {
+        for (degraded in listOf(false, true)) {
+            AssignedPolicyContinuityFixture(config()).use { f ->
+                if (degraded) {
+                    f.stage(2_000) { it.copy(activation = it.activation.copy(allowDegraded = true, timeoutSeconds = 31)) }
+                    f.beginActivation()
+                    f.finishActivation(healthy = false)
+                }
+                assertEquals(if (degraded) "degraded" else "committed", f.state.journal.phase)
+                val until = f.policy.offlineUntilMs
+                val delivery = PolicyReply(checkNotNull(f.state.journal.active), checkNotNull(f.state.time),
+                    subscriptionUntilMs = until)
+                val permit = checkNotNull(f.publish(subscriptionUntilMs = until, delivery = delivery).permit)
+                assertNotNull(f.runtime.allowed(f.login, f.state.journal.active))
+                f.assertExpiry(false)
+
+                f.elapsed = permit.deadlineElapsed
+                val window = checkNotNull(f.state.time).window(f.boot, f.elapsed)
+                assertTrue(window.upperMs >= until && window.lowerMs < until)
+                assertNull(f.runtime.allowed(f.login, f.state.journal.active))
+                f.assertExpiry(false)
+                f.elapsed = f.confirmedExpiryElapsed() - 1
+                f.assertExpiry(false)
+                f.elapsed++
+                f.assertExpiry(true)
+
+                // Reading an expired, verified journal after process recreation
+                // can explain the stop even though no runtime permit can be built.
+                f.runtime.clear()
+                f.assertExpiry(false)
+                assertNull(f.publish(subscriptionUntilMs = until).permit)
+                f.assertExpiry(true)
+            }
+        }
+    }
+
+    @Test fun subscriptionExpiryRejectsMissingEvidenceReplacedPolicyOwnerAndClock() {
+        AssignedPolicyContinuityFixture(config()).use { f ->
+            val oldLogin = f.login
+            val oldEnvelope = checkNotNull(f.state.journal.active)
+            val oldUntil = f.policy.offlineUntilMs
+            f.publish(subscriptionUntilMs = oldUntil)
+            f.renew(301_000)
+            assertNotEquals(oldLogin.policyHash, f.login.policyHash)
+            val until = f.policy.offlineUntilMs
+            val clock = checkNotNull(f.state.time)
+            val delivery = PolicyReply(checkNotNull(f.state.journal.active), clock)
+            val withoutReceipt = f.runtime.read(f.login)
+            val wrongDeadline = f.publish(subscriptionUntilMs = oldUntil)
+            val omittedOnRefetch = f.publish(subscriptionUntilMs = until, delivery = delivery)
+            val otherEnvelope = f.publish(subscriptionUntilMs = until,
+                delivery = delivery.copy(envelope = oldEnvelope, subscriptionUntilMs = until))
+            val interrupted = LoginRecovery.beginRefresh(f.login, f.login.generation, f.boot, f.elapsed)
+            f.elapsed = f.confirmedExpiryElapsed()
+            for (view in listOf(withoutReceipt, wrongDeadline, omittedOnRefetch, otherEnvelope)) {
+                f.runtime.publish(view)
+                f.assertExpiry(false)
+            }
+            f.publish(subscriptionUntilMs = until)
+            f.assertExpiry(true)
+            f.assertExpiry(false, oldLogin)
+            assertTrue(LoginRecovery.refreshReplayExpired(interrupted, f.boot, f.elapsed))
+            f.assertExpiry(false, interrupted)
+            f.assertExpiry(false, f.login.copy(generation = f.login.generation + 1))
+            f.assertExpiry(false, f.login.copy(ownerTag = LoginRecovery.ownerTag(f.bootstrap, "other-synthetic-user")))
+            f.boot++
+            f.assertExpiry(false)
+            f.boot--
+            f.elapsed = clock.elapsedMs + 86_400_000L
+            f.assertExpiry(true)
+            f.elapsed++
+            f.assertExpiry(false)
+        }
+    }
+
+    @Test fun subscriptionExpiryRequiresSettledActiveAssignmentAndRejectsRollback() {
+        AssignedPolicyContinuityFixture(config()).use { f ->
+            val prior = checkNotNull(f.state.journal.active)
+            val until = f.policy.offlineUntilMs
+            // A coincident date cannot transfer the candidate's label to the prior policy.
+            f.stage(2_000) { it.copy(offlineUntilMs = until, activation = it.activation.copy(timeoutSeconds = 31)) }
+            val staged = f.state
+            f.beginActivation()
+            val applying = f.state
+            val rollback = Assignments.abort(applying, f.login, f.payload, "native_activation_failed")
+            assertEquals("rolled_back", rollback.journal.phase)
+            assertEquals(prior, rollback.journal.active)
+            assertNotEquals(rollback.journal.desired, rollback.journal.active)
+            f.finishActivation()
+            val settled = f.state
+            val journal = settled.journal
+            f.elapsed = f.confirmedExpiryElapsed()
+            for (snapshot in listOf(
+                staged, applying, rollback,
+                settled.copy(journal = journal.copy(phase = "rolled_back")),
+                settled.copy(journal = journal.copy(active = prior)),
+                settled.copy(journal = journal.copy(candidate = prior)),
+                settled.copy(applyBoot = applying.applyBoot),
+                settled.copy(applyDeadlineElapsed = applying.applyDeadlineElapsed),
+            )) {
+                f.publish(subscriptionUntilMs = until, snapshot = snapshot)
+                f.assertExpiry(false)
+            }
+            f.publish(subscriptionUntilMs = until)
+            f.assertExpiry(true)
+            f.duringElapsed = { f.runtime.clear() }
+            f.assertExpiry(false)
+        }
+    }
 
     @Test fun rejectedPoliciesKeepCurrentAssignmentAndRuntimeAuthority() {
         AssignedPolicyContinuityFixture(config()).use { fixture ->

@@ -443,3 +443,34 @@ TLS, обработку заголовков, распаковку gzip и за�
 должны исчезнуть из активных.
 На телефоне отдельно проверяются фактическое время загрузки, DNS поставщика
 и доступность его сервиса.
+
+## Managed policies and subscription expiry
+
+Local imported subscriptions and centrally assigned policies have separate
+sources of evidence. A failed DNS lookup, a transport timeout, an expired
+Keycloak session or the end of an offline lease cannot by itself produce a
+provider-expiry message.
+
+For a normal authenticated policy fetch the client requests
+`X-SYN443-Accept-Subscription-Expiry: 1`. The optional response is a single
+`X-SYN443-Subscription-Expiry` signed by the key that signed the policy.
+The client verifies the complete clock window, exact compact policy digest,
+device, holder key, revision and identical whole-second deadline. Missing,
+duplicate, damaged or stale metadata leaves the policy usable under its
+own conditions and clears a previous confirmation for that delivery.
+Diagnostic requests do not opt in.
+
+The protected journal stores only the confirmed deadline in an optional
+authenticated record. It is bound to the selected encrypted assignment, its
+owner, sign-in revision, policy hash and activation generation. An ordinary
+internal transition may carry the confirmation only for the same envelope
+and activation. The on-disk assignment format stays compatible. Corruption
+of the optional record removes the explanation without blocking the VPN.
+
+The account screen shows **Срок управляемой подписки истёк** and a renewal
+hint only for a settled, matching active assignment with a proven lower time
+bound at or past the deadline. The upper time bound may already have retired
+the permit. The explanation is hidden for a pending activation, rollback,
+operator switch, interrupted sign-in, reboot, invalid clock or stale screen.
+The status is private to the account UI. No receipt, deadline, source name or
+provider response is exposed in the public device status.
