@@ -93,6 +93,8 @@ class PreparedTransfer(unittest.TestCase):
             lambda c: c["route"]["rules"][0].update(inbound=["foreign"]),
             lambda c: c["route"]["rules"][3].update(outbound="hop2"),
             lambda c: c["outbounds"][4]["routing_rules"].reverse(),
+            lambda c: c["outbounds"][0].update(type="http"),
+            lambda c: c["outbounds"][5].update(detour="hop1"),
             lambda c: c["outbounds"][4].update(connection_mode="direct"),
             lambda c: c["outbounds"][4]["routing_rules"][0].update(outbound="pick"),
             lambda c: c["outbounds"][7]["outbounds"].append("exit"),
@@ -111,6 +113,40 @@ class PreparedTransfer(unittest.TestCase):
                 config["route"]["rules"][network + 2].update(outbound=outbound)
                 config["outbounds"][4]["routing_rules"][network].update(outbound=outbound)
             rejects(divert)
+
+    def test_capture_obeys_the_android_package_and_uid_limits(self):
+        def bind(group_sizes, longest=255, last_uid=2_147_483_647):
+            item = example()
+            config = item["render"]["config"]
+            rules = config["route"]["rules"]
+            del rules[6]
+            groups, owners = [], {}
+            for group, size in enumerate(group_sizes):
+                packages = ["example.g" + str(group) + ".p" + str(index) for index in range(size)]
+                if group == 0:
+                    packages[0] = "x." + "a" * (longest - 2)
+                ids = list(range(1 + group * 256, 1 + group * 256 + size))
+                if group == 0:
+                    ids[-1] = last_uid
+                rules.append({"user_id": ids, "outbound": "pick"})
+                groups.append(packages)
+                owners.update(zip(packages, ids))
+            item.update(groups=groups, resolved=owners)
+            item["event"].update(configSha256=fingerprint(config), ruleCount=len(rules))
+            return prepare(**item)[1]
+
+        self.assertEqual(bind([128])["installed"], 128)
+        self.assertEqual(bind([1] * 128)["apps"], 128)
+        for sizes, extra in (([129], {}), ([1] * 129, {}), ([1], {"longest": 256}),
+                             ([1], {"last_uid": 2_147_483_648}), ([1], {"last_uid": True})):
+            with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
+                bind(sizes, **extra)
+        value = example()
+        value["groups"][0].extend("example.placeholder" + str(i) for i in range(125))
+        self.assertEqual(prepare(**value)[1]["installed"], 2)
+        value["groups"][0].append("example.toomany")
+        with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
+            prepare(**value)
 
     def test_one_peer_service_has_explicit_consent_and_no_public_target(self):
         value = example()

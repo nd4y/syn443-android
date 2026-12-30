@@ -43,21 +43,21 @@ def _mapping(bindings, resolved, rules):
     for i, row in enumerate(rules):
         if "user_id" in row:
             ids = row["user_id"]
-            require(isinstance(ids, list) and ids and len(ids) == len(set(ids)) and
-                    all(type(uid) is int and uid > 0 for uid in ids))
+            require(isinstance(ids, list) and 1 <= len(ids) <= 128 and len(ids) == len(set(ids)) and
+                    all(type(uid) is int and 0 < uid <= 2_147_483_647 for uid in ids))
             source[i] = set(ids)
-    require(isinstance(bindings, list) and isinstance(resolved, dict))
+    require(isinstance(bindings, list) and len(bindings) <= 128 and isinstance(resolved, dict))
     out = []
     packages = set()
     for group in bindings:
-        require(isinstance(group, list) and group and len(set(group)) == len(group))
-        require(all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+", name) for name in group))
+        require(isinstance(group, list) and 1 <= len(group) <= 128 and len(set(group)) == len(group))
+        require(all(len(name) <= 255 and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+", name) for name in group))
         packages.update(group)
         owners = {resolved[name] for name in group if name in resolved}
         match = [i for i in source if owners == source[i]]
         require(len(match) == 1)
         out.append({"index": match[0], "packages": group[:]})
-    require(set(resolved) <= packages and all(type(v) is int and v > 0 for v in resolved.values()))
+    require(set(resolved) <= packages and all(type(v) is int and 0 < v <= 2_147_483_647 for v in resolved.values()))
     require(len(out) == len(source) == len(set(item["index"] for item in out)))
     return sorted(out, key=lambda group: group["index"])
 
@@ -174,6 +174,9 @@ def _envelope(document, tun):
         if rule.get("action") == "sniff":
             require(rule["inbound"] == [tun["tag"]])
     for node in document["outbounds"]:
+        require(node["type"] in ("direct", "vless", "urltest", "selector", "netbird"))
+        if node["type"] == "direct":
+            require(set(node) == {"type", "tag"})
         if node["type"] in ("selector", "urltest"):
             members = node["outbounds"]
             require(type(members) is list and 1 <= len(members) <= 64 and len(set(members)) == len(members))
