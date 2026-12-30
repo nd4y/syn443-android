@@ -5,6 +5,10 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.net.toUri
+import io.syn443.android.vpn.AdminReturnRoute
+import io.syn443.android.vpn.AdminServiceEntry
+import io.syn443.android.vpn.serviceAdminSelection
+import io.syn443.identity.AdminPublicationDelta
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.coroutines.CancellationException
@@ -46,23 +50,31 @@ internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val des
     override fun toString()="AdminDeviceRow([redacted])"
 }
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
+    // A case-insensitive prefix may fill a whole page with neighbouring IDs.
+    // A partial page establishes neither membership nor loss of access.
+    fun requireExact(device: String): AdminDeviceRow = devices.singleOrNull { it.id == device }
+        ?: throw AdminUiFailure(if (next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
     fun withRow(row: AdminDeviceRow) = copy(devices = devices.map { if (it.id == row.id) row else it })
     override fun toString()="AdminDevicesPage([redacted])"
 }
 internal data class AdminUsersPage(val owners:List<String>,val next:String,val observedAtMs:Long) {
+    fun requireExact(owner: String): String = owners.singleOrNull { it == owner }
+        ?: throw AdminUiFailure(if (next.isEmpty()) "ACCESS_DENIED" else "UNAVAILABLE")
     override fun toString()="AdminUsersPage([redacted])"
 }
 internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null,
     val validUntilElapsedMs:Long?=null,val owner:String="",val issuedRevision:Long?=null,
-    val route:AdminRouteObservation?=null) {
+    val route:AdminRouteObservation?=null,val assignment:AdminAssignment?=null) {
     fun expire(nowMs: Long): AdminDocument {
         val deadline = validUntilElapsedMs
-        if (deadline != null && nowMs !in 0L until deadline)
+        val archived = deadline != null && nowMs !in 0L until deadline
+        val next = assignment?.expire(nowMs, archived)
+        if (archived)
             return copy(summary = "Архивный отчёт. Срок подтверждения истёк. $summary Текущее состояние неизвестно.",
-                validUntilElapsedMs = null, route = null)
+                validUntilElapsedMs = null, route = null, assignment = next)
         if (route != null && (deadline == null || nowMs !in 0L until route.validUntilElapsedMs))
-            return copy(route = null)
-        return this
+            return copy(route = null, assignment = next)
+        return if (next === assignment) this else copy(assignment = next)
     }
     override fun toString()="AdminDocument([redacted])"
 }
@@ -73,7 +85,7 @@ internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:
 }
 internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
     DEVICES("devices",32_768), CONFIGURATION("configuration",AdminWire.MAX_BODY), RUNTIME("runtime",4096),
-    PUBLICATION("publication",1024), USERS("users",4096), OWNER_DEVICES("user-devices",32_768),
+    PUBLICATION("publication",1024), COMPARISON("comparison",16_384), USERS("users",4096), OWNER_DEVICES("user-devices",32_768),
     DIAGNOSTIC_WINDOW("diagnostic-window",4096), DIAGNOSTIC_RESULT("diagnostic-result",4096),
     REVOCATION("revocation",1024);
 
@@ -91,7 +103,7 @@ internal enum class AdminReadAction(val wire:String,val maxBytes:Int) {
                 (prefix.isEmpty() || prefix.length<=43 && AdminWire.id.matches(prefix))
             DEVICES, OWNER_DEVICES -> (target.isEmpty() || AdminWire.id.matches(target)) &&
                 (prefix.isEmpty() || AdminWire.id.matches(prefix))
-            CONFIGURATION, RUNTIME, PUBLICATION, DIAGNOSTIC_WINDOW, DIAGNOSTIC_RESULT, REVOCATION ->
+            CONFIGURATION, RUNTIME, PUBLICATION, COMPARISON, DIAGNOSTIC_WINDOW, DIAGNOSTIC_RESULT, REVOCATION ->
                 prefix.isEmpty() && AdminWire.id.matches(target)
         }
     }
@@ -103,6 +115,7 @@ internal class AdminUiFailure(code:String):Exception("administrative_operation_f
 internal fun adminErrorText(code:String)=when(code.uppercase(Locale.ROOT)) {
     "REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"->"Сессия завершена. Войдите как администратор снова."
     "ACCESS_DENIED"->"Недостаточно прав для этого действия."
+    "SERVICE_CHANGED"->"Нажмите «Назад» и заново откройте вход администратора в разделе «Управление». Если кнопки нет, откройте действующий файл сервиса."
     "BUSY"->"Другая операция ещё выполняется. Повторите попытку."
     "TRANSPORT"->"Сервер управления недоступен. Проверьте сеть и повторите попытку."
     "CANCELLED"->"Операция отменена."
@@ -127,6 +140,8 @@ internal interface AdminUiBridge {
     suspend fun discardRevocation(generation:Long,reviewHandle:String) {}
     suspend fun diagnostics(generation:Long,device:String,windowId:String=""):AdminDiagnosticView =
         throw AdminUiFailure("UNAVAILABLE")
+    suspend fun publicationDelta(generation: Long, reference: AdminPublicationRef): AdminPublicationDelta =
+        throw AdminUiFailure("UNAVAILABLE")
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
         throw AdminUiFailure("UNAVAILABLE")
@@ -136,12 +151,18 @@ internal interface AdminUiBridge {
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun promotionDraft(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand):AdminPromotionDraftResult =
         throw AdminUiFailure("UNAVAILABLE")
+    suspend fun invitation(generation: Long, screen: String, command: AdminInviteCommand): AdminInviteView =
+        throw AdminUiFailure("UNAVAILABLE")
+    suspend fun discardInvitation(generation: Long, screen: String) {}
+    val servicePortal:Boolean get()=false
     suspend fun webPanel():String
 }
 
 /** All RPCs, UTF-8 decoding, JSON work and chunking stay on IO. No credential,
  * operation body or response is logged, persisted or put in an Activity extra. */
-internal class ResolverAdminUiBridge(private val resolver:ContentResolver):AdminUiBridge {
+internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
+    private val service:AdminServiceEntry?=null):AdminUiBridge {
+    override val servicePortal:Boolean get()=service!=null
     private val uri="content://io.syn443.control".toUri()
     private suspend fun rpc(method:String,arg:String?=null,extras:Bundle?=null):Bundle=withContext(Dispatchers.IO) {
         try {resolver.call(uri,method,arg,extras)?:throw AdminUiFailure("UNAVAILABLE")}
@@ -159,9 +180,12 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val phase=value.getValue("phase").jsonPrimitive.let {require(it.isString);AdminUiPhase.valueOf(it.content)}
         val busy=value.getValue("busy").jsonPrimitive.let {require(!it.isString);it.boolean}
         val reason=value.getValue("reason").jsonPrimitive.let {require(it.isString && it.content.length<=64);it.content}
+        // The saved Activity intent can outlive the controller's service
+        // selection. Never present a different selection's session or actions.
+        service?.let { requireSelection(it) }
         AdminUiStatus(generation,phase,busy,reason)
     }
-    override suspend fun login(generation:Long)=rpc("admin-login",generation.toString()).getBoolean("admitted")
+    override suspend fun login(generation:Long)=rpc("admin-login",generation.toString(),service?.extras()).getBoolean("admitted")
     override suspend fun logout(generation:Long)=rpc("admin-logout",generation.toString()).getBoolean("admitted")
     override suspend fun browser(generation:Long):AdminBrowserLaunch=withContext(Dispatchers.IO) {
         val id=UUID.randomUUID().toString().replace("-","")
@@ -190,7 +214,10 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                         break
                     }
                     "failed"->throw AdminUiFailure(meta["reason"]?.jsonPrimitive?.content?:"UNAVAILABLE")
-                    "gone"->throw AdminUiFailure("UNAVAILABLE")
+                    "gone"->{
+                        val current=status()
+                        throw AdminUiFailure(if(current.generation!=generation || current.phase!=AdminUiPhase.BROWSER)"REAUTHENTICATE" else "UNAVAILABLE")
+                    }
                     else->throw AdminUiFailure("INVALID_REPLY")
                 }
             }
@@ -201,14 +228,27 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         if(!ready.fresh(SystemClock.elapsedRealtime()))throw AdminUiFailure("UNAVAILABLE")
         ready
     }
-    override suspend fun callback(raw:String) {
+    override suspend fun callback(raw:String) {returnFromBrowser(raw)}
+
+    internal suspend fun returnFromBrowser(raw:String):AdminReturnRoute? {
         require(raw.length in 1..8192)
-        rpc("admin-callback",raw)
+        val reply=rpc("admin-callback",raw)
+        if(!reply.getBoolean("ok") || !reply.getBoolean("admitted"))return null
+        val service=when(reply.keySet()) {
+            setOf("ok","admitted")->null
+            setOf("ok","admitted","selection")->AdminServiceEntry.decode(requireNotNull(reply.getBundle("selection")))
+            else->throw AdminUiFailure("INVALID_REPLY")
+        }
+        return AdminReturnRoute(service)
     }
     private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null,
         owner:String="",windowId:String=""):ByteArray {
         require(generation>=0 && action.accepts(target,prefix,owner,windowId))
-        require(if(action==AdminReadAction.PUBLICATION)publication?.device==target else publication==null)
+        require(when (action) {
+            AdminReadAction.PUBLICATION -> publication?.device == target
+            AdminReadAction.COMPARISON -> publication != null && publication.device == target && publication.revision >= 2L
+            else -> publication == null
+        })
         val id=UUID.randomUUID().toString().replace("-","")
         val extras=Bundle().apply {
             putLong("generation",generation);putString("action",action.wire);putString("target",target)
@@ -269,6 +309,44 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val raw = read(generation, action, target)
         try { AdminWire.document(raw, action, target, started) } finally { raw.fill(0) }
     }
+    private fun invitationInput(generation: Long, screen: String) = Bundle().apply {
+        require(generation >= 0 && screen.matches(Regex("[a-f0-9]{32}")))
+        putLong("generation", generation)
+        putString("screen", screen)
+    }
+
+    override suspend fun discardInvitation(generation: Long, screen: String) {
+        rpc("admin-invitation-discard", extras = invitationInput(generation, screen))
+    }
+
+    override suspend fun invitation(generation: Long, screen: String, command: AdminInviteCommand): AdminInviteView {
+        val input = try { invitationInput(generation, screen).apply {
+            putBundle("command", AdminInvitationIpc.request(command))
+        } } catch (_: Exception) { throw AdminUiFailure("INVALID_CONFIGURATION") }
+        var transferring = false
+        try {
+            return operationReply(generation, "admin-invitation-start", input, AdminInvitationIpc.MAX_BYTES) { id, raw ->
+                val view = try { AdminInvitationIpc.decode(raw) }
+                    catch (_: Exception) { throw AdminUiFailure("INVALID_REPLY") }
+                    finally { raw.fill(0) }
+                if (view.handle.isNotEmpty()) {
+                    transferring = true
+                    val claim = invitationInput(generation, screen).apply { putString("handle", view.handle) }
+                    if (!rpc("admin-invitation-receive", id, claim).getBoolean("admitted"))
+                        throw AdminUiFailure("REVIEW_EXPIRED")
+                }
+                if ((view.link.isNotEmpty() || view.handle.isNotEmpty()) &&
+                    SystemClock.elapsedRealtime() >= view.untilElapsedMs) throw AdminUiFailure("REVIEW_EXPIRED")
+                view
+            }
+        } catch (error: Exception) {
+            if (transferring) withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { discardInvitation(generation, screen) }
+            }
+            throw error
+        } finally { input.clear() }
+    }
+
     private fun reviewInput(generation: Long, handle: String) = Bundle().apply {
         putLong("generation", generation)
         putString("reviewHandle", handle)
@@ -328,6 +406,18 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         val raw=read(generation,AdminReadAction.PUBLICATION,reference.device,publication=reference)
         try {AdminPublicationWire.decode(raw,reference)} finally {raw.fill(0)}
     }
+    override suspend fun publicationDelta(generation: Long, reference: AdminPublicationRef): AdminPublicationDelta =
+        withContext(Dispatchers.IO) {
+            val raw = read(generation, AdminReadAction.COMPARISON, reference.device, publication = reference)
+            try {
+                AdminPublicationDelta.decode(raw, reference.device, reference.revision, reference.hash)
+            } catch (_: Exception) {
+                throw AdminUiFailure("INVALID_REPLY")
+            } finally {
+                raw.fill(0)
+            }
+        }
+
     internal fun editorInput(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):Bundle {
         require(generation>=0 && command.pages.size<=64 && command.pages.all {it.length<=8192} &&
             command.pages.sumOf {it.toByteArray(Charsets.UTF_8).size}<=262_144)
@@ -408,7 +498,7 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 val current=status()
                 throw AdminUiFailure(when {
                     current.generation!=generation || current.phase!=AdminUiPhase.AUTHENTICATED -> "REAUTHENTICATE"
-                    startMethod=="admin-revocation-apply" && !current.busy -> "REVIEW_EXPIRED"
+                    startMethod in setOf("admin-revocation-apply", "admin-invitation-start") && !current.busy -> "REVIEW_EXPIRED"
                     else -> "BUSY"
                 })
             }
@@ -438,7 +528,29 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
             withContext(NonCancellable+Dispatchers.IO) {runCatching {rpc("admin-read-cancel",id,resultInput)}}
         }
     }
+    private suspend fun requireSelection(entry: AdminServiceEntry) {
+        val raw = rpc("auth-status").getString("json") ?: throw AdminUiFailure("UNAVAILABLE")
+        if (JSONObject(raw).serviceAdminSelection(entry.generation) != entry.selection)
+            throw AdminUiFailure("SERVICE_CHANGED")
+    }
+    private suspend fun serviceOrigin(entry:AdminServiceEntry):String {
+        requireSelection(entry)
+        val ticket=UUID.randomUUID().toString().replace("-","")
+        val request=Bundle().apply {putLong("generation",entry.generation)}
+        if(!rpc("auth-portal-start",ticket,request).getBoolean("admitted"))throw AdminUiFailure("UNAVAILABLE")
+        repeat(50) {
+            val origin=rpc("auth-portal-result",ticket).getString("origin")
+            if(origin!=null) {
+                requireSelection(entry)
+                return origin
+            }
+            delay(100)
+        }
+        throw AdminUiFailure("UNAVAILABLE")
+    }
+
     override suspend fun webPanel():String=withContext(Dispatchers.IO) {
+        service?.let { return@withContext serviceOrigin(it) }
         // Ordinary device navigation has its own generation and server hint.
         // Never substitute the separate administrative session generation.
         fun generation(raw:String):Long=Canonical.parse(raw).jsonObject.getValue("generation").jsonPrimitive.long
@@ -598,15 +710,55 @@ internal object AdminWire {
         }
     }
 
-    private fun cardReceipt(root: JSONObject, device: String, start: Long): AdminDeviceRow? {
+    private fun JSONObject.whole(key: String): Long {
+        val value = opt(key)
+        require(value is Int || value is Long)
+        return (value as Number).toLong().also { require(it in 0..9_007_199_254_740_991L) }
+    }
+
+    private fun assignment(root: JSONObject, device: String, issued: Long, receipt: AdminDeviceRow?,
+                           start: Long): AdminAssignment {
+        val revision = root.whole("revision")
+        val state = root.opt("state")
+        val until = root.whole("approvalUntilMs")
+        require(root.whole("currentRevision") == revision && (!root.has("historical") || root.opt("historical") == false))
+        if (revision == 0L) require(state == "unassigned" && until == 0L && root.opt("hash") == "")
+        else require((state == "assigned" || state == "expired") && until > 0L && root.has("hash"))
+        val source = root.opt("publicationSource")
+        if (root.has("publicationSource")) {
+            if (issued == 0L) require(source == "not_issued")
+            else require(source == "unlinked" || source == "different_revision" ||
+                source == "matches_desired" && revision > 0L)
+        }
+        val issuance = when {
+            issued == 0L -> "Политика ещё не выдана."
+            source == "matches_desired" -> "Политика $issued выдана по этой версии."
+            source == "different_revision" -> "Политика $issued выдана по другой версии."
+            source == "unlinked" -> "Выдана политика $issued. Источник не зафиксирован."
+            else -> "Выдана политика $issued. Связь с назначением неизвестна."
+        }
+        // The server provides a clock anchor only for a timed report. Other
+        // responses describe the assignment at read time, never a live success.
+        val observed = root.optJSONObject("reportTiming")?.whole("observedAtMs")
+        val expired = state == "expired" || state == "assigned" && observed != null && until <= observed
+        val end = if (state == "assigned" && !expired && observed != null) deadline(start, observed, until) else null
+        val application = when {
+            state != "assigned" || expired || source != "matches_desired" -> null
+            end == null || receipt?.currentOutcome == null -> "Применение этой версии пока не подтверждено."
+            receipt.currentOutcome == AdminPolicyOutcome.COMMITTED -> "Устройство подтвердило применение этой версии."
+            receipt.currentOutcome == AdminPolicyOutcome.DEGRADED -> "Устройство применило эту версию с ограничениями."
+            receipt.activePolicyRevision == 0L -> "Откат на устройстве. Активной политики нет."
+            else -> "Откат на устройстве. Активна политика " + requireNotNull(receipt.activePolicyRevision) + "."
+        }
+        return AdminAssignment(device, revision, issuance, application, end, expired)
+    }
+
+    private fun cardReceipt(root: JSONObject, device: String, start: Long, issued: Long?): AdminDeviceRow? {
         if (!root.has("activation")) {
             require(!root.has("reportTiming"))
             return null
         }
-        val revision = root.opt("policyRevision")
-        require(revision is Int || revision is Long)
-        val issued = (revision as Number).toLong()
-        require(issued in 0..9_007_199_254_740_991L)
+        requireNotNull(issued)
         val report = flat(root.opt("activation"))
         val timing = if (root.has("reportTiming")) flat(root.opt("reportTiming")) else null
         if (timing == null) return activation(device, issued, 0, report, null, null)
@@ -631,7 +783,11 @@ internal object AdminWire {
             value.takeIf(::editorDigest).orEmpty()
         } else ""
         require(action == AdminReadAction.CONFIGURATION || !root.has("reportTiming"))
-        val receipt = if (action == AdminReadAction.CONFIGURATION) cardReceipt(root, target, startedElapsedMs) else null
+        val config = action == AdminReadAction.CONFIGURATION
+        val issued = if (config && root.has("policyRevision")) root.whole("policyRevision") else null
+        val receipt = if (config) cardReceipt(root, target, startedElapsedMs, issued) else null
+        val assignment = if (config && root.has("state"))
+            assignment(root, target, requireNotNull(issued), receipt, startedElapsedMs) else null
         val runtime = if (action == AdminReadAction.RUNTIME) runtimeReceiptSummary(text, target, startedElapsedMs) else null
         val summary=if(action==AdminReadAction.CONFIGURATION) {
             val detail = when {
@@ -650,15 +806,14 @@ internal object AdminWire {
         }
         require(chunks.size<=512)
         val publication=if(action==AdminReadAction.CONFIGURATION && root.has("revision") && root.has("hash")) {
-            val number=root.get("revision");require(number is Int || number is Long)
-            val revision=(number as Number).toLong();require(revision in 0..9_007_199_254_740_991L)
+            val revision=root.whole("revision")
             if(revision==0L)null else {
                 require(root.get("hash") is String)
                 AdminPublicationRef(target,revision,root.getString("hash"))
             }
         } else null
         return AdminDocument(chunks.toList(), summary, publication, receipt?.validUntilElapsedMs ?: runtime?.validUntilElapsedMs,
-            owner, issuedRevision = receipt?.policyRevision, route = runtime?.route)
+            owner, issuedRevision = issued, route = runtime?.route, assignment = assignment)
             .expire(readTime(startedElapsedMs, nowElapsedMs))
     }
 }

@@ -8,6 +8,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
+import io.syn443.android.vpn.AdminEditorCoordinator
+import io.syn443.identity.AdminPublicationDelta
+import io.syn443.identity.Identity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -25,7 +28,7 @@ class AdminPublicationUiTest {
     @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
     private val author="A".repeat(43)
     private val reference=AdminPublicationRef("synthetic-device",2,"a".repeat(64))
-    private class Bridge(private val reference:AdminPublicationRef):AdminUiBridge {
+    private open class Bridge(private val reference:AdminPublicationRef):AdminUiBridge {
         @Volatile var current=AdminUiStatus(8,AdminUiPhase.AUTHENTICATED)
         val calls=CopyOnWriteArrayList<AdminPublicationRef>()
         val completed=AtomicInteger()
@@ -78,8 +81,12 @@ class AdminPublicationUiTest {
     }
 
     @Test fun publicationFactsRequireOneExplicitActionAndKeepDesiredAndActiveLabelsSeparate() {
-        val bridge=Bridge(reference);open(bridge)
+        val bridge = HistoryBridge(reference, owner) { throw AdminUiFailure("CONFLICT") }
+        open(bridge)
         compose.runOnIdle {assertTrue(bridge.calls.isEmpty())}
+        historyClick()
+        historyText("admin-history-error", "Публикация изменилась")
+        onlyHistoryReads(bridge, 1)
         absentFromLazyList("admin-publication-facts");scroll("admin-publication-load")
         compose.onNodeWithTag("admin-publication-load").assertIsEnabled().performClick()
         compose.waitUntil(5000) {bridge.completed.get()==1}
@@ -92,7 +99,12 @@ class AdminPublicationUiTest {
         compose.onNodeWithText("Ревизия 2").assertIsDisplayed()
         scroll("admin-device-"+reference.device)
         compose.onNodeWithText("Выданная политика: 4; желаемая ревизия: 2").assertIsDisplayed()
-        compose.runOnIdle {assertEquals(listOf(reference),bridge.calls.toList())}
+        compose.runOnIdle {
+            assertEquals(listOf(reference), bridge.calls.toList())
+            assertEquals(listOf(8L to reference), bridge.history.toList())
+            assertEquals(2, bridge.documentReads.get())
+        }
+        absentMatcherFromLazyList(hasTestTag("admin-history-error") or historyResult)
         absentMatcherFromLazyList(hasText("Подключено"));compose.onNodeWithText("Подключено").assertDoesNotExist()
         absentMatcherFromLazyList(hasText("Опубликовать"));compose.onNodeWithText("Опубликовать").assertDoesNotExist()
     }
@@ -161,5 +173,191 @@ class AdminPublicationUiTest {
             }
             assertThrows(IllegalArgumentException::class.java) {AdminPublicationWire.decode(ByteArray(1025),reference)}
         }
+    }
+
+    private class HistoryBridge(
+        reference: AdminPublicationRef,
+        private val owner: String,
+        private val read: suspend () -> AdminPublicationDelta
+    ) : Bridge(reference) {
+        val history = CopyOnWriteArrayList<Pair<Long, AdminPublicationRef>>()
+        val delivered = AtomicInteger()
+        val editorCalls = AtomicInteger()
+
+        override suspend fun document(generation: Long, action: AdminReadAction, target: String): AdminDocument {
+            val result = super.document(generation, action, target)
+            return if (action == AdminReadAction.CONFIGURATION) result.copy(owner = owner) else result
+        }
+
+        override suspend fun publicationDelta(generation: Long, reference: AdminPublicationRef): AdminPublicationDelta {
+            history.add(generation to reference)
+            return read().also { delivered.incrementAndGet() }
+        }
+
+        override suspend fun editor(generation: Long, command: AdminEditorCoordinator.Command): AdminEditorModel {
+            editorCalls.incrementAndGet()
+            throw AdminUiFailure("UNAVAILABLE")
+        }
+    }
+
+    private val owner = Identity.hash("history-owner".toByteArray())
+    private val historyResult = hasTestTag("admin-history-summary") or hasTestTag("admin-history-row-0") or
+        hasTestTag("admin-history-mode") or hasTestTag("admin-history-deadline") or hasTestTag("admin-history-more")
+
+    private fun historyDelta(): AdminPublicationDelta = runBlocking(Dispatchers.IO) {
+        val rows = listOf("/activation/allowDegraded", "/activation/checks", "/activation/timeoutSeconds",
+            "/graph/final", "/graph/profiles", "/network/dnsFinal", "/network/dnsStrategy", "/network/requiredNetworks")
+            .joinToString(",") { path ->
+                val kind = if (path == "/network/dnsStrategy") "origin" else "changed"
+                """{"path":"$path","kind":"$kind"}"""
+            }
+        val raw = """{"device":"${reference.device}","revision":2,"hash":"${reference.hash}","owner":"$owner",
+            "beforeMode":"wifi","afterMode":"cellular","beforeUntilMs":1800000000000,"afterUntilMs":1800000000001,
+            "total":9,"rows":[$rows]}"""
+        AdminPublicationDelta.decode(raw.toByteArray(), reference.device, reference.revision, reference.hash)
+    }
+
+    private fun historyClick(tag: String = "admin-history-load") {
+        scroll(tag)
+        compose.onNodeWithTag(tag).assertIsEnabled().assertIsDisplayed().performClick()
+    }
+
+    private fun historyText(tag: String, text: String) {
+        scroll(tag)
+        compose.onNodeWithTag(tag).assertIsDisplayed().assertTextContains(text, substring = true)
+    }
+
+    private fun onlyHistoryReads(bridge: HistoryBridge, count: Int) {
+        compose.runOnIdle {
+            assertEquals(List(count) { 8L to reference }, bridge.history.toList())
+            assertTrue(bridge.calls.isEmpty())
+            assertEquals(0, bridge.editorCalls.get())
+        }
+    }
+
+    @Test fun historyComparisonRequiresOneExplicitReadAndShowsOriginsAndMetadata() {
+        val delta = historyDelta()
+        val gate = CompletableDeferred<Unit>()
+        val bridge = HistoryBridge(reference, owner) { gate.await(); delta }
+        try {
+            open(bridge)
+            absentMatcherFromLazyList(historyResult)
+            onlyHistoryReads(bridge, 0)
+            historyClick()
+            compose.waitUntil(5000) { bridge.history.size == 1 }
+            scroll("admin-history-load")
+            compose.onNodeWithTag("admin-history-load").assertIsNotEnabled()
+            absentMatcherFromLazyList(historyResult)
+            onlyHistoryReads(bridge, 1)
+            gate.complete(Unit)
+            compose.waitUntil(5000) { bridge.delivered.get() == 1 }
+            compose.waitForIdle()
+            historyText("admin-history-summary", "Ревизии 1 → 2")
+            historyText("admin-history-mode", "Режим сети")
+            historyText("admin-history-deadline", "Срок действия")
+            compose.onNodeWithTag("admin-history-deadline")
+                .assertTextContains(".000", substring = true)
+                .assertTextContains(".001", substring = true)
+            historyText("admin-history-row-0", "/activation/allowDegraded")
+            historyText("admin-history-row-6", "/network/dnsStrategy")
+            compose.onNodeWithTag("admin-history-row-6").assertTextContains("Изменился источник", substring = true)
+            historyText("admin-history-row-7", "/network/requiredNetworks")
+            scroll("admin-history-more")
+            compose.onNodeWithTag("admin-history-more").assertIsDisplayed()
+            absentFromLazyList("admin-history-row-8")
+            onlyHistoryReads(bridge, 1)
+            assertEquals(2, bridge.documentReads.get())
+        } finally {
+            gate.complete(Unit)
+        }
+    }
+
+    @Test fun firstPublicationExplainsWhyThereIsNoComparison() {
+        val bridge = HistoryBridge(reference.copy(revision = 1), owner) { error("unexpected_history_read") }
+        open(bridge)
+        scroll("admin-history-first")
+        compose.onNodeWithTag("admin-history-first").assertIsDisplayed()
+        absentMatcherFromLazyList(historyResult or hasTestTag("admin-history-load"))
+        onlyHistoryReads(bridge, 0)
+    }
+
+    @Test fun historyComparisonRejectsStaleAndForeignCardBindings() {
+        val wanted = AdminDeviceRow(reference.device, 4, reference.revision, "synthetic")
+        val page = AdminDevicesPage(listOf(wanted.copy(id = "Synthetic-device")), "more", 1000)
+        assertEquals("UNAVAILABLE", assertThrows(AdminUiFailure::class.java) {
+            page.requireExact(reference.device)
+        }.code)
+        assertEquals("ACCESS_DENIED", assertThrows(AdminUiFailure::class.java) {
+            page.copy(next = "").requireExact(reference.device)
+        }.code)
+        assertEquals(wanted, page.copy(devices = page.devices + wanted).requireExact(reference.device))
+        val document = AdminDocument(emptyList(), "synthetic", reference, owner = owner)
+        val model = AdminUiModel(status = AdminUiStatus(8, AdminUiPhase.AUTHENTICATED), selected = reference.device,
+            configuration = document, runtime = AdminDocument(emptyList(), "synthetic"), publicationDelta = historyDelta())
+        val state = mutableStateOf(model)
+        compose.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) { AdminScreen(state.value, AdminUiActions()) }
+        }
+        historyText("admin-history-summary", "Ревизии 1 → 2")
+        val otherOwner = Identity.hash("second-history-owner".toByteArray())
+        for (replacement in listOf(
+            document.copy(publicationRef = reference.copy(hash = "b".repeat(64))),
+            document.copy(publicationRef = reference.copy(revision = 3)),
+            document.copy(owner = otherOwner)
+        )) {
+            compose.runOnIdle { state.value = model.copy(configuration = replacement) }
+            absentMatcherFromLazyList(historyResult)
+        }
+        for (replacement in listOf(
+            model.copy(configuration = document.copy(owner = "")),
+            model.copy(configuration = document.copy(publicationRef = reference.copy(device = "foreign-device"))),
+            model.copy(userFilter = AdminUserFilter(owner = otherOwner))
+        )) {
+            compose.runOnIdle { state.value = replacement }
+            absentMatcherFromLazyList(historyResult or hasTestTag("admin-history-load"))
+        }
+    }
+
+    @Test fun historyComparisonDiscardsALateReplyAfterSessionReplacement() {
+        val delta = historyDelta()
+        val gate = CompletableDeferred<Unit>()
+        val bridge = HistoryBridge(reference, owner) { gate.await(); delta }
+        try {
+            open(bridge)
+            historyClick()
+            compose.waitUntil(5000) { bridge.history.size == 1 }
+            // The replacement is authenticated too. Checking only the phase would leak the previous card.
+            bridge.current = AdminUiStatus(9, AdminUiPhase.AUTHENTICATED)
+            gate.complete(Unit)
+            compose.waitUntil(5000) { bridge.delivered.get() == 1 }
+            compose.waitForIdle()
+            absentMatcherFromLazyList(historyResult or hasTestTag("admin-history-load") or hasTestTag("admin-selected"))
+            onlyHistoryReads(bridge, 1)
+        } finally {
+            gate.complete(Unit)
+        }
+    }
+
+    @Test fun historyComparisonClearsOnCardRefreshAndLogoutWithoutAutomaticRetry() {
+        val delta = historyDelta()
+        val bridge = HistoryBridge(reference, owner) { delta }
+        open(bridge)
+        historyClick()
+        compose.waitUntil(5000) { bridge.delivered.get() == 1 }
+        historyText("admin-history-summary", "Ревизии 1 → 2")
+        historyClick("admin-card-refresh")
+        compose.waitUntil(5000) { bridge.documentReads.get() == 4 }
+        compose.waitForIdle()
+        historyText("admin-selected", reference.device)
+        absentMatcherFromLazyList(historyResult)
+        onlyHistoryReads(bridge, 1)
+        historyClick()
+        compose.waitUntil(5000) { bridge.delivered.get() == 2 }
+        historyText("admin-history-summary", "Ревизии 1 → 2")
+        historyClick("admin-logout")
+        scroll("admin-login")
+        compose.onNodeWithTag("admin-login").assertIsEnabled()
+        absentMatcherFromLazyList(historyResult or hasTestTag("admin-history-load") or hasTestTag("admin-selected"))
+        onlyHistoryReads(bridge, 2)
     }
 }

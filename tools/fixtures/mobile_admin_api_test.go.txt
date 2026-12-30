@@ -1,0 +1,490 @@
+//go:build keycloak && nativepublication
+
+package keycloak_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nd4y/syn443-control-plane/internal/bootstrap"
+	"github.com/nd4y/syn443-control-plane/internal/catalog"
+	"github.com/nd4y/syn443-control-plane/internal/deviceprovisioning"
+	"github.com/nd4y/syn443-control-plane/internal/enrollment"
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+)
+
+var mobileVisible = identity.Hash([]byte("fixture-visible"))
+
+const mobileList = "configuration.devices.list"
+const mobileInventory = "configuration.inventory.get"
+
+type mobileControlInput struct {
+	Issuer  string            `json:"issuer"`
+	Backend int               `json:"backend"`
+	Subject string            `json:"subject"`
+	CA      string            `json:"ca"`
+	Device  mobileDeviceInput `json:"device"`
+}
+
+// The public gateway counts the Android browser and token requests. Only the
+// provider's TCP destination changes. Its URL, Host and TLS name stay pinned.
+func mobileControlProvider(t *testing.T, input mobileControlInput) *identity.Provider {
+	m := regexp.MustCompile(`^https://127[.]0[.]0[.]1:([1-9][0-9]{3,4})/realms/syn443-test$`).FindStringSubmatch(input.Issuer)
+	if m == nil || !regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`).MatchString(input.Subject) {
+		t.Fatal("control_issuer")
+	}
+	port, err := strconv.Atoi(m[1])
+	if err != nil || port < 1024 || port > 65535 || input.Backend < 1024 || input.Backend > 65535 || input.Backend == port {
+		t.Fatal("control_ports")
+	}
+	der, err := base64.StdEncoding.Strict().DecodeString(input.CA)
+	if err != nil || len(der) > 8192 || base64.StdEncoding.EncodeToString(der) != input.CA {
+		t.Fatal("control_ca_encoding")
+	}
+	ca, err := x509.ParseCertificate(der)
+	if err != nil || !ca.IsCA || ca.CheckSignatureFrom(ca) != nil {
+		t.Fatal("control_ca")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1"},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp" || addr != "127.0.0.1:"+m[1] {
+				return nil, identity.ErrInvalid
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp4", "127.0.0.1:"+strconv.Itoa(input.Backend))
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	p, err := identity.NewControlProvider(t.Context(), input.Issuer, bootstrap.AdminAudience, bootstrap.AdminClientID, tr, false, "2", bootstrap.AdminAssuranceACR)
+	if err != nil {
+		t.Fatal("control_discovery")
+	}
+	return p
+}
+
+func mobileControlTLS(t *testing.T) (*tls.Config, string) {
+	now := time.Now()
+	key := func() *ecdsa.PrivateKey {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal("control_tls_key")
+		}
+		return k
+	}
+	root, server := key(), key()
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Temporary control fixture CA"},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(15 * time.Minute),
+		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, &root.PublicKey, root)
+	if err != nil {
+		t.Fatal("control_tls_root")
+	}
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Temporary control fixture"},
+		NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, BasicConstraintsValid: true,
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	cert, err := x509.CreateCertificate(rand.Reader, leaf, ca, &server.PublicKey, root)
+	if err != nil {
+		t.Fatal("control_tls_leaf")
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: server}}}, base64.StdEncoding.EncodeToString(der)
+}
+
+func mobileControlSeed(t *testing.T, db *sql.DB, issuer, actor string, input mobileDeviceInput) (string, enrollment.Grant) {
+	grant := issuanceGrant(&fixture{issuer: issuer, userID: "synthetic-device-owner"}, "mobile-inventory")
+	owner := enrollment.Owner(grant.Issuer, grant.Subject)
+	if owner == actor || enrollment.Authorize(t.Context(), db, grant, time.Now()) != nil {
+		t.Fatal("control_device_owner")
+	}
+	var previous string
+	for _, id := range []string{mobileVisible, "fixture-hidden"} {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal("control_device_key")
+		}
+		public := &key.PublicKey
+		if id == mobileVisible {
+			public = input.public(t)
+		}
+		jwk := identity.PublicJWK(public)
+		thumb, err := jwk.Thumbprint()
+		if err != nil || thumb == "" || thumb == previous {
+			t.Fatal("control_device_binding")
+		}
+		previous = thumb
+		raw, err := json.Marshal(enrollment.Request{RequestID: identity.Hash([]byte(id)), Key: jwk, Capabilities: grant.Template.RequiredCapabilities})
+		if err != nil {
+			t.Fatal("control_device_request")
+		}
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO identity_devices(id,owner,jkt,request_body,receipt,approved,revision,refresh_after)
+			VALUES($1,$2,$3,$4,$5,true,0,$6)`, id, owner, thumb, raw, []byte("synthetic fixture receipt"), grant.Until); err != nil {
+			t.Fatal("control_device_seed")
+		}
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO catalog_acl(actor,action,target_kind,target_id,expires)
+		VALUES($1,'configuration.drafts.read','device',$2,$3),
+        ($1,'configuration.layers.read','template','fixture-template',$3)`, actor, mobileVisible, grant.Until); err != nil {
+		t.Fatal("control_device_grant")
+	}
+	return owner, grant
+}
+
+type mobileControlTrace struct {
+	mu                   sync.Mutex
+	db                   *sql.DB
+	provider             *identity.Provider
+	api                  *catalog.API
+	origin, actor, owner string
+	step                 int
+	key, tokenHash       string
+	requests, proofs     [6 + publicationCalls]string
+	publication          mobilePublicationTrace
+	failure              string
+	failed               chan struct{}
+}
+
+func (s *mobileControlTrace) validBody(step int, body []byte) bool {
+	if step == 1 {
+		var card deviceprovisioning.ConfigurationInventory
+		return json.Unmarshal(body, &card) == nil && card.Device == mobileVisible && card.Owner == s.owner &&
+			card.Revision == 0 && card.CurrentRevision == 0 && card.PolicyRevision == 0 && card.State == "unassigned" &&
+			card.Layers != nil && len(card.Layers) == 0 && card.PublicationSource == "not_issued" &&
+			card.Activation != nil && card.Activation.State == "not_issued" && card.ReportTiming == nil
+	}
+	var page deviceprovisioning.DeviceInventory
+	if json.Unmarshal(body, &page) != nil || !page.ReportExpiry || page.Next != "" || page.ObservedAtMs <= 0 || page.Devices == nil {
+		return false
+	}
+	if step == refreshStep+1 {
+		return len(page.Devices) == 0
+	}
+	var desired int64
+	report := "not_issued"
+	if step == refreshStep {
+		desired, report = 3, "reported"
+	}
+	return len(page.Devices) == 1 && page.Devices[0].Device == mobileVisible &&
+		page.Devices[0].PolicyRevision == desired && page.Devices[0].DesiredRevision == desired &&
+		page.Devices[0].Report.State == report
+}
+
+// Keep the lock across both scoped withdrawals, through the preceding response.
+// A rapid follow-up cannot observe a stale grant between those operations.
+func (s *mobileControlTrace) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failure != "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			s.failure = "control_handler"
+		}
+		if s.failure != "" {
+			close(s.failed)
+		}
+	}()
+	rec := httptest.NewRecorder()
+	deviceRequest := r.RequestURI == "/v1/device/policy" || r.RequestURI == "/v1/device/policy/status"
+	if deviceRequest {
+		if s.key == "" || s.key == s.publication.signer.thumb || !s.publication.device.exchange(rec, r) {
+			s.failure = "control_device_exchange"
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	} else {
+		s.failure = s.exchange(rec, r)
+	}
+	if rec.Body.Len() == 0 && !(deviceRequest && rec.Code == http.StatusNoContent) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	for name, values := range rec.Header() {
+		w.Header()[name] = values
+	}
+	if deviceRequest && rec.Code == http.StatusNoContent {
+		w.WriteHeader(rec.Code)
+		if http.NewResponseController(w).Flush() != nil {
+			s.failure = "control_write"
+		}
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(rec.Body.Len()))
+	w.WriteHeader(rec.Code)
+	if n, err := w.Write(rec.Body.Bytes()); err != nil || n != rec.Body.Len() || http.NewResponseController(w).Flush() != nil {
+		if s.failure == "" {
+			s.failure = "control_write"
+		}
+		return
+	}
+	if !deviceRequest && s.failure == "" && (s.step == refreshStep+1 || s.step == refreshStep+3) {
+		action, kind, target := "configuration.drafts.read", "device", mobileVisible
+		if s.step == refreshStep+3 {
+			action, kind, target = "configuration.layers.read", "template", "fixture-template"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res, err := s.db.ExecContext(ctx, `DELETE FROM catalog_acl WHERE actor=$1 AND action=$2
+             AND target_kind=$3 AND target_id=$4`, s.actor, action, kind, target)
+		if err != nil {
+			s.failure = "control_revoke"
+			return
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			s.failure = "control_revoke"
+		}
+	}
+}
+
+func (s *mobileControlTrace) exchange(rec *httptest.ResponseRecorder, r *http.Request) string {
+	step := s.step
+	if step >= len(s.requests) || r.TLS == nil || "https://"+r.Host != s.origin ||
+		r.Method != "POST" || r.RequestURI != "/v1/control/action" || len(r.Header.Values("Origin")) != 0 ||
+		len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("DPoP")) != 1 {
+		return "control_request"
+	}
+	publication := step >= 2 && step < refreshStep
+	limit := 8192
+	if publication && s.publication.calls[step-2].name != mobileProtocol {
+		limit = 262144
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
+	var action catalog.Action
+	if err != nil || len(raw) > limit || identity.DecodeConfiguration(raw, &action) != nil {
+		return "control_envelope"
+	}
+	id, err := base64.RawURLEncoding.Strict().DecodeString(action.RequestID)
+	if err != nil || len(id) != 32 || len(action.RequestID) != 43 || slices.Contains(s.requests[:step], action.RequestID) {
+		return "control_request_id"
+	}
+	if publication {
+		if !s.publication.request(step-2, action, r.Header) {
+			return "control_operation"
+		}
+	} else {
+		name, field, target := mobileList, "after", ""
+		if step == 1 || step == refreshStep+2 {
+			name, field, target = mobileInventory, "id", mobileVisible
+		}
+		var payload map[string]any
+		if action.Version != 1 || action.Action != name || json.Unmarshal(action.Payload, &payload) != nil || len(payload) != 2 ||
+			payload[field] != target || payload["includeReportExpiry"] != true || len(r.Header.Values("X-SYN443-Configuration-Review")) != 0 {
+			return "control_sequence"
+		}
+	}
+	now := time.Now()
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
+	if !ok {
+		return "control_scheme"
+	}
+	principal, err := s.provider.Verify(r.Context(), token, now)
+	if err != nil || enrollment.Owner(principal.Issuer, principal.Subject) != s.actor || !principal.HasScope("syn443.control") {
+		return "control_principal"
+	}
+	// Reads do not require a new MFA event. Attest the real password+OTP
+	// session before refresh, which may omit the original auth_time.
+	if step < refreshStep && (!slices.Contains(principal.Methods, "otp") || principal.ControlMFAUntil("2", now) <= now.Unix()) {
+		return "control_mfa"
+	}
+	proof, err := identity.VerifyProof(r.Header.Get("DPoP"), identity.ProofContext{
+		Method: "POST", URI: s.origin + r.RequestURI, Token: token, BodyHash: identity.Hash(raw), Now: now,
+	})
+	if err != nil || proof.Thumbprint != principal.Thumbprint || slices.Contains(s.proofs[:step], proof.Claims.Jti) {
+		return "control_proof"
+	}
+	hash := identity.Hash([]byte(token))
+	if step == 0 {
+		s.key = proof.Thumbprint
+	} else if s.key != proof.Thumbprint || (hash != s.tokenHash) != (step == refreshStep) {
+		return "control_refresh"
+	}
+
+	// Pass the original bytes and headers to the actual catalog handler.
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	s.api.ServeHTTP(rec, r)
+	if publication {
+		if step == refreshStep-1 {
+			if rec.Code != http.StatusForbidden || !bytes.Equal(rec.Body.Bytes(), []byte("{\"code\":\"catalog_denied\"}\n")) {
+				return "control_write_denied"
+			}
+		} else if rec.Code != http.StatusOK {
+			return "control_publication_http"
+		}
+		if failure := s.publication.response(r.Context(), step-2, action, s.actor, s.owner, rec.Body.Bytes()); failure != "" {
+			return failure
+		}
+	} else if step >= refreshStep+2 {
+		if rec.Code != http.StatusForbidden || !bytes.Equal(rec.Body.Bytes(), []byte("{\"code\":\"catalog_denied\"}\n")) {
+			return "control_denied"
+		}
+	} else {
+		if rec.Code != http.StatusOK {
+			return "control_http"
+		}
+		if !s.validBody(step, rec.Body.Bytes()) {
+			return "control_response"
+		}
+	}
+	// A card refusal consumes its proof because another ACL is still valid.
+	// After the final grant is gone the catalog rejects admission even before
+	// inserting a proof. Check immediately, within the proof retention time.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var consumed bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_proofs WHERE actor=$1 AND jkt=$2 AND jti=$3)`,
+		s.actor, s.key, proof.Claims.Jti).Scan(&consumed); err != nil || consumed != (step < refreshStep+3) {
+		return "control_consumption"
+	}
+	s.tokenHash = hash
+	s.requests[step], s.proofs[step] = action.RequestID, proof.Claims.Jti
+	s.step++
+	return ""
+}
+
+func (s *mobileControlTrace) verify(t *testing.T) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failure != "" {
+		t.Fatalf("step %d %s", s.step, s.failure)
+	}
+	if s.step != len(s.requests) || !s.publication.published {
+		t.Fatal("control_incomplete")
+	}
+	var total, matched int
+	if err := s.db.QueryRowContext(t.Context(), `SELECT count(*), count(DISTINCT request_id) FILTER (
+		WHERE outcome='read' AND target='devices' AND request_id IN ($2,$3,$4))
+		FROM catalog_audit WHERE actor=$1 AND action='configuration.devices.list'`,
+		s.actor, s.requests[0], s.requests[refreshStep], s.requests[refreshStep+1]).Scan(&total, &matched); err != nil || total != 3 || matched != 3 {
+		t.Fatal("control_list_audit")
+	}
+	var active, grants int
+	if err := s.db.QueryRowContext(t.Context(), `SELECT count(*),(SELECT count(*) FROM catalog_acl WHERE actor=$1)
+		FROM identity_devices d JOIN identity_accounts a ON a.owner=d.owner
+		WHERE d.owner=$2 AND ((d.id=$4 AND d.revision=3) OR (d.id='fixture-hidden' AND d.revision=0)) AND d.active AND d.approved AND a.enabled AND a.valid_until>$3`, s.actor, s.owner, time.Now().Unix(), mobileVisible).Scan(&active, &grants); err != nil || active != 2 || grants != 0 {
+		t.Fatal("control_final_scope")
+	}
+}
+
+func TestAndroidControlInventoryTLS(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("SYN443_RUNNER") != "github-hosted" || os.Getenv("RUNNER_OS") != "Linux" {
+		t.Fatal("control_runner")
+	}
+	lines := bufio.NewReaderSize(os.Stdin, 16384)
+	line, err := lines.ReadSlice('\n')
+	var input mobileControlInput
+	if err != nil || identity.Decode(line, &input, true) != nil {
+		t.Fatal("control_input")
+	}
+	provider := mobileControlProvider(t, input)
+	ownerDB, deviceDB, signerDB, controlDB := nativePublicationDatabases(t)
+	actor := enrollment.Owner(input.Issuer, input.Subject)
+	owner, grant := mobileControlSeed(t, ownerDB, input.Issuer, actor, input.Device)
+	var keys [64]byte
+	if _, err := rand.Read(keys[:]); err != nil {
+		t.Fatal("control_keys")
+	}
+	store, err := catalog.NewStore(controlDB, keys[:32])
+	if err != nil {
+		t.Fatal("control_catalog")
+	}
+	layers, err := enrollment.NewStore(controlDB, keys[32:])
+	if err != nil {
+		t.Fatal("control_layers")
+	}
+
+	config, ca := mobileControlTLS(t)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("control_listen")
+	}
+	defer listener.Close()
+	origin := "https://" + listener.Addr().String()
+	api, err := catalog.NewAPI(store, provider, origin, "2", false)
+	if err != nil {
+		t.Fatal("control_api")
+	}
+	control := &deviceprovisioning.ConfigurationControl{Store: layers, Verifier: provider, Origin: origin, AssuranceACR: "2", ConfigurationRequestVersion: 2}
+	api.Configurations = control.ControlAction
+	journey := mobilePublicationTrace{
+		calls: mobileOperations(), signer: makeMobileSigner(t, ownerDB, signerDB, provider, origin, actor, owner, keys[:32], keys[32:]),
+	}
+	deviceStore, err := enrollment.NewStore(deviceDB, keys[32:])
+	if err != nil {
+		t.Fatal("control_device_store")
+	}
+	journey.device = makeMobileDevice(t, input.Device, grant, deviceStore, journey.signer)
+	clear(keys[:])
+	if len(journey.calls) != publicationCalls {
+		t.Fatal("control_plan")
+	}
+	trace := &mobileControlTrace{publication: journey, db: ownerDB, provider: provider, api: api, origin: origin, actor: actor, owner: owner, failed: make(chan struct{})}
+	server := &http.Server{Handler: trace, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 25 * time.Second,
+		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 32768, ErrorLog: log.New(io.Discard, "", 0)}
+	defer server.Close()
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Serve(tls.NewListener(listener, config)) }()
+	policyRoot, err := x509.MarshalPKIXPublicKey(&journey.signer.worker.Key.PublicKey)
+	if err != nil {
+		t.Fatal("control_device_root")
+	}
+	if _, err := fmt.Printf("READY %d %s %s\n", listener.Addr().(*net.TCPAddr).Port, ca, base64.StdEncoding.EncodeToString(policyRoot)); err != nil {
+		t.Fatal("control_ready")
+	}
+	finish := make(chan bool, 1)
+	go func() {
+		end, err := lines.ReadSlice('\n')
+		finish <- err == nil && string(end) == "FINISH\n"
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("control_serve")
+	case <-trace.failed:
+	case ok := <-finish:
+		if !ok {
+			t.Fatal("control_finish")
+		}
+	case <-time.After(285 * time.Second):
+		t.Fatal("control_deadline")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	if server.Shutdown(ctx) != nil || <-stopped != http.ErrServerClosed {
+		t.Fatal("control_shutdown")
+	}
+	trace.verify(t)
+	if _, err := fmt.Println("CONTROL_OK 54 3 6"); err != nil {
+		t.Fatal("control_output")
+	}
+}

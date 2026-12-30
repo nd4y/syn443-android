@@ -399,7 +399,11 @@ func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 func (o *Outbound) InterfaceUpdated() {
 	o.diagMu.Lock()
 	o.diagEpoch++
-	o.setRosterWindow("")
+	// Page numbers and request IDs belong to one network, even when both
+	// rosters use the first window and the continuation cursor is empty.
+	o.viewMu.Lock()
+	o.views = reportSelections{}
+	o.viewMu.Unlock()
 	if len(o.job.Results) > 0 || !o.job.Started.IsZero() {
 		o.job.Stale = true
 	}

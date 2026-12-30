@@ -42,9 +42,9 @@ ADMIN_LOGIN = {(owner, method) for owner in ADMIN_CLASSES for method in ('firstC
 UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
     'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
-    'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest',
+    'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
 ))
-ADMIN_UI = {(UI_CLASSES[i % len(UI_CLASSES)], f'adminUiCase{i}') for i in range(48)}
+ADMIN_UI = {(UI_CLASSES[i % len(UI_CLASSES)], f'adminUiCase{i}') for i in range(57)}
 CHAT_CLASS = 'io.syn443.android.ChatStorageTest'
 CHAT_STORAGE = {(CHAT_CLASS, 'chatCase' + str(i)) for i in range(24)}
 EXPECTED = frozenset({OTHER} | ADMIN_UI | CHAT_STORAGE | LOCAL_ROUTES | ADMIN_LOGIN | LIFECYCLE)
@@ -103,10 +103,10 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
         main_cases, admin_ui, chat_storage, local_routes, isolated, lifecycle = phase_inventory(observed)
-        self.assertEqual(10, len(set(UI_CLASSES)))
+        self.assertEqual(11, len(set(UI_CLASSES)))
         self.assertEqual(UI_CLASSES, ADMIN_UI_CLASSES)
-        self.assertEqual(48, ADMIN_UI_COUNT)
-        self.assertEqual(48, len(admin_ui))
+        self.assertEqual(57, ADMIN_UI_COUNT)
+        self.assertEqual(57, len(admin_ui))
         self.assertEqual({identity for identity in observed if identity[0] in UI_CLASSES}, admin_ui)
         self.assertEqual(CHAT_CLASS, CHAT_STORAGE_CLASS)
         self.assertEqual(24, len(chat_storage))

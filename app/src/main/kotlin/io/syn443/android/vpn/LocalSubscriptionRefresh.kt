@@ -35,10 +35,16 @@ internal object LocalSubscriptionRefresh {
     // Zero means that the panel cannot prove a comparable observation time.
     internal class Bounds(val quotaAt: Long, val expiryAt: Long)
 
+    // A provider measurement is independent of permission to replace a route.
+    // Keep counters out of public status, work metadata and the route document.
+    internal class Usage(val bytes: SubscriptionLimits.Usage, val observedAtMs: Long,
+                         val receivedElapsedMs: Long? = null)
+
     internal class Observation(val result: String, val at: Long, val expiry: Long = 0,
                                val patch: Map<String, String>? = null, val quotaVerified: Boolean = false,
                                val evidenceTimeMs: Long? = null, val bounds: Bounds? = null,
-                               val reportedExpiry: Long = 0)
+                               val reportedExpiry: Long = 0, val usage: Usage? = null,
+                               val attemptElapsedMs: Long? = null)
 
     internal fun maxBytes(panel: Boolean) = if (panel) 65_536 else 8 * 1024 * 1024
 
@@ -107,7 +113,7 @@ internal object LocalSubscriptionRefresh {
     ): Boolean? {
         val job = currentCoroutineContext()
         return refreshDue(selected, { store.ownsSubscription(target) },
-            { store.subscriptionPoll(target, selected, System.currentTimeMillis()) },
+            { store.subscriptionPoll(target, selected) },
             { source, update ->
                 store.storeSubscription(target, source.index, update)
             }, early, { LoginController.get(context).localSubscriptionBlockedOrigins() }) { source, previous, blocked ->
@@ -129,10 +135,11 @@ internal object LocalSubscriptionRefresh {
                 val scope = IdentityScope()
                 try {
                     val committing = AtomicBoolean(false)
-                    val response = try {
-                        runInterruptible(Dispatchers.IO) {
+                    try {
+                        fetchAndObserve(target.plan, source, previous, requestStartedAt, route) {
                             SubscriptionDownload(http, maxBytes = maxBytes(source.isPanel))
-                                .fetch(request, route, scope, deniedOrigins, strictOrigin = true, onFirstWrite = {
+                                .fetch(request, route, scope, deniedOrigins, strictOrigin = true,
+                                    requestPanelUsage = source.isPanel, onFirstWrite = {
                                     admit()
                                     committing.set(true)
                                     check(store.admitSubscription(target, source.index))
@@ -147,16 +154,33 @@ internal object LocalSubscriptionRefresh {
                         if (committing.get()) throw RefreshDeferred()
                         throw failure
                     }
-                    try {
-                        decoding.withLock {
-                            route.check()
-                            observe(target.plan, source, response, System.currentTimeMillis(), previous, requestStartedAt)
-                                .also { route.check() }
-                        }
-                    } finally { response.body.fill(0) }
                 } finally { scope.cancel() }
             }
         }
+    }
+
+    internal suspend fun fetchAndObserve(
+        plan: LocalRoutePlan, source: LocalSubscription, previous: Long, requestStartedAt: Long, route: HttpRoute,
+        decoder: Mutex = decoding, elapsedMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+        wallMs: () -> Long = System::currentTimeMillis, fetch: () -> Reply,
+    ): Observation {
+        // Cancellation can discard the result on the way back from IO.
+        // Own the body across that handoff as well as the wait for the decoder.
+        var body: ByteArray? = null
+        try {
+            val (response, receivedElapsed, receivedAt) = runInterruptible(Dispatchers.IO) {
+                val reply = fetch()
+                body = reply.body
+                // Neither the dispatcher queue nor route revalidation can renew a sample.
+                Triple(reply, elapsedMs(), wallMs())
+            }
+            return decoder.withLock {
+                currentCoroutineContext().ensureActive()
+                route.check()
+                observe(plan, source, response, receivedAt, previous, requestStartedAt, receivedElapsed)
+                    .also { route.check() }
+            }
+        } finally { body?.fill(0) }
     }
 
     /** A worker can consume only its own slot. A missing grant is a controller
@@ -166,6 +190,7 @@ internal object LocalSubscriptionRefresh {
         record: (LocalSubscription, Observation) -> Unit, early: () -> Unit,
         blockedOrigins: () -> Set<String>,
         failureTimeMs: () -> Long = System::currentTimeMillis,
+        failureElapsedMs: () -> Long? = { android.os.SystemClock.elapsedRealtime() },
         download: suspend (LocalSubscription, Long, Set<String>) -> Observation,
     ): Boolean? {
         val job = currentCoroutineContext()
@@ -187,7 +212,8 @@ internal object LocalSubscriptionRefresh {
             job.ensureActive()
             return false
         } catch (_: Exception) {
-            Observation("failed", failureTimeMs())
+            val elapsed = failureElapsedMs()
+            Observation("failed", failureTimeMs(), attemptElapsedMs = elapsed)
         }
         job.ensureActive()
         if (!owns()) return false
@@ -196,7 +222,8 @@ internal object LocalSubscriptionRefresh {
     }
 
     internal fun observe(plan: LocalRoutePlan, source: LocalSubscription, reply: Reply,
-                         at: Long, previousSeconds: Long, requestStartedAt: Long = at): Observation {
+                         at: Long, previousSeconds: Long, requestStartedAt: Long = at,
+                         receivedElapsedMs: Long? = null): Observation {
         val claim = panelClaim(reply, source.isPanel)
         val age = cacheAge(reply, source.isPanel)
         fun observedAt(ms: Long?): Long =
@@ -211,6 +238,22 @@ internal object LocalSubscriptionRefresh {
             reply.status != 200 && reply.status != 204 && reply.status != 503 -> null
             else -> observedAt(age)
         }
+        // Attach usage only when the independent decision and its exact
+        // clock agree. Optional metadata can never influence admission.
+        fun counters(direct: SubscriptionLimits.Usage?, spent: Boolean): Usage? {
+            if (requestStartedAt <= 0L || requestStartedAt > at) return null
+            if (!source.isPanel) {
+                if (direct == null || direct.spent != spent ||
+                    reply.headers.keys.any { it.equals("SYN443-Feed-Usage", true) }) return null
+                return Usage(direct, requestStartedAt, receivedElapsedMs)
+            }
+            if (claim == null || claim.quota != (if (spent) "spent" else "ok")) return null
+            val (bytes, ms) = SubscriptionLimits.panelUsage(reply) ?: return null
+            val seen = observedAt(ms)
+            val confirmed = if (spent && claim.expires > 0) bounds?.quotaAt else evidenceTime
+            if (bytes.spent != spent || seen <= 0L || seen != confirmed) return null
+            return Usage(bytes, seen, receivedElapsedMs)
+        }
         val access = try {
             inspect(reply, source.isPanel, at / 1000, previousSeconds, claim)
         } catch (e: SubscriptionLimits.Denied) {
@@ -220,22 +263,24 @@ internal object LocalSubscriptionRefresh {
                 else -> "denied"
             }
             return Observation(reason, at, e.deadline, evidenceTimeMs = evidenceTime, bounds = bounds,
-                reportedExpiry = e.reportedExpiry)
+                reportedExpiry = e.reportedExpiry, usage = if (e.exhausted) counters(e.usage, true) else null,
+                attemptElapsedMs = receivedElapsedMs)
         }
         val reported = access.reportedExpiry
         if (!access.usableBody) {
             return Observation("failed", at, access.deadline, evidenceTimeMs = evidenceTime,
-                reportedExpiry = reported)
+                reportedExpiry = reported, attemptElapsedMs = receivedElapsedMs)
         }
         val patch = try {
             // Validate both network projections and DNS dependencies before committing.
             source.project(reply.body).also { plan.withAddresses(mapOf(source.index to it)) }
         } catch (_: IllegalArgumentException) {
             return Observation("changed", at, access.deadline, evidenceTimeMs = evidenceTime,
-                reportedExpiry = reported)
+                reportedExpiry = reported, attemptElapsedMs = receivedElapsedMs)
         }
         return Observation("ok", at, access.deadline, patch, access.quotaVerified, evidenceTime,
-            reportedExpiry = reported)
+            reportedExpiry = reported, usage = if (access.quotaVerified) counters(access.usage, false) else null,
+            attemptElapsedMs = receivedElapsedMs)
     }
 
     private const val MAX_DEADLINE = 9_007_199_254_740_991L
@@ -244,7 +289,7 @@ internal object LocalSubscriptionRefresh {
     )
     private val feedAge = Regex("0|[1-9][0-9]{0,9}")
     private class Access(val deadline: Long, val quotaVerified: Boolean, val reportedExpiry: Long,
-                         val usableBody: Boolean = true)
+                         val usableBody: Boolean = true, val usage: SubscriptionLimits.Usage? = null)
 
     private class PanelClaim(val quota: String, val expires: Long, val ceiling: Long?)
 
@@ -312,7 +357,7 @@ internal object LocalSubscriptionRefresh {
         if (reply.status == 410) throw SubscriptionLimits.Denied()
         val access = if (claim == null) {
             val provider = SubscriptionLimits.inspect(reply, nowSeconds, previousSeconds)
-            Access(provider.deadline, provider.quotaVerified, provider.reportedExpiry)
+            Access(provider.deadline, provider.quotaVerified, provider.reportedExpiry, usage = provider.usage)
         } else {
             require(panel && nowSeconds >= 0 && previousSeconds in 0L..MAX_DEADLINE)
             val quota = claim.quota

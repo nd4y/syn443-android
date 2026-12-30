@@ -216,7 +216,8 @@ object BootstrapTrust {
                 put("deviceAuthority",Identity.bootstrapAuthority(expected))
                 put("adminBootstrap",Canonical.parse(Canonical.json.encodeToString(metadata)))
             }).toByteArray(Charsets.UTF_8))
-            AdminDiscovery(metadata,binding,value.issuedAt,value.notBefore,value.expires,editorBinding)
+            AdminDiscovery(metadata,binding,value.issuedAt,value.notBefore,value.expires,editorBinding,
+                invitationAnchor=anchor.copy(),invitationFloor=verifiedFloor.copy())
         }
     } catch(_:Exception) {null}
     private fun validate(transition:RootTransition,current:TrustAnchor,now:Long) {

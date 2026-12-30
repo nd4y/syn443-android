@@ -42,8 +42,8 @@ internal class LocalSubscriptionGate {
      * request is retiring. Never dispatch its replacement concurrently, even
      * when one path is direct and the other is via the panel. */
     suspend fun withSource(source: LocalSubscription, block: suspend () -> Boolean?): Boolean? {
-        val provider = "provider/" + LocalRoutePlan.sha256(source.direct.url)
-        val reader = "reader/" + LocalRoutePlan.sha256(source.panel.headers.getValue("Authorization"))
+        val provider = source.providerRef
+        val reader = source.readerRef
         synchronized(sources) {
             if (provider in sources || reader in sources) return false
             sources.add(provider)

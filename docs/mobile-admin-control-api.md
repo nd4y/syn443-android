@@ -24,6 +24,52 @@ owner-scoped reads must confirm that membership around the status
 query. A disappearance clears the scoped inventory. An administrator
 change discards any reply in flight. No read can revoke access.
 
+### Manage an invitation on a phone
+
+The authenticated administrator uses the same signed service floor as
+device onboarding. The device and control origins may differ.
+The default review sends `invite.recipient.get` with just the owner ID in
+its payload. This works for a first device. The incoming and outgoing
+envelopes are each bounded at 1,024 bytes. The controller checks the owner,
+grant format, signed service ID and revision, observation time, maximum
+expiration and the service deadline. The requested 1-10 minutes start at
+the observation. The trusted time window and account expiration can
+shorten the available lifetime. The displayed deadline includes both.
+
+For legacy services the operator can choose a local preview and enter
+the existing grant fingerprint manually. A failed read cannot silently
+select manual entry. A separate confirmation sends `invite.issue` with a
+new request ID. Its signed body uses the exact values from that review.
+The response has a bounded URI. Android checks its signature, service ID,
+origin, revision and complete accepted floor before displaying the link.
+The signature authenticates the service. Only a server-side claim can bind
+the opaque enrollment code to a registration and its recipient.
+
+Each `invite.get` carries a positive schema version of 1 in the payload.
+A successful lookup can create one short-lived review for `invite.approve`
+or `invite.revoke`. The latter two requests use the actual observed version.
+Approval also binds the observed device key and the six-digit comparison code.
+The controller requires a fresh proof and current session for each request.
+A stale grant, missing MFA or expired review cannot trigger a new write.
+An ambiguous issue may be submitted again only by a user action with the
+original request ID, body, service, owner, grant and absolute expiry.
+No claim, approval or withdrawal is automatically replayed by this screen.
+
+The UI and controller exchange strictly typed, same-UID messages. Results
+are bounded at 16 KiB. References expire on session replacement or dismissal.
+Within the same admin session the running inventory may keep the last
+nonterminal invitation ID, recipient ID and expiry bounds in memory.
+After a return, only a deliberate status check can read that invitation.
+It must match the recipient. This reference cannot restore a QR code,
+approve a device, authorize a write or survive a new session.
+While approval is pending, the recipient can reveal the key thumbprint
+and comparison code together in a secure dialog. Pause, replacement or the
+local elapsed deadline hides both. A new foreground visit requires another
+tap. The ADB status path omits both values and the disclosure deadline.
+The administrator's secure window renders the QR locally. Copy requires an
+explicit action and marks the clip as sensitive. The system owns clipboard
+retention.
+
 ### Revoke one registration
 
 Only a reviewed, active registration opened from a card can start a write.

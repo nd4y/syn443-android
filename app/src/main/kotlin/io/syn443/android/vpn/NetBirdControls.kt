@@ -94,23 +94,23 @@ private fun displayedResources(health: JSONObject?, clock: () -> Long): NetBirdP
     return view
 }
 
-// Page changes and repeated copies of the same job must not renew its TCP result.
+// One deadline for both job outcomes. Repeated pages or a new connection
+// sample do not extend the lifetime of a finished check.
 @Composable
-private fun displayedPeerService(model: NetBirdPresentation.Report, nowWallMs: Long,
-                                 clock: () -> Long): NetBirdPresentation.PeerService? {
-    val service = model.peerService ?: return null
-    if (service == NetBirdPresentation.PeerService.READY || service == NetBirdPresentation.PeerService.PENDING)
-        return service
-    val finished = model.finishedAt
+private fun recentJob(model: NetBirdPresentation.Report, nowWallMs: Long, clock: () -> Long): Boolean {
+    if (model.echoTotals == null && (model.peerService == null ||
+        model.peerService == NetBirdPresentation.PeerService.READY ||
+        model.peerService == NetBirdPresentation.PeerService.PENDING)) return false
+    val finished = model.finishedAt ?: return false
     val lifetime = NetBirdPresentation.peerServiceLifetimeMs(finished, nowWallMs)
     val deadline = remember(finished) { clock() + lifetime }
     var expired by remember(finished) { mutableStateOf(false) }
-    if (expired || clock() >= deadline) return NetBirdPresentation.PeerService.READY
+    if (expired || clock() >= deadline) return false
     LaunchedEffect(finished) {
         delay(deadline - clock())
         expired = true
     }
-    return service
+    return true
 }
 
 // An engine receipt is independent of the last peer list. For example, an
@@ -174,7 +174,10 @@ internal fun NetBirdControls(
     val expired = snapshotExpired || netBirdPeerExpired(overlay, now)
     val model = NetBirdPresentation.read(overlay, now, peerExpired = expired, snapshotExpired = snapshotExpired)
     val resources = displayedResources(routeHealth, resourceClock)
-    val service = displayedPeerService(model, now, resourceClock)
+    val fresh = recentJob(model, now, resourceClock)
+    val service = model.peerService?.let {
+        if (fresh || it == NetBirdPresentation.PeerService.PENDING) it else NetBirdPresentation.PeerService.READY
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("NetBird · ${model.moduleLabel()}", Modifier.testTag("netbird-status"))
         if (model.active == null) Text("Состояние модуля: неизвестно")
@@ -216,6 +219,12 @@ internal fun NetBirdControls(
         if (model.failureTruncated == true) Text("Сообщение об ошибке ограничено", Modifier.testTag("netbird-failure-truncated"))
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { command("status", null) }, modifier = Modifier.testTag("netbird-refresh")) {
             Text("Обновить статус NetBird")
+        }
+        if (fresh) model.echoTotals?.let { c ->
+            val noun = if (c.total % 10 == 1 && c.total % 100 != 11) "пира" else "пиров"
+            Text("Последняя проверка · ${c.replies + c.noReply} из ${c.total} $noun\n" +
+                "Ответили ${c.replies} · без ответа ICMP ${c.noReply} · не проверены ${c.unprobed}",
+                Modifier.testTag("netbird-echo-summary"), style = MaterialTheme.typography.bodyMedium)
         }
         NetBirdSection("peers", "Пиры", model.peers, pages.peers, pager, command)
         Text("Путь пира показан отдельно от способа подключения NetBird. Для ICE указаны локальный и удалённый типы кандидатов.")

@@ -1,4 +1,6 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import base64
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -9,6 +11,8 @@ import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
 
+from local_route_fixture import example, instrumentation_arguments
+from prepare_local_routes import prepare
 from instrumentation_timing import HostReceiptTiming, LIFECYCLE_CLASS, MAX_OUTPUT, MAX_RECEIPT_MS, collect_instrumentation
 from run_packaged_instrumentation import (
     AC21_IDENTITY, ADMIN_LOGIN_CLASSES, ADMIN_UI_CLASSES, ADMIN_UI_COUNT, ADMIN_UI_SECONDS,
@@ -215,21 +219,37 @@ class InstrumentationTimingTest(unittest.TestCase):
             self.assertEqual('', progress.getvalue())
             self.assertFalse((Path(temp) / 'public-evidence').exists())
 
+    def test_local_route_transport_is_bounded_and_never_appears_in_runner_failures(self):
+        args = instrumentation_arguments()
+        self.assertEqual(args, instrumentation_arguments())
+        for size in (0, 8193):
+            with mock.patch('local_route_fixture.prepare', return_value=(bytes(size), {})):
+                with self.assertRaisesRegex(ValueError, 'synthetic route size'):
+                    instrumentation_arguments()
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch('run_packaged_instrumentation.HostReceiptTiming.from_source') as timing, \
+                mock.patch('run_packaged_instrumentation.collect_instrumentation',
+                           side_effect=subprocess.CalledProcessError(1, args)):
+            with self.assertRaisesRegex(ValueError, '^Local route instrumentation did not complete$') as stopped:
+                run_phase(Path(temp), args, 360, frozenset())
+            self.assertTrue(stopped.exception.__suppress_context__)
+            timing.return_value.write_failure.assert_called_once_with(Path(temp), 'runner_stopped')
+
     def test_existing_main_guards_publish_only_failure_timings_and_never_turn_partial_status_into_outcome(self):
         self.assertEqual(15, len(set(LOCAL_ROUTE_CLASSES)))
         self.assertIn('io.syn443.android.LocalRouteActivityTest', LOCAL_ROUTE_CLASSES)
         self.assertEqual(360, LOCAL_ROUTE_SECONDS)
         self.assertEqual('io.syn443.android.ChatStorageTest', CHAT_STORAGE_CLASS)
         self.assertEqual(240, CHAT_STORAGE_SECONDS)
-        self.assertEqual(10, len(set(ADMIN_UI_CLASSES)))
-        self.assertEqual(48, ADMIN_UI_COUNT)
+        self.assertEqual(11, len(set(ADMIN_UI_CLASSES)))
+        self.assertEqual(57, ADMIN_UI_COUNT)
         self.assertEqual(360, ADMIN_UI_SECONDS)
         excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS, *ADMIN_UI_CLASSES)
         # Report in reverse filter order. Neither receipts nor XML depend on set iteration.
         phases = (
             ('ordinary', 'notClass', ','.join(excluded), (('io.syn443.android.ExampleTest', 'firstCase'),)),
             ('admin_ui', 'class', ','.join(ADMIN_UI_CLASSES),
-             tuple((ADMIN_UI_CLASSES[i % len(ADMIN_UI_CLASSES)], f'adminUiCase{i}') for i in reversed(range(48)))),
+             tuple((ADMIN_UI_CLASSES[i % len(ADMIN_UI_CLASSES)], f'adminUiCase{i}') for i in reversed(range(ADMIN_UI_COUNT)))),
             ('chat_storage', 'class', CHAT_STORAGE_CLASS,
              tuple((CHAT_STORAGE_CLASS, f'chatCase{i}') for i in reversed(range(24)))),
             ('local_routes', 'class', ','.join(LOCAL_ROUTE_CLASSES),
@@ -262,6 +282,17 @@ class InstrumentationTimingTest(unittest.TestCase):
                     self.assertEqual(budgets[index], timeout)
                     self.assertEqual(timeout * 1000, timing.budget_ms)
                     self.assertIn('api29-open', command)
+                    names = ('syn443PreparedRoute', 'syn443PreparedRouteDigest')
+                    for key in names:
+                        self.assertEqual(command.count(key), int(name == 'local_routes'))
+                    if name == 'local_routes':
+                        start = command.index(names[0]) - 1
+                        args = command[start:start + 6]
+                        self.assertEqual(['-e', names[0], '-e', names[1]], args[:2] + args[3:5])
+                        self.assertRegex(args[2], r'^[A-Za-z0-9_-]+$')
+                        raw, _ = prepare(**example())
+                        self.assertTrue(raw == base64.urlsafe_b64decode(args[2] + '=' * (-len(args[2]) % 4)))
+                        self.assertTrue(hashlib.sha256(raw).hexdigest() == args[5])
                     raw = 'private synthetic payload\n'
                     for position, (owner, method) in enumerate(cases, 1):
                         raw += event(1, method=method, classname=owner, current=position, total=len(cases))

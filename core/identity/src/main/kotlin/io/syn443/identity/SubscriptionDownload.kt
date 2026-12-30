@@ -16,6 +16,8 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 
 private const val SUBSCRIPTION_AGENT = "SYN443-Subscription/1"
+// Canonical unpadded base64url for the panel's 32-byte reader token.
+private val panelBearer = Regex("Bearer [A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 private val subscriptionClientId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 private fun validHeader(value:String,maximum:Int)=value.length in 1..maximum && value.all {it.code in 32..126}
 
@@ -61,7 +63,8 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
     }
 
     fun fetch(credential:SubscriptionCredential,route:HttpRoute,scope:IdentityScope,blockedOrigins:Set<String>,
-        etag:String="",lastModified:String="",strictOrigin:Boolean=false,onFirstWrite:(()->Unit)?=null):Reply {
+        etag:String="",lastModified:String="",strictOrigin:Boolean=false,requestPanelUsage:Boolean=false,
+        onFirstWrite:(()->Unit)?=null):Reply {
         // One admission must describe exactly one request, never a redirect chain.
         require(onFirstWrite==null || strictOrigin)
         val initial=sourceUrl(credential.url)
@@ -80,6 +83,12 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
         // may have supplied a mutable header map.
         val supplied=credential.checkedHeaders()
         val shared=credential.clientId.isNotEmpty()
+        if (requestPanelUsage) {
+            require(strictOrigin && redirects.isEmpty() && !shared && etag.isEmpty() && lastModified.isEmpty())
+            require(initial.rawPath=="/v1/local/addresses" && initial.rawQuery==null)
+            require(supplied.size==3 && supplied["User-Agent"]=="SYN443-Address/1" &&
+                supplied["Accept"]=="application/json" && panelBearer.matches(supplied["Authorization"].orEmpty()))
+        }
         val forwarded=if (shared) mapOf("User-Agent" to SUBSCRIPTION_AGENT,"Accept" to "*/*")
             else supplied.filterKeys {it.lowercase(Locale.ROOT) in setOf("accept","user-agent")}
         val originalHeaders=if (shared) supplied.toMutableMap().apply {
@@ -98,6 +107,8 @@ class SubscriptionDownload internal constructor(private val request:(URI,Map<Str
             val target=origin(current)
             require(target !in blocked && (target==first || target in redirects))
             val headers=(if(credentialsAllowed)originalHeaders else forwarded).toMutableMap()
+            // An explicit one-hop opt-in, never a configurable or forwarded header.
+            if(hop==0 && requestPanelUsage)headers["SYN443-Accept-Usage"]="v1"
             if(hop==0 && etag.isNotEmpty())headers["If-None-Match"]=etag
             if(hop==0 && lastModified.isNotEmpty())headers["If-Modified-Since"]=lastModified
             val remaining=30_000-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)

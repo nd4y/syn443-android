@@ -137,7 +137,7 @@ internal class LocalRouteController(private val context: Context) {
                 if (target.generation != generation || target.plan.digest != previous) throw Failure("stale")
                 val selected = target.plan.subscriptions.getOrNull(index) ?: throw Failure("stale")
                 if (selected.id != source.id || selected.mode != source.mode) throw Failure("stale")
-                if (store.subscriptionPoll(target, selected, System.currentTimeMillis()) == null) {
+                if (store.subscriptionPoll(target, selected) == null) {
                     throw Failure("subscription_revoked")
                 }
             }
@@ -191,7 +191,7 @@ internal class LocalRouteController(private val context: Context) {
                 val target = store.subscriptionTarget() ?: throw Failure("stale")
                 if (target.generation != generation || target.plan.digest != previous) throw Failure("stale")
                 target.editSubscriptionMode(current, slot, mode,
-                    poll = { store.subscriptionPoll(target, it, System.currentTimeMillis()) },
+                    poll = { store.subscriptionPoll(target, it) },
                     save = { store.saveLocalRoutes(it, previous, generation, changedSlot = slot) })
                     ?: throw Failure("subscription_revoked")
             }

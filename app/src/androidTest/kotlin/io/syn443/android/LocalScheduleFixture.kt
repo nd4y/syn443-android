@@ -93,6 +93,15 @@ internal class LocalScheduleFixture(private val context: Context) {
         val schedule = checkNotNull(store.subscriptionTarget())
         val downloading = checkNotNull(store.subscriptionTarget(0))
         check(schedule.plan.digest == saved.digest && store.ownsSubscription(downloading))
+        // Inspect the fresh plan without submitting any work. The host must still
+        // observe an empty database before recovery and no provider traffic.
+        val started = System.currentTimeMillis()
+        val fresh = store.subscriptionSchedule(schedule, started)
+        val initial = LocalSubscriptionWork.changes(fresh, emptyList(), started).installs
+        check(initial.map { it.timing.slot } == listOf(0, 1, 2))
+        check(initial.all {
+            it.timing.firstAttempt && it.timing.delayMs == 0L && it.initialDelayMs in 1L..60_000L
+        })
         // Saving a mode also materializes the user's effective selector choice.
         // Do not mistake that for a different provider or re-import.
         val selected = store.chooseLocalGroup(saved.digest, 0L, 6, 1, null)
@@ -121,8 +130,12 @@ internal class LocalScheduleFixture(private val context: Context) {
         check(target.plan.digest == saved.digest)
         store.storeSubscription(target, 1, Observation("failed", now - elapsedMinutes[1] * 60_000L))
         store.storeSubscription(target, 2, Observation("denied", now))
-        check(store.subscriptionSchedule(target, now).map { it.slot } == listOf(0, 1))
-        check(store.subscriptionSchedule(target, now).map { it.delayMs } == periods.indices.map(::remainingMillis))
+        val recorded = store.subscriptionSchedule(target, now)
+        check(recorded.map { it.slot } == listOf(0, 1))
+        check(recorded.map { it.delayMs } == periods.indices.map(::remainingMillis))
+        check(recorded.none { it.firstAttempt })
+        check(LocalSubscriptionWork.changes(recorded, emptyList(), now).installs.map { it.initialDelayMs } ==
+            recorded.map { it.delayMs })
         check(active().isEmpty())
     }
 

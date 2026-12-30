@@ -150,6 +150,50 @@ class NetBirdPagingUiTest {
         }
     }
 
+    @Test fun recentEchoSummarySurvivesPagingAndExpiresWithoutANewRequest() {
+        val finished = java.time.Instant.ofEpochMilli(NetBirdReportFixture.NOW)
+        var elapsed = 500_000L
+        fun now() = NetBirdReportFixture.NOW + (elapsed - 500_000L)
+        fun page(index: Int) = NetBirdReportFixture.overlay(total = 20, peerPage = index, diagnosticPage = index)
+            .put("phase", "Started").put("configuredInRunningProfile", true).put("connectionState", "DIRECT")
+            .also { report ->
+                report.getJSONObject("peer_state").put("connection_unknown", false)
+                    .put("sampled_at", java.time.Instant.ofEpochMilli(now()).toString())
+                val job = report.getJSONObject("diagnostics")
+                    .put("started", finished.minusSeconds(1).toString()).put("finished", finished.toString())
+                    .put("echo_counts", JSONObject().put("replies", 17).put("no_reply", 3))
+                if (index == 1) for (row in 1..3) {
+                    job.getJSONArray("results").getJSONObject(row).put("state", "no_reply").remove("rtt_ms")
+                }
+            }
+        val report = mutableStateOf(page(0))
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(report.value, resourceClock = { elapsed }, wallClock = { now() }) { _, _ ->
+                    error("unexpected command")
+                }
+            }
+        }
+        val summary = compose.onNodeWithTag("netbird-echo-summary")
+        val counts = compose.onNodeWithTag("netbird-probe-counts")
+        val total = "Последняя проверка · 20 из 20 пиров\nОтветили 17 · без ответа ICMP 3 · не проверены 0"
+        summary.assertTextEquals(total)
+        counts.assertTextEquals("На этой странице · пиры 1-16 из 20\nОтветили 16 · без ответа ICMP 0 · без результата 0")
+        compose.runOnIdle {
+            elapsed += 30_000L
+            report.value = page(1)
+        }
+        summary.assertTextEquals(total)
+        counts.assertTextEquals("На этой странице · пиры 17-20 из 20\nОтветили 1 · без ответа ICMP 3 · без результата 0")
+        // A fresh SDK sample and controller receipt cannot renew the same finished job.
+        compose.runOnIdle {
+            elapsed += 30_001L
+            report.value = page(1)
+        }
+        summary.assertDoesNotExist()
+        compose.onNodeWithTag("netbird-result-0").assertTextContains("synthetic-16.example.invalid", substring = true)
+    }
+
     @Test fun multipleAssignedResourcesShowOnlyCurrentNumberedChecksWithoutCommands() {
         val mixed = NetBirdReportFixture.resourceHealth("failed", "tcp" to "passed", "tls" to "failed",
             "https_204" to "skipped")

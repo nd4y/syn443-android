@@ -36,11 +36,13 @@ class AdminCallbackActivity:ComponentActivity() {
                     val route=runCatching {URI(raw)}.getOrNull()
                     if(route?.scheme=="syn443" && route.rawAuthority=="admin" && route.rawPath=="/oauth/callback" &&
                         route.rawUserInfo==null && route.port == -1 && route.rawFragment==null && route.rawQuery!=null)
-                        runCatching {ResolverAdminUiBridge(applicationContext.contentResolver).callback(raw)}
+                        runCatching {ResolverAdminUiBridge(applicationContext.contentResolver).returnFromBrowser(raw)}
+                            .getOrNull()?.let {returnRoute->
+                                // Never forward the external action, extras, data or callback string.
+                                startActivity(returnRoute.intent(this@AdminCallbackActivity))
+                            }
                 }
             } finally {
-                startActivity(Intent(this@AdminCallbackActivity,AdminActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 finish()
             }
         }

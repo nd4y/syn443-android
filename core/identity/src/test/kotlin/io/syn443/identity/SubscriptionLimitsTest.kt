@@ -7,6 +7,7 @@ import org.junit.Test
 
 class SubscriptionLimitsTest {
     private val name = "subscription-userinfo"
+    private val usageHeader = "SYN443-Feed-Usage"
     private val quota = "upload=1;download=2;total=10"
     private fun reply(raw: String?, status: Int = 200) = Reply(
         status, if (raw == null) emptyMap() else mapOf(name to listOf(raw)), byteArrayOf()
@@ -37,6 +38,13 @@ class SubscriptionLimitsTest {
                 val retained = SubscriptionLimits.inspect(current, 100, 200)
                 assertEquals(0L, retained.reportedExpiry)
                 assertEquals(!raw.isNullOrEmpty(), retained.quotaVerified)
+                if (raw.isNullOrEmpty()) assertNull(retained.usage) else {
+                    val usage = requireNotNull(retained.usage)
+                    assertEquals(3uL, usage.used)
+                    assertEquals(10uL, usage.total)
+                    assertEquals(7uL, usage.remaining)
+                    assertEquals(false, usage.spent)
+                }
                 assertEquals(0L, assertThrows(SubscriptionLimits.Denied::class.java) {
                     SubscriptionLimits.inspect(current, 100, 100)
                 }.reportedExpiry)
@@ -55,6 +63,10 @@ class SubscriptionLimitsTest {
                 }
                 assertEquals(100L, denied.reportedExpiry)
                 assertEquals(100L, denied.deadline)
+                val usage = requireNotNull(denied.usage)
+                assertEquals(3uL, usage.used)
+                assertEquals(denied.exhausted, usage.spent)
+                assertEquals(if (limit.startsWith(quota)) 7uL else 0uL, usage.remaining)
             }
             denied(reply("$quota;expire=100", status), 400)
             denied(reply("$quota;expire=99", status), 400)
@@ -71,10 +83,43 @@ class SubscriptionLimitsTest {
             denied(reply("upload=$almost;download=1;total=$max", status))
             denied(reply("upload=0;download=1;total=0;expire=1", status))
         }
+        val exceeded = assertThrows(SubscriptionLimits.Denied::class.java) {
+            SubscriptionLimits.inspect(reply("upload=$almost;download=1;total=42"), 100, 400)
+        }
+        val spent = requireNotNull(exceeded.usage)
+        assertEquals(400L, exceeded.deadline)
+        assertEquals(ULong.MAX_VALUE, spent.used)
+        assertEquals(42uL, spent.total)
+        assertEquals(true, spent.spent)
+        assertEquals(0uL, spent.remaining)
+        assertEquals("SubscriptionLimits.Usage([redacted])", spent.toString())
+        assertNull(SubscriptionLimits.Denied().usage)
         val unlimited = reply("upload=$max;download=0;total=0;expire=$latest")
         assertEquals(latest, SubscriptionLimits.expires(unlimited, 100, 0))
+        val usage = requireNotNull(SubscriptionLimits.inspect(unlimited, 100, 0).usage)
+        assertEquals(ULong.MAX_VALUE, usage.used)
+        assertEquals(0uL, usage.total)
+        assertEquals(false, usage.spent)
+        assertNull(usage.remaining)
         assertEquals(0L, SubscriptionLimits.expires(reply("upload=$almost;download=0;total=$max"), 100, 0))
         assertEquals(0L, SubscriptionLimits.expires(reply("upload=00;download=01;total=02"), 100, 0))
+
+        fun panel(status: Int, raw: String) = requireNotNull(SubscriptionLimits.panelUsage(
+            Reply(status, mapOf("unrelated" to listOf("1"), usageHeader.lowercase() to listOf(raw)), byteArrayOf())
+        ))
+        val (near, age) = panel(200, "v1;used=$almost;total=$max;ageMs=604799999")
+        assertEquals(604_799_999L, age)
+        assertEquals(ULong.MAX_VALUE - 1uL, near.used)
+        assertEquals(ULong.MAX_VALUE, near.total)
+        assertEquals(1uL, near.remaining)
+        val (full, fresh) = panel(204, "v1;used=$max;total=$max;ageMs=0")
+        assertEquals(0L, fresh)
+        assertEquals(true, full.spent)
+        assertEquals(0uL, full.remaining)
+        val zero = panel(200, "v1;used=0;total=0;ageMs=1").first
+        assertEquals(false, zero.spent)
+        assertNull(zero.remaining)
+        assertEquals("SubscriptionLimits.Usage([redacted])", near.toString())
     }
 
     @Test fun ambiguousMalformedAndOverflowingLimitsNeverDiscloseInput() {
@@ -96,5 +141,33 @@ class SubscriptionLimitsTest {
         invalid(reply(null), now = -1)
         invalid(reply(null), previous = -1)
         invalid(reply(null), previous = 9_007_199_254_740_992L)
+
+        val sample = "v1;used=1;total=2;ageMs=3"
+        val headers = mapOf(usageHeader to listOf(sample))
+        fun absent(values: Map<String, List<String>>, status: Int = 200) {
+            assertNull(SubscriptionLimits.panelUsage(Reply(status, values, byteArrayOf())))
+        }
+        absent(emptyMap())
+        for (status in listOf(201, 304, 403, 410, 503)) absent(headers, status)
+        absent(mapOf(usageHeader to emptyList()))
+        absent(mapOf(usageHeader to listOf(sample, sample)))
+        absent(headers + (usageHeader.lowercase() to listOf(sample)))
+        absent(headers + (name.uppercase() to listOf("")))
+        absent(mapOf(name to listOf(quota)) + headers)
+        for (bad in listOf("", " $sample", "$sample ", "$sample\n", "$sample,$sample", "$sample;used=1",
+            "v2;used=1;total=2;ageMs=3", "v1;total=2;used=1;ageMs=3", "v1;used=1;total=2",
+            "v1;used=1; total=2;ageMs=3", "v1;used=1;total=2;agems=3")) {
+            absent(mapOf(usageHeader to listOf(bad)))
+        }
+        for (bad in listOf("", "00", "01", "-1", "+1", "1.0", "1e1", "４", "18446744073709551616",
+            "1".repeat(21))) {
+            for (field in listOf("used=1", "total=2", "ageMs=3")) {
+                val malformed = sample.replace(field, field.dropLast(1) + bad)
+                absent(mapOf(usageHeader to listOf(malformed)))
+            }
+        }
+        for (age in listOf("604800000", "999999999", "1000000000")) {
+            absent(mapOf(usageHeader to listOf("v1;used=1;total=2;ageMs=$age")), 204)
+        }
     }
 }

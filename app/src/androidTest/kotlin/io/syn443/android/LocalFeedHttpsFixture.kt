@@ -59,7 +59,7 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                 runBlocking {
                     // Simulate the scheduling clock only. The actual TLS clock, network
                     // ownership, parsing, encrypted writes and reads are unchanged.
-                    val base = System.currentTimeMillis()
+                    val base = System.currentTimeMillis() / 1000L * 1000L
                     suspend fun fetch(plan: LocalRoutePlan, offset: Long, expected: Int,
                                       active: LocalRoutePlan, comparison: String, status: String = "ok"): LocalRoutePlan {
                         stage = "transport"
@@ -98,6 +98,16 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
                         val snapshot = journal().describe(plan, now / 1000).getJSONObject(0)
                         check(snapshot.getString("result") == status)
                         check(!snapshot.has("vpnAddresses") && !snapshot.has("unconfirmedAtMs"))
+                        // The first panel is a legacy service. A later cache hit
+                        // must not replace the newer direct provider measurement.
+                        if (offset == 0L) check(!snapshot.has("usage")) else {
+                            val sample = snapshot.getJSONObject("usage")
+                            val latest = offset == 3_602_000L
+                            val measured = if (latest) now else base + 1_000L
+                            check(sample.get("used") == (if (latest) "19" else "12") && sample.get("total") == "20")
+                            check(sample.getLong("observedAtMs") == measured && sample.getLong("receivedAtMs") == measured)
+                            check(sample.getLong("validUntilMs") == measured + source.minutes * 60_000L)
+                        }
                         val restored = journal().project(plan, now / 1000)
                         check(JSONObject(restored.raw).getJSONArray("outbounds").getJSONObject(2).getString("server") == host)
                         check(restored.raw == approved.toString())
@@ -169,7 +179,7 @@ internal class LocalFeedHttpsFixture(private val target: Context) {
         try {
             val writes = java.util.concurrent.atomic.AtomicInteger()
             val response = SubscriptionDownload(http, maxBytes = LocalSubscriptionRefresh.maxBytes(source.isPanel))
-                .fetch(credential, route, scope, blocked, strictOrigin = true,
+                .fetch(credential, route, scope, blocked, strictOrigin = true, requestPanelUsage = source.isPanel,
                     onFirstWrite = {
                         check(writes.incrementAndGet() == 1)
                         admit()

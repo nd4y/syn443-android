@@ -1,9 +1,11 @@
 package io.syn443.android.vpn
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
@@ -33,9 +35,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import io.syn443.identity.SubscriptionLimits
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.time.Instant
@@ -243,10 +247,24 @@ internal fun localSubscriptionRefreshPending(sources: JSONArray): Boolean =
         }
     }
 
+// This is an alarm for a local read, never authority to replace a result.
+// Ignore old deadlines even if a stale or malformed reply repeats one.
+private fun JSONArray.nextSubscriptionDeadline(afterMs: Long): Long? =
+    (0 until length()).mapNotNull { position ->
+        val row = optJSONObject(position) ?: return@mapNotNull null
+        if (row.opt("result") == "denied" || row.opt("result") == "expired") return@mapNotNull null
+        subscriptionInstant(row.opt("effectiveUntilSeconds"), seconds = true)
+            ?.toEpochMilli()?.takeIf { it > afterMs }
+    }.minOrNull()
+
 @Composable
 internal fun LocalRouteControls(
     uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
-    networkEpoch: Long = 0L, engineActive: Boolean = false, legacyImport: () -> Unit,
+    networkEpoch: Long = 0L, engineActive: Boolean = false,
+    wallMs: () -> Long = System::currentTimeMillis,
+    observeClock: @Composable (() -> Unit) -> Unit = { onChange -> SubscriptionClockEvents(onChange) },
+    subscriptionCall: (suspend (String, Bundle?) -> JSONObject)? = null,
+    legacyImport: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
@@ -263,25 +281,46 @@ internal fun LocalRouteControls(
     var transfer by remember { mutableStateOf<LocalRouteTransfer?>(null) }
 
     fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
+    suspend fun subscription(action: String, extras: Bundle? = null): JSONObject =
+        subscriptionCall?.invoke(action, extras) ?: withContext(Dispatchers.IO) { resolver.localRoutes(uri, action, extras) }
     LaunchedEffect(current, generation, desiredOn, revision, networkEpoch, engineActive, refresh, busy) {
         if (!current || busy) return@LaunchedEffect
         var waitingChecks = 0
         do {
-            val reply = withContext(Dispatchers.IO) { resolver.localRoutes(uri, "state", null) }
+            val started = wallMs()
+            val reply = subscription("state")
             state = reply
             if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
             val sources = reply.optJSONArray("subscriptions")
             val checking = sources != null && (0 until sources.length()).any {
                 sources.optJSONObject(it)?.opt("manualRefresh") == "running"
             }
-            if (!desiredOn && reply.opt("writable") == true && !checking) {
-                if (sources == null || !localSubscriptionRefreshPending(sources) || ++waitingChecks > 10) break
+            val idle = !desiredOn && reply.opt("writable") == true && !checking &&
+                (sources == null || !localSubscriptionRefreshPending(sources) || ++waitingChecks > 10)
+            // The first Binder read can straddle a time correction, before
+            // this screen even has a deadline for which to observe changes.
+            val deadline = sources?.nextSubscriptionDeadline(minOf(started, wallMs()))
+            // Share one wake-up across the whole page. A clock rollback must
+            // not expire a lease locally or start periodic reads on an idle VPN.
+            if (idle) {
+                if (deadline == null) break
+                while (true) {
+                    val remaining = deadline - wallMs()
+                    if (remaining <= 0L) break
+                    delay(remaining)
+                }
+            } else {
+                // The native owner may appear after the first observation of a new VPN generation.
+                val poll = if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L
+                delay(if (deadline == null) poll else (deadline - wallMs()).coerceIn(0L, poll))
             }
-            // The native owner may appear after the first observation of a new VPN generation.
-            delay(if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L)
         } while (true)
     }
     val snapshot = state
+    if (current && remember(snapshot) { snapshot?.optJSONArray("subscriptions")?.nextSubscriptionDeadline(0L) } != null) {
+        // A system time change or resuming from sleep can precede the timer.
+        observeClock { refresh++ }
+    }
     val available = snapshot != null && snapshot.opt("ok") == true && snapshot.opt("available") == true
     val writable = available && current && !desiredOn && !busy && snapshot?.opt("writable") == true
     val installed = snapshot?.opt("installed") == true
@@ -382,9 +421,11 @@ internal fun LocalRouteControls(
                         else { selection ->
                             if (state === snapshot) runOnce {
                                 selection.putLong("generation", generation)
-                                val reply = withContext(Dispatchers.IO) { call("refresh-subscription", selection) }
-                                // Only the source card can report the outcome.
+                                val reply = subscription("refresh-subscription", selection)
+                                // A short Binder call can set and clear busy between two
+                                // frames. Always restart the local read, never the download.
                                 completed(reply, "")
+                                refresh++
                             }
                         }
                     LocalSubscriptionControls(sources, digest, writable,
@@ -783,11 +824,153 @@ private fun subscriptionInstant(value: Any?, seconds: Boolean = false): Instant?
 private fun Instant.displaySubscriptionTime(zone: ZoneId): String? =
     atZone(zone).takeIf { it.year in 1..9999 }?.format(subscriptionTime)
 
+private class ProviderUsage(
+    val amount: SubscriptionLimits.Usage, val observed: Instant, val receivedMs: Long, val untilMs: Long,
+    val untilElapsedMs: Long,
+)
+
+private fun JSONObject.providerUsage(): ProviderUsage? {
+    val usage = optJSONObject("usage") ?: return null
+    if (usage.length() != 6) return null
+    fun counter(key: String): ULong? {
+        val raw = usage.opt(key) as? String ?: return null
+        if (raw.length !in 1..20) return null
+        return raw.toULongOrNull()?.takeIf { it.toString() == raw }
+    }
+    val amount = SubscriptionLimits.Usage(counter("used") ?: return null, counter("total") ?: return null)
+    val result = if (has("result")) opt("result") as? String ?: return null else "waiting"
+    val blocked = if (has("quotaBlocked")) opt("quotaBlocked") as? Boolean ?: return null else false
+    if (result !in setOf("ok", "exhausted", "panel_stale", "waiting") ||
+        blocked != amount.spent || (result == "exhausted") != blocked) return null
+
+    val minutes = opt("minutes") as? Int ?: return null
+    if (minutes !in 60..10080) return null
+    val observed = subscriptionInstant(usage.opt("observedAtMs")) ?: return null
+    val received = subscriptionInstant(usage.opt("receivedAtMs"))?.toEpochMilli() ?: return null
+    val until = subscriptionInstant(usage.opt("validUntilMs"))?.toEpochMilli() ?: return null
+    if (observed.toEpochMilli() > received || received >= until ||
+        until - observed.toEpochMilli() > minutes * 60_000L) return null
+    if (has("effectiveUntilSeconds")) {
+        val expiry = when (val value = opt("effectiveUntilSeconds")) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> return null
+        }
+        // The provider's seconds may be too large to multiply by 1,000.
+        if (expiry !in 1L..9_007_199_254_740_991L || (until + 999L) / 1000L > expiry) return null
+    }
+    val endElapsed = when (val end = usage.opt("validUntilElapsedMs")) {
+        is Long -> end
+        is Int -> end.toLong()
+        else -> return null
+    }
+    if (endElapsed < until - received) return null
+    return ProviderUsage(amount, observed, received, until, endElapsed)
+}
+
+@Composable
+private fun SubscriptionClockEvents(onChange: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle
+    val clockChanged by rememberUpdatedState(onChange)
+    DisposableEffect(context, lifecycle) {
+        // Registering an observer on a resumed activity replays ON_RESUME.
+        // The initial snapshot is already fresh and needs no duplicate read.
+        var resumed = lifecycle?.currentState == Lifecycle.State.RESUMED
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) resumed = false
+            if (event == Lifecycle.Event.ON_RESUME && !resumed) {
+                resumed = true
+                clockChanged()
+            }
+        }
+        val events = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val changes = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { clockChanged() }
+        }
+        ContextCompat.registerReceiver(context, changes, events, ContextCompat.RECEIVER_NOT_EXPORTED)
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            context.unregisterReceiver(changes)
+        }
+    }
+}
+
+// Usage has an independent elapsed limit. Losing the optional numbers alone
+// never triggers a controller read.
+@Composable
+private fun visibleProviderUsage(
+    sources: JSONArray, digest: String, clock: () -> Long, elapsed: () -> Long,
+): List<ProviderUsage?> {
+    val readings = List(sources.length()) { sources.optJSONObject(it)?.providerUsage() }
+    if (readings.all { it == null }) return readings
+    var revision by remember { mutableIntStateOf(0) }
+    var highWater by remember(digest) { mutableLongStateOf(0L) }
+    SubscriptionClockEvents { revision++ }
+    val (now, tick) = remember(sources, revision) { clock() to elapsed() }
+    if (now > highWater) SideEffect { highWater = now }
+    val visible = readings.map { reading ->
+        reading?.takeIf { now >= highWater && now in it.receivedMs until it.untilMs &&
+            tick in 0L until it.untilElapsedMs && it.untilElapsedMs - tick <= it.untilMs - it.receivedMs }
+    }
+    val deadline = visible.mapNotNull { it?.untilMs }.minOrNull()
+    val end = visible.mapNotNull { it?.untilElapsedMs }.minOrNull()
+    if (deadline != null && end != null) LaunchedEffect(deadline, end, revision) {
+        // A clock change can shorten the timer but cannot buy another interval.
+        delay(minOf(deadline - clock(), end - elapsed()).coerceAtLeast(0L))
+        revision++
+    }
+    return visible
+}
+
+private val subscriptionUnits = listOf("Б", "кБ", "МБ", "ГБ", "ТБ", "ПБ", "ЭБ")
+
+// Decimal units. Do not round a remaining allowance up or narrow uint64 to Long.
+private fun usageAmount(value: ULong): String {
+    val digits = value.toString()
+    val scale = (digits.length - 1) / 3
+    val split = digits.length - scale * 3
+    val fraction = digits.drop(split)
+    val decimals = fraction.take(2).trimEnd('0')
+    val prefix = if (fraction.drop(2).any { it != '0' }) "≈ " else ""
+    val number = digits.take(split) + if (decimals.isEmpty()) "" else ",$decimals"
+    return "$prefix$number ${subscriptionUnits[scale]}"
+}
+
+@Composable
+private fun ProviderUsageSummary(reading: ProviderUsage, zone: ZoneId, tag: String) {
+    val time = reading.observed.displaySubscriptionTime(zone) ?: return
+    val amount = reading.amount
+    val remaining = amount.remaining
+    val spent = "Использовано " + usageAmount(amount.used) +
+        if (remaining == null) "" else " из " + usageAmount(amount.total)
+    val exact = "Использовано ${amount.used} байт" +
+        if (remaining == null) "" else " из ${amount.total} байт"
+    Text("Данные провайдера по всей подписке", style = MaterialTheme.typography.labelLarge)
+    Text(spent, Modifier.testTag("$tag-usage").semantics { contentDescription = exact },
+        style = MaterialTheme.typography.bodyMedium)
+    if (remaining == null) {
+        Text("Лимит не указан", Modifier.testTag("$tag-remaining"), style = MaterialTheme.typography.bodyMedium)
+    } else {
+        Text("Осталось " + usageAmount(remaining), Modifier.testTag("$tag-remaining")
+            .semantics { contentDescription = "Осталось $remaining байт" }, style = MaterialTheme.typography.bodyMedium)
+    }
+    Text("Показание от $time", Modifier.testTag("$tag-usage-time"), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writable: Boolean,
                                       showVpnAddresses: Boolean, request: ((Bundle) -> Unit)? = null,
+                                      usageClock: () -> Long = System::currentTimeMillis,
+                                      usageElapsed: () -> Long = SystemClock::elapsedRealtime,
                                       save: (Bundle) -> Unit) {
     if (sources.length() == 0) return
+    val usage = visibleProviderUsage(sources, digest, usageClock, usageElapsed)
     val zone = ZoneId.systemDefault()
     Text("Подписки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized)
     val revokedCount = (0 until sources.length()).count { sources.optJSONObject(it)?.opt("result") == "denied" }
@@ -870,6 +1053,7 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                         Text("Лимит трафика исчерпан", Modifier.testTag("$tag-quota"),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
+                    usage[position]?.let { ProviderUsageSummary(it, zone, tag) }
                 }
                 if (!writable && showVpnAddresses && source.has("vpnAddresses")) {
                     Text(when (source.opt("vpnAddresses")) {
@@ -921,10 +1105,13 @@ internal fun LocalSubscriptionControls(sources: JSONArray, digest: String, writa
                         "early" -> {
                             val latest = listOfNotNull(attempted, pending).maxOrNull()
                             val next = if (minutes in 60..10080) latest?.plusSeconds(minutes * 60L) else null
-                            val after = listOfNotNull(next, directAllowed).maxOrNull()?.plusMillis(999L)
+                            val due = if (source.has("nextAttemptAtMs")) subscriptionInstant(source.opt("nextAttemptAtMs"))
+                                else listOfNotNull(next, directAllowed).maxOrNull()
+                            val after = due?.plusMillis(999L)
                                 ?.atZone(zone)?.takeIf { it.year in 1..9999 }
                                 ?.format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss", Locale.ROOT))
-                            if (after == null) "Интервал обновления ещё не прошёл. Новый запрос не отправлен."
+                            if (source.optLong("nextAttemptAtMs", -1L) == 0L) "Интервал обновления прошёл. Можно повторить запрос."
+                            else if (after == null) "Интервал обновления ещё не прошёл. Новый запрос не отправлен."
                             else "Интервал обновления ещё не прошёл. Следующий запрос возможен с $after."
                         }
                         "deferred" -> "Не удалось начать обновление. Проверьте сеть и повторите позже."

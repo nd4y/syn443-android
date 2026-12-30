@@ -159,7 +159,9 @@ def peer(base):
 
 def fresh():
     check_target()
-    if adb("shell", "getprop", "ro.build.version.sdk") != b"35":
+    # Match the matrix entry, not merely a supported Android version.
+    expected = {"29": b"29", "35": b"35", "37.0": b"37"}.get(os.environ.get("SYN443_SSH_MATRIX_API"))
+    if expected is None or adb("shell", "getprop", "ro.build.version.sdk") != expected:
         raise FixtureError("unexpected fixture API")
     # A new controller has no phase until its first intent.
     state = call("status", timeout=12)

@@ -79,11 +79,12 @@ class LocalSubscriptionWorkTest {
     private val now = 9_000_000L
 
     private fun job(minutes: Long, next: Long = now + 1, state: WorkInfo.State = WorkInfo.State.ENQUEUED,
-                    attempts: Int = 0, slot: Int? = 0): WorkInfo {
+                    attempts: Int = 0, slot: Int? = 0, initialDelay: Long = 0L): WorkInfo {
         val ms = TimeUnit.MINUTES.toMillis(minutes)
         val tags = if (slot == null) emptySet() else setOf(LocalSubscriptionWork.name(slot))
         return WorkInfo(UUID(slot?.toLong() ?: -1L, minutes), state, tags, runAttemptCount = attempts,
-            periodicityInfo = WorkInfo.PeriodicityInfo(ms, ms), nextScheduleTimeMillis = next)
+            periodicityInfo = WorkInfo.PeriodicityInfo(ms, ms), initialDelayMillis = initialDelay,
+            nextScheduleTimeMillis = next)
     }
 
     @Test fun reconcilesPeriodAndInterruptedModeChanges() {
@@ -103,6 +104,47 @@ class LocalSubscriptionWorkTest {
         assertNull(policy(job(60L, state = WorkInfo.State.RUNNING), waiting = true))
         assertEquals(ExistingPeriodicWorkPolicy.UPDATE, policy(job(1440L, attempts = 1), waiting = true))
         assertEquals(ExistingPeriodicWorkPolicy.UPDATE, policy(job(1440L, state = WorkInfo.State.RUNNING), waiting = true))
+
+        val work = LocalSubscriptionWork
+        val edited = LocalSubscriptionCommands.Hints(edited = setOf(0))
+        for (minutes in listOf(60L, 1440L)) {
+            val first = listOf(LocalSubscriptionTiming(0, minutes, 0, true))
+            val install = work.changes(first, emptyList(), now).installs.single()
+            assertEquals(ExistingPeriodicWorkPolicy.KEEP, install.policy)
+            assertTrue(install.initialDelayMs in 1L..60_000L)
+            val pending = job(minutes, now + install.initialDelayMs, initialDelay = install.initialDelayMs)
+            assertTrue(work.changes(first, listOf(pending), now).installs.isEmpty())
+            assertTrue(work.changes(first, listOf(pending), now, edited).installs.isEmpty())
+            for (delay in listOf(1L, 60_000L)) {
+                val latest = now + delay + 30_000L
+                assertNull(policy(job(minutes, latest, initialDelay = delay), waiting = true, minutes = minutes))
+                val late = job(minutes, latest + 1, initialDelay = delay)
+                val replacement = work.changes(first, listOf(late), now).installs.single()
+                assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, replacement.policy)
+                assertTrue(replacement.initialDelayMs in 1L..60_000L)
+            }
+        }
+        assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+            policy(job(60L, initialDelay = 60_001L), waiting = true))
+        assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+            policy(job(1440L, initialDelay = 1L), waiting = true))
+        val first = listOf(LocalSubscriptionTiming(0, 60, 0, true))
+        for (active in listOf(job(60L, attempts = 1, initialDelay = 1L),
+            job(60L, state = WorkInfo.State.RUNNING, initialDelay = 1L))) {
+            assertTrue(work.changes(first, listOf(active), now).installs.isEmpty())
+            assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+                work.changes(first, listOf(active), now, edited).installs.single().policy)
+        }
+        val retry = job(1440L, attempts = 1, initialDelay = 1L)
+        assertEquals(0L, work.changes(first, listOf(retry), now).installs.single().initialDelayMs)
+        // A manual read may have recorded the provider attempt before the first worker ran.
+        val pending = job(60L, now + 60_000L, initialDelay = 60_000L)
+        for (remaining in listOf(0L, 1L, 59 * 60_000L)) {
+            val recorded = listOf(LocalSubscriptionTiming(0, 60, remaining, false))
+            val rearmed = work.changes(recorded, listOf(pending), now, edited).installs.single()
+            assertEquals(remaining, rearmed.initialDelayMs)
+        }
+        assertEquals(ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, policy(pending))
     }
 
     @Test fun slotTagsAndMigrationContainOnlyOrdinals() {
