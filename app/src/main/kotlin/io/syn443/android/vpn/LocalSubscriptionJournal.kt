@@ -3,6 +3,7 @@ package io.syn443.android.vpn
 import android.content.ContentResolver
 import android.net.Uri
 import android.util.AtomicFile
+import androidx.core.net.toUri
 import java.io.File
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
@@ -11,7 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // Invalidation only. No slot, source or owner information crosses this URI.
-internal val LOCAL_SUBSCRIPTION_CHANGES: Uri = Uri.parse("content://io.syn443.control/local-subscription-state")
+internal val LOCAL_SUBSCRIPTION_CHANGES: Uri = "content://io.syn443.control/local-subscription-state".toUri()
 
 /** Only this non-identifying part of the journal is needed for scheduling. */
 internal data class LocalSubscriptionTiming(
