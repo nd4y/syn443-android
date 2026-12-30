@@ -18,8 +18,17 @@ internal class LocalMeshMaterial private constructor(
     private class SavedPeer(val namespace: String, val proof: String?)
 
     class SelectionUnavailable : Exception()
+    class IdentityConflict : IllegalArgumentException()
+    class StaleReview : IllegalArgumentException()
+    enum class Registration { NONE, EXISTING, REQUIRED }
+
     val enrolled: Boolean get() = value?.length == 43
     val hasMesh: Boolean get() = value != null
+    val registration: Registration get() = when {
+        !hasMesh -> Registration.NONE
+        enrolled -> Registration.EXISTING
+        else -> Registration.REQUIRED
+    }
 
     companion object {
         // This is an internal frame, never a valid JSON document or a signed policy.
@@ -118,8 +127,20 @@ internal class LocalMeshMaterial private constructor(
             return LocalMeshMaterial(body.substring(split + 1), value, choices, history)
         }
 
-        fun prepare(candidate: LocalRoutePlan, prior: LocalMeshMaterial?): LocalMeshMaterial {
-            require(prior?.conflicts(candidate) != true)
+        fun prepare(
+            candidate: LocalRoutePlan, prior: LocalMeshMaterial?, reviewed: Registration? = null,
+        ): LocalMeshMaterial {
+            if (prior?.conflicts(candidate) == true) {
+                if (reviewed != null) throw StaleReview()
+                throw IdentityConflict()
+            }
+            val next = replacement(candidate, prior)
+            // Confirming a peer changes its receipt without changing the route digest.
+            if (reviewed != null && reviewed != next.registration) throw StaleReview()
+            return next
+        }
+
+        private fun replacement(candidate: LocalRoutePlan, prior: LocalMeshMaterial?): LocalMeshMaterial {
             val history = prior?.savedPeers.orEmpty().toMutableMap()
             val obj = JSONObject(candidate.raw)
             val node = mesh(obj)

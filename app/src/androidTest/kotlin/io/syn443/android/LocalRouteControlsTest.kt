@@ -11,12 +11,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import io.syn443.android.vpn.LocalMeshPreview
 import io.syn443.android.vpn.LocalRecipientDocument
 import io.syn443.android.vpn.LocalRouteGroups
 import io.syn443.android.vpn.LocalActivityButton
@@ -429,6 +433,131 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag("local-routes-install").assertIsNotEnabled()
         ui.runOnIdle { review.value = preview() }
         notice.assertDoesNotExist()
+    }
+
+    private fun meshFields(cellular: String = "vless", registration: String = "required") =
+        JSONObject().put("wifi", "direct").put("cellular", cellular).put("registration", registration)
+
+    private fun importPreview(mesh: Any? = null) = JSONObject().put("ok", true).put("digest", "a".repeat(64)).apply {
+        if (mesh != null) put("meshPreview", mesh)
+    }
+
+    private fun assertMeshPreview(cellular: String, registration: String): SemanticsNodeInteraction {
+        val path = if (cellular == "vless") "Мобильная сеть - через VLESS."
+            else "Мобильная сеть - автоматический выбор в группе."
+        val peer = if (registration == "required") "Потребуется регистрация нового пира."
+            else "Будет использована сохранённая регистрация пира."
+        ui.onNodeWithTag("local-mesh-preview-error").assertDoesNotExist()
+        return ui.onNodeWithTag("local-mesh-preview").performScrollTo().assertIsDisplayed()
+            .assertTextContains("NetBird по Wi-Fi - напрямую.", substring = true)
+            .assertTextContains(path, substring = true)
+            .assertTextContains(peer, substring = true)
+    }
+
+    @Test fun meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall() {
+        val recipient = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(422) { it.toByte() })
+        val review = mutableStateOf<JSONObject?>(null)
+        val confirmed = mutableListOf<String>()
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog(recipient, review.value, installed = false, enabled = true, busy = false,
+                    cancel = {}, choose = { review.value = importPreview() }, confirm = { confirmed.add(it) })
+            }
+        }
+        ui.onNodeWithTag("local-routes-pick").assertIsEnabled().performClick()
+        ui.onNodeWithTag("local-mesh-preview").assertDoesNotExist()
+        ui.onNodeWithTag("local-mesh-preview-error").assertDoesNotExist()
+        val checked = ui.onNodeWithTag("local-routes-reviewed")
+        val install = ui.onNodeWithTag("local-routes-install")
+        checked.performScrollTo().assertIsOff().assertIsEnabled().performClick()
+        install.assertIsEnabled()
+        // The same file can have different peer registration status by the next review.
+        for ((cellular, registration) in listOf("vless" to "required", "vless" to "existing",
+            "urltest" to "existing", "urltest" to "required")) {
+            ui.runOnIdle { review.value = importPreview(meshFields(cellular, registration)) }
+            ui.onNodeWithTag("local-routes-file-digest").assertTextEquals("a".repeat(64))
+            assertMeshPreview(cellular, registration)
+            install.assertIsNotEnabled()
+            checked.performScrollTo().assertIsOff().assertIsEnabled().performClick()
+            checked.assertIsOn()
+            install.assertIsEnabled()
+        }
+        ui.runOnIdle { assertTrue(confirmed.isEmpty()) }
+        install.performClick()
+        ui.runOnIdle { assertEquals(listOf("a".repeat(64)), confirmed) }
+    }
+
+    @Test fun meshPreviewFitsNarrowViewportAtDoubleFontScale() {
+        val review = mutableStateOf(importPreview(meshFields("urltest", "existing")))
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                Syn443Theme {
+                    Column(Modifier.width(280.dp).testTag("mesh-preview-column").verticalScroll(rememberScrollState())) {
+                        LocalMeshPreview(review.value)
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("mesh-preview-column").assertWidthIsEqualTo(280.dp)
+        for ((cellular, registration) in listOf("urltest" to "existing", "vless" to "required")) {
+            ui.runOnIdle { review.value = importPreview(meshFields(cellular, registration)) }
+            val node = assertMeshPreview(cellular, registration)
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(2f, layout.layoutInput.density.fontScale, .001f)
+            assertTrue(layout.lineCount > 1)
+            assertFalse(layout.didOverflowHeight || layout.multiParagraph.didExceedMaxLines)
+            assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
+            for (line in 0 until layout.lineCount) {
+                assertFalse(layout.isLineEllipsized(line))
+                val width = layout.getLineRight(line) - layout.getLineLeft(line)
+                assertTrue(width in 0f..layout.size.width.toFloat())
+                val top = layout.getLineTop(line)
+                val bottom = layout.getLineBottom(line)
+                assertTrue(top >= 0f && top <= bottom && bottom <= layout.size.height.toFloat())
+            }
+        }
+        ui.runOnIdle { review.value = importPreview() }
+        ui.onNodeWithTag("local-mesh-preview").assertDoesNotExist()
+        ui.onNodeWithTag("local-mesh-preview-error").assertDoesNotExist()
+    }
+
+    @Test fun invalidMeshPreviewBlocksInstallAndNeverEchoesInput() {
+        val review = mutableStateOf(importPreview(meshFields()))
+        val marker = "synthetic-untrusted"
+        var cancelled = 0
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog("", review.value, installed = true, enabled = true, busy = false,
+                    cancel = { cancelled++ }, choose = { fail("unexpected file selection") },
+                    confirm = { fail("invalid preview reached install") })
+            }
+        }
+        val checked = ui.onNodeWithTag("local-routes-reviewed")
+        val install = ui.onNodeWithTag("local-routes-install")
+        checked.performScrollTo().assertIsEnabled().performClick()
+        install.assertIsEnabled()
+        for (invalid in listOf(JSONObject.NULL, marker, JSONArray().put(marker),
+            meshFields().apply { remove("wifi") }, meshFields().apply { remove("cellular") },
+            meshFields().apply { remove("registration") }, meshFields().put("extra", marker),
+            meshFields().put("wifi", marker), meshFields(cellular = marker), meshFields(registration = marker),
+            meshFields().put("cellular", true), meshFields().put("registration", JSONObject.NULL))) {
+            ui.runOnIdle { review.value = importPreview(invalid) }
+            ui.onNodeWithTag("local-mesh-preview").assertDoesNotExist()
+            ui.onNodeWithTag("local-mesh-preview-error").performScrollTo().assertIsDisplayed()
+                .assertTextContains("Не удалось проверить параметры NetBird", substring = true)
+            ui.onNodeWithText(marker, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription(marker, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            checked.performScrollTo().assertIsOff().assertIsNotEnabled()
+            install.assertIsNotEnabled().performTouchInput { click() }
+        }
+        ui.runOnIdle { review.value = importPreview(meshFields()) }
+        assertMeshPreview("vless", "required")
+        checked.performScrollTo().assertIsOff().assertIsEnabled()
+        install.assertIsNotEnabled()
+        ui.onNodeWithTag("local-routes-cancel").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(1, cancelled) }
     }
 
     @Test fun showsPublicRecipientAndRequiresReviewedDigest() {

@@ -33,6 +33,14 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Do not include an unexpected controller payload or a peer identifier in failure logs.
+internal fun checkMeshPreview(value: JSONObject?, cellular: String, registration: String) {
+    val summary = checkNotNull(value)
+    check(summary.keys().asSequence().toSet() == setOf("wifi", "cellular", "registration"))
+    check(summary.opt("wifi") == "direct" && summary.opt("cellular") == cellular)
+    check(summary.opt("registration") == registration)
+}
+
 class LocalRoutePlanTest {
     private val root = File("/test-app/private")
     private fun array(vararg values: Any) = JSONArray(values.toList())
@@ -40,9 +48,9 @@ class LocalRoutePlanTest {
     private fun local(last: Int) = listOf(10, 250, 0, last).joinToString(".")
     private fun node(type: String, tag: String) = JSONObject().put("type", type).put("tag", tag)
 
-    internal fun document(): JSONObject {
+    internal fun document(cellularExit: String = "pool"): JSONObject {
         val wifi = JSONObject().put("network_type", array("wifi")).put("protocol", array("netbird")).put("outbound", "lan")
-        val mobile = JSONObject().put("network_type", array("cellular")).put("protocol", array("netbird")).put("outbound", "pool")
+        val mobile = JSONObject().put("network_type", array("cellular")).put("protocol", array("netbird")).put("outbound", cellularExit)
         val overlay = node("netbird", "mesh").put("hostname", "test-device").put("connection_mode", "routing")
             .put("setup_key", UUID(1, 2).toString()).put("management_url", "https://management.example.invalid")
             .put("routing_rules", array(wifi, mobile))
@@ -725,7 +733,7 @@ class LocalRoutePlanTest {
         assertEquals(restored.encoded(), reimport.encoded())
     }
 
-    private fun withoutMesh() = document().also {
+    internal fun withoutMesh() = document().also {
         it.getJSONArray("outbounds").remove(4)
         repeat(2) { _ -> it.getJSONObject("route").getJSONArray("rules").remove(2) }
         it.getJSONObject("local_routes").getJSONArray("applications").getJSONObject(0).put("index", 4)
@@ -736,6 +744,41 @@ class LocalRoutePlanTest {
     private fun otherPeer() = LocalRoutePlan.parse(document().also {
         it.mesh().put("hostname", "second-device").put("setup_key", UUID(3, 4).toString())
     }.toString())
+
+    @Test fun meshPreviewTracksPreparedPeerAndRejectsChangedRegistration() {
+        val candidate = LocalRoutePlan.parse(document(cellularExit = "hop2").toString())
+        val pending = LocalMeshMaterial.prepare(candidate, null)
+        checkMeshPreview(candidate.meshPreview(pending.registration), "vless", "required")
+        val reopened = LocalMeshMaterial.fromStorage(pending.encoded())
+        val retry = LocalMeshMaterial.prepare(candidate, reopened, reviewed = pending.registration)
+        checkMeshPreview(candidate.meshPreview(retry.registration), "vless", "required")
+
+        val namespace = LocalRoutePlan.namespace(JSONObject(candidate.raw).mesh())
+        val saved = LocalMeshMaterial.fromStorage(reopened.confirmed(proof(namespace, false).toString()).encoded())
+        assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+            LocalMeshMaterial.prepare(candidate, saved, reviewed = pending.registration)
+        }
+        val reused = LocalMeshMaterial.prepare(candidate, saved)
+        checkMeshPreview(candidate.meshPreview(reused.registration), "vless", "existing")
+        assertTrue(LocalMeshMaterial.prepare(candidate, saved, reviewed = reused.registration).enrolled)
+        assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+            LocalMeshMaterial.prepare(candidate, reopened, reviewed = reused.registration)
+        }
+
+        val alias = LocalRoutePlan.parse(document().also {
+            it.mesh().put("management_url", "https://management.example.invalid:443")
+        }.toString())
+        assertThrows(LocalMeshMaterial.IdentityConflict::class.java) { LocalMeshMaterial.prepare(alias, saved) }
+        assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+            LocalMeshMaterial.prepare(alias, saved, reviewed = reused.registration)
+        }
+        val plain = LocalRoutePlan.parse(withoutMesh().toString())
+        val retired = LocalMeshMaterial.prepare(plain, saved)
+        assertNull(plain.meshPreview(retired.registration))
+        assertThrows(IllegalArgumentException::class.java) { plain.meshPreview(reused.registration) }
+        assertThrows(IllegalArgumentException::class.java) { candidate.meshPreview(retired.registration) }
+        assertFalse(candidate.describe().has("meshPreview") || plain.describe().has("meshPreview"))
+    }
 
     private fun LocalMeshMaterial.selectAndReopen(group: Int): LocalMeshMaterial {
         val base = LocalRoutePlan.parse(document)
@@ -787,6 +830,7 @@ class LocalRoutePlanTest {
         assertFalse(prior.conflicts(returning))
         val restored = LocalMeshMaterial.prepare(returning, prior).selectAndReopen(6)
         assertTrue(restored.enrolled)
+        checkMeshPreview(returning.meshPreview(restored.registration), "urltest", "existing")
         assertFalse(restored.encoded().contains(newGrant))
         val rendered = restored.effective(LocalRoutePlan.parse(restored.document)) { error("legacy") }.view(cellular = true)
         restored.attach(rendered)
@@ -820,6 +864,7 @@ class LocalRoutePlanTest {
             }
             val restored = LocalMeshMaterial.prepare(returning, prior)
             assertFalse(restored.enrolled)
+            checkMeshPreview(returning.meshPreview(restored.registration), "urltest", "required")
             assertFalse(restored.encoded().contains(oldGrant))
             val rendered = LocalRoutePlan.parse(restored.document).view()
             restored.attach(rendered)

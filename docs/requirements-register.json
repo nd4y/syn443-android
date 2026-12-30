@@ -1033,6 +1033,9 @@
       "text": "В ограниченной сети при разрешённой автоматике включается отдельный проверенный вариант NetBird через VLESS. Внешние соединения этого варианта должны идти через выбранный VLESS путь без скрытого direct bootstrap; неподдержанные UDP-пути не обходят прокси. В UI явно различаются direct/through VLESS и P2P/relay. Это разные свойства соединения.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#meshPreviewFitsNarrowViewportAtDoubleFontScale",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#invalidMeshPreviewBlocksInstallAndNeverEchoesInput",
         "docs/managed-overlay.md#emergency-vless-paths",
         "native/engine-netbird/vless_detour.go",
         "native/engine-netbird/vless_detour_test.go",
@@ -1055,7 +1058,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/RestrictedReplacementTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RestrictedInventoryControlsTest.kt"
       ],
-      "implementationScope": "Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams.",
+      "implementationScope": "The local import preview distinguishes the direct Wi-Fi path, a single VLESS branch and an automatic mobile group without claiming a live connection. Local imports project explicit underlay choices. A registered managed device can request reviewed inventory. A separate signed plan and fresh, session-bound network and management evidence govern the replacement and direct return. VLESS rejects unsupported datagrams.",
       "remainingScope": "Verify a full signed transition on physical networks including validation before promotion, no direct bootstrap in VLESS, confirmed prior-owner exit, actual path display and return. Local rules alone do not prove managed detection."
     },
     {
@@ -1112,6 +1115,7 @@
       "text": "Ключ идентичности создаётся и хранится локально, не попадает в телеметрию, бандлы и обычный экспорт. Смена direct/VLESS сохраняет peer ID. Ключи и peer отзываются отдельно при удалении устройства.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#meshPreviewTracksPreparedPeerAndRejectsChangedRegistration",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/overlay-credential-retry.md",
         "native/engine-netbird/managed_state.go",
@@ -1134,7 +1138,7 @@
         "native/netbird-hosted/overlay_direct_test.go",
         "native/check_hosted_netbird_direct.sh"
       ],
-      "implementationScope": "Before registration, the owner syncs a distinct private attempt record bound to the namespace and both public keys. Native recovery suppresses setup material even when an older grant is presented. Controller recovery reads the private ownership and admission records without opening SDK keys. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
+      "implementationScope": "The local import preview and the locked write use the same registration decision. A changed receipt cannot silently switch the reviewed operation from reuse to enrollment or back. Before registration, the owner syncs a distinct private attempt record bound to the namespace and both public keys. Native recovery suppresses setup material even when an older grant is presented. Controller recovery reads the private ownership and admission records without opening SDK keys. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The local SDK cycle also requires a two-member URLTest group, an unavailable first exit, a separate successful probe through the second and a fresh matching TCP path observation after delivery.",
       "remainingScope": "Physical provider peer continuity through changes of transport and separate key and peer retirement."
     },
     {

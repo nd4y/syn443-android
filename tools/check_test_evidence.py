@@ -3324,6 +3324,9 @@ if mode == 'emulator':
             'replyPathsFitAllRulesAndDefaultAtMaximumCounts',
         },
         'LocalRouteControlsTest': {
+            'meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall',
+            'meshPreviewFitsNarrowViewportAtDoubleFontScale',
+            'invalidMeshPreviewBlocksInstallAndNeverEchoesInput',
             'localActivityReplyPathsFollowLatestSnapshotAndClearOnRefresh',
             'peerServicePreviewRequiresAnExplicitBooleanAndNeverShowsItsEndpoint',
             'previewStartsAtTopAndStatusRetryRequiresFreshConfirmation',
@@ -3456,6 +3459,7 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'meshPreviewTracksPreparedPeerAndRejectsChangedRegistration',
             'preparedTransferReachesPackagedEngineOnBothNetworks',
             'importedMeshSelectorWarnsAcrossManualSelections',
             'nestedMeshSelectorPreservesFirstMatchForLaterMesh',
