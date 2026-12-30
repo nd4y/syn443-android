@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -41,14 +41,16 @@ class InvitationPrivacyTest {
     private fun install(initial: JSONObject = pending()) {
         reply.set(initial.toString())
         compose.setContent {
-            Syn443Theme {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    LoginControls(vpnStopped = true, pairingClock = { now }) {
-                        hold.get()?.let {
-                            it.entered.complete(Unit)
-                            it.release.await()
+            CompositionLocalProvider(LocalInvitationActions provides taps) {
+                Syn443Theme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        LoginControls(vpnStopped = true, pairingClock = { now }) {
+                            hold.get()?.let {
+                                it.entered.complete(Unit)
+                                it.release.await()
+                            }
+                            Bundle().apply { putString("json", reply.get()) }
                         }
-                        Bundle().apply { putString("json", reply.get()) }
                     }
                 }
             }
@@ -77,8 +79,19 @@ class InvitationPrivacyTest {
         compose.onNode(hasTestTag("invite-key-fingerprint") and dialog).assertTextEquals(fingerprint)
     }
 
-    private fun capturedTap() = checkNotNull(compose.onNodeWithTag("invite-show-pair")
-        .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    private val taps = mutableMapOf<String, () -> Unit>()
+    private fun capturedTap(): () -> Unit {
+        compose.onNodeWithTag("invite-show-pair").assertIsEnabled().assertHasClickAction()
+        return compose.runOnIdle { taps.getValue("invite-show-pair") }
+    }
+
+    private fun replay(action: () -> Unit) {
+        compose.runOnIdle {
+            check(taps.getValue("invite-show-pair") !== action)
+            action()
+        }
+        hidden()
+    }
 
     @Test fun pairingDetailsRequireAnExplicitTapOnEachForegroundVisit() {
         install()
@@ -87,8 +100,7 @@ class InvitationPrivacyTest {
         val used = capturedTap()
         reveal()
         compose.onNodeWithTag("invite-hide-pair").performClick()
-        compose.runOnIdle { used() }
-        hidden()
+        replay(used)
         val scenario = compose.activityRule.scenario
         for (state in listOf(Lifecycle.State.STARTED, Lifecycle.State.CREATED)) {
             val late = capturedTap()
@@ -107,8 +119,7 @@ class InvitationPrivacyTest {
                 held.release.complete(Unit)
             }
             awaitTag("invite-show-pair")
-            compose.runOnIdle { late() }
-            hidden()
+            replay(late)
         }
         reveal()
     }
@@ -128,8 +139,7 @@ class InvitationPrivacyTest {
         reply.set(pending().toString())
         compose.mainClock.advanceTimeBy(1_100)
         awaitTag("invite-show-pair")
-        compose.runOnIdle { old() }
-        hidden()
+        replay(old)
         reveal()
         // A new generation retires the disclosure even if the presented values coincide.
         reply.set(pending(generation = 2L).toString())

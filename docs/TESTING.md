@@ -66,6 +66,16 @@ a scoped account, confirmation on the receiving phone, an independent
 status check, and inspection of the system clipboard preview. Never
 withdraw a real registration to test invitation withdrawal.
 
+## Late invitation actions
+
+Use real clicks on enabled controls. For a late event, capture the very same
+handler supplied to the button before the dialog or the foreground visit
+ends. A detached Compose node no longer owns a valid accessibility action.
+The debug-only composition observer forgets each handler on disposal. The
+test holds one old reference and invokes it on the UI thread after checking
+the old control has been retired. Check the command list, QR state, code
+and fingerprint after each event. No observer exists in the release build.
+
 ## Native administration over HTTPS
 
 The JVM and APK job requires the Android protocol to complete a disposable
