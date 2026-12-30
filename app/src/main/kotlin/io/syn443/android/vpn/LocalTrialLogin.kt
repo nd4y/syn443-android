@@ -14,6 +14,8 @@ internal class LocalTrialLogin private constructor(
     val installed: BootstrapTrustStore.TrialBootstrap,
     val journal: Journal,
     val boot: Int,
+    val adminContextBinding: String,
+    val baselineEnvelopeHash: String,
     key: ProofKey,
     elapsed: () -> Long,
     transport: (LocalTrialLogin) -> IdentityExchange,
@@ -29,6 +31,7 @@ internal class LocalTrialLogin private constructor(
         return !scope.isCancelled && !retired.get()
     }
 
+    internal fun onWorker() = Thread.currentThread() === worker && !worker.isInterrupted && current()
     fun confirmed(lowerMs: Long, upperMs: Long): Boolean {
         if (Thread.currentThread() !== worker || !current()) return false
         if (!runCatching { verify(lowerMs, upperMs) }.getOrDefault(false)) retired.set(true)
@@ -70,6 +73,7 @@ internal class LocalTrialLogin private constructor(
         fun capture(
             login: LoginIntent, payload: LoginPayload, store: LoginJournal, assigned: AssignedPolicyRuntime,
             trust: BootstrapTrustStore, scope: IdentityScope, readBoot: () -> Int, elapsed: () -> Long,
+            adminContextBinding: String,
             present: () -> Boolean, transport: (LocalTrialLogin) -> IdentityExchange,
         ): LocalTrialLogin? {
             if (!present() || scope.isCancelled || login.phase != LoginPhase.POLICY_CACHED) return null
@@ -130,7 +134,8 @@ internal class LocalTrialLogin private constructor(
             val snapshot = journal.copy(failedRevisions = journal.failedRevisions.toList(),
                 failedSnapshots = journal.failedSnapshots.toList(), baseline = journal.baseline.toList())
             return LocalTrialLogin(session, bootstrap, scope, installed, snapshot, boot,
-                key, elapsed, transport, ::live, ::verify).takeIf { it.confirmed(initial.lowerMs, initial.upperMs) }
+                adminContextBinding, login.policyHash, key, elapsed, transport, ::live, ::verify)
+                .takeIf { it.confirmed(initial.lowerMs, initial.upperMs) }
         }
     }
 }

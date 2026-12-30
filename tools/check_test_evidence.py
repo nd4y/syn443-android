@@ -1939,6 +1939,9 @@ if mode in TRIAL_PREFLIGHT_REQUIRED:
 
 TRIAL_TRANSPORT_REQUIRED = {
     "identity": [
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewRequiresIntersectingClocksAtOneElapsedInstant"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewAndDeliveryFenceLiveOwnershipAtTheHttpWrite"),
+        ("io.syn443.identity.LocalTrialReviewTest", "reviewedDeliveryRevalidatesTheExactBindingAfterTheCallback"),
         ("io.syn443.identity.LocalTrialScopeTest", "transportGuardOwnsExactlyOneChildUntilReturn"),
         ("io.syn443.identity.LocalTrialScopeTest", "cancellationImmediatelyRetiresAChildAndItsParentOperation"),
         ("io.syn443.identity.LocalTrialScopeTest", "retiredChildCannotAuthorizeTransferEvenWhileItsParentIsAlive"),
@@ -2003,6 +2006,19 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialRuntimeTest", "assignmentRepublishOrPendingActivationRetiresTheExactPermit"),
         ("io.syn443.android.LocalTrialRuntimeTest", "stopBootAndExclusiveLeaseLimitsAreRechecked"),
         ("io.syn443.android.LocalTrialRuntimeTest", "confirmationRechecksRecoveryAndOwnerAfterBlockingReads"),
+        ("io.syn443.android.AdminEditorCoordinatorTest", "trialPreviewAllowsOneAttemptAcrossScreensUntilANewReview"),
+        ("io.syn443.android.LocalTrialClockTest", "projectedReviewRetainsTheLargestUpperBoundIncludingDrift"),
+        ("io.syn443.android.LocalTrialClockTest", "everyAnchorMustShareOneInstantBeforeDispatch"),
+        ("io.syn443.android.LocalTrialClockTest", "reviewClockRefusesAnotherBootFutureAnchorsAndElapsedRollback"),
+        ("io.syn443.android.LocalTrialDeviceIntentTest", "originalVpnIntentSurvivesProcessAndRecoveryBookkeeping"),
+        ("io.syn443.android.LocalTrialDeviceIntentTest", "reconnectRebootReassignmentAndIdentityChangeCannotReuseIntent"),
+        ("io.syn443.android.LocalTrialDeviceIntentTest", "markerAndCheckpointAreRecheckedAcrossStopOrReconnection"),
+        ("io.syn443.android.LocalTrialDeviceIntentTest", "malformedStateMissingMarkerAndRetiredLoginAreRejected"),
+        ("io.syn443.android.LocalTrialHandoffTest", "handoffWaitsForReleaseAndRetiresEveryCallback"),
+        ("io.syn443.android.LocalTrialHandoffTest", "handoffRejectsRefusedEmptyDuplicateAndFailedWork"),
+        ("io.syn443.android.LocalTrialHandoffTest", "handoffBoundsStartAndWholeAttemptWithoutRenewal"),
+        ("io.syn443.android.LocalTrialHandoffTest", "handoffLossOfForegroundOrInterruptFencesLateResults"),
+        ("io.syn443.android.LocalTrialHandoffTest", "handoffFrozenClockDropsUnstartedWork"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapMatchesWitnessAndBothTimeBounds"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapRejectsMissingAndInterruptedStorageWithoutRepair"),
         ("io.syn443.android.BootstrapTrustStoreTest", "localTrialBootstrapFencesReplacedFloorDescriptorAndRoot"),
@@ -2011,7 +2027,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 47, "emulator": 19}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 50, "emulator": 32}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

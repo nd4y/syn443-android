@@ -1127,7 +1127,7 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     private fun activeAdminContext(s:LoginIntent)=s.phase in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING) &&
         s.maybeRegistered && s.deviceId.isNotEmpty() && cancelledGeneration!=s.generation
-    private fun adminContextBinding(s:LoginIntent)=Identity.hash(Canonical.encode(buildJsonObject {
+    internal fun adminContextBinding(s:LoginIntent)=Identity.hash(Canonical.encode(buildJsonObject {
         put("domain","syn443.admin-device-context.v1");put("generation",s.generation);put("reauthRevision",s.reauthRevision)
         put("authority",s.authority);put("device",s.deviceId);put("owner",s.ownerTag)
         put("keyAlias",s.keyAlias);put("thumbprint",s.thumbprint)
@@ -2036,8 +2036,14 @@ class LoginController private constructor(private val context:android.app.Applic
         } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
     }
     /** Borrow the running managed session for one foreground action. The queue is
-     * only an admission gate. Neither recovery nor credential renewal belongs here. */
-    internal fun withLocalTrialLogin(attached: () -> Boolean, work: (LocalTrialLogin) -> Unit): Boolean {
+     * only an admission gate. Neither recovery nor credential renewal belongs here.
+     * finished runs after releasing the scope for a started block, even on failed capture.
+     * Rejected or discarded commands never enter the block. */
+    internal fun withLocalTrialLogin(
+        attached: () -> Boolean,
+        finished: () -> Unit = {},
+        work: (LocalTrialLogin) -> Unit,
+    ): Boolean {
         val owner = cached ?: return false
         val login = owner.first
         if (login.phase != LoginPhase.POLICY_CACHED || !activeAdminContext(login) || !attached()) return false
@@ -2046,19 +2052,23 @@ class LoginController private constructor(private val context:android.app.Applic
             fun present() = commandEpoch == epoch && cancelledGeneration != login.generation &&
                 cached === owner && pendingCommands.get() == 1
             val scope = IdentityScope()
-            synchronized(commands) {
-                if (!present() || activeScope != null) return@submitIfIdle
-                activeScope = scope
-            }
             try {
+                synchronized(commands) {
+                    if (!present() || activeScope != null) return@submitIfIdle
+                    activeScope = scope
+                }
                 val trial = LocalTrialLogin.capture(login, owner.second, journal, assignedRuntime,
-                    bootstrapTrust, scope, ::boot, ::elapsed, { present() && attached() }) {
+                    bootstrapTrust, scope, ::boot, ::elapsed, adminContextBinding(login), { present() && attached() }) {
                     exchange(login.generation, owner.second.bootstrap, false, trial = it)
                 } ?: return@submitIfIdle
                 work(trial)
             } finally {
-                scope.cancel()
-                synchronized(commands) { if (activeScope === scope) activeScope = null }
+                try {
+                    scope.cancel()
+                } finally {
+                    synchronized(commands) { if (activeScope === scope) activeScope = null }
+                    finished()
+                }
             }
         }
     }

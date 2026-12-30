@@ -2007,20 +2007,22 @@ WireGuard endpoint and a verified datagram selection.
 
 ## Acquiring an existing local trial
 
-The identity job must report 47 named outcomes across the witness, delivery
+The identity job must report 50 named outcomes across the witness, delivery
 decoder, authenticated transport, intent, one-shot admission and device
-review. Eleven review tests cover body and proof substitution, session
+review. Fourteen review tests cover body and proof substitution, session
 replacement, exclusive expiry, rounding of HTTP Date at issue time, pause
 interruption and loss of foreground ownership. Tests advance a monotonic
 clock and exercise real ephemeral signatures. Three scope tests cover the
 lifetime of a child request within one login operation.
 
-Each emulator must report 19 outcomes for this group. Four check the installed
-bootstrap, six check a foreground editor review and its one-use permission,
-three cover the login worker and six check the active tunnel receipt. A new
-session with the same identifiers must never revive a closed operation. Test
-fixtures use synthetic accounts and a controlled runtime. These checks do
-not contact a deployed service or replace an active VPN.
+Each emulator must report 32 outcomes for this group. Four check the installed
+bootstrap, seven check a foreground editor review and its one-use permission,
+three cover the login worker and six check the active tunnel receipt. The
+remaining twelve cover trusted time, the original VPN intent and bounded
+handoff between two workers. A new session with the same identifiers must
+never revive a closed operation. Test fixtures use synthetic accounts and
+a controlled runtime. These checks do not contact a deployed service or
+replace an active VPN.
 
 ## Recovery priority and trial admission
 

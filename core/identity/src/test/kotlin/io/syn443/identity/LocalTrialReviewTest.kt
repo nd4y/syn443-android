@@ -1,6 +1,7 @@
 package io.syn443.identity
 
 import io.syn443.policy.Canonical
+import io.syn443.policy.LocalTrialBinding
 import io.syn443.policy.Policy
 import java.time.Instant
 import java.time.ZoneOffset
@@ -33,7 +34,8 @@ class LocalTrialReviewTest {
         val buffers = mutableListOf<ByteArray>()
         val pauses = mutableListOf<Long>()
         var delay: (Long) -> Unit = { elapsed += it }
-        var afterRead: () -> Unit = {}
+        var beforeWrite: () -> Unit = {}
+        var afterRead: (LocalTrialBinding) -> Unit = {}
 
         fun summary(offset: Long = 0L) = with(f.review) {
             buildJsonObject {
@@ -77,24 +79,27 @@ class LocalTrialReviewTest {
         fun envelope(compact: String = f.permit, bytes: ByteArray = f.candidateBytes) =
             """{"schemaVersion":1,"permit":"$compact","candidate":"${Identity.encode(bytes)}"}"""
 
-        fun response(text: String, status: Int = 200, extra: Map<String, List<String>> = emptyMap()) =
+        fun response(text: String, status: Int = 200, extra: Map<String, List<String>> = emptyMap(),
+                     dateOffset: Long = 0L) =
             Reply(status, mapOf("content-type" to listOf("application/json"), "cache-control" to listOf("no-store"),
                 "date" to listOf(DateTimeFormatter.ofPattern("EEE, dd MMM uuuu HH:mm:ss 'GMT'", Locale.US)
-                    .withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(f.nowMs + elapsed - f.elapsed)))) + extra,
+                    .withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(f.nowMs + elapsed - f.elapsed + dateOffset)))) + extra,
                 text.toByteArray(Charsets.UTF_8))
 
         fun nonce(value: String) = response("""{"code":"use_dpop_nonce"}""", 401,
             mapOf("dpop-nonce" to listOf(value)))
 
         var answer: (String) -> Reply = { response(if (it == REVIEW) summary() else envelope()) }
-        val client = AuthProtocol(f.bootstrap, f.key, IdentityExchange { method, url, headers, raw, _, max ->
+        val client = AuthProtocol(f.bootstrap, f.key, IdentityExchange { method, url, headers, raw, child, max ->
             val path = url.removePrefix(f.bootstrap.apiOrigin)
-            paths += path
             assertTrue(path == REVIEW || path == DELIVERY)
             assertEquals("POST", method)
             assertEquals(if (path == REVIEW) 1024 else 353_718, max)
             val bytes = requireNotNull(raw)
             buffers += bytes
+            beforeWrite()
+            child.admitRequestWrite()
+            paths += path
             assertTrue(bytes.contentEquals(f.intent.witness.bytes()))
             assertTrue(headers["Authorization"] == "DPoP " + f.current.session.accessToken)
             val encoded = headers.getValue("DPoP").split('.')[1]
@@ -114,14 +119,15 @@ class LocalTrialReviewTest {
 
         fun inspect() = client.inspectLocalTrial(session, scope, admission, { owner }, { baseline }, ::guard)
         fun read(inspection: LocalTrialInspection): String = client.readReviewedLocalTrial(session, scope, inspection,
-            { owner }, { baseline }, ::guard) { permit, bytes, observed ->
+            { owner }, { baseline }, ::guard) { permit, binding, bytes, observed ->
             inspections++
             buffers += bytes
             assertTrue(bytes.contentEquals(f.candidateBytes))
             assertTrue(permit.matchesCandidate(bytes))
             val now = observed.window(boot, elapsed)
-            assertTrue(permit.current(inspection.binding, now.lowerMs, now.upperMs))
-            afterRead()
+            assertSame(inspection.binding, binding)
+            assertTrue(permit.current(binding, now.lowerMs, now.upperMs))
+            afterRead(binding)
             permit.trialHash
         }
 
@@ -239,6 +245,8 @@ class LocalTrialReviewTest {
         reject { x.inspect() }
         change(4_000, f.nowMs + 5_000)
         reject { x.inspect() }
+        change(1_000, f.nowMs + 2_000)
+        reject { x.inspect() }
         change(0, f.receipt.expiresAtMs + 1)
         reject { x.inspect() }
         assertTrue(x.paths.isEmpty())
@@ -246,6 +254,80 @@ class LocalTrialReviewTest {
         x.elapsed += 69_000
         reject { x.inspect() }
         assertTrue(x.paths.isEmpty())
+    }
+
+    @Test fun reviewRequiresIntersectingClocksAtOneElapsedInstant() {
+        val x = Fixture()
+        val f = x.f
+        x.elapsed += 3_000
+        val device = f.receipt.time.window(x.boot, x.elapsed)
+        fun admin(lower: Long, upper: Long) {
+            x.admission = LocalTrialAdmission(f.intent, f.receipt, f.admissionUntilMs,
+                TrustedTime(x.boot, x.elapsed, lower, upper))
+        }
+        // Bare anchor timestamps would disagree. Compare only after projecting
+        // both clocks to this boot and elapsed time, including the drift tick.
+        admin(device.lowerMs - 1_001, device.lowerMs - 1)
+        reject { x.inspect() }
+        admin(device.upperMs + 1, device.upperMs + 1_001)
+        reject { x.inspect() }
+        assertTrue(x.paths.isEmpty())
+        admin(device.lowerMs - 1_000, device.lowerMs)
+        assertEquals(device.upperMs, x.inspect().next.time.upperMs)
+        admin(device.lowerMs, device.upperMs + 500)
+        assertEquals(device.upperMs + 500, x.inspect().next.time.upperMs)
+        assertEquals(listOf(REVIEW, REVIEW), x.paths)
+        x.erased()
+    }
+
+    @Test fun reviewAndDeliveryFenceLiveOwnershipAtTheHttpWrite() {
+        for (delivery in listOf(false, true)) for (loss in 0..3) {
+            val x = Fixture()
+            val ticket = if (delivery) x.inspect() else null
+            var reached = 0
+            x.beforeWrite = {
+                reached++
+                when (loss) {
+                    0 -> x.baseline = x.baseline.copy() // Equal content does not reopen a replaced snapshot.
+                    1 -> x.f.family.close()
+                    2 -> x.elapsed += if (delivery) 59_000L else 69_000L
+                    else -> x.active = false
+                }
+            }
+            reject { if (ticket == null) x.inspect() else x.read(ticket) }
+            if (ticket != null) reject { x.read(ticket) }
+            assertEquals(1, reached)
+            assertEquals(if (delivery) listOf(REVIEW) else emptyList<String>(), x.paths)
+            assertEquals(0, x.inspections)
+            x.erased()
+        }
+    }
+
+    @Test fun reviewedDeliveryRevalidatesTheExactBindingAfterTheCallback() {
+        for (loss in 0..3) {
+            val x = Fixture()
+            val ticket = x.inspect()
+            if (loss == 3) {
+                // A later server Date spends the remaining trial budget before
+                // the older review clock would have reached the same deadline.
+                x.elapsed += 39_000
+                x.answer = { x.response(x.envelope(), dateOffset = 19_000) }
+            }
+            x.afterRead = { binding ->
+                assertEquals(x.f.binding, binding)
+                when (loss) {
+                    0 -> x.baseline = x.baseline.copy(active = null)
+                    1 -> x.f.family.close()
+                    2 -> x.elapsed += 59_000L
+                    else -> x.elapsed += 1_000L
+                }
+            }
+            reject { x.read(ticket) }
+            reject { x.read(ticket) }
+            assertEquals(1, x.inspections)
+            assertEquals(listOf(REVIEW, DELIVERY), x.paths)
+            x.erased()
+        }
     }
 
     @Test fun deliveryBindsReviewAndConsumesItEvenWhenRejected() {

@@ -12,6 +12,7 @@ internal class AdminTrialPreview(
     val owner: AdminLayerOwnership,
     private val deadline: Long,
     private val observed: AtomicLong,
+    private val spent: AtomicBoolean,
     private val elapsed: () -> Long,
     private val foreground: () -> Boolean,
 ) {
@@ -40,6 +41,10 @@ internal class AdminTrialPreview(
             return false
         }
     }
+
+    /** Every handle to this editor review shares the same attempt, including
+     * after an uncertain network response or a return to the same screen. */
+    fun claim(): Boolean = current() && spent.compareAndSet(false, true) && current()
 
     override fun toString() = "AdminTrialPreview([redacted])"
 }
