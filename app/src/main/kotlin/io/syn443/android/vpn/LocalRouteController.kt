@@ -30,8 +30,16 @@ internal class LocalRouteController(private val context: Context) {
     private class Failure(val reason: String) : Exception()
     private class Preview(
         val digest: String, val base: String, val generation: Long, val at: Long,
-        val registration: LocalMeshMaterial.Registration,
-    )
+        val registration: LocalMeshMaterial.Registration, val replacementReview: String?,
+    ) {
+        // A later preview can cover the same candidate but replace a different
+        // engine configuration. Only its own confirmation may consume it.
+        @Suppress("DEPRECATION")
+        fun matchesReplacement(args: Bundle, replacing: Boolean): Boolean =
+            if (replacing) replacementReview != null && args.get("replacesEngineConfig") == true &&
+                args.get("replacementReview") == replacementReview
+            else replacementReview == null && !args.containsKey("replacesEngineConfig") && !args.containsKey("replacementReview")
+    }
     private var review: Preview? = null
     private val store = StateStore.get(context)
     private val policies = RuntimePolicies(context)
@@ -67,7 +75,8 @@ internal class LocalRouteController(private val context: Context) {
         val expected = when (action) {
             "state" -> emptySet()
             "preview" -> setOf("data")
-            "install" -> setOf("data", "digest")
+            "install" -> setOf("data", "digest") + listOf("replacesEngineConfig", "replacementReview")
+                .filter { extras?.containsKey(it) == true }
             "subscription" -> setOf("digest", "index", "mode")
             "refresh-subscription" -> setOf("digest", "index", "mode", "generation")
             "home" -> setOf("digest", "mode")
@@ -171,6 +180,8 @@ internal class LocalRouteController(private val context: Context) {
         if (!writable && (action != "select" || owner == null)) throw Failure("busy")
         val args = requireNotNull(extras)
         val accepted = review
+        val replacing = stored != null && !installedLocally
+        if (action == "install" && accepted?.matchesReplacement(args, replacing) != true) throw Failure("stale")
         review = null
         if (action == "install" || action == "preview") {
             val candidate = try {
@@ -189,7 +200,9 @@ internal class LocalRouteController(private val context: Context) {
                 val registration = store.previewLocalRegistration(candidate, previous, generation)
                 val result = response(candidate, pending = true)
                 candidate.meshPreview(registration)?.let { result.put("meshPreview", it) }
-                review = Preview(candidate.digest, previous, generation, now, registration)
+                val replacement = if (replacing) java.util.UUID.randomUUID().toString() else null
+                if (replacement != null) result.put("replacesEngineConfig", true).put("replacementReview", replacement)
+                review = Preview(candidate.digest, previous, generation, now, registration, replacement)
                 return result
             }
             if (accepted == null || accepted.base != previous || accepted.generation != generation ||

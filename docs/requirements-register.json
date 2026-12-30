@@ -762,7 +762,9 @@
         "docs/local-route-migration.md",
         "native/bridge/local_activity_test.go",
         "app/src/androidTest/kotlin/io/syn443/android/LocalRouteActivityTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#engineReplacementRequiresFreshExplicitReview",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteImportFixture.kt#prepareEngineReplacement"
       ],
       "implementationScope": "Only a confirmed baseline can survive an app switch. Late reads from the previous visit cannot set a new mark. Local route decisions, the five-minute comparison and the engine window stay on the device. The baseline uses only the visible app control surface and survives a temporary switch between apps in memory.",
       "remainingScope": "Full per-field portability boundaries and server reporting for all device-local capabilities remain open."
@@ -2810,7 +2812,9 @@
         "docs/device-runtime-observations.md",
         "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
-        "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off"
+        "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#closedTransferExplainsHowToRestartWithoutReusingTheFile",
+        "docs/local-route-migration.md"
       ],
       "implementationScope": "A fresh status poll owns each foreground visit, even when STOP and START share a frame. Late controller replies cannot restore the previous screen's controls. Home status distinguishes unconfirmed, limited, recovering and stopping states. An explicit connection awaiting valid policy displays an option to cancel, and a rejected Android foreground start shows an explicit retry.",
       "remainingScope": "Physical acceptance of the complete one-button flow and coverage of all incident and update actions remain open."
@@ -4079,7 +4083,8 @@
       "text": "Native host ABI/Go toolchain/16KiB, adapter contracts и package inputs фиксируются lock/manifests; чистая сборка и SBOM/license inventory обязательны. Перед переносом исправлений XHTTP/NetBird из форка инвентаризируются патчи, зависимости, лицензии и доказанные regression tests; непроверенные изменения не объявляются готовыми исправлениями. Нельзя заменить движок на upstream latest без conformance matrix, optional-outbound startup, сетевых/native teardown regressions. Наличие поддержки в форке не подтверждает произвольный upstream; новая UI-оболочка не устраняет fail-fast native startup по REC-03. Лицензионная совместимость и способ поставки исходников подтверждаются до релиза.",
       "status": "partial",
       "evidence": [
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/engine-maintenance.md"
       ],
       "implementationScope": "Embedded isolated adapters, source locks, alignment and reproducible native/Android tests.",
       "remainingScope": "Complete capabilities/version/SBOM/release/update and physical acceptance."

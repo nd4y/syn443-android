@@ -83,6 +83,29 @@ internal fun localRouteError(code: String): String = when (code) {
     else -> "Не удалось проверить настройки маршрутов. Попробуйте ещё раз."
 }
 
+private const val RESTART_LOCAL_TRANSFER = "Для повторного переноса создайте новый ключ и зашифруйте файл заново."
+
+// Only for a finished transfer. Retrying a state read in the open dialog
+// keeps its original recipient, reviewed bytes and deadline.
+internal fun closedTransferMessage(code: String): String {
+    val reason = when (code) {
+        "stale" -> "Настройки изменились. Нажмите «Обновить статус» и проверьте текущую конфигурацию."
+        "busy" -> "Дождитесь завершения изменений и убедитесь, что VPN в SYN443 выключен."
+        "managed" -> return localRouteError(code)
+        else -> localRouteError(code)
+    }
+    return "$reason $RESTART_LOCAL_TRANSFER"
+}
+
+// Empty means no engine configuration is being replaced. The token stays
+// private to this in-memory review. A partial or contradictory pair is invalid.
+private val replacementToken = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+private fun JSONObject.engineReplacement(): String? {
+    if (!has("replacesEngineConfig") && !has("replacementReview")) return ""
+    if (opt("installed") != false || opt("replacesEngineConfig") != true) return null
+    return (opt("replacementReview") as? String)?.takeIf(replacementToken::matches)
+}
+
 internal object LocalRoutePicker : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
@@ -102,7 +125,8 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
     private val started = elapsedMs()
     private var last = started
     private var recipient: LocalRouteEnvelope? = null
-    private var pending: ByteArray? = null
+    private class Pending(val bytes: ByteArray, val replacement: String)
+    private var pending: Pending? = null
     private var closed = false
     private var opened = false
 
@@ -177,7 +201,7 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
                 check(remainingMs() > 0 && pending == null)
                 if (reply.opt("ok") != true) return reply
                 require(reply.opt("digest") == digest)
-                pending = raw
+                pending = Pending(raw, requireNotNull(reply.engineReplacement()))
                 kept = true
             }
             return reply
@@ -187,13 +211,21 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
     }
 
     fun install(digest: String, call: (String, Bundle) -> JSONObject): JSONObject {
-        val raw = synchronized(this) {
+        val reviewed = synchronized(this) {
             check(remainingMs() > 0)
             checkNotNull(pending).also { pending = null }
         }
+        val raw = reviewed.bytes
         try {
             require(digest == digestOf(raw))
-            val extras = Bundle().apply { putByteArray("data", raw); putString("digest", digest) }
+            val extras = Bundle().apply {
+                putByteArray("data", raw)
+                putString("digest", digest)
+                if (reviewed.replacement.isNotEmpty()) {
+                    putBoolean("replacesEngineConfig", true)
+                    putString("replacementReview", reviewed.replacement)
+                }
+            }
             check(remainingMs() > 0)
             val result = call("install", extras)
             check(remainingMs() > 0)
@@ -207,7 +239,7 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
         closed = true
         recipient?.close()
         recipient = null
-        pending?.fill(0)
+        pending?.bytes?.fill(0)
         pending = null
     }
 }
@@ -588,7 +620,7 @@ internal fun LocalRouteReceiver(
         finish(notice)
     }
     fun expire() = end(if (installing)
-        "Время переноса истекло во время установки. Нажмите «Обновить статус» и проверьте маршруты."
+        "Время переноса истекло во время установки. Нажмите «Обновить статус» и проверьте маршруты. $RESTART_LOCAL_TRANSFER"
         else "Время переноса истекло. Создайте новый ключ и зашифруйте файл заново.")
     fun current(): Boolean {
         if (!owns()) return false
@@ -644,11 +676,11 @@ internal fun LocalRouteReceiver(
                 }
                 if (!current()) return@launch
                 if (reply.opt("ok") == true) preview = reply
-                else end(localRouteError(reply.optString("error")))
+                else end(closedTransferMessage(reply.optString("error")))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (current()) end("Не удалось открыть файл. Проверьте файл и начните перенос с новым ключом.")
+                if (current()) end("Не удалось открыть файл. Проверьте файл. $RESTART_LOCAL_TRANSFER")
             } finally { reading = false }
         }
     }
@@ -705,11 +737,11 @@ internal fun LocalRouteReceiver(
                         val reply = withContext(Dispatchers.IO) { owner.install(reviewed, ::call) }
                         if (current()) end(if (reply.opt("ok") == true)
                             "Маршруты сохранены. Для подключения включите VPN."
-                            else localRouteError(reply.optString("error")))
+                            else closedTransferMessage(reply.optString("error")))
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        if (current()) end(localRouteError("operation_failed"))
+                        if (current()) end(closedTransferMessage("operation_failed"))
                     }
                 }
             }
@@ -773,8 +805,11 @@ internal fun LocalRouteImportDialog(
 ) {
     val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
     val meshInfo = meshPreviewText(preview)
-    val canReview = enabled && !busy && digest != null && meshInfo != null
-    var checked by remember(digest, enabled, meshInfo) { mutableStateOf(false) }
+    val replacement = preview?.engineReplacement()?.takeUnless { installed && it.isNotEmpty() }
+    val canReview = enabled && !busy && digest != null && meshInfo != null && replacement != null
+    val confirmation = remember(digest, enabled, meshInfo, installed, replacement) { mutableStateOf(false) }
+    val currentConfirmation by rememberUpdatedState(confirmation)
+    var checked by confirmation
     val retry = retryState?.takeIf { !enabled && !busy }
     val canCancel = !busy || recipient.isNotEmpty() && preview == null && !savingRecipient
     AlertDialog(
@@ -788,7 +823,7 @@ internal fun LocalRouteImportDialog(
             })
         },
         text = {
-            val scroll = remember(digest, meshInfo) { ScrollState(0) }
+            val scroll = remember(digest, meshInfo, installed, replacement) { ScrollState(0) }
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (preview == null && recipient.isNotEmpty()) {
                     // This is the public SPKI only. Keep the receiver's private material out of UI state.
@@ -825,14 +860,27 @@ internal fun LocalRouteImportDialog(
                             "Прямую загрузку с устройства можно выбрать после импорта для каждого источника отдельно.",
                         Modifier.testTag("local-subscriptions-preview"),
                     )
-                    Text(if (installed) "При установке текущие локальные маршруты будут заменены. VPN останется выключенным."
-                        else "Настройки сохранятся на телефоне. VPN останется выключенным.")
+                    when {
+                        replacement == null -> Text(
+                            "Не удалось проверить замену конфигурации. Отмените перенос и начните заново с новым ключом.",
+                            Modifier.testTag("local-routes-replacement-error"), color = MaterialTheme.colorScheme.error,
+                        )
+                        replacement.isNotEmpty() -> Text(
+                            "Установка заменит сохранённую конфигурацию движка SYN443. " +
+                                "После этого импорт обычной конфигурации движка станет недоступен. " +
+                                "VPN в SYN443 останется выключенным.",
+                            Modifier.testTag("local-routes-replace-engine"), style = MaterialTheme.typography.bodyLarge,
+                        )
+                        installed -> Text("При установке текущие локальные маршруты будут заменены. VPN останется выключенным.")
+                        else -> Text("Настройки сохранятся на телефоне. VPN останется выключенным.")
+                    }
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("local-routes-reviewed")
                         .toggleable(value = checked, enabled = canReview, role = Role.Checkbox,
                             onValueChange = { checked = it }), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked, onCheckedChange = null, enabled = canReview)
                         Spacer(Modifier.width(10.dp))
-                        Text("Я сверил отпечаток файла")
+                        Text(if (!replacement.isNullOrEmpty()) "Я сверил отпечаток файла и согласен заменить конфигурацию движка"
+                            else "Я сверил отпечаток файла")
                     }
                 }
                 if (busy) {
@@ -858,8 +906,10 @@ internal fun LocalRouteImportDialog(
                 Button(onClick = choose, enabled = enabled && !busy && recipient.isNotEmpty(), shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.testTag("local-routes-pick")) { Text("Выбрать файл") }
             } else {
-                Button(onClick = { if (canReview && checked && digest != null) confirm(digest) },
-                    enabled = canReview && checked, shapes = ButtonDefaults.shapes(),
+                val action = io.syn443.android.localRouteAction("local-routes-install", canReview && checked) {
+                    if (currentConfirmation === confirmation && canReview && checked && digest != null) confirm(digest)
+                }
+                Button(onClick = action, enabled = canReview && checked, shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.testTag("local-routes-install")) { Text("Установить") }
             }
         },
@@ -1421,11 +1471,14 @@ internal fun LocalRouteGroups(groups: JSONArray, enabled: Boolean, choose: (Int,
                             Text(name, style = MaterialTheme.typography.bodyMedium)
                             continue
                         }
+                        val tag = "local-routes-member-$index-$n"
+                        val action = io.syn443.android.localRouteAction(tag, n != current) {
+                            if (n != current) { dismiss(); choose(index, n) }
+                        }
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .testTag("local-routes-member-$index-$n")
-                            .selectable(selected = n == current, role = Role.RadioButton, onClick = {
-                                if (n != current) { dismiss(); choose(index, n) }
-                            }), verticalAlignment = Alignment.CenterVertically) {
+                            .testTag(tag)
+                            .selectable(selected = n == current, role = Role.RadioButton, onClick = action),
+                            verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = n == current, onClick = null)
                             Spacer(Modifier.width(10.dp))
                             Text(name)

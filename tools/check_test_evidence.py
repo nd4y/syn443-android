@@ -3400,6 +3400,8 @@ if mode == 'emulator':
             'bindsPreviewAndErasesEachCopy',
             'distinguishesManualGroupsAndAutomaticSelections',
             'manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies',
+            'engineReplacementRequiresFreshExplicitReview',
+            'closedTransferExplainsHowToRestartWithoutReusingTheFile',
             'limitsWifiAccessToExplicitSteps',
             'pickerBoundsAndSafeErrors',
             'showsPublicRecipientAndRequiresReviewedDigest',

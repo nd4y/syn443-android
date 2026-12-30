@@ -178,11 +178,26 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             }
         }
         failure = "import_failed"
+        // Keep the fresh import and datagram paths intact. In the TCP trial
+        // replace an ordinary engine document through the same provider as the UI.
+        val prior = if (datagram) null else prepareEngineReplacement(plan)
         LocalRouteTransfer().use { transfer ->
             val reviewed = preview(transfer, plan)
             check(reviewed.opt("ok") == true && reviewed.opt("digest") == plan.digest)
+            if (prior != null) {
+                val token = replacementToken(reviewed, plan)
+                check(token != prior.first)
+                rejectUnreviewed(plan)
+                rejectUnreviewed(plan) { putString("replacementReview", token) }
+                rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", false); putString("replacementReview", token) }
+                rejectUnreviewed(plan) { putString("replacesEngineConfig", "true"); putString("replacementReview", token) }
+                rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", true) }
+                rejectUnreviewed(plan) { putBoolean("replacesEngineConfig", true); putString("replacementReview", prior.first) }
+                state(null, engineRevision = prior.second)
+            } else check(!reviewed.has("replacesEngineConfig") && !reviewed.has("replacementReview"))
             val confirmed = transfer.install(plan.digest, ::call)
             check(confirmed.opt("ok") == true && confirmed.opt("digest") == plan.digest)
+            check(!confirmed.has("replacesEngineConfig") && !confirmed.has("replacementReview"))
             check(!reviewed.has("meshPreview") && !confirmed.has("meshPreview"))
             check(!reviewed.has("activityWindow") && !confirmed.has("activityWindow"))
             check(confirmed.opt("active") == false && !confirmed.has("activity") && !confirmed.has("activityLabels"))
@@ -493,15 +508,46 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         check(reply.opt("ok") == false && reply.opt("error") == reason)
     }
 
-    private fun rejectUnreviewed(plan: LocalRoutePlan) {
+    private fun rejectUnreviewed(plan: LocalRoutePlan, extra: Bundle.() -> Unit = {}) {
         val raw = plan.raw.toByteArray()
         try {
             rejected(call("install", Bundle().apply {
                 putByteArray("data", raw)
                 putString("digest", plan.digest)
+                extra()
             }), "stale")
         } finally {
             raw.fill(0)
+        }
+    }
+
+    private fun replacementToken(review: JSONObject, plan: LocalRoutePlan): String {
+        check(review.keys().asSequence().toSet() == plan.describe().keys().asSequence().toSet() +
+            setOf("ok", "available", "writable", "active", "installed", "replacesEngineConfig", "replacementReview"))
+        check(review.opt("installed") == false && review.opt("replacesEngineConfig") == true)
+        check(review.opt("digest") == plan.digest && review.opt("writable") == true && review.opt("active") == false)
+        return checkNotNull(review.opt("replacementReview") as? String).also { check(it.isNotBlank()) }
+    }
+
+    private fun prepareEngineReplacement(plan: LocalRoutePlan): Pair<String, String> {
+        fun save(tag: String): String {
+            val raw = """{"outbounds":[{"type":"direct","tag":"$tag"}],"route":{"final":"$tag"}}"""
+            val encoded = android.util.Base64.encodeToString(raw.toByteArray(), android.util.Base64.NO_WRAP)
+            check(target.contentResolver.call(uri, "import", encoded, null)?.getBoolean("ok") == true)
+            return LocalRoutePlan.sha256(raw).also { state(null, engineRevision = it) }
+        }
+        state(null)
+        save("previous")
+        val revision = LocalRouteTransfer().use { stale ->
+            replacementToken(stale.review(plan.raw.toByteArray(), ::call), plan)
+            val changed = save("changed")
+            rejected(stale.install(plan.digest, ::call), "stale")
+            state(null, engineRevision = changed)
+            changed
+        }
+        // A second preview of the same candidate and base supersedes this one.
+        return LocalRouteTransfer().use { previous ->
+            replacementToken(previous.review(plan.raw.toByteArray(), ::call), plan) to revision
         }
     }
 
@@ -517,6 +563,10 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         LocalRouteTransfer().use { transfer ->
             val review = preview(transfer, plan)
             description(review, plan, preview = true, installed = previous != null)
+            rejectUnreviewed(plan) {
+                putBoolean("replacesEngineConfig", true)
+                putString("replacementReview", java.util.UUID.randomUUID().toString())
+            }
             state(previous, selected)
             description(transfer.install(review.getString("digest"), ::call), expected)
         }
@@ -579,7 +629,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         return expected
     }
 
-    private fun state(base: LocalRoutePlan?, selected: LocalRoutePlan? = null) {
+    private fun state(base: LocalRoutePlan?, selected: LocalRoutePlan? = null, engineRevision: String? = null) {
         // Offline selection changes the effective plan, but not the stored document revision.
         description(call("state", Bundle()), selected ?: base, member = if (selected == null) 0 else 1)
         val status = checkNotNull(target.contentResolver.call(uri, "status", null, null))
@@ -587,7 +637,7 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
         val value = JSONObject(checkNotNull(status.getString("json")))
         check(value.opt("desiredOn") == false && value.opt("engineActive") == false)
         check(value.opt("engineStateKnown") == true && value.getLong("generation") == 0L)
-        check(value.opt("configRevision") == base?.digest)
+        check(value.opt("configRevision") == (base?.digest ?: engineRevision))
     }
 
     private fun description(value: JSONObject, plan: LocalRoutePlan?, member: Int = 0,

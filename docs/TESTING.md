@@ -263,6 +263,18 @@ verifies the controller is absent and starts the second phase. The chosen member
 and base document must survive. The uncommitted review must be lost before its
 ten-minute expiry. A newly reviewed replacement must allow both home modes.
 
+The TCP traffic fixture separately installs an ordinary engine document.
+A preview of an encrypted local plan must disclose the replacement. Reject
+confirmation from a previous review of identical bytes, a changed base,
+a missing decision, and wrong types. Only a fresh confirmed review can
+replace the original. The UDP and empty-install fixtures retain their
+original review format.
+
+The debug composition captures button callbacks for delayed delivery. Test
+the old callback after a new visit or generation without invoking a detached
+Compose modifier. Exercise the visible controls for both active and offline
+choices. The release variant does not retain callbacks.
+
 For NetBird, compare the preview with the checked Wi-Fi and cellular
 branches. Test single VLESS, automatic selection and a document without
 an overlay. A confirmed receipt can survive a temporary change of peer.

@@ -33,6 +33,7 @@ import io.syn443.android.vpn.LocalRouteTransfer
 import io.syn443.android.vpn.LocalWifiAccess
 import io.syn443.android.vpn.LocalWifiAccessPrompt
 import io.syn443.android.vpn.WifiAccessAction
+import io.syn443.android.vpn.closedTransferMessage
 import io.syn443.android.vpn.localRouteError
 import io.syn443.android.vpn.readLocalRouteFile
 import io.syn443.android.vpn.readLocalRouteInput
@@ -455,6 +456,93 @@ class LocalRouteControlsTest {
             .assertTextContains("NetBird по Wi-Fi - напрямую.", substring = true)
             .assertTextContains(path, substring = true)
             .assertTextContains(peer, substring = true)
+    }
+
+    @Test fun engineReplacementRequiresFreshExplicitReview() {
+        fun replacement(token: String) = importPreview().put("installed", false)
+            .put("replacesEngineConfig", true).put("replacementReview", token)
+        val first = java.util.UUID.randomUUID().toString()
+        val next = java.util.UUID.randomUUID().toString()
+        val review = mutableStateOf(importPreview().put("installed", false))
+        val confirmed = mutableListOf<String>()
+        val actions = mutableMapOf<String, () -> Unit>()
+        ui.setContent {
+            CompositionLocalProvider(LocalRouteActions provides actions) {
+                Syn443Theme {
+                    LocalRouteImportDialog("", review.value, installed = review.value.opt("installed") == true,
+                        enabled = true, busy = false, cancel = {}, choose = {}, confirm = { confirmed.add(it) })
+                }
+            }
+        }
+        val checked = ui.onNodeWithTag("local-routes-reviewed")
+        val install = ui.onNodeWithTag("local-routes-install")
+        val warning = ui.onNodeWithTag("local-routes-replace-engine")
+        warning.assertDoesNotExist()
+        checked.performScrollTo().assertIsOff().performClick()
+        install.assertIsEnabled()
+        ui.runOnIdle { review.value = replacement(first) }
+        warning.performScrollTo().assertIsDisplayed()
+            .assertTextContains("заменит сохранённую конфигурацию движка SYN443", substring = true)
+            .assertTextContains("станет недоступен", substring = true)
+        install.assertIsNotEnabled()
+        checked.performScrollTo().assertIsOff().performClick()
+        install.assertIsEnabled().assertHasClickAction()
+        val old = ui.runOnIdle { actions.getValue("local-routes-install") }
+        ui.runOnIdle { review.value = replacement(next) }
+        install.assertIsNotEnabled()
+        ui.runOnIdle {
+            assertFalse(actions.containsKey("local-routes-install"))
+            old()
+            assertTrue(confirmed.isEmpty())
+        }
+        for (invalid in listOf(
+            replacement(next).put("installed", true), replacement(next).put("replacesEngineConfig", false),
+            replacement(next).put("replacesEngineConfig", "true"), replacement(next).put("replacementReview", "untrusted"),
+            replacement(next).apply { remove("replacementReview") }, replacement(next).apply { remove("replacesEngineConfig") },
+        )) {
+            ui.runOnIdle { review.value = invalid }
+            ui.onNodeWithTag("local-routes-replacement-error").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("untrusted", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            checked.assertIsNotEnabled()
+            install.assertIsNotEnabled()
+        }
+        ui.runOnIdle { review.value = replacement(next) }
+        ui.onNodeWithText(next, substring = true, useUnmergedTree = true).assertDoesNotExist()
+        warning.performScrollTo().assertIsDisplayed()
+        checked.performScrollTo().assertIsOff().performClick()
+        install.assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf("a".repeat(64)), confirmed) }
+    }
+
+    @Test fun closedTransferExplainsHowToRestartWithoutReusingTheFile() {
+        for (code in listOf("stale", "busy", "unavailable", "operation_failed", "untrusted")) {
+            val raw = """{"routes":[]}""".toByteArray()
+            val digest = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(Locale.ROOT, it) }
+            val token = java.util.UUID.randomUUID().toString()
+            LocalRouteTransfer().use { transfer ->
+                val reply = transfer.review(raw) { _, _ ->
+                    JSONObject().put("ok", true).put("digest", digest).put("installed", false)
+                        .put("replacesEngineConfig", true).put("replacementReview", token)
+                }
+                // A mutated response object cannot substitute the confirmed owner.
+                reply.put("replacementReview", java.util.UUID.randomUUID().toString())
+                val failure = transfer.install(digest) { _, extras ->
+                    assertEquals(setOf("data", "digest", "replacesEngineConfig", "replacementReview"), extras.keySet())
+                    assertTrue(extras.getBoolean("replacesEngineConfig"))
+                    assertTrue(extras.getString("replacementReview") == token)
+                    JSONObject().put("ok", false).put("error", code)
+                }
+                assertTrue(raw.all { it.toInt() == 0 })
+                assertThrows(IllegalStateException::class.java) {
+                    transfer.install(digest) { _, _ -> throw AssertionError("consumed transfer") }
+                }
+                val notice = closedTransferMessage(failure.getString("error"))
+                assertTrue("новый ключ" in notice && "зашифруйте файл заново" in notice)
+                assertFalse("повторите действие" in notice || "untrusted" in notice || token in notice)
+            }
+        }
+        assertTrue("Обновить статус" in localRouteError("stale"))
+        assertFalse("новый ключ" in localRouteError("stale"))
     }
 
     @Test fun meshPreviewShowsTransportAndRegistrationBeforeExplicitInstall() {
@@ -1128,45 +1216,47 @@ class LocalRouteControlsTest {
             .put("groups", JSONArray().put(JSONObject().put("index", 3).put("name", "Выход")
                 .put("manual", true).put("selected", member).put("udp", if (active) member else -1)
                 .put("members", JSONArray().put("Первый").put("Второй"))))
+        val actions = mutableMapOf<String, () -> Unit>()
         ui.setContent {
-            Syn443Theme {
-                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
-                    val screen = visit.value
-                    val active = connected.value
-                    LocalRouteControls(Uri.EMPTY, current = true, generation = generation.value,
-                        desiredOn = active, revision = digest, networkEpoch = 4L, engineActive = active,
-                        inView = remember(screen) { { visit.value === screen } },
-                        subscriptionCall = { action, extras ->
-                            if (action == "state") {
-                                assertNull(extras)
-                                reply(active, saved)
-                            } else {
-                                assertEquals("select", action)
-                                val args = checkNotNull(extras)
-                                assertEquals(setOf("digest", "index", "member", "generation"), args.keySet())
-                                assertEquals(digest, args.getString("digest"))
-                                assertEquals(3, args.getInt("index"))
-                                assertEquals(1, args.getInt("member"))
-                                writes.add(args.getLong("generation", -1L))
-                                if (active) {
-                                    pending.complete(Unit)
-                                    release.await()
-                                } else saved = 1
-                                reply(active, 1)
-                            }
-                        }, legacyImport = { fail("unexpected import") })
+            CompositionLocalProvider(LocalRouteActions provides actions) {
+                Syn443Theme {
+                    Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                        val screen = visit.value
+                        val active = connected.value
+                        LocalRouteControls(Uri.EMPTY, current = true, generation = generation.value,
+                            desiredOn = active, revision = digest, networkEpoch = 4L, engineActive = active,
+                            inView = remember(screen) { { visit.value === screen } },
+                            subscriptionCall = { action, extras ->
+                                if (action == "state") {
+                                    assertNull(extras)
+                                    reply(active, saved)
+                                } else {
+                                    assertEquals("select", action)
+                                    val args = checkNotNull(extras)
+                                    assertEquals(setOf("digest", "index", "member", "generation"), args.keySet())
+                                    assertEquals(digest, args.getString("digest"))
+                                    assertEquals(3, args.getInt("index"))
+                                    assertEquals(1, args.getInt("member"))
+                                    writes.add(args.getLong("generation", -1L))
+                                    if (active) {
+                                        pending.complete(Unit)
+                                        release.await()
+                                    } else saved = 1
+                                    reply(active, 1)
+                                }
+                            }, legacyImport = { fail("unexpected import") })
+                    }
                 }
             }
         }
         fun open() = ui.onNodeWithTag("local-routes-groups").performScrollTo().performClick()
-        fun capture(): () -> Boolean {
+        val member = "local-routes-member-3-1"
+        fun capture(): () -> Unit {
             open()
             ui.onNodeWithText("Выбран маршрут · Первый").assertExists()
             ui.onNodeWithTag("local-routes-group-3").performScrollTo().performClick()
-            lateinit var savedClick: () -> Boolean
-            ui.onNodeWithTag("local-routes-member-3-1").performScrollTo().assertIsEnabled()
-                .performSemanticsAction(SemanticsActions.OnClick) { savedClick = it }
-            return savedClick
+            ui.onNodeWithTag(member).performScrollTo().assertIsEnabled().assertHasClickAction()
+            return ui.runOnIdle { actions.getValue(member) }
         }
         try {
             // STOP/START before the next Compose frame, then handover without leaving the screen.
@@ -1174,9 +1264,13 @@ class LocalRouteControlsTest {
             ui.runOnIdle { visit.value = Any(); hidden() }
             val retired = capture()
             ui.runOnIdle { generation.value = 8L }
-            ui.runOnIdle { retired() }
-            val live = capture()
-            ui.runOnIdle { assertTrue(writes.isEmpty()); assertTrue(live()) }
+            ui.runOnIdle {
+                assertFalse(actions.containsKey(member))
+                retired()
+                assertTrue(writes.isEmpty())
+            }
+            capture()
+            ui.onNodeWithTag(member).performClick()
             ui.waitUntil(5_000) { pending.isCompleted }
             ui.runOnIdle {
                 assertEquals(listOf(8L), writes)
@@ -1189,8 +1283,8 @@ class LocalRouteControlsTest {
         }
         ui.onNodeWithText("Настройки сохранены").assertExists()
         ui.onNodeWithText("Выбор маршрута сохранён.").assertDoesNotExist()
-        val fresh = capture()
-        ui.runOnIdle { assertTrue(fresh()) }
+        capture()
+        ui.onNodeWithTag(member).performClick()
         ui.onNodeWithText("Выбор маршрута сохранён.").assertExists()
         ui.runOnIdle { assertEquals(listOf(8L, 9L), writes) }
         open()
