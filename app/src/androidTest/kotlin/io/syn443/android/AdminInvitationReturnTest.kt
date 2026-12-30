@@ -409,7 +409,13 @@ class AdminInvitationReturnTest {
     }
 
     @Test fun recentInvitationCannotCrossGenerationOrExpiry() {
-        start()
+        // This case owns the login and deadline boundaries. Use a fresh,
+        // visible, enabled action for both visits. The explicit-status test
+        // above still enters the same form by touch.
+        install()
+        enter()
+        issue { compose.activateInvitationButton(it) }
+        assertActions("resolve", "issue")
         returnToForm()
         val oldLogin = handler("recent")
         returnToForm(changeLogin = true)
@@ -420,8 +426,7 @@ class AdminInvitationReturnTest {
         }
         assertActions("resolve", "issue")
 
-        // The first generation used touch. Exercise the new semantic actions
-        // after the old callback has been rejected, without reusing its bounds.
+        // Exercise only the new visit after rejecting the old callback.
         issue { compose.activateInvitationButton(it) }
         assertActions("resolve", "issue", "resolve", "issue")
         returnToForm()
