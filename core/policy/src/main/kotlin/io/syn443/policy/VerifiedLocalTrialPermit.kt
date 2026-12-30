@@ -169,7 +169,22 @@ class VerifiedLocalTrialPermit private constructor(
         /** expectedTrial is the independently reviewed trial, not a copy extracted
          * from raw. Signature verification and current authority are both required. */
         fun verify(raw: String, expectedTrial: String, roots: Map<String, String>, binding: LocalTrialBinding,
-                   lowerMs: Long, upperMs: Long): VerifiedLocalTrialPermit = try {
+                   lowerMs: Long, upperMs: Long): VerifiedLocalTrialPermit =
+            verifyAt(raw, expectedTrial, roots, binding) { lowerMs to upperMs }
+
+        /** Invoke the clock only after signature, purpose and independent document
+         * comparison. A caller may wait for HTTP Date's sub-second uncertainty.
+         * Never release a permit before its issue time, or after it expires. */
+        fun verifyAt(raw: String, expectedTrial: String, roots: Map<String, String>, binding: LocalTrialBinding,
+                     clock: (Long) -> Pair<Long, Long>): VerifiedLocalTrialPermit {
+            val permit = authenticated(raw, expectedTrial, roots)
+            val (lowerMs, upperMs) = clock(permit.issuedAtMs)
+            require(permit.current(binding, lowerMs, upperMs)) { "local_trial_permit_invalid" }
+            return permit
+        }
+
+        private fun authenticated(raw: String, expectedTrial: String,
+                                  roots: Map<String, String>): VerifiedLocalTrialPermit = try {
             require(raw.length in 1..SIGNED_BYTES && expectedTrial.length in 1..DOCUMENT_BYTES)
             require(expectedTrial.toByteArray(Charsets.UTF_8).size <= DOCUMENT_BYTES)
             val claims = Policy.signedDocument(raw, checkedRoots(roots), "syn443-local-trial+jws", SIGNED_BYTES)
@@ -182,9 +197,7 @@ class VerifiedLocalTrialPermit private constructor(
             require(claims["trial"] == trial)
             val hash = digest(Canonical.encode(trial))
             require(digestField(claims, "trialHash") == hash)
-            VerifiedLocalTrialPermit(trial, hash, digest(raw), number(claims, "issuedAtMs", 1)).also {
-                require(it.current(binding, lowerMs, upperMs))
-            }
+            VerifiedLocalTrialPermit(trial, hash, digest(raw), number(claims, "issuedAtMs", 1))
         } catch (_: Exception) {
             throw IllegalArgumentException("local_trial_permit_invalid")
         }

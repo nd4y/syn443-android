@@ -34,7 +34,8 @@ wire = json.dumps(signed_input["request"], ensure_ascii=False, sort_keys=True, s
 assert len(wire) <= 1024
 assert base64.urlsafe_b64encode(hashlib.sha256(wire).digest()).rstrip(b"=").decode() == signed_input["bodyHash"]
 delivery = json.loads((root / "contracts/v1" / delivery_name).read_bytes())
-assert list(delivery["paths"]) == ["/v1/device/local-trial/delivery"]
+review_path = "/v1/device/local-trial/review"
+assert set(delivery["paths"]) == {"/v1/device/local-trial/delivery", review_path}
 post = delivery["paths"]["/v1/device/local-trial/delivery"]["post"]
 assert post["security"] == [{"deviceDPoP": []}]
 assert post["x-syn443-max-request-bytes"] == 1024 and post["x-syn443-max-success-response-bytes"] == 353718
@@ -44,7 +45,24 @@ assert set(schema["properties"]) == set(schema["required"]) == set(signed_input[
 assert schema["properties"]["targetDevice"]["pattern"] == "^[a-zA-Z0-9_-]{24,64}$"
 assert schema["properties"]["schemaVersion"]["const"] == signed_input["request"]["schemaVersion"] == 2
 assert post["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"] == "no-store"
-print("Device trial requests use locked witness bytes and the enrolled delivery contract")
+review = delivery["paths"][review_path]["post"]
+assert review["operationId"] == "reviewLocalTrialForOwnDevice" and post["operationId"] == "readLocalTrialForOwnDevice"
+assert review["requestBody"] == post["requestBody"] and review["security"] == post["security"]
+assert review["parameters"] == post["parameters"]
+assert review["x-syn443-max-request-bytes"] == review["x-syn443-max-success-response-bytes"] == 1024
+projection = review["responses"]["200"]
+assert projection["headers"] == post["responses"]["200"]["headers"]
+model = projection["content"]["application/json"]["schema"]
+attributes = ["schemaVersion", "admissionId", "adminIntentHash", "previewHash", "proposalHash",
+              "authorizationBinding", "candidateContentHash", "createdAtMs", "trialUntilMs",
+              "restoreUntilMs", "trialAuthorityUntilMs", "baselineAuthorityUntilMs"]
+assert model["additionalProperties"] is False
+assert model["required"] == list(model["properties"]) == attributes
+assert model["properties"]["schemaVersion"] == {"const": 1}
+for field in attributes[1:]:
+    kind = "timestamp" if field.endswith("Ms") else ("contentHash" if field == "candidateContentHash" else "digest")
+    assert model["properties"][field] == {"$ref": "local-trial.schema.json#/$defs/" + kind}
+print("Device trial review and delivery use the locked witness and independent proofs")
 
 route_graph=json.loads((root/"contracts/v1/route-graph-vectors.json").read_text())
 assert route_graph["schemaVersion"]==1

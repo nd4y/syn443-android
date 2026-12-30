@@ -97,8 +97,8 @@ the installed descriptor with the exact trust anchor and floor at both clock
 bounds. A missing, changed or interrupted installation cannot be repaired
 by a trial read.
 
-The identity client sends the same canonical statement to the witness and
-delivery endpoints. Each POST requires its own DPoP proof. A nonce challenge
+The identity client sends the same canonical statement to the witness,
+review and delivery endpoints. Each POST requires its own DPoP proof. A nonce challenge
 requires a new proof over unchanged bytes. The receipt is bound to the exact
 enrolled session and expires with the earliest applicable authority. Recheck
 ownership and time before dispatch, on receipt and after the consumer returns.
@@ -106,9 +106,25 @@ The client verifies the independent trial, POLICY signature, candidate bytes
 and a restore reserve strictly above 48 seconds. The candidate is borrowed
 only for the callback and cleared even on cancellation.
 
-These primitives do not construct the administrator's original preview or
-start a tunnel. An independently checked intent and a current running VPN
-receipt are still necessary before a foreground trial can be offered.
+A single-device preview identifies the administrator, proposal, reviewed
+recipient and original request. The controller must keep the administrator
+session family from preview time. The device checks its own enrollment,
+key, service installation and committed signed baseline. The administrator
+POST uses a separate proof with fresh MFA and admits one request. A lost
+reply cannot be retried automatically by this client.
+
+The device then fetches the compact review. It builds its expected trial
+from the local intent and commitments before a single delivery attempt.
+Admission and review remain in memory. Server timestamps use milliseconds
+while HTTP Date has second precision. If the timestamp falls inside the
+trusted interval, the worker can wait for up to one second plus a drift
+rounding tick. It checks the original deadlines and ownership at each
+step and waits for issuance only after verifying the signature. A frozen
+clock, late reply or lost foreground invalidates the operation.
+
+These interfaces still need the current running VPN receipt and controller
+integration. Successful delivery alone cannot start, publish or acknowledge
+a candidate.
 
 ## Management-path verification before a trial
 

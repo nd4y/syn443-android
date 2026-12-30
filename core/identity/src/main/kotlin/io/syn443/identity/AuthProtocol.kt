@@ -1,6 +1,7 @@
 package io.syn443.identity
 
 import io.syn443.policy.Canonical
+import io.syn443.policy.Journal
 import io.syn443.policy.LocalTrialBinding
 import io.syn443.policy.VerifiedLocalTrialPermit
 import io.syn443.policy.Policy
@@ -256,8 +257,10 @@ private fun JsonElement.number():Long = jsonPrimitive.let {require(!it.isString)
 private fun opaque(raw:String):Boolean=raw.matches(Regex("[A-Za-z0-9_-]{43}")) && runCatching {Policy.decode64(raw).size==32}.getOrDefault(false)
 
 /** Synchronous protocol worker. The Android controller owns persistence and generation fencing. */
-class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exchange:IdentityExchange,
-    private val boot:()->Int,private val elapsed:()->Long) {
+class AuthProtocol internal constructor(bootstrap:Bootstrap,private val key:ProofKey,private val exchange:IdentityExchange,
+    private val boot:()->Int,private val elapsed:()->Long,private val trialPause:(Long)->Unit) {
+    constructor(bootstrap: Bootstrap, key: ProofKey, exchange: IdentityExchange, boot: () -> Int, elapsed: () -> Long) :
+        this(bootstrap, key, exchange, boot, elapsed, { Thread.sleep(it) })
     private val bootstrap=bootstrap.copy(roots=bootstrap.roots.toMap())
     private val archiveSession = AtomicReference<SupportArchiveSession?>()
     init {this.bootstrap.validate()}
@@ -371,12 +374,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         onFirstWrite: (() -> Unit)? = null, trialRequest: TrialRequest? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check(!SupportArchiveDelivery.path(path))
-        check((path == TrialRequest.WITNESS || path == TrialRequest.DELIVERY) == (trialRequest != null))
+        check(TrialRequest.supported(path) == (trialRequest != null))
         if (trialRequest != null) {
-            check(body === trialRequest.body && enrollmentRefreshUntilMs == null && foregroundSupportDispatch == null &&
+            check(path == trialRequest.path && body === trialRequest.body && enrollmentRefreshUntilMs == null && foregroundSupportDispatch == null &&
                 inventoryDispatch == null && restrictedPolicyDispatch == null && cellularPolicyDispatch == null &&
                 recoveryDispatch == null && onFirstWrite == null && beforeDispatch == null &&
-                maxReply == (if (path == TrialRequest.WITNESS) 1024 else LocalTrialDelivery.MAX_REPLY))
+                maxReply == trialRequest.limit)
         }
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
@@ -1205,7 +1208,9 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         SupportReconnectReceipt(submission.disposition, accepted)
     }
 
-    private class TrialRequest(val body: ByteArray, val witness: LocalTrialWitness, val guard: () -> Unit) {
+    private class TrialRequest(val path: String, val body: ByteArray, val witness: LocalTrialWitness,
+        val guard: () -> Unit) {
+        val limit = if (path == DELIVERY) LocalTrialDelivery.MAX_REPLY else 1024
         private var response: ByteArray? = null
         fun check() {
             guard()
@@ -1223,15 +1228,17 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
 
         companion object {
             const val WITNESS = "/v1/device/local-trial/witness"
+            const val REVIEW = "/v1/device/local-trial/review"
             const val DELIVERY = "/v1/device/local-trial/delivery"
+            fun supported(path: String) = path == WITNESS || path == REVIEW || path == DELIVERY
         }
     }
 
-    /** Neither POST may acquire new authority. Recheck the caller before
+    /** No trial POST may acquire new authority. Recheck the caller before
      * signing, at the HTTP write boundary, on nonce retries and after I/O. */
     private fun <T> localTrialPost(
         current: SessionReply, scope: IdentityScope, witness: LocalTrialWitness,
-        receipt: LocalTrialReceipt?, dispatchFence: (Int, Long) -> Unit,
+        receipt: LocalTrialReceipt?, path: String, dispatchFence: (Int, Long) -> Unit,
         consume: (Delivered, () -> TimeWindow) -> T,
     ): T {
         require(bootstrap.apiOrigin == bootstrap.controlPanelOrigin && bootstrap.tlsCaDer.isEmpty())
@@ -1241,6 +1248,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             witness.installedBootstrap.serviceId == bootstrap.serviceId &&
             witness.installedBootstrap.serviceAuthority == authority &&
             current.session.nonce.isNotBlank())
+        require(TrialRequest.supported(path) && (receipt == null) == (path == TrialRequest.WITNESS))
         if (receipt != null) require(receipt.submitted == current && receipt.witness === witness)
         val floor = receipt?.time ?: current.time
         fun live(time: TrustedTime): TimeWindow {
@@ -1253,12 +1261,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             return window
         }
         live(floor)
-        val request = TrialRequest(witness.bytes(), witness) { live(floor) }
+        val request = TrialRequest(path, witness.bytes(), witness) { live(floor) }
         return try {
-            val path = if (receipt == null) TrialRequest.WITNESS else TrialRequest.DELIVERY
-            val limit = if (receipt == null) 1024 else LocalTrialDelivery.MAX_REPLY
             val result = apiBytes(path, request.body, current.session.accessToken,
-                receipt?.nonce ?: current.session.nonce, floor, scope, limit, trialRequest = request)
+                receipt?.nonce ?: current.session.nonce, floor, scope, request.limit, trialRequest = request)
             request.check()
             live(result.time)
             consume(result) { live(result.time) }
@@ -1272,7 +1278,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         current: SessionReply, scope: IdentityScope, witness: LocalTrialWitness,
         dispatchFence: (Int, Long) -> Unit,
     ): LocalTrialReceipt = checked {
-        localTrialPost(current, scope, witness, null, dispatchFence) { result, live ->
+        localTrialPost(current, scope, witness, null, TrialRequest.WITNESS, dispatchFence) { result, live ->
             val reply = result.reply
             require(reply.body.size in 1..1024 && reply.single("cache-control") == "no-store" &&
                 reply.single("content-type") == "application/json")
@@ -1296,9 +1302,100 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         }
     }
 
+    /** The server signs millisecond timestamps but HTTP Date names a second.
+     * Spend at most one second plus the monotonic drift rounding tick. Never
+     * use the upper bound as proof of issuance. Every sample rechecks scope,
+     * boot, session, ownership and the original exclusive deadlines. */
+    private fun trialWindow(target: Long, live: () -> TimeWindow): TimeWindow {
+        var window = live()
+        if (window.lowerMs >= target) return window
+        require(target <= window.upperMs && target - window.lowerMs <= 1_000L)
+        var budget = target - window.lowerMs + 1
+        while (budget > 0 && window.lowerMs < target) {
+            val delay = minOf(budget, 100L)
+            try {
+                trialPause(delay)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw AuthException(AuthFailure.CANCELLED)
+            }
+            budget -= delay
+            window = live()
+        }
+        require(window.lowerMs >= target)
+        return window
+    }
+
+    private fun trialAnchor(current: SessionReply, admission: LocalTrialAdmission): LocalTrialReceipt {
+        val prior = admission.receipt
+        require(current == prior.submitted && prior.witness === admission.intent.witness)
+        val count = boot()
+        val at = elapsed()
+        val device = prior.time.window(count, at)
+        val admin = admission.time.window(count, at)
+        require(device.lowerMs <= Math.addExact(admin.upperMs, 30_000L) &&
+            admin.lowerMs <= Math.addExact(device.upperMs, 30_000L))
+        val floor = TrustedTime(count, at, maxOf(device.lowerMs, admin.lowerMs), maxOf(device.upperMs, admin.upperMs))
+        require(admission.expiresAtMs in (floor.upperMs + 1)..prior.expiresAtMs)
+        return LocalTrialReceipt(prior.witnessId, admission.expiresAtMs, floor, current, prior.witness, prior.nonce)
+    }
+
+    /** Fetch commitments with their own proof. Read back current owners rather
+     * than prolonging the session or the baseline from the original preview. */
+    fun inspectLocalTrial(
+        current: SessionReply, scope: IdentityScope, admission: LocalTrialAdmission,
+        owner: () -> AdminLayerOwnership, baseline: () -> Journal,
+        dispatchFence: (Int, Long) -> Unit,
+    ): LocalTrialInspection = checked {
+        val receipt = trialAnchor(current, admission)
+        val intent = admission.intent
+        fun fence(count: Int, at: Long) {
+            dispatchFence(count, at)
+            val window = receipt.time.window(count, at)
+            require(window.upperMs < admission.expiresAtMs)
+            intent.checkCurrent(current, owner(), baseline(), window)
+        }
+        localTrialPost(current, scope, intent.witness, receipt, TrialRequest.REVIEW, ::fence) { result, live ->
+            val summary = LocalTrialReview.read(result.reply)
+            val window = trialWindow(summary.createdAtMs, live)
+            val (binding, expected) = intent.bind(summary, admission.receipt, current, owner(), baseline(), window,
+                admission.expiresAtMs)
+            val next = LocalTrialReceipt(receipt.witnessId, receipt.expiresAtMs, result.time, current,
+                intent.witness, result.nonce)
+            LocalTrialInspection(admission, summary, next, binding, expected).also {
+                it.check(current, owner(), baseline(), live())
+                scope.ensureActive()
+            }
+        }
+    }
+
+    /** A single delivery may follow a review. Late data and cancellation
+     * invalidate this handle. A retry must fetch fresh independent evidence. */
+    fun <T> readReviewedLocalTrial(
+        current: SessionReply, scope: IdentityScope, inspection: LocalTrialInspection,
+        owner: () -> AdminLayerOwnership, baseline: () -> Journal, dispatchFence: (Int, Long) -> Unit,
+        consume: (VerifiedLocalTrialPermit, ByteArray, TrustedTime) -> T,
+    ): T = checked {
+        scope.ensureActive()
+        require(inspection.claim())
+        fun fence(count: Int, at: Long) {
+            dispatchFence(count, at)
+            inspection.check(current, owner(), baseline(), inspection.next.time.window(count, at))
+        }
+        readLocalTrial(current, scope, inspection.next, inspection.binding, inspection.expectedTrial, ::fence) {
+                permit, bytes, observed ->
+            inspection.check(current, owner(), baseline(), observed.window(boot(), elapsed()))
+            scope.ensureActive()
+            consume(permit, bytes, observed).also {
+                inspection.check(current, owner(), baseline(), observed.window(boot(), elapsed()))
+                scope.ensureActive()
+            }
+        }
+    }
+
     /** Verify a pre-existing, independently reviewed intent. Borrowed candidate
      * bytes live only for this call and confer no right to activate a VPN. */
-    fun <T> readLocalTrial(
+    internal fun <T> readLocalTrial(
         current: SessionReply, scope: IdentityScope, receipt: LocalTrialReceipt,
         binding: LocalTrialBinding, expectedTrial: String, dispatchFence: (Int, Long) -> Unit,
         review: (VerifiedLocalTrialPermit, ByteArray, TrustedTime) -> T,
@@ -1309,12 +1406,13 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             binding.baselinePolicyRevision == witness.baselinePolicyRevision &&
             binding.baselineEnvelopeHash == witness.baselineEnvelopeHash &&
             expectedTrial.length in 1..2048)
-        localTrialPost(current, scope, witness, receipt, dispatchFence) { result, live ->
+        localTrialPost(current, scope, witness, receipt, TrialRequest.DELIVERY, dispatchFence) { result, live ->
             LocalTrialDelivery.read(result.reply) { raw, bytes ->
                 try {
-                    val window = live()
-                    val permit = VerifiedLocalTrialPermit.verify(raw, expectedTrial, bootstrap.roots, binding,
-                        window.lowerMs, window.upperMs)
+                    val permit = VerifiedLocalTrialPermit.verifyAt(raw, expectedTrial, bootstrap.roots, binding) { issued ->
+                        val window = trialWindow(issued, live)
+                        window.lowerMs to window.upperMs
+                    }
                     require(permit.matchesCandidate(bytes) && permit.trialUntilMs <= receipt.expiresAtMs &&
                         permit.restoreUntilMs - permit.trialUntilMs > 48_000L)
                     fun checkCurrent() {

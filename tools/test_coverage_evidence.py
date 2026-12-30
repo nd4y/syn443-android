@@ -408,10 +408,19 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 30, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
+    def test_trial_review_requires_coverage_for_the_admission_and_both_verifiers(self):
+        gradle = (Path(__file__).resolve().parent.parent / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
+        for name in ('LocalTrialIntent', 'LocalTrialIntent.Companion', 'LocalTrialAdmission',
+                     'LocalTrialAdmission.Companion', 'LocalTrialReview', 'LocalTrialReview.Companion',
+                     'LocalTrialInspection'):
+            qualified = 'io.syn443.identity.' + name
+            self.assertIn(qualified, IDENTITY_CLASSES)
+            self.assertIn(f'"{qualified}"', gradle)
+
     def test_trial_transport_requires_every_unique_witness_delivery_and_bootstrap_outcome(self):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
-            ('identity', 20, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('identity', 44, 'core/identity/src/test/kotlin/io/syn443/identity'),
             ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
@@ -427,7 +436,8 @@ class CoverageEvidenceTest(unittest.TestCase):
                    isinstance(node.msg, ast.Constant) and node.msg.value == 'Duplicate actual test outcomes']
         gate = compile(ast.Module(body=[unique, guard], type_ignores=[]), str(source), 'exec')
         owners = {
-            'identity': {'LocalTrialTransportTest': 11, 'LocalTrialWitnessTest': 4, 'LocalTrialDeliveryTest': 5},
+            'identity': {'LocalTrialTransportTest': 11, 'LocalTrialWitnessTest': 4, 'LocalTrialDeliveryTest': 5,
+                         'LocalTrialIntentTest': 7, 'LocalTrialAdmissionTest': 6, 'LocalTrialReviewTest': 11},
             'emulator': {'BootstrapTrustStoreTest': 4},
         }
         for mode, _, folder in groups:

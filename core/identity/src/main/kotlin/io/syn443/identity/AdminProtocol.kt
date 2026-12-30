@@ -671,6 +671,86 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             result
         }finally {body.fill(0)}
     }
+    /** Single explicit foreground operation. The caller must fence the enrolled
+     * session, selected device, policy and foreground owner even on the HTTP worker. */
+    fun admitLocalTrial(
+        intent: LocalTrialIntent,
+        receipt: LocalTrialReceipt,
+        current: AdminSession,
+        scope: IdentityScope,
+        andDeviceCurrent: (AdminLayerOwnership, TimeWindow) -> Boolean,
+    ): LocalTrialAdmission = checked {
+        scope.ensureActive()
+        val owner = layerOwnership(current)
+        intent.checkOwner(owner)
+        intent.checkSubmitted(receipt.submitted)
+        require(receipt.witness === intent.witness && receipt.time.boot == receipt.submitted.time.boot &&
+            receipt.time.elapsedMs >= receipt.submitted.time.elapsedMs &&
+            receipt.time.lowerMs >= receipt.submitted.time.lowerMs && receipt.time.upperMs >= receipt.submitted.time.upperMs)
+        val guard = checkNotNull(admission)
+        val trusted = floor(floor(current.time, checkNotNull(guard.priorTime())), receipt.time)
+        val started = start()
+        val mfaUntil = LocalTrialAdmission.mfaUntil(current, identity.metadata.assuranceAcr,
+            trusted.window(started.boot, started.elapsed))
+        val device = receipt.submitted.session
+        require(receipt.expiresAtMs <= minOf(device.accessUntilMs, device.refreshUntilMs,
+            Math.addExact(receipt.time.upperMs, 180_000L)))
+        val limit = minOf(receipt.expiresAtMs, intent.previewExpiresAtMs, mfaUntil)
+        val url = owner.apiOrigin + AdminControl.PATH
+        fun ownerAt(anchor: TrustedTime, at: Long) = AdminLayerOwnership(
+            owner.serviceHash, owner.actor, owner.apiOrigin, anchor.window(boot(), at), started.boot,
+            at, current.sessionUntilElapsedMs, owner.legacyServiceHash, current.family,
+        ).also { intent.checkOwner(it) }
+        fun live(latest: TrustedTime = trusted, until: Long = limit) {
+            scope.ensureActive()
+            controlAccess(current, latest)
+            val anchor = floor(latest, checkNotNull(guard.priorTime()))
+            val now = elapsed()
+            val active = ownerAt(anchor, now)
+            val window = active.time
+            if (window.upperMs >= mfaUntil) throw AdminException(AdminFailure.REAUTHENTICATE)
+            require(until <= limit && window.upperMs < until)
+            if (!andDeviceCurrent(active, window)) throw DeliveryException(DeliveryFailure.CANCELLED)
+            scope.ensureActive()
+            val end = elapsed()
+            if (!current.available() || boot() != started.boot || end < now || end - started.elapsed !in 0L..20_000L ||
+                end >= current.accessUntilElapsedMs || anchor.window(started.boot, end).upperMs >= until)
+                throw DeliveryException(DeliveryFailure.CANCELLED)
+            if (end != now) ownerAt(anchor, end)
+        }
+        live()
+        if (!intent.claimAdmission()) throw AdminException(AdminFailure.CANCELLED)
+        val body = LocalTrialAdmission.body(intent, receipt)
+        try {
+            val proof = scope.request {
+                live()
+                Identity.proof(key.publicKey, key::sign, "POST", url, trusted.proofSecond(started.boot, elapsed()),
+                    token = current.accessToken, body = body, maxBody = LocalTrialAdmission.MAX_REQUEST)
+            }
+            val reply = scope.request(checkDispatch = { live() }) { child ->
+                live()
+                exchange.request("POST", url, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                    "Authorization" to "DPoP ${current.accessToken}", "DPoP" to proof), body, child, LocalTrialAdmission.MAX_REPLY)
+                    .also { live() }
+            }
+            require(reply.body.size <= LocalTrialAdmission.MAX_REPLY &&
+                reply.headers.keys.none { it.equals("dpop-nonce", ignoreCase = true) })
+            if (reply.status != 200) throw AdminException(actionFailure(reply))
+            val observed = observed(reply, started, trusted)
+            val until = scope.request {
+                val expires = LocalTrialAdmission.expiry(reply, intent)
+                live(observed, expires)
+                expires
+            }
+            val accepted = guard.record(observed)
+            live(accepted, until)
+            scope.ensureActive()
+            LocalTrialAdmission(intent, receipt, until, accepted)
+        } finally {
+            body.fill(0)
+        }
+    }
+
     /** Obtains one online receipt from the verified administrative service for a confirmed local reset. */
     fun authorizeRouteAdvisoryReset(
         action: RouteAdvisoryResetRequest,

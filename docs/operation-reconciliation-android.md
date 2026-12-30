@@ -127,7 +127,7 @@ uses an additional signed provider expiry receipt. A separate Kotlin task verifi
 the Go specimen with the exact key that issued the bound policy.
 
 Actions uses the exact Go source
-`c1cff8e3b052c445a72465311f807756b573e259` to regenerate eight original
+`e3cbed689a24306529efa86ebca9df89d6a6f63b` to regenerate eight original
 envelopes and 36 outcomes. It also generates the signed runtime status
 specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
 exact POLICY permit, its command binding and its deadline, and rejects CONFIG

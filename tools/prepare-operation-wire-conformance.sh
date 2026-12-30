@@ -26,7 +26,7 @@ case " $* " in
   *) echo 'subscription_expiry_interop_command_required' >&2; exit 1 ;;
 esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=c1cff8e3b052c445a72465311f807756b573e259
+SYN443_OPERATION_SOURCE_SHA=e3cbed689a24306529efa86ebca9df89d6a6f63b
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
@@ -62,7 +62,7 @@ import urllib.error
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-if source != 'c1cff8e3b052c445a72465311f807756b573e259':
+if source != 'e3cbed689a24306529efa86ebca9df89d6a6f63b':
     raise SystemExit('operation_conformance_pin_mismatch')
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
