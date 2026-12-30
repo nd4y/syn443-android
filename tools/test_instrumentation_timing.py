@@ -1,4 +1,4 @@
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import base64
 import hashlib
 import io
@@ -288,6 +288,7 @@ class InstrumentationTimingTest(unittest.TestCase):
                 source.write_text('@Test fun ' + METHOD + '() {}')
                 (root / 'build-manifest.json').write_text('{}')
                 calls = []
+                synthetic_ssh = ['-e', 'tunSshPort', '12345', '-e', 'tunSshHost', 'host', '-e', 'tunSshOther', 'other']
 
                 def collect(command, *, timeout, timing):
                     index = len(calls)
@@ -298,6 +299,10 @@ class InstrumentationTimingTest(unittest.TestCase):
                     self.assertEqual(budgets[index], timeout)
                     self.assertEqual(timeout * 1000, timing.budget_ms)
                     self.assertIn('api29-open', command)
+                    for key in ('tunSshPort', 'tunSshHost', 'tunSshOther'):
+                        self.assertEqual(int(name == 'lifecycle'), command.count(key))
+                    if name == 'lifecycle':
+                        self.assertEqual(synthetic_ssh, command[-13:-4])
                     names = ('syn443PreparedRoute', 'syn443PreparedRouteDigest')
                     for key in names:
                         self.assertEqual(command.count(key), int(name == 'local_routes'))
@@ -335,6 +340,7 @@ class InstrumentationTimingTest(unittest.TestCase):
                         mock.patch('run_packaged_instrumentation.__file__', str(root / 'tools/run_packaged_instrumentation.py')), \
                         mock.patch('run_packaged_instrumentation.verify_apks'), \
                         mock.patch('run_packaged_instrumentation.source_inventory', return_value=inventory), \
+                        mock.patch('run_packaged_instrumentation.tun_peer', return_value=nullcontext(synthetic_ssh)), \
                         mock.patch('run_packaged_instrumentation.subprocess.check_output', side_effect=['a' * 40, b'emulator-5554\n', b'syn443-ci\nOK\n']), \
                         mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=collect), \
                         redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as progress:

@@ -720,6 +720,10 @@ class PackagedInstrumentationTest(unittest.TestCase):
         dns = traffic.split('private static String dns(', 1)[1].split('private static void assignedHttp(', 1)[0]
         self.assertEqual(1, dns.count('new DatagramSocket()'))
         self.assertEqual(1, dns.count('socket.setSoTimeout(TIMEOUT_MS)'))
+        self.assertEqual(2, dns.count('socket.setSoTimeout('))
+        self.assertIn('if (sample == Sample.SSH) socket.setSoTimeout(5000);\n'
+                      '            else socket.setSoTimeout(TIMEOUT_MS);', dns)
+        self.assertIn('sshDenied ? Sample.SSH_DENIED : sshDns ? Sample.SSH : Sample.XHTTP', traffic)
         self.assertEqual(1, dns.count('socket.send('))
         self.assertEqual(1, dns.count('socket.receive('))
         self.assertLess(dns.index('socket.send('), dns.index('trace.sent(socket.getLocalPort())'))

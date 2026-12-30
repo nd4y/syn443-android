@@ -765,7 +765,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
             if ((sample == Sample.XHTTP || sample == Sample.SSH || sample == Sample.SSH_DENIED) && !socket.getLocalAddress().equals(
                     InetAddresses.parseNumericAddress("192.0.2.1"))) throw new IOException();
             // The first exchange also establishes SSH, TLS and h2 through the host peer.
-            socket.setSoTimeout(sample == Sample.SSH ? 5000 : TIMEOUT_MS);
+            // Only the first successful SSH + TLS + h2 exchange owns the longer budget.
+            if (sample == Sample.SSH) socket.setSoTimeout(5000);
+            else socket.setSoTimeout(TIMEOUT_MS);
             socket.send(new DatagramPacket(query, query.length));
             trace.sent(socket.getLocalPort());
             byte[] bytes = new byte[512];
