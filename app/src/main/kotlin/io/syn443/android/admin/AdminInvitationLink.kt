@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -74,11 +75,14 @@ private fun InvitationQr(link: String) {
         image = withContext(Dispatchers.Default) { adminInvitationQr(link) }
         ready = true
     }
-    BoxWithConstraints(Modifier.widthIn(max = 360.dp).fillMaxWidth()) {
+    // Only the measured width matters. Keep the image, fallback and loading
+    // label in the same composition as the link when it expires or is hidden.
+    var pixels by remember { mutableIntStateOf(-1) }
+    Box(Modifier.widthIn(max = 360.dp).fillMaxWidth().onSizeChanged { pixels = it.width }) {
         val bitmap = image
-        if (!ready) {
+        if (!ready || pixels < 0) {
             Text("Готовим QR-код…")
-        } else if (bitmap == null || constraints.maxWidth < bitmap.width) {
+        } else if (bitmap == null || pixels < bitmap.width) {
             Text("QR-код не помещается. Скопируйте ссылку и передайте её получателю.",
                 Modifier.testTag("admin-invite-qr-unavailable").semantics { liveRegion = LiveRegionMode.Polite })
         } else {

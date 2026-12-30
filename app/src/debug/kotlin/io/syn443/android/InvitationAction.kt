@@ -13,7 +13,8 @@ internal val LocalInvitationActions = staticCompositionLocalOf<MutableMap<String
 internal fun invitationAction(tag: String, enabled: Boolean, action: () -> Unit): () -> Unit {
     val actions = LocalInvitationActions.current
     if (enabled && actions != null &&
-        (tag == "invite-show-pair" || tag == "admin-invite-recent" || tag == "admin-invite-inspect")) {
+        (tag == "invite-show-pair" || tag == "admin-invite-recent" ||
+            tag == "admin-invite-inspect" || tag == "admin-invite-open-device")) {
         DisposableEffect(actions, tag, action) {
             actions[tag] = action
             onDispose { if (actions[tag] === action) actions.remove(tag) }

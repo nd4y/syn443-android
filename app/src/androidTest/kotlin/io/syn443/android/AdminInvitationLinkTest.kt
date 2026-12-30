@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.graphics.Color
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -127,6 +128,48 @@ class AdminInvitationLinkTest {
         compose.runOnIdle {
             assertEquals(1, hidden)
             assertEquals(1, writes.size)
+        }
+    }
+
+    @Test fun qrWidthBoundarySurvivesRepeatedResizesAndRemovalWithoutCopying() {
+        val threshold = checkNotNull(adminInvitationQr(link)).width
+        val width = mutableStateOf(threshold - 1)
+        val show = mutableStateOf(true)
+        var hidden = 0
+        var copies = 0
+        compose.setContent {
+            MaterialTheme {
+                Box {
+                    if (show.value) {
+                        val size = with(LocalDensity.current) { width.value.toDp() }
+                        Column(Modifier.width(size).verticalScroll(rememberScrollState())) {
+                            AdminInvitationLink(link, 120_000L, true, { hidden++ }, { 10L }) {
+                                copies++
+                                true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // At one pixel short, even a one-pixel module is impossible.
+        repeat(3) { iteration ->
+            waitFor("admin-invite-qr-unavailable")
+            compose.onNodeWithTag("admin-invite-qr").assertDoesNotExist()
+            compose.onNodeWithTag("admin-invite-copy").assertHasClickAction()
+            compose.runOnIdle { width.value = threshold }
+            waitFor("admin-invite-qr")
+            compose.onNodeWithTag("admin-invite-qr-unavailable").assertDoesNotExist()
+            assertPrivate()
+            compose.runOnIdle { show.value = false }
+            compose.onNodeWithTag("admin-invite-qr").assertDoesNotExist()
+            compose.onNodeWithTag("admin-invite-copy").assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(0, copies)
+                assertEquals(0, hidden)
+                width.value = threshold - 1
+                show.value = iteration < 2
+            }
         }
     }
 

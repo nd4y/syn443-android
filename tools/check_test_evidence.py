@@ -2156,6 +2156,7 @@ ADMIN_INVITATION_REQUIRED = {
         ('io.syn443.android.AdminInvitationIpcTest', 'invitationViewsRejectMalformedOrContradictoryData'),
         ('io.syn443.android.AdminInvitationLinkTest', 'qrRoundTripsWithQuietZoneAndMarksOnlyTheExplicitClipSensitive'),
         ('io.syn443.android.AdminInvitationLinkTest', 'narrowLinkRequiresAnExplicitTapAndRejectsLateOrRepeatedCopies'),
+        ('io.syn443.android.AdminInvitationLinkTest', 'qrWidthBoundarySurvivesRepeatedResizesAndRemovalWithoutCopying'),
         ('io.syn443.android.AdminInvitationLinkTest', 'oversizedQrKeepsManualCopyAndConcealRetiresTheLink'),
         ('io.syn443.android.AdminInvitationUiTest', 'checkedRecipientShowsTheActualDeadlineAndIssuesOnlyAfterReview'),
         ('io.syn443.android.AdminInvitationUiTest', 'verifiedAndManualRecipientsNeverShareGrantOrHandle'),

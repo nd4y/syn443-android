@@ -43,7 +43,7 @@ frame is available, even when the generation has not changed.
 
 ## Mobile invitations
 
-Actions requires 15 named JVM outcomes and 32 instrumentation outcomes
+Actions requires 15 named JVM outcomes and 33 instrumentation outcomes
 for the wire format, signed discovery, invitation lifetime, bounded Binder
 messages, controller, QR delivery and on-device admin screens. Missing,
 duplicated and foreign-class substitutions fail the evidence checks.
@@ -56,6 +56,8 @@ an explicit status check reads it again and that no QR code is restored.
 Open the completed device only on request. Check the exact recipient,
 membership before and after the reads, revision changes, a paused visit
 and a replaced login. A nearby match must never open another card.
+Resize a QR from one pixel too narrow to the exact module threshold,
+remove it and repeat. Neither resizing nor removal may copy a link.
 Replace the session, expire a captured action and confirm that neither
 can dispatch a stale request. The recipient must explicitly reveal the
 pairing details on each visit. Both values disappear together on expiry,
