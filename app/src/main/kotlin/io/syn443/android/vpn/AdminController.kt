@@ -1015,25 +1015,42 @@ internal class AdminController private constructor(private val context:Applicati
         fun trial(preview: AdminTrialPreview): AdminTrialAccess
     }
 
-    /** Explicit foreground review only. The caller supplies one permanently
-     * revocable screen check and returns only its bounded presentation model. */
+    /** Binder owns only a revocable foreground pipe and editor commitments.
+     * The current service and the authenticated recipient are worker reads. */
     internal fun startLocalTrialReview(
-        id: String, expectedGeneration: Long, documentBinding: String, localRevision: Long,
-        reviewBinding: String, reviewDeadline: Long, attached: () -> Boolean,
-        work: (AdminTrialAccess) -> ByteArray,
+        id: String, request: AdminTrialRequest, owner: IBinder, input: ParcelFileDescriptor,
     ): Boolean {
-        val screen = AdminTrialScreen(attached)
-        if (!screen.current()) return false
-        return editorOperationStart(id, expectedGeneration, refreshAccess = false,
-            reviewUntilElapsed = reviewDeadline, trialScreen = screen) { coordinator, access ->
-            val reviewed = coordinator.captureTrialPreview(documentBinding, localRevision, reviewBinding, reviewDeadline, access)
-                ?: throw AdminException(AdminFailure.CANCELLED)
-            access.trial(reviewed).run(work)
+        val foreground = DiagnosticWindowSendFence(input)
+        val screen = AdminTrialScreen { owner.isBinderAlive && foreground.open() }
+        var scheduled = false
+        try {
+            if (!screen.current()) return false
+            scheduled = editorOperationStart(id, request.generation, refreshAccess = false,
+                reviewUntilElapsed = request.deadline, trialScreen = screen, releaseTrial = foreground::close
+            ) { coordinator, access ->
+                val reviewed = coordinator.captureTrialPreview(request.document, request.revision,
+                    request.review, request.deadline, access) ?: throw AdminException(AdminFailure.CANCELLED)
+                if (!coordinator.trialAvailable(reviewed) || !screen.current() ||
+                    context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false)
+                    throw AdminException(AdminFailure.CANCELLED)
+                access.trial(reviewed).run { trial ->
+                    val passed = LocalTrialRouteReview.checkPath(context, trial)
+                    if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false)
+                        throw AdminException(AdminFailure.CANCELLED)
+                    AdminTrialRequest.result(passed)
+                }
+            }
+            return scheduled
+        } finally {
+            if (!scheduled) {
+                screen.close()
+                foreground.close()
+            }
         }
     }
 
     private fun editorOperationStart(id:String,expectedGeneration:Long,refreshAccess:Boolean,reviewUntilElapsed:Long?=null,
-        trialScreen: AdminTrialScreen? = null,
+        trialScreen: AdminTrialScreen? = null, releaseTrial: (() -> Unit)? = null,
         work:(AdminEditorCoordinator,EditorAccess)->ByteArray):Boolean {
         if(!operationID.matches(id))return false
         val selected=synchronized(commands) {
@@ -1082,6 +1099,21 @@ internal class AdminController private constructor(private val context:Applicati
                 // server recheck refreshes only when the coordinator sends a read.
                 val original = checkedSession(refreshAccess && editorCoordinator?.localRecoveryOnly()!=true)
                 val access=object:EditorAccess {
+                    override fun localTrialSupported(device: String): Boolean {
+                        if (test != null || owned.binding.service != null || trialScreen != null || scope.isCancelled)
+                            return false
+                        val login = LoginController.get(context)
+                        val intent = login.loginIntent()
+                        if (intent.phase != LoginPhase.POLICY_CACHED || intent.deviceId != device ||
+                            login.adminContextBinding(intent) != owned.binding.source) return false
+                        val generation = StateStore.get(context).checkpoint().generation
+                        val service = LifecycleAccess.localRouteOwner(generation) ?: return false
+                        val runtime = service.captureLocalTrialRuntime { !scope.isCancelled } ?: return false
+                        val session = checkedSession(false)
+                        if (!owned.protocol.localTrialPreflightSupported(session, scope)) return false
+                        return session === checkedSession(false) && login.loginIntent() == intent &&
+                            !scope.isCancelled && runtime.confirmed()
+                    }
                     override fun trialForeground(): (() -> Boolean)? {
                         val screen = trialScreen ?: return null
                         return { !scope.isCancelled && screen.current() && !scope.isCancelled }
@@ -1136,6 +1168,7 @@ internal class AdminController private constructor(private val context:Applicati
                 else synchronized(commands) {mailbox?.takeIf {it.id==id && it.generation==expectedGeneration}?.let {it.state="failed";it.reason=finite(error)}}
             } finally {
                 trialScreen?.close()
+                releaseTrial?.invoke()
             }
         }
     }

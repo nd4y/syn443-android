@@ -241,8 +241,8 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual(360, LOCAL_ROUTE_SECONDS)
         self.assertEqual('io.syn443.android.ChatStorageTest', CHAT_STORAGE_CLASS)
         self.assertEqual(240, CHAT_STORAGE_SECONDS)
-        self.assertEqual(11, len(set(ADMIN_UI_CLASSES)))
-        self.assertEqual(57, ADMIN_UI_COUNT)
+        self.assertEqual(13, len(set(ADMIN_UI_CLASSES)))
+        self.assertEqual(64, ADMIN_UI_COUNT)
         self.assertEqual(360, ADMIN_UI_SECONDS)
         state_classes = tuple('io.syn443.android.' + name for name in (
             'AccountNavigationTest', 'NetBirdProfileStateTest', 'PackagedSharedIngressTest',

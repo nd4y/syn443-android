@@ -84,8 +84,9 @@ UI_CLASSES = tuple('io.syn443.android.' + name for name in (
     'AdminActivationInventoryTest', 'AdminAdvisoryResetUiTest', 'AdminComparisonRouteTest',
     'AdminComparisonUiTest', 'AdminEditorRouteTest', 'AdminEntryControlsTest', 'AdminNativeUiTest',
     'AdminOperationUiTest', 'AdminPanelEntryTest', 'AdminPublicationUiTest', 'ServiceAdminEntryTest',
+    'AdminTrialUiTest', 'AdminTrialRouteTest',
 ))
-ADMIN_UI = {(UI_CLASSES[i % len(UI_CLASSES)], f'adminUiCase{i}') for i in range(57)}
+ADMIN_UI = {(UI_CLASSES[i % len(UI_CLASSES)], f'adminUiCase{i}') for i in range(64)}
 INVITE_OWNERS = tuple('io.syn443.android.' + name for name in (
     'AdminInvitationIpcTest', 'AdminInvitationLinkTest', 'AdminInvitationReturnTest', 'AdminInvitationUiTest',
 ))
@@ -154,10 +155,14 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual(dict(zip(STATE_OWNERS, (6, 18, 3), strict=True)), STATE_UI_COUNTS)
         self.assertEqual(27, len(state_ui))
         self.assertEqual(STATE_CASES, state_ui)
-        self.assertEqual(11, len(set(UI_CLASSES)))
+        self.assertEqual(13, len(set(UI_CLASSES)))
         self.assertEqual(UI_CLASSES, ADMIN_UI_CLASSES)
-        self.assertEqual(57, ADMIN_UI_COUNT)
-        self.assertEqual(57, len(admin_ui))
+        self.assertEqual(64, ADMIN_UI_COUNT)
+        self.assertEqual(64, len(admin_ui))
+        self.assertIn(('io.syn443.android.AdminTrialRouteTest',
+                       'trialPauseRetiresOwnerAndRejectsLateReplyAfterNewPreview'), admin_ui)
+        self.assertIn(('io.syn443.android.AdminTrialUiTest',
+                       'trialProgressAndResultStaySeparateFromPublication'), admin_ui)
         self.assertEqual({identity for identity in observed if identity[0] in UI_CLASSES}, admin_ui)
         self.assertEqual(4, len(set(INVITE_OWNERS)))
         self.assertEqual(INVITE_OWNERS, INVITATION_CLASSES)

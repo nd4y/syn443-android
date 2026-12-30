@@ -933,8 +933,8 @@ An API 37 run reached its limit after 1,133 of 1,170 ordinary methods.
 Three completed classes accounted for 196 seconds of host observations.
 The runner now checks the 27 methods from AccountNavigationTest,
 NetBirdProfileStateTest and PackagedSharedIngressTest immediately afterward,
-in the mandatory five-minute state_ui phase. The 57 administration UI
-methods in eleven classes have their own six-minute phase.
+in the mandatory five-minute state_ui phase. The 64 administration UI
+methods in thirteen classes have their own six-minute phase.
 An earlier API 37 run reached the ordinary limit after 1,152 of 1,184 cases.
 The invitation UI and return classes took 157 and 89 seconds respectively.
 All 23 invitation tests in four classes now follow the administration UI
@@ -2015,11 +2015,14 @@ interruption and loss of foreground ownership. Tests advance a monotonic
 clock and exercise real ephemeral signatures. Three scope tests cover the
 lifetime of a child request within one login operation.
 
-Each emulator must report 32 outcomes for this group. Four check the installed
-bootstrap, seven check a foreground editor review and its one-use permission,
+Each emulator must report 45 outcomes for this group. Four check the installed
+bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
-remaining twelve cover trusted time, the original VPN intent and bounded
-handoff between two workers. A new session with the same identifiers must
+next twelve cover trusted time, the original VPN intent and bounded
+handoff between two workers. Four check the private IPC channel. Seven
+exercise visible screen actions, stale callbacks, cancellation and rendering.
+Three identity tests in the operation suite require the exact negotiated
+capability or a safe return to ordinary editing. A new session with the same identifiers must
 never revive a closed operation. Test fixtures use synthetic accounts and
 a controlled runtime. These checks do not contact a deployed service or
 replace an active VPN.

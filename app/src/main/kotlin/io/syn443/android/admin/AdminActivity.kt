@@ -179,6 +179,30 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     var sequence by remember {mutableStateOf(0L)}
     var resumedVisit by remember(lifecycle, bridge) { mutableLongStateOf(0L) }
     val readClock by rememberUpdatedState(elapsedMs)
+    var trialVisit by remember(lifecycle, bridge) { mutableStateOf<AdminTrialVisit?>(null) }
+    fun clearTrial() {
+        val active = trialVisit ?: return
+        trialVisit = null
+        active.owner.close()
+        if (active.status == AdminTrialStatus.CHECKING) {
+            sequence++
+            operation?.cancel()
+            operation = null
+            model = model.copy(working = false, editor = model.editor?.withBusy(false))
+        }
+    }
+    fun expireTrial() {
+        clearTrial()
+        val editor = model.editor ?: return
+        if (editor.canCheckLocalTrial) model = model.copy(editor = editor.withoutTrialReview())
+    }
+    trialVisit?.let { active ->
+        LaunchedEffect(active) {
+            val remaining = active.deadline - readClock()
+            if (remaining > 0) delay(remaining)
+            if (trialVisit === active && active.sameReview(model.editor)) expireTrial()
+        }
+    }
     fun discardReview(view: AdminAccessView?, generation: Long) {
         val handle = view?.reviewHandle?.takeIf { it.isNotEmpty() } ?: return
         scope.launch {
@@ -245,9 +269,10 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     suspend fun status(ticket:Long):AdminUiStatus {
         val next=bridge.status()
         if(!current(ticket))throw CancellationException()
-        model=if(next.generation!=model.status.generation || next.phase!=AdminUiPhase.AUTHENTICATED)
+        model=if(next.generation!=model.status.generation || next.phase!=AdminUiPhase.AUTHENTICATED) {
+            clearTrial()
             AdminUiModel(status=next,working=true)
-        else model.copy(status=next)
+        } else model.copy(status=next)
         return next
     }
     suspend fun devicesFor(generation: Long, owner: String, after: String, prefix: String): AdminDevicesPage =
@@ -310,6 +335,7 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
         var pausedBrowser: AdminUiStatus? = null
         var pausedSequence = 0L
         fun retireVisibleSession() {
+            clearTrial()
             pausedBrowser = null
             discardReview(model.access?.view, model.status.generation)
             visible = false
@@ -329,6 +355,7 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
                     execute { ticket -> refresh(ticket) }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    expireTrial()
                     pausedBrowser = model.status.takeIf {
                         visible && it.phase == AdminUiPhase.BROWSER && !it.busy &&
                             !model.working && operation?.isActive != true
@@ -361,6 +388,12 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     fun editCommand(kind:io.syn443.android.vpn.AdminEditorCoordinator.Kind,pages:List<String> = emptyList(),
         review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="",initialDraft:AdminInitialDraft?=null) {
         val captured=model.editor?:return
+        val visit = resumedVisit
+        if (trialVisit?.status == AdminTrialStatus.CHECKING) return
+        if (kind == io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH && captured.canCheckLocalTrial &&
+            (captured.reviewBinding != review || captured.reviewDeadlineElapsed != deadline ||
+                readClock() !in 0L until deadline || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                trialVisit?.current(model, foregroundSession, resumedVisit, readClock()) == false)) return
         if (initialDraft != null && (captured.busy || !captured.unassigned || captured.localRevision != 0L ||
                 captured.initialDrafts.none { it === initialDraft })) return
         val generation=model.status.generation
@@ -369,8 +402,12 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
                 captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding,initialDraft)
             val next=bridge.editor(generation,command)
             if(current(ticket,generation) && model.editor?.device==captured.device &&
-                model.editor?.documentBinding==captured.documentBinding)
-                model=model.withEditorReply(captured.device,next,close=kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)
+                model.editor?.documentBinding==captured.documentBinding) {
+                clearTrial()
+                val reply = if (visit == resumedVisit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                    next else next.withoutTrialReview()
+                model=model.withEditorReply(captured.device,reply,close=kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)
+            }
         }
     }
     fun samePromotionSource(ticket: Long, generation: Long, source: AdminEditorModel) =
@@ -844,6 +881,42 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
     fun browserForeground() = browserVisit > 0L && browserVisit == resumedVisit &&
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
+    fun startTrial(editor: AdminEditorModel) {
+        val now = readClock()
+        if (bridge.servicePortal || !browserForeground() || !visible || foregroundSession != favoriteVisit || invitationVisit != null ||
+            model.status.generation != favoriteOwner || model.status.phase != AdminUiPhase.AUTHENTICATED ||
+            model.status.busy || model.working || operation?.isActive == true || trialVisit != null ||
+            model.editor !== editor || model.comparison != null || model.selected != editor.device ||
+            !editor.canCheckLocalTrial || editor.busy || editor.readOnly || now !in 0L until editor.reviewDeadlineElapsed) return
+        execute { ticket ->
+            val visit = AdminTrialVisit(favoriteOwner, favoriteVisit, browserVisit, now, editor)
+            fun live() = current(ticket, favoriteOwner) && browserForeground() && model.comparison == null &&
+                visit.current(model, foregroundSession, resumedVisit, readClock()) && visit.owner.active
+            suspend fun sameSession(): Boolean {
+                if (!live()) return false
+                val observed = bridge.status()
+                if (!live()) return false
+                if (observed.generation != favoriteOwner || observed.phase != AdminUiPhase.AUTHENTICATED)
+                    throw AdminUiFailure("ACCOUNT_CHANGED")
+                return true
+            }
+            try {
+                if (!live() || trialVisit != null) return@execute
+                trialVisit = visit
+                if (!sameSession()) return@execute
+                val verified = bridge.checkLocalTrial(favoriteOwner, editor, visit.owner)
+                if (trialVisit === visit && sameSession()) visit.complete(verified)
+            } finally {
+                visit.owner.close()
+                if (trialVisit === visit && visit.status == AdminTrialStatus.CHECKING) {
+                    trialVisit = null
+                    if (current(ticket, favoriteOwner) && visit.sameReview(model.editor))
+                        model = model.copy(editor = model.editor?.withoutTrialReview())
+                }
+            }
+        }
+    }
+
     fun openInvitedDevice(owner: String, device: String) {
         val filter = displayedFilter.owner
         if (!browserForeground() || !inventoryActionAllowed() || model.selected.isNotEmpty() ||
@@ -1128,7 +1201,11 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
         saveLocal={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.SAVE_LOCAL,it)},
         saveDraft={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.SAVE_DRAFT)},
         preview={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PREVIEW)},
-        publish={binding,deadline->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH,review=binding,deadline=deadline)},
+        publish={binding,deadline->
+            if (!editor.canCheckLocalTrial || (browserForeground() && model.editor === editor))
+                editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH,review=binding,deadline=deadline)
+        },
+        checkLocalTrial = { startTrial(editor) },
         poll={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.POLL)},
         retryExact={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.RETRY_EXACT)},
         checkOutcome={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CHECK_OUTCOME,operationBinding=model.editor?.operationBinding?:"")},
@@ -1137,7 +1214,7 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
         rebase={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.LOAD)},
         viewComparison={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.PAGE,
             section=AdminComparisonSection.DIFF,binding=editor.comparisonBinding)},
-        login={val generation=model.status.generation;model=model.copy(editor=null);execute {ticket->
+        login={clearTrial();val generation=model.status.generation;model=model.copy(editor=null);execute {ticket->
             recentInvitation.clear()
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
@@ -1145,12 +1222,20 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
             if(!bridge.login(observed.generation))throw AdminUiFailure("BUSY")
             refresh(ticket)
         }},
-        web=actions.web,back={model=model.copy(editor=null,comparison=null,promotion=null,promotionError="",promotionDraftStatus=null,promotionSealBinding="")},
+        web=actions.web,back={clearTrial();model=model.copy(editor=null,comparison=null,promotion=null,promotionError="",promotionDraftStatus=null,promotionSealBinding="")},
         close={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)},
         openInitial={row->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN_INITIAL,initialDraft=row)},
         preparePromotion=::preparePromotion,clearPromotion={model=model.copy(promotion=null,promotionError="")},
         savePromotionDraft={binding,deadline->promotionDraft(binding,deadline)},checkPromotionDraft={promotionDraft()},
         sealPromotionDraft={seal->promotionDraft(seal=seal)}),
+        elapsed = elapsedMs,
+        trialStatus = when {
+            bridge.servicePortal || !editor.canCheckLocalTrial -> AdminTrialStatus.HIDDEN
+            trialVisit == null -> AdminTrialStatus.AVAILABLE
+            browserForeground() && trialVisit?.current(model, foregroundSession, resumedVisit, readClock()) == true ->
+                checkNotNull(trialVisit).status
+            else -> AdminTrialStatus.HIDDEN
+        },
         promotion=model.promotion,promotionError=model.promotionError,promotionDraftStatus=model.promotionDraftStatus,promotionSealBinding=model.promotionSealBinding)
 }
 

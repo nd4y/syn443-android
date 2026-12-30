@@ -12,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -39,10 +41,12 @@ internal fun rememberDraftConfirmation(key:Any, onConfirm:()->Unit):()->Unit {
 internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()},
                                promotion: AdminPromotionView? = null, promotionError: String = "",
                                promotionDraftStatus:AdminPromotionDraftStatus?=null,
-                               promotionSealBinding:String="") {
+                               promotionSealBinding:String="",
+                               trialStatus: AdminTrialStatus = AdminTrialStatus.HIDDEN) {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
+    val latestTrial by rememberUpdatedState(trialStatus)
     // A worker acknowledgement/reload changes this binding. Phase/reauth/busy
     // updates alone cannot erase unacknowledged local input.
     val initial = model.initialAssignment
@@ -58,6 +62,8 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     val originalReviewDeadline=remember(model.reviewBinding) {model.reviewDeadlineElapsed}
     val reviewDocumentBinding=remember(model.reviewBinding) {model.documentBinding}
     val reviewObservedAt=remember(model.reviewBinding) {elapsed()}
+    val reviewedRevision = remember(model.reviewBinding) { model.localRevision }
+    var trialSubmitted by remember(model.reviewBinding) { mutableStateOf(false) }
     var expired by remember(model.reviewBinding) {mutableStateOf(false)}
     var reviewSubmitted by remember(model.reviewBinding) {mutableStateOf(false)}
     var reviewInvalidated by remember(model.reviewBinding) {mutableStateOf(false)}
@@ -108,10 +114,38 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { navigate("WEB") }, enabled = !activeBusy,
             modifier = Modifier.testTag("editor-full-web")) { Text("Полная веб-панель") }
     }
-    fun reviewAllowed(current:AdminEditorModel,now:Long)=!dirty && !expired && !reviewSubmitted && !reviewInvalidated && !editorBusy(current) && !current.readOnly &&
+    fun reviewCurrent(current:AdminEditorModel,now:Long)=!dirty && !expired && !reviewSubmitted && !reviewInvalidated && !current.readOnly &&
         current.device==reviewOwner.first && current.initialAssignment==reviewOwner.second && editorRecipientsAllowed(current) &&
         current.phase==AdminEditorPhase.REVIEW && current.reviewBinding.isNotEmpty() && reviewObservedAt>=0 && now>=reviewObservedAt &&
         current.documentBinding==reviewDocumentBinding && current.reviewDeadlineElapsed==originalReviewDeadline && now<originalReviewDeadline
+    fun trialTarget(current: AdminEditorModel) = current.canCheckLocalTrial && current.localRevision == reviewedRevision &&
+        !current.initialAssignment && !current.unassigned && current.recipients.singleOrNull() == current.device
+    fun reviewAllowed(current: AdminEditorModel, now: Long) = reviewCurrent(current, now) && !editorBusy(current) &&
+        when (latestTrial) {
+            AdminTrialStatus.HIDDEN -> !trialSubmitted
+            AdminTrialStatus.CHECKING -> false
+            AdminTrialStatus.AVAILABLE -> !trialSubmitted && trialTarget(current)
+            AdminTrialStatus.VERIFIED, AdminTrialStatus.FAILED -> trialTarget(current)
+        }
+    // Keep the one-shot guard outside the lazy item so scrolling cannot renew it.
+    val trialKey = remember(model, trialStatus, confirmation) { Any() }
+    val startTrial = rememberDraftConfirmation(trialKey) {
+        val current = latestModel
+        if (current === model && latestTrial == AdminTrialStatus.AVAILABLE && confirmation == null &&
+            !trialSubmitted && trialTarget(current)) {
+            val now = latestElapsed()
+            if (now < reviewObservedAt || now >= originalReviewDeadline) expired = true
+            else if (reviewAllowed(current, now)) {
+                trialSubmitted = true
+                latestActions.checkLocalTrial()
+            }
+        }
+    }
+    if (trialStatus == AdminTrialStatus.CHECKING || trialStatus == AdminTrialStatus.VERIFIED ||
+        trialStatus == AdminTrialStatus.FAILED) SideEffect {
+        trialSubmitted = true
+        if (trialStatus == AdminTrialStatus.CHECKING) confirmation = null
+    }
     LaunchedEffect(model.reviewBinding) {
         if(model.reviewBinding.isNotEmpty()) {
             val now=latestElapsed()
@@ -301,6 +335,30 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             if(model.comparisonBinding.isNotEmpty() && (!initial || editorRecipientsAllowed(model)))item {
                 OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(latestModel === model && !dirty && !editorBusy(latestModel))latestActions.viewComparison()},enabled=!activeBusy && !dirty,
                     modifier=Modifier.fillMaxWidth().testTag("editor-full-comparison")) {Text("Показать полное сравнение изменений")}
+            }
+            if (trialStatus != AdminTrialStatus.HIDDEN && trialTarget(model) && reviewCurrent(model, elapsed())) {
+                if (trialStatus == AdminTrialStatus.AVAILABLE && !activeBusy) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Проверим доступ к панели через предложенный маршрут. Проверка не переключает VPN и не публикует изменения.",
+                            Modifier.testTag("editor-trial-help"), style = MaterialTheme.typography.bodyMedium)
+                        FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = startTrial,
+                            enabled = confirmation == null && reviewAllowed(model, elapsed()),
+                            modifier = Modifier.fillMaxWidth().testTag("editor-trial-check")) {
+                            Text("Проверить на этом устройстве")
+                        }
+                    }
+                }
+                val status = when (trialStatus) {
+                    AdminTrialStatus.CHECKING -> "Проверяем доступ к панели через предложенный маршрут…"
+                    AdminTrialStatus.VERIFIED -> "Панель ответила через предложенный маршрут. Маршрут не применён, изменения не опубликованы."
+                    AdminTrialStatus.FAILED -> "Не удалось подтвердить доступ к панели. Для повтора проверьте предложение заново."
+                    else -> null
+                }
+                if (status != null) item {
+                    Text(status, Modifier.testTag("editor-trial-status").semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (trialStatus == AdminTrialStatus.FAILED) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurface)
+                }
             }
             if(expired)item {Text(adminEditorErrorText("REVIEW_EXPIRED"),Modifier.testTag("editor-review-expired"))}
             item {Button(shapes = ButtonDefaults.shapes(), onClick={val current=latestModel;val now=latestElapsed()

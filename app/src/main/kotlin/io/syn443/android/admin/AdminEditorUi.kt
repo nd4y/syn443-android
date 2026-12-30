@@ -6,6 +6,8 @@ import io.syn443.identity.AdminPromotionTargetKind
 import java.util.Collections
 import java.util.Base64
 
+internal enum class AdminTrialStatus { HIDDEN, AVAILABLE, CHECKING, VERIFIED, FAILED }
+
 internal enum class AdminEditorPhase {
     INVENTORY, EDITING, LOCAL_DIRTY, LOCAL_OFFLINE, SAVING, PREVIEWING, REVIEW, PUBLISHING,
     PUBLISHED, UNCERTAIN, CONFLICT, NEEDS_REAUTH, LIMITED, UNAVAILABLE
@@ -34,7 +36,8 @@ internal class AdminEditorModel(
     recipients:List<String> = emptyList(),diffSummaries:List<String> = emptyList(),
     val error:String="",val comparisonBinding:String="",val operationBinding:String="",val operationOutcome:String="",val canSeal:Boolean=false,
     val canPreparePromotion: Boolean = false, val canCheckPromotionDraft:Boolean=false,
-    initialDrafts:List<AdminInitialDraft> = emptyList(),val initialAssignment:Boolean=false
+    initialDrafts:List<AdminInitialDraft> = emptyList(),val initialAssignment:Boolean=false,
+    val canCheckLocalTrial:Boolean=false
 ) {
     val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
     val parents:List<AdminEditorParent> = Collections.unmodifiableList(ArrayList(parents))
@@ -56,6 +59,9 @@ internal class AdminEditorModel(
         require(!canPreparePromotion || phase == AdminEditorPhase.EDITING && localRevision > 0 &&
             !readOnly && parents.any { it.kind in setOf("group", "template") })
         require(!canCheckPromotionDraft || localRevision>0 && documentBinding.isNotEmpty())
+        require(!canCheckLocalTrial || phase == AdminEditorPhase.REVIEW && !initialAssignment && !unassigned &&
+            device.isNotEmpty() && recipients == listOf(device) && reviewBinding.isNotEmpty() &&
+            reviewDeadlineElapsed > 0 && documentBinding.isNotEmpty() && localRevision > 0)
         require(reviewDeadlineElapsed>=0 && recipients.size<=64 && recipients.all {editorId.matches(it)} && recipients.toSet().size==recipients.size)
         require(diffSummaries.size<=64 && diffSummaries.all {it.length<=512 && editorUnicode(it)})
         if (this.initialDrafts.isNotEmpty()) {
@@ -135,12 +141,13 @@ internal class AdminEditorActions(
     val savePromotionDraft:(String,Long)->Unit={_,_->},
     val checkPromotionDraft:()->Unit={},
     val sealPromotionDraft:(String)->Unit={},
-    val openInitial:(AdminInitialDraft)->Unit={}
+    val openInitial:(AdminInitialDraft)->Unit={},
+    val checkLocalTrial: () -> Unit = {}
 )
 
 internal fun AdminEditorModel.withBusy(value:Boolean)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
     phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,comparisonBinding,operationBinding,operationOutcome,canSeal,canPreparePromotion,canCheckPromotionDraft,
-    initialDrafts=initialDrafts,initialAssignment=initialAssignment)
+    initialDrafts=initialDrafts,initialAssignment=initialAssignment,canCheckLocalTrial=canCheckLocalTrial)
 internal fun AdminEditorModel.withFailure(code:String)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
     AdminEditorPhase.UNAVAILABLE,false,true,unassigned,documentBinding,pages,parents,error=code,initialAssignment=initialAssignment)
 

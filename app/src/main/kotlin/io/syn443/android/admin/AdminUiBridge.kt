@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.core.net.toUri
 import io.syn443.android.vpn.AdminReturnRoute
 import io.syn443.android.vpn.AdminServiceEntry
+import io.syn443.android.vpn.AdminTrialRequest
 import io.syn443.android.vpn.serviceAdminSelection
 import io.syn443.identity.AdminPublicationDelta
 import io.syn443.policy.Canonical
@@ -143,6 +144,8 @@ internal interface AdminUiBridge {
     suspend fun publicationDelta(generation: Long, reference: AdminPublicationRef): AdminPublicationDelta =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
+    suspend fun checkLocalTrial(generation: Long, review: AdminEditorModel, owner: AdvisoryScreen): Boolean =
+        throw AdminUiFailure("UNAVAILABLE")
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun comparison(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.ComparisonCommand):AdminComparisonModel =
@@ -435,6 +438,23 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
             }
         }
     }
+    override suspend fun checkLocalTrial(
+        generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
+    ): Boolean = withContext(Dispatchers.IO) {
+        fun current() = service == null && owner.active && review.canCheckLocalTrial &&
+            SystemClock.elapsedRealtime() < review.reviewDeadlineElapsed
+        if (!current()) throw AdminUiFailure("REVIEW_EXPIRED")
+        owner.pipe().use { reader ->
+            val input = AdminTrialRequest.bundle(generation, review, owner.token, reader)
+            if (!current()) throw AdminUiFailure("REVIEW_EXPIRED")
+            operationReply(generation, "admin-local-trial-check", input, 1) { _, bytes ->
+                val passed = AdminTrialRequest.decode(bytes)
+                if (!current()) throw AdminUiFailure("REVIEW_EXPIRED")
+                passed
+            }.also { if (!current()) throw AdminUiFailure("REVIEW_EXPIRED") }
+        }
+    }
+
     override suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel=withContext(Dispatchers.IO) {
         val input=editorInput(generation,command)
         AdminEditorWire.decode(editorReply(generation,"admin-editor-start",input,AdminEditorWire.MAX_BODY))
