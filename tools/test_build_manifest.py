@@ -84,7 +84,9 @@ class BuildManifestTest(unittest.TestCase):
             apk_record(root, APKS[0][0], "io.syn443.wrong")
 
     def test_dirty_wrong_or_unidentified_source_is_rejected(self):
-        for responses in (["b" * 40 + "\n"], ["a" * 40 + "\n", b"M  tracked.txt"], ["a" * 40 + "\n", b"?? injected.kt"]):
+        for responses in (["b" * 40 + "\n"], ["a" * 40 + "\n", b"M  tracked.txt"],
+                          ["a" * 40 + "\n", b"?? injected.kt"],
+                          ["a" * 40 + "\n", b"?? .control-inventory/\n?? dependency-inventory.txt\n"]):
             with patch("build_manifest.subprocess.check_output", side_effect=responses):
                 with self.assertRaises(ValueError):
                     build_record(Path("."), "a" * 40, 123, 1)

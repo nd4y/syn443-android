@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import ssl
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import urlencode
@@ -220,6 +222,81 @@ class AdminControlFixtureTest(unittest.TestCase):
                     self.assertEqual(env["PGPASSWORD"], command.call_args_list[0].kwargs["env"]["POSTGRES_PASSWORD"])
                     raise ValueError("synthetic")
         command.assert_called_with("docker", "rm", "-f", "-v", identifier)
+
+    def test_isolated_checkout_leaves_only_the_allowed_android_inventory(self):
+        control = runner.control
+        for fails in (False, True):
+            with self.subTest(fails=fails), tempfile.TemporaryDirectory() as parent:
+                root = Path(parent).resolve() / "android"
+                temp = root.parent / "runner"
+                temp.mkdir()
+                root.mkdir()
+                runner.command("git", "init", "-q", root)
+                inventory = root / "dependency-inventory.txt"
+                inventory.write_bytes(b"synthetic")
+                checkout = root / ".control-inventory"
+                checkout.mkdir()
+                runner.command("git", "init", "-q", checkout)
+                path = checkout / "integration" / "keycloak"
+                path.mkdir(parents=True)
+                (path / "control.go").write_bytes(b"package keycloak")
+                runner.command("git", "-C", checkout, "add", "integration")
+                runner.command("git", "-C", checkout, "-c", "user.name=CI",
+                               "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
+                               "commit", "-qm", "Synthetic checkout")
+                head = runner.command("git", "-C", checkout, "rev-parse", "HEAD").decode("ascii")
+
+                def status():
+                    return runner.command("git", "-C", root, "status", "--porcelain", "--untracked-files=all")
+
+                self.assertIn(b"?? .control-inventory/", status())
+                compiled = []
+
+                def compile_fixture(workspace, output, source, env):
+                    compiled.append(source)
+                    self.assertEqual(root, workspace)
+                    self.assertEqual(temp, output)
+                    self.assertEqual(temp, source.parent.parent)
+                    self.assertTrue((source / "integration/keycloak/control.go").is_file())
+                    self.assertEqual(b"?? dependency-inventory.txt", status())
+                    if fails:
+                        raise RuntimeError("control_build")
+                    return temp / control.BINARY
+
+                with patch.object(control, "CONTROL_SOURCE", head), \
+                        patch.object(control, "build_control", side_effect=compile_fixture):
+                    if fails:
+                        with self.assertRaisesRegex(RuntimeError, "^control_build$"):
+                            control.compile_control(root, temp, runner.command, {})
+                    else:
+                        self.assertEqual(temp / control.BINARY,
+                                         control.compile_control(root, temp, runner.command, {}))
+                self.assertEqual(1, len(compiled))
+                self.assertFalse(compiled[0].exists())
+                self.assertEqual(b"?? dependency-inventory.txt", status())
+                self.assertEqual(b"synthetic", inventory.read_bytes())
+
+    def test_control_checkout_is_not_moved_on_scope_or_provenance_failure(self):
+        control = runner.control
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent).resolve() / "android"
+            temp = root.parent / "runner"
+            temp.mkdir()
+            source = root / ".control-inventory"
+            (source / ".git").mkdir(parents=True)
+            nested = root / "temp"
+            nested.mkdir()
+            alias = temp / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            with patch.object(control, "build_control") as compiler:
+                for output in (root, nested, alias / "temp"):
+                    with self.assertRaisesRegex(RuntimeError, "^control_build$"):
+                        control.compile_control(root, output, Mock(), {})
+                for replies in ([b"unreviewed"], [control.CONTROL_SOURCE.encode(), b"?? extra"]):
+                    with self.assertRaisesRegex(RuntimeError, "^control_source$"):
+                        control.compile_control(root, temp, Mock(side_effect=replies), {})
+                    self.assertTrue((source / ".git").is_dir())
+                compiler.assert_not_called()
 
     def test_workflows_require_the_same_control_plane_as_the_fixture(self):
         for workflow in ("ci.yml", "admin-https.yml"):

@@ -8,6 +8,7 @@ import re
 import secrets
 import selectors
 import subprocess
+import tempfile
 import time
 
 from admin_keycloak_gateway import LOOPBACK, REALM, origin
@@ -40,18 +41,36 @@ def require(condition, stage):
 
 
 def compile_control(root, temp, command, env):
-    # This separate checkout exists only in Actions. The upstream tree must
-    # match the reviewed release before we place the test-only Go source in it.
-    source = root / ".control-inventory"
+    # Keep the nested CI checkout out of the Android source record. A clean
+    # Git repository nested in it is still an untracked directory to the parent.
     workspace = root.resolve(strict=True)
-    require(source.resolve(strict=True) == workspace / source.name
-            and not source.is_symlink() and (source / ".git").is_dir(), "control_source")
-    if not temp.is_absolute() or temp == workspace or workspace in temp.parents or temp.is_symlink():
-        raise RuntimeError("control_build")
+    require(temp.is_absolute() and not temp.is_symlink(), "control_build")
     temp = temp.resolve(strict=True)
-    require(command("git", "-C", source, "rev-parse", "HEAD") == CONTROL_SOURCE.encode()
+    require(temp != workspace and workspace not in temp.parents, "control_build")
+    checkout = workspace / ".control-inventory"
+    require(not checkout.is_symlink() and checkout.is_dir()
+            and checkout.resolve(strict=True) == checkout, "control_source")
+    verify_checkout(checkout, command)
+    with tempfile.TemporaryDirectory(prefix="syn443-control-", dir=temp) as folder:
+        source = Path(folder) / "source"
+        # Rename the whole dedicated checkout on the same filesystem or stop.
+        # Never copy a partial tree or discard unverified source changes.
+        try:
+            checkout.rename(source)
+        except OSError:
+            raise RuntimeError("control_source") from None
+        verify_checkout(source, command)
+        return build_control(workspace, temp, source, env)
+
+
+def verify_checkout(source, command):
+    require((source / ".git").is_dir() and not (source / ".git").is_symlink()
+            and command("git", "-C", source, "rev-parse", "HEAD") == CONTROL_SOURCE.encode()
             and command("git", "-C", source, "status", "--porcelain", "--untracked-files=all") == b"",
             "control_source")
+
+
+def build_control(root, temp, source, env):
     location = source / "integration" / "keycloak"
     require(location.resolve(strict=True) == location and not (location / "android_inventory_test.go").exists(),
             "control_source")
