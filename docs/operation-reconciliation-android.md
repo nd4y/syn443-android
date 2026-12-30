@@ -113,8 +113,17 @@ Seven new production types join the same90% per-class gate:
 `AdminOperationJobState`. Independent class-presence/coverage and exact
 source-name self-tests prevent optional or substituted evidence.
 
+The archive reader admits only the pinned source. A timeout, interrupted
+download, temporary DNS error or HTTP 502, 503 or 504 allows up to two
+additional attempts. A redirect, certificate error, rejected archive or
+contract mismatch stops immediately. `operation_conformance_contract_drift`
+means that the producer and Android must agree on all three contract files
+before the Go fixtures can run. When changing a shared contract, update
+the exact producer revision here, in the downloader and in
+`AdminOperationGoConformanceTest` together.
+
 Actions uses the exact Go source
-`37bede5e7fa25e69486fc8d5029db243ab4344a3` to regenerate eight original
+`60990ee1ad9f5868c6a953006cf4d1eab1cbba10` to regenerate eight original
 envelopes and 36 outcomes. It also generates the signed runtime status
 specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
 exact POLICY permit, its command binding and its deadline, and rejects CONFIG

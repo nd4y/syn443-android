@@ -1,5 +1,7 @@
 package io.syn443.android.vpn
 
+import android.content.ContentResolver
+import android.net.Uri
 import android.util.AtomicFile
 import java.io.File
 import javax.crypto.Cipher
@@ -7,6 +9,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
+
+// Invalidation only. No slot, source or owner information crosses this URI.
+internal val LOCAL_SUBSCRIPTION_CHANGES: Uri = Uri.parse("content://io.syn443.control/local-subscription-state")
 
 /** Only this non-identifying part of the journal is needed for scheduling. */
 internal data class LocalSubscriptionTiming(
@@ -21,6 +26,7 @@ internal class LocalSubscriptionJournal(
     directory: File,
     boot: () -> Int = { 0 },
     private val elapsed: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val notifications: ContentResolver? = null,
     private val key: () -> SecretKey,
 ) {
     // One monotonic clock per boot bounds the lifetime across process death.
@@ -67,6 +73,12 @@ internal class LocalSubscriptionJournal(
         } catch (e: Exception) {
             file.failWrite(out)
             throw e
+        }
+        try {
+            // Flags zero: never ask Android to start a network sync.
+            notifications?.notifyChange(LOCAL_SUBSCRIPTION_CHANGES, null, 0)
+        } catch (_: RuntimeException) {
+            // A missed invalidation cannot turn an already committed write into a retry.
         }
     }
 

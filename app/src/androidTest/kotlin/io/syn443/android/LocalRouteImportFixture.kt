@@ -597,6 +597,13 @@ internal class LocalRouteImportFixture(private val target: Context, private val 
             check(value.opt("dnsRules") == (if (hasMesh) 3 else 2) && value.opt("applications") == 1)
             val subscriptions = value.getJSONArray("subscriptions")
             check(subscriptions.length() == plan.subscriptions.size)
+            if (plan.subscriptions.isNotEmpty()) {
+                fields += setOf("vlessTotal", "vlessCovered")
+                val outputs = JSONObject(plan.raw).getJSONArray("outbounds")
+                val total = (0 until outputs.length()).count { outputs.getJSONObject(it).getString("type") == "vless" }
+                check(value.opt("vlessTotal") == total)
+                check(value.opt("vlessCovered") == plan.subscriptions.sumOf { it.expected.size })
+            }
             plan.subscriptions.forEachIndexed { index, expected ->
                 val row = subscriptions.getJSONObject(index)
                 check(row.opt("index") == index && row.opt("minutes") == expected.minutes)

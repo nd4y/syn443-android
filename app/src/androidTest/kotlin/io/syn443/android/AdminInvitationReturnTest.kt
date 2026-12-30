@@ -161,14 +161,14 @@ class AdminInvitationReturnTest {
             node(tag).assertDoesNotExist()
     }
 
-    private fun issue() {
+    private fun issue(press: (String) -> Unit = { click(it) }) {
         node("recent").assertDoesNotExist()
         compose.enterInvitationText(compose.activity, "owner", owner)
-        click("resolve")
+        press("resolve")
         await("issue")
         assertTrue(commands.last().action == "resolve" && commands.last().owner == owner)
         assertEquals(generation.get(), visits.last().first)
-        click("issue")
+        press("issue")
         await("qr")
         node("qr").performScrollTo().assertIsDisplayed()
         assertTrue(visits.last().first == generation.get() && visits.last() == visits[visits.lastIndex - 1])
@@ -420,7 +420,10 @@ class AdminInvitationReturnTest {
         }
         assertActions("resolve", "issue")
 
-        issue()
+        // The first generation used touch. Exercise the new semantic actions
+        // after the old callback has been rejected, without reusing its bounds.
+        issue { compose.activateInvitationButton(it) }
+        assertActions("resolve", "issue", "resolve", "issue")
         returnToForm()
         val atDeadline = handler("recent")
         // Fire the previous frame's action at the exclusive deadline, before any timer can redraw it.

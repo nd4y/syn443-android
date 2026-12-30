@@ -1621,7 +1621,8 @@ class CoverageEvidenceTest(unittest.TestCase):
         observed = source_inventory(root)
         owner = 'io.syn443.android.LocalSubscriptionJournalTest'
         methods = {name for classname, name in observed if classname == owner}
-        self.assertEqual(55, len(methods))
+        self.assertEqual(56, len(methods))
+        self.assertIn('committedJournalChangesNotifyOnlyThePrivateSubscriptionUri', methods)
         self.assertIn('interruptedDailyReadShowsTheInheritedDeadlineAfterReboot', methods)
         self.assertIn('unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions', methods)
         self.assertIn('damagedJournalAllowsOfflineReplacementButNeverARead', methods)
@@ -1647,7 +1648,16 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertIn('delayedSourceCannotBlockItsSiblingOrExceedTwoActiveSlots', work_methods)
         controls = 'io.syn443.android.LocalSubscriptionControlsTest'
         ui_methods = {name for classname, name in observed if classname == controls}
-        self.assertEqual(11, len(ui_methods))
+        self.assertEqual(13, len(ui_methods))
+        self.assertIn('backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible', ui_methods)
+        self.assertIn('subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus', ui_methods)
+        preview = 'io.syn443.android.LocalSubscriptionPreviewTest'
+        previews = {name for classname, name in observed if classname == preview}
+        self.assertEqual({
+            'twoSourcesCoverOnlyDistinctVlessExits',
+            'partialCoverageAndSourceCountsFitANarrowPreview',
+            'missingOrInconsistentMetadataNeverClaimsCoverage',
+        }, previews)
         self.assertIn('shortManualReplyRestartsStatusReadsForTheRequestedSlot', ui_methods)
         self.assertIn('idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges', ui_methods)
         self.assertIn('providerUsageShowsOnlyFreshConsistentSubscriptionAmounts', ui_methods)
@@ -1670,6 +1680,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
         verify(observed, observed)
         checked = {(owner, m) for m in methods} | {(controls, m) for m in ui_methods}
+        checked.update((preview, m) for m in previews)
         for target, method in sorted(checked | {(workers, m) for m in work_methods}):
             missing = observed - {(target, method)}
             with self.assertRaises(AssertionError):

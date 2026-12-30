@@ -509,7 +509,12 @@
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#observedExpirySurvivesRollbackAndColdStartForEveryReadPath",
         "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#siblingAndLegacyAttemptsRetireOnlyElapsedCopies",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteController.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/StateStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionPreview.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionPreviewTest.kt#twoSourcesCoverOnlyDistinctVlessExits",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionPreviewTest.kt#partialCoverageAndSourceCountsFitANarrowPreview",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionPreviewTest.kt#missingOrInconsistentMetadataNeverClaimsCoverage",
+        "tools/test_prepare_local_routes.py"
       ],
       "implementationScope": "Changing delivery for a revoked source must preserve denial and the two other schedules in the cold AVD controller. Scheduled reads retain per-source evidence for address replacements and limits across a return to the panel and process restart. A repeated explicit limit advances the renewal boundary independently of an inherited deadline. Observed expiry retires addresses across cold starts, clock rollback and delivery mode changes. The device requires a later explicit deadline for reuse. The UI follows the first reply after a mode change without prematurely clearing a restriction. HTTP 410 locks delivery mode changes for that source, including pending UI actions. Combined address changes must fit the effective profile. Rejected patches cannot displace usable addresses or extend a limit. Current-mode attempts and the last accepted update are separate on the device. Changing modes retains independently applicable limits. A reimport preserves a panel or provider withdrawal for the corresponding credential. Replacing only the other credential cannot restart either mode. A different document binding never inherits cached addresses, usage counters or success time."
     },
@@ -641,8 +646,17 @@
     {
       "id": "SUB-12",
       "text": "При выводе источника из эксплуатации панель показывает зависимости и предлагает замену или отключение. Публикация с висячими ссылками запрещена. Пользователь получает понятное состояние «подписка истекла», а не только сетевой timeout.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalSubscriptionJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt#backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt#subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#committedJournalChangesNotifyOnlyThePrivateSubscriptionUri",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionControlsTest.kt#idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalSubscriptionJournalTest.kt#observedExpirySurvivesRollbackAndColdStartForEveryReadPath",
+        "docs/device-subscriptions.md"
+      ]
     },
     {
       "id": "EXT-01",

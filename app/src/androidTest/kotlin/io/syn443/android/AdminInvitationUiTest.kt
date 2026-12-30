@@ -62,6 +62,12 @@ internal fun ComposeTestRule.enterInvitationText(host: ComponentActivity, tag: S
     if (tag != "pair") field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(value)))
 }
 
+internal fun ComposeTestRule.activateInvitationButton(tag: String) {
+    onNodeWithTag("admin-invite-$tag").performScrollTo().assertIsDisplayed()
+        .assertIsEnabled().assertHasClickAction()
+        .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+}
+
 internal fun ComposeTestRule.clickInvitationButton(tag: String) {
     val button = onNodeWithTag("admin-invite-$tag").performScrollTo()
     // The keyboard and a multiline identifier can move the hit target after
@@ -455,7 +461,9 @@ class AdminInvitationUiTest {
         node("hash").assertDoesNotExist()
         node("issue").assertDoesNotExist()
         type("owner", owner)
-        click("resolve")
+        // The next result must come from the rebuilt form and a fourth request.
+        node("notice").assertDoesNotExist()
+        compose.activateInvitationButton("resolve")
         waitFor("notice")
         text("notice", "Срок проверки истёк")
         node("recipient").assertDoesNotExist()

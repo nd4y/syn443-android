@@ -935,7 +935,7 @@ counts field and restriction changes separately, shows at most eight rows,
 and distinguishes the network mode and the approval deadline. The report
 contains no setting values and does not attest activation on a device.
 
-The 15 local route classes have 6 minutes. Login and administration share
+The 16 local route classes have 6 minutes. Login and administration share
 10 minutes, followed by 10 minutes for the VPN lifecycle suite. The overall
 job deadlines are unchanged. The host reports the count and elapsed time
 of each completed phase. An interruption, failure, missing or repeated case

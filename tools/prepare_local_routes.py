@@ -263,8 +263,11 @@ def prepare(*, render, status, event, selected, groups, resolved, preferences, m
         copied["local_routes"] = options
         raw = encode(copied)
         require(0 < len(raw) <= 262144)
+        sizes = [len(source["slots"]) for source in options.get("subscriptions", [])]
         return raw, {
             **({"peerService": True} if peer_service is not None else {}),
+            **({"vlessTotal": sum(node["type"] == "vless" for node in outputs),
+                "vlessCovered": sum(sizes), "vlessPerSource": sizes} if sizes else {}),
             "sha256": hashlib.sha256(raw).hexdigest(),
             "source": sha, "routeRules": len(rules), "dnsRules": len(copied["dns"]["rules"]),
             "dnsServers": len(copied["dns"]["servers"]), "outbounds": len(outputs),

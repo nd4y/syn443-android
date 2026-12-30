@@ -16,6 +16,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import io.syn443.android.vpn.LOCAL_SUBSCRIPTION_CHANGES
 import io.syn443.android.vpn.LocalRouteControls
 import io.syn443.android.vpn.LocalRouteImportDialog
 import io.syn443.android.vpn.LocalSubscriptionControls
@@ -25,6 +27,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -537,11 +542,17 @@ class LocalSubscriptionControlsTest {
 
     private var clockEvent: (() -> Unit)? = null
 
-    private fun routes(wallMs: () -> Long, call: suspend (String, Bundle?) -> JSONObject) {
+    private fun routes(
+        wallMs: () -> Long,
+        visible: () -> Boolean = { true },
+        generation: () -> Long = { 7L },
+        call: suspend (String, Bundle?) -> JSONObject,
+    ) {
         ui.setContent {
             Syn443Theme {
                 Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
-                    LocalRouteControls(Uri.EMPTY, current = true, generation = 7L, desiredOn = false,
+                    LocalRouteControls(Uri.parse("content://io.syn443.control"), current = visible(),
+                        generation = generation(), desiredOn = false, inView = visible,
                         revision = digest, wallMs = wallMs, subscriptionCall = call,
                         observeClock = { notifyClock ->
                             DisposableEffect(notifyClock) {
@@ -553,6 +564,103 @@ class LocalSubscriptionControlsTest {
                 }
             }
         }
+    }
+
+    private fun signalCommit() {
+        InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+            .notifyChange(LOCAL_SUBSCRIPTION_CHANGES, null, 0)
+    }
+
+    @Test fun backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible() {
+        val at = 1_800_000_000_000L
+        val visible = mutableStateOf(true)
+        var reads = 0
+        var panel = "ok"
+        var direct = "ok"
+        routes({ at }, visible = { visible.value }) { action, extras ->
+            assertEquals("state", action)
+            assertNull(extras)
+            reads++
+            installed(JSONArray().put(source(0, "panel", panel, at))
+                .put(source(1, "direct", direct, at).put("quotaBlocked", direct == "exhausted")))
+        }
+        val panelResult = ui.onNodeWithTag("local-subscription-0-result")
+        val directResult = ui.onNodeWithTag("local-subscription-1-result")
+        panelResult.assertTextEquals("Подписка обновлена")
+        ui.runOnIdle {
+            assertEquals(1, reads)
+            assertNull(clockEvent)
+            panel = "denied"
+        }
+        signalCommit()
+        ui.waitUntil(5_000L) { ui.onAllNodesWithText("Доступ к подписке запрещён").fetchSemanticsNodes().isNotEmpty() }
+        panelResult.assertTextEquals("Доступ к подписке запрещён")
+        ui.onNodeWithTag("local-subscription-0-refresh").assertDoesNotExist()
+        directResult.assertTextEquals("Подписка обновлена")
+        ui.runOnIdle {
+            assertEquals(2, reads)
+            visible.value = false
+        }
+        panelResult.assertDoesNotExist()
+        ui.runOnIdle { direct = "exhausted" }
+        signalCommit()
+        ui.mainClock.advanceTimeBy(60_000L)
+        ui.runOnIdle {
+            assertEquals(2, reads)
+            visible.value = true
+        }
+        panelResult.assertTextEquals("Доступ к подписке запрещён")
+        directResult.assertTextEquals("Лимит трафика исчерпан")
+        ui.mainClock.advanceTimeBy(60_000L)
+        ui.runOnIdle { assertEquals(3, reads) }
+    }
+
+    @Test fun subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus() {
+        val at = 1_800_000_000_000L
+        val generation = mutableStateOf(7L)
+        val opening = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val previous = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var reads = 0
+        routes({ at }, generation = { generation.value }) { action, extras ->
+            assertEquals("state", action)
+            assertNull(extras)
+            val result = when (++reads) {
+                1 -> { opening.complete(Unit); release.await(); "ok" }
+                2 -> "exhausted"
+                3 -> withContext(NonCancellable) {
+                    // A blocking read from the previous generation can finish after cancellation.
+                    previous.complete(Unit)
+                    finish.await()
+                    "failed"
+                }
+                4 -> "denied"
+                else -> error("unexpected local read")
+            }
+            installed(JSONArray().put(source(0, "direct", result, at)
+                .put("quotaBlocked", result == "exhausted").put("effectiveUntilSeconds", at / 1000 + 3600)))
+        }
+        val status = ui.onNodeWithTag("local-subscription-0-result")
+        try {
+            ui.waitUntil(5_000L) { opening.isCompleted }
+            signalCommit()
+            release.complete(Unit)
+            ui.waitUntil(5_000L) { ui.onAllNodesWithText("Лимит трафика исчерпан").fetchSemanticsNodes().isNotEmpty() }
+            status.assertTextEquals("Лимит трафика исчерпан")
+            ui.runOnIdle { assertEquals(2, reads) }
+            // A new commit must wake the page before its hour-long deadline.
+            signalCommit()
+            ui.waitUntil(5_000L) { previous.isCompleted }
+            ui.runOnIdle { generation.value++ }
+            status.assertTextEquals("Доступ к подписке запрещён")
+        } finally {
+            release.complete(Unit)
+            finish.complete(Unit)
+        }
+        ui.waitForIdle()
+        status.assertTextEquals("Доступ к подписке запрещён")
+        ui.runOnIdle { assertEquals(4, reads) }
     }
 
     @Test fun shortManualReplyRestartsStatusReadsForTheRequestedSlot() {
@@ -567,9 +675,11 @@ class LocalSubscriptionControlsTest {
                 "state" -> {
                     assertNull(extras)
                     reads++
+                    if (requests > 0 && !finished) signalCommit()
                 }
                 "refresh-subscription" -> {
                     requests++
+                    signalCommit()
                     val input = checkNotNull(extras)
                     assertEquals(7L, input.getLong("generation"))
                     assertEquals(1, input.getInt("index"))

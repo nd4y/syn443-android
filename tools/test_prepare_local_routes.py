@@ -209,6 +209,48 @@ class PreparedTransfer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
                 prepare(**value, subscriptions=[item])
 
+    def test_two_sources_report_distinct_vless_coverage_and_partial_slots(self):
+        value = example()
+        config = value["render"]["config"]
+        outputs = config["outbounds"]
+        for number in range(4, 8):
+            node = copy.deepcopy(outputs[2])
+            node.update(tag=f"hop{number}", server=f"192.0.2.{number}",
+                        uuid=node["uuid"][:-1] + str(number))
+            outputs.append(node)
+            outputs[1]["outbounds"].append(node["tag"])
+        value["event"].update(configSha256=fingerprint(config), outboundCount=len(outputs))
+
+        def source(number, positions):
+            return {"minutes": 60,
+                    "panel": {"url": "https://panel.example/v1/local/addresses", "token": ("A" if number == 1 else "Q") * 43},
+                    "direct": {"url": f"https://source{number}.example/feed"},
+                    "slots": [{"index": i, "key": f"{i:064x}"} for i in positions]}
+
+        fields = {"vlessTotal", "vlessCovered", "vlessPerSource"}
+        _, without = prepare(**value)
+        self.assertTrue(fields.isdisjoint(without))
+        first = source(1, [8, 0])
+        second = source(2, [2, 3, 9, 10, 11])
+        for rows, sizes in (([first, second], [2, 5]), ([second, first], [5, 2]),
+                            ([first, source(2, [2, 3, 9, 10])], [2, 4])):
+            raw, report = prepare(**value, subscriptions=rows)
+            self.assertEqual(set(report), set(without) | fields)
+            self.assertEqual(report["subscriptions"], 2)
+            self.assertEqual(report["vlessTotal"], 7)
+            self.assertEqual(report["vlessCovered"], sum(sizes))
+            self.assertEqual(report["vlessPerSource"], sizes)
+            self.assertTrue(all(type(count) is int for count in
+                                [report["vlessTotal"], report["vlessCovered"], *report["vlessPerSource"]]))
+            self.assertTrue(json.loads(raw)["local_routes"]["subscriptions"] == rows)
+            self.assertFalse(any(text in json.dumps(report) for text in
+                                 ("example", "hop", "Q" * 43, first["slots"][0]["key"])))
+        for patch in ({"index": 8}, {"index": 1}, {"key": first["slots"][0]["key"]}):
+            invalid = copy.deepcopy(second)
+            invalid["slots"][0].update(patch)
+            with self.assertRaisesRegex(ValueError, "^unverified local route input$"):
+                prepare(**value, subscriptions=[first, invalid])
+
     def test_rejects_duplicate_names_and_non_finite_values(self):
         with self.assertRaises(ValueError):
             json.loads('{"key":1,"KEY":2}', object_pairs_hook=distinct)

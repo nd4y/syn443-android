@@ -463,10 +463,13 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
 
     fun describe(snapshot: JSONArray? = null): JSONObject {
         val groups = JSONArray()
+        var vlessTotal = 0
         for (i in 0 until outputs.length()) {
             val group = outputs.getJSONObject(i)
-            val manual = group.text("type") == "selector"
-            if (!manual && group.text("type") != "urltest") continue
+            val type = group.text("type")
+            if (type == "vless") vlessTotal++
+            val manual = type == "selector"
+            if (!manual && type != "urltest") continue
             val members = group.texts("outbounds", 64)
             val live = snapshot?.let { values ->
                 (0 until values.length()).map { values.getJSONObject(it) }.singleOrNull {
@@ -478,8 +481,19 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             groups.put(JSONObject().put("index", i).put("name", group.text("tag")).put("manual", manual)
                 .put("selected", selected).put("udp", position("udp")).put("members", JSONArray(members)))
         }
+        // LocalSubscription.read checks that VLESS positions are unique across all sources.
+        val sources = JSONArray()
+        var covered = 0
+        for (subscription in subscriptions) {
+            val row = subscription.describe()
+            covered += row.getInt("size")
+            sources.put(row)
+        }
         return JSONObject().put("digest", digest).put("groups", groups).put("homeMode", homeMode)
-            .put("subscriptions", JSONArray().apply { subscriptions.forEach { put(it.describe()) } })
+            .put("subscriptions", sources)
+            .apply {
+                if (subscriptions.isNotEmpty()) put("vlessTotal", vlessTotal).put("vlessCovered", covered)
+            }
             .put("tlsAvailable", proof != null).put("hasHome", hasHome)
             .put("routes", rules.length()).put("dnsRules", dns.getJSONArray("rules").length())
             .put("applications", applications.values.flatten().distinct().size)

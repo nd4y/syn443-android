@@ -43,7 +43,7 @@ LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
     'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteActivityTest', 'LocalRouteControlsTest',
     'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
     'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',
-    'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
+    'LocalSubscriptionPreviewTest', 'LocalSubscriptionWorkTest', 'LocalNetworkPermissionTest', 'LocalRoutePlanTest',
     'LocalWireGuardTest', 'RoutingPlatformTest',
 ))
 LOCAL_ROUTE_SECONDS = 360

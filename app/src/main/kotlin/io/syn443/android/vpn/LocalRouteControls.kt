@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
@@ -48,6 +49,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -55,6 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -259,6 +262,32 @@ private fun JSONArray.nextSubscriptionDeadline(afterMs: Long): Long? =
             ?.toEpochMilli()?.takeIf { it > afterMs }
     }.minOrNull()
 
+// One listener per snapshot. Coalesce bursts and leave delayed callbacks
+// from a manual check behind when its next scheduled read starts.
+private class SubscriptionChanges(private val resolver: ContentResolver) : ContentObserver(null) {
+    val changed = CompletableDeferred<Unit>()
+
+    override fun onChange(selfChange: Boolean) {
+        changed.complete(Unit)
+    }
+
+    fun listen(): Boolean = try {
+        resolver.registerContentObserver(LOCAL_SUBSCRIPTION_CHANGES, false, this)
+        true
+    } catch (_: RuntimeException) {
+        false // The existing clock and explicit reads still work.
+    }
+
+    fun stop() {
+        changed.cancel()
+        try {
+            resolver.unregisterContentObserver(this)
+        } catch (_: RuntimeException) {
+            // This visit can no longer consume any callbacks.
+        }
+    }
+}
+
 @Composable
 internal fun LocalRouteControls(
     uri: Uri, current: Boolean, generation: Long?, desiredOn: Boolean, revision: String,
@@ -273,7 +302,7 @@ internal fun LocalRouteControls(
     val scope = rememberCoroutineScope()
     // Retire only the readback on handover. The SAF picker and transfer must
     // survive temporary loss of visibility while importing with VPN off.
-    var state by remember(current, inView, generation, desiredOn, revision, networkEpoch, engineActive) {
+    var state by remember(uri, current, inView, generation, desiredOn, revision, networkEpoch, engineActive) {
         mutableStateOf<JSONObject?>(null)
     }
     // Only numeric baselines can span a trip to another app. Names and
@@ -302,7 +331,8 @@ internal fun LocalRouteControls(
     fun call(action: String, extras: Bundle) = resolver.localRoutes(uri, action, extras)
     suspend fun subscription(action: String, extras: Bundle? = null): JSONObject =
         subscriptionCall?.invoke(action, extras) ?: withContext(Dispatchers.IO) { resolver.localRoutes(uri, action, extras) }
-    LaunchedEffect(current, inView, periodOwner, refresh, busy) {
+    val readVersion = refresh
+    LaunchedEffect(current, inView, periodOwner, readVersion, busy) {
         fun stillVisible(): Boolean {
             if (current && inView()) return true
             period.pause()
@@ -313,41 +343,52 @@ internal fun LocalRouteControls(
         if (busy) return@LaunchedEffect
         var waitingChecks = 0
         do {
-            val started = wallMs()
-            val ticket = period.ticket
-            val reply = subscription("state")
-            currentCoroutineContext().ensureActive()
-            if (!stillVisible()) return@LaunchedEffect
-            if (period.phase == LocalActivityPeriod.Phase.REQUESTED && ticket !== period.ticket)
-                return@LaunchedEffect
-            if (reply.opt("ok") == true && reply.opt("available") == true &&
-                reply.opt("installed") == true && reply.opt("active") == true) {
-                period.accept(ticket, periodOwner, reply, SystemClock.elapsedRealtime())
-            } else period.invalidate()
-            state = reply
-            if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
-            val sources = reply.optJSONArray("subscriptions")
-            val checking = sources != null && (0 until sources.length()).any {
-                sources.optJSONObject(it)?.opt("manualRefresh") == "running"
-            }
-            val idle = !desiredOn && reply.opt("writable") == true && !checking &&
-                (sources == null || !localSubscriptionRefreshPending(sources) || ++waitingChecks > 10)
-            // The first Binder read can straddle a time correction, before
-            // this screen even has a deadline for which to observe changes.
-            val deadline = sources?.nextSubscriptionDeadline(minOf(started, wallMs()))
-            // Share one wake-up across the whole page. A clock rollback must
-            // not expire a lease locally or start periodic reads on an idle VPN.
-            if (idle) {
-                if (deadline == null) break
-                while (true) {
-                    val remaining = deadline - wallMs()
-                    if (remaining <= 0L) break
-                    delay(remaining)
+            if (busy || refresh != readVersion) break
+            // Subscribe before reading. Active VPNs already poll.
+            val changes = if (!desiredOn && uri.authority == LOCAL_SUBSCRIPTION_CHANGES.authority)
+                SubscriptionChanges(resolver).takeIf { it.listen() } else null
+            try {
+                val started = wallMs()
+                val ticket = period.ticket
+                val reply = subscription("state")
+                currentCoroutineContext().ensureActive()
+                if (!stillVisible() || busy || refresh != readVersion) break
+                if (period.phase == LocalActivityPeriod.Phase.REQUESTED && ticket !== period.ticket) break
+                if (reply.opt("ok") == true && reply.opt("available") == true &&
+                    reply.opt("installed") == true && reply.opt("active") == true) {
+                    period.accept(ticket, periodOwner, reply, SystemClock.elapsedRealtime())
+                } else period.invalidate()
+                state = reply
+                if (reply.opt("ok") != true || desiredOn && reply.opt("installed") != true) break
+                val sources = reply.optJSONArray("subscriptions")
+                val checking = sources != null && (0 until sources.length()).any {
+                    sources.optJSONObject(it)?.opt("manualRefresh") == "running"
                 }
-            } else {
-                // The native owner may appear after the first observation of a new VPN generation.
-                val poll = if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L
-                delay(if (deadline == null) poll else (deadline - wallMs()).coerceIn(0L, poll))
+                val idle = !desiredOn && reply.opt("writable") == true && !checking &&
+                    (sources == null || !localSubscriptionRefreshPending(sources) || ++waitingChecks > 10)
+                // The first Binder read can straddle a time correction, before
+                // this screen even has a deadline for which to observe changes.
+                val deadline = sources?.nextSubscriptionDeadline(minOf(started, wallMs()))
+                // Share one wake-up across the whole page. A clock rollback must
+                // not expire a lease locally or start periodic reads on an idle VPN.
+                if (idle) {
+                    if (sources == null || sources.length() == 0) break
+                    if (deadline == null) {
+                        if (changes == null) break
+                        changes.changed.await()
+                    } else while (true) {
+                        val remaining = deadline - wallMs()
+                        if (remaining <= 0L) break
+                        if (changes == null) delay(remaining)
+                        else if (withTimeoutOrNull(remaining) { changes.changed.await() } != null) break
+                    }
+                } else {
+                    // The native owner may appear after the first observation of a new VPN generation.
+                    val poll = if (checking) 1_500L else if (reply.opt("active") == true) 10_000L else 3_000L
+                    delay(if (deadline == null) poll else (deadline - wallMs()).coerceIn(0L, poll))
+                }
+            } finally {
+                changes?.stop()
             }
         } while (stillVisible())
     }
@@ -771,6 +812,7 @@ internal fun LocalRouteImportDialog(
                         style = MaterialTheme.typography.bodySmall)
                     RouteCounts(preview)
                     LocalMeshPreview(preview)
+                    LocalSubscriptionPreview(preview)
                     if (preview.opt("peerService") == true) Text(
                         NetBirdPresentation.PEER_SERVICE_NOTICE, Modifier.testTag("local-peer-service-preview"),
                     )

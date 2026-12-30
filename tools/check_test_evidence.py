@@ -3380,6 +3380,8 @@ if mode == 'emulator':
             'preservesOrdinaryProfilesAndRedactsImportedAliases',
         },
         'LocalSubscriptionControlsTest': {
+            'backgroundRevocationWakesIdleSubscriptionsOnlyWhileVisible',
+            'subscriptionCommitDuringFirstReadCannotLeaveAStaleStatus',
             'shortManualReplyRestartsStatusReadsForTheRequestedSlot',
             'idleSubscriptionExpiryReadsOnlyTheNearestDeadlineAndSurvivesClockChanges',
             'providerUsageShowsOnlyFreshConsistentSubscriptionAmounts',
@@ -3393,6 +3395,7 @@ if mode == 'emulator':
             'rendersSafeResultsAndRefreshesFromState',
         },
         'LocalSubscriptionJournalTest': {
+            'committedJournalChangesNotifyOnlyThePrivateSubscriptionUri',
             'interruptedDailyReadShowsTheInheritedDeadlineAfterReboot',
             'unrelatedReplacementsRetireOldTimersWithoutDiscardingRestrictions',
             'damagedJournalAllowsOfflineReplacementButNeverARead',
@@ -3448,6 +3451,11 @@ if mode == 'emulator':
             'stableDnsTlsFailuresAndLossAfterAdmissionConsumeOnlyTheirOwnInterval',
             'cancellationDuringNetworkSelectionOrDispatchNeverRecordsAnAttempt',
             'scheduleAndResponseLimitsFollowTheSelectedSources',
+        },
+        'LocalSubscriptionPreviewTest': {
+            'twoSourcesCoverOnlyDistinctVlessExits',
+            'partialCoverageAndSourceCountsFitANarrowPreview',
+            'missingOrInconsistentMetadataNeverClaimsCoverage',
         },
         'LocalSubscriptionWorkTest': {
             'manualReadNeverQueuesBehindPeriodicWorkOrChangesAnotherSlot',

@@ -1,5 +1,9 @@
 package io.syn443.android
 
+import android.database.ContentObserver
+import android.net.Uri
+import androidx.test.platform.app.InstrumentationRegistry
+import io.syn443.android.vpn.LOCAL_SUBSCRIPTION_CHANGES
 import io.syn443.android.vpn.LocalRouteDocument
 import io.syn443.android.vpn.LocalRoutePlan
 import io.syn443.android.vpn.editSubscriptionMode
@@ -20,6 +24,8 @@ import java.net.InetAddress
 import java.net.Socket
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CancellationException
@@ -656,6 +662,39 @@ class LocalSubscriptionJournalTest {
         restored().record(current, 0, "failed", 42_000L)
         assertEquals(current.withAddresses(mapOf(0 to prior, 1 to sibling)).digest, restored().project(current, 49L).digest)
         assertEquals(current.withAddresses(mapOf(1 to sibling)).digest, restored().project(current, 50L).digest)
+    }
+
+    @Test fun committedJournalChangesNotifyOnlyThePrivateSubscriptionUri() {
+        val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+        val received = LinkedBlockingQueue<Uri>()
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                received.offer(uri ?: Uri.EMPTY)
+            }
+        }
+        val base = plan()
+        fun open() = LocalSubscriptionJournal(folder.root, notifications = resolver) { secret }
+        fun expectCommit() {
+            assertEquals(LOCAL_SUBSCRIPTION_CHANGES, received.poll(15, TimeUnit.SECONDS))
+        }
+        assertEquals("content://io.syn443.control/local-subscription-state", LOCAL_SUBSCRIPTION_CHANGES.toString())
+        resolver.registerContentObserver(LOCAL_SUBSCRIPTION_CHANGES, true, observer)
+        try {
+            assertTrue(open().admit(base, 0, 900L))
+            expectCommit()
+            open().record(base, 0, "ok", 1_000L, expiry = 5L, patch = mapOf(key to address()))
+            expectCommit()
+            assertEquals("ok", open().describeAt(base, 4_999L).getJSONObject(0).getString("result"))
+            assertEquals("expired", open().describeAt(base, 5_000L).getJSONObject(0).getString("result"))
+            expectCommit()
+            open().record(base, 0, "denied", 6_000L)
+            expectCommit()
+            assertEquals("denied", open().describeAt(base, 7_000L).getJSONObject(0).getString("result"))
+            assertThrows(IllegalArgumentException::class.java) { open().record(base, 0, "failed", 8_000L) }
+            assertTrue(received.isEmpty())
+        } finally {
+            resolver.unregisterContentObserver(observer)
+        }
     }
 
     @Test fun failureKeepsKnownAddressesAndDenialNeverFallsBack() {

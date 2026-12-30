@@ -22,7 +22,7 @@ import java.util.HexFormat
  * No specimen resources, live roots or signed wire values enter diagnostics. */
 class AdminOperationGoConformanceTest {
     companion object {
-        private const val SOURCE="37bede5e7fa25e69486fc8d5029db243ab4344a3"
+        private const val SOURCE="60990ee1ad9f5868c6a953006cf4d1eab1cbba10"
         private val names=listOf("draft-put","draft-discard","preview","publish")
         private val actions=listOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH)
         private fun must(value:Boolean,code:String) {if(!value)throw AssertionError(code)}
