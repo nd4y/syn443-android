@@ -364,7 +364,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('recovery', 13, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
-            ('emulator', 21, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 22, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing verified trial lifecycle outcomes')
 
     def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):
@@ -405,7 +405,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_trial_preflight_required_rejects_substitution(self):
         self.assert_named_outcome_gate('TRIAL_PREFLIGHT_REQUIRED', [
-            ('emulator', 48, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 50, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
     def test_trial_review_requires_coverage_for_the_admission_and_both_verifiers(self):
@@ -421,7 +421,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
             ('identity', 56, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 192, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 198, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
         root = Path(__file__).resolve().parent.parent
@@ -451,7 +451,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                          'LocalTrialRuntimePinTest': 4, 'LocalTrialHandoffSlotTest': 5,
                          'LocalTrialBytesTest': 5, 'LocalTrialHandoffWindowTest': 4,
                          'LocalTrialControllerCallTest': 5, 'LocalTrialJournalOwnerTest': 4,
-                         'LocalTrialRestartTest': 6, 'LocalTrialCandidateTest': 5,
+                         'LocalTrialRestartTest': 12, 'LocalTrialCandidateTest': 5,
                          'LocalTrialExitTest': 6, 'LocalTrialWorkerTest': 6,
                          'LocalTrialRestoreEvidenceTest': 5, 'LocalTrialResumeTest': 5},
         }

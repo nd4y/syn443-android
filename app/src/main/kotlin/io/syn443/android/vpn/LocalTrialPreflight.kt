@@ -183,12 +183,17 @@ internal class LocalTrialPreflight(
             policy.activation.checks.count { it.required } == window.baselineRequiredCount &&
             Policy.internetChecks(true, verified, saved.baselineContentHash).size == window.baselineRequiredCount)
         if (previous == null) {
+            val remaining = permit.trialUntilMs - frame.upperMs
+            // TrustedTime can advance its upper bound by an extra millisecond per
+            // started five seconds. Reserve that drift before fixing the running
+            // deadline so every subsequent projection must still cover it.
+            val drift = if (running == null) 0L else (minOf(REQUEST_MS, remaining) + 4_999L) / 5_000L
             Request(running ?: owner, frame.boot, frame.networkEpoch, evidence.generation, state.activationGeneration,
                 permit.baselineContentHash, evidence.leaseDeadlineMs,
                 permit.candidateContentHash, saved.trialHash, saved.permitHash, saved.intentHash,
                 bootstrap.apiOrigin + "/.well-known/syn443/bootstrap/" + bootstrap.serviceId,
                 frame.elapsedMs, minOf(window.trialDeadlineMs, frame.elapsedMs + REQUEST_MS,
-                    frame.elapsedMs + (permit.trialUntilMs - frame.upperMs)), authority)
+                    frame.elapsedMs + remaining - drift), authority)
         } else {
             require(frame.elapsedMs in previous.startedMs until previous.deadlineMs &&
                 evidence.generation == previous.generation && state.activationGeneration == previous.activation &&

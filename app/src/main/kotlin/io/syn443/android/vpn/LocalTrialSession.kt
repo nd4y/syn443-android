@@ -354,10 +354,19 @@ internal class LocalTrialSession<O : Any> private constructor(
         }
     }
 
-    fun claimRestore(): Boolean = transition {
+    enum class RestoreDecision { WAIT, BLOCKED, CLAIMED }
+
+    fun claimRestore() = claimRestoreWhen { true } == RestoreDecision.CLAIMED
+
+    /** The baseline read can block. A path that disappeared in the meantime
+     * is not a reason to burn the single durable restore or to replay it. */
+    fun claimRestoreWhen(ready: (Long) -> Boolean): RestoreDecision = transition {
         val now = current()
-        val claim = life.requestRestore(now) ?: return@transition false
-        commit(claim, now)
+        if (life.tick(now) != Phase.RESTORE_PENDING || now.owner != null)
+            return@transition RestoreDecision.BLOCKED
+        if (!ready(now.networkEpoch)) return@transition RestoreDecision.WAIT
+        val claim = life.requestRestore(now) ?: return@transition RestoreDecision.BLOCKED
+        if (commit(claim, now)) RestoreDecision.CLAIMED else RestoreDecision.BLOCKED
     }
 
     fun dispatchBaseline(receipt: O) =

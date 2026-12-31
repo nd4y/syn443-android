@@ -190,7 +190,7 @@ class ControlProvider : ContentProvider() {
         val store = StateStore.get(checkNotNull(context))
         OsIntentGate.observe(checkNotNull(context), store)
         LifecycleAccess.recordControllerStartup(store)
-        LoginController.get(checkNotNull(context)).recover()
+        LoginController.get(checkNotNull(context)).recoverOnStartup()
         runCatching {RouteSnapshot.configure(store.config(),store.read().optString("configRevision"))}
         LocalSubscriptionWork.reconcile(checkNotNull(context))
         initialized=true

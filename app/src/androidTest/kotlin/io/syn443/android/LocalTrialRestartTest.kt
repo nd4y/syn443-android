@@ -5,12 +5,15 @@ import io.syn443.android.LocalTrialSessionTest.Fixture
 import io.syn443.android.LocalTrialSessionTest.Owner
 import io.syn443.android.vpn.LocalTrialJournal
 import io.syn443.android.vpn.LocalTrialRestart
+import io.syn443.android.vpn.LocalTrialRestorePath
 import io.syn443.android.vpn.LocalTrialSession
 import io.syn443.identity.Identity
 import io.syn443.recovery.LocalTrialLifecycle.End
 import io.syn443.recovery.LocalTrialLifecycle.Phase
 import io.syn443.recovery.LocalTrialLifecycle.Record
 import io.syn443.recovery.LocalTrialRestoreCheck
+import io.syn443.recovery.PhysicalCandidate
+import io.syn443.recovery.PhysicalTransport
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -41,6 +44,157 @@ class LocalTrialRestartTest {
         assertEquals(entry.binding, session.journalBinding)
         assertEquals(entry, journal().read())
         return session
+    }
+
+    @Test fun startupWaitsForPublicationAndChecksTheSavedBindingAgain() {
+        var submissions = 0
+        val startup = LocalTrialRestart.Startup { submissions++ }
+        // START_STICKY arrives without a prior provider call. The later
+        // provider must join the same command even if it is still running.
+        assertFalse(startup.await(1L))
+        assertEquals(1, submissions)
+        startup.begin()
+        startup.settled()
+        assertTrue(startup.await(1L))
+        startup.begin()
+        assertEquals(1, submissions)
+        Fixture().use { f ->
+            val entry = f.interruption()
+            val calls = mutableListOf<Long>()
+            val recovered = LocalTrialRestart.inspect(f.journal(), { saved ->
+                assertEquals(entry, saved)
+                LocalTrialRestart.awaitAssignment(saved, { f.desired }, { f.boot }, { f.elapsed }) { delay ->
+                    assertEquals(entry, f.journal().read())
+                    calls.add(delay)
+                    f.elapsed += delay
+                    calls.size == 3
+                }
+            }) { binding ->
+                assertEquals(listOf(200L, 200L, 200L), calls)
+                assertEquals(entry.binding, binding)
+                f.fresh()
+            } as LocalTrialRestart.Pending<Owner>
+            val result = recovered.session
+            assertEquals(entry, f.journal().read())
+            assertTrue(result.released(null, true, true, true))
+            assertTrue(result.claimRestore())
+            assertFalse(result.claimRestore())
+            assertEquals(Record.RESTORE_CLAIMED, f.journal().read()?.record)
+        }
+    }
+
+    @Test fun startupReadinessNeverReplacesTheIndependentAssignmentRead() {
+        var submissions = 0
+        val startup = LocalTrialRestart.Startup { submissions++ }
+        startup.begin()
+        assertFalse(startup.await(1L))
+        startup.settled()
+        assertTrue(startup.await(1L))
+        assertEquals(1, submissions)
+        Fixture().use { f ->
+            val entry = f.interruption()
+            f.baseline = null
+            val result = LocalTrialRestart.inspect(f.journal(), { saved ->
+                LocalTrialRestart.awaitAssignment(saved, { true }, { f.boot }, { f.elapsed }) { true }
+            }) { f.fresh() }
+            assertSame(LocalTrialRestart.Blocked, result)
+            assertEquals(entry, f.journal().read())
+        }
+    }
+
+    @Test fun startupPublicationAtDeadlineOrAfterStopCannotGrantRestore() {
+        Fixture().use { f ->
+            val entry = f.interruption()
+            val deadline = entry.binding.verifiedWindow.restoreDeadlineMs
+            var at = deadline - 19L
+            fun waitFor(action: (Long) -> Boolean) = LocalTrialRestart.awaitAssignment(
+                entry, { f.desired }, { f.boot }, { at }, action)
+            assertFalse(waitFor { delay ->
+                assertEquals(19L, delay)
+                at += delay
+                true
+            })
+            assertFalse(waitFor { throw AssertionError("late wait") })
+            at = entry.lastElapsedMs
+            assertFalse(waitFor { f.desired = false; true })
+            f.desired = true
+            assertFalse(waitFor { at--; true })
+            at = entry.lastElapsedMs
+            assertFalse(waitFor { f.boot++; true })
+            assertEquals(entry, f.journal().read())
+        }
+    }
+
+    @Test fun startupDoesNotSampleAnAlreadySpentClaimAfterWaiting() {
+        Fixture().use { f ->
+            val entry = f.interruption()
+            val other = f.pending(entry)
+            assertTrue(other.released(null, true, true, true))
+            val result = LocalTrialRestart.inspect<Owner>(f.journal(), { before ->
+                assertEquals(entry, before)
+                other.claimRestore()
+            }) { throw AssertionError("spent claim") }
+            assertSame(LocalTrialRestart.Blocked, result)
+            assertEquals(Record.RESTORE_CLAIMED, f.journal().read()?.record)
+        }
+    }
+
+    @Test fun newWifiWaitsForValidationBeforeSpendingTheRestore() {
+        Fixture().use { f ->
+            val entry = f.interruption()
+            val path = LocalTrialRestorePath()
+            val early = PhysicalCandidate(10L, PhysicalTransport.WIFI, false, false, false)
+            val usable = early.copy(validated = true)
+            val until = entry.binding.verifiedWindow.restoreDeadlineMs
+            val session = f.pending(entry)
+            assertTrue(session.released(null, true, true, true))
+            f.epoch++
+            assertFalse(path.ready(null, null, null, f.epoch, f.elapsed, until))
+            f.epoch++
+            assertFalse(path.ready(10L, early, early, f.epoch, f.elapsed, until))
+            f.elapsed += 200L
+            assertFalse(path.ready(10L, early, usable, f.epoch, f.elapsed, until))
+            assertEquals(entry, f.journal().read())
+            f.epoch++
+            assertTrue(path.ready(10L, usable, usable, f.epoch, f.elapsed, until))
+            // The loss arrives on main while the worker is reading the assignment.
+            val selected = f.epoch
+            assertEquals(LocalTrialSession.RestoreDecision.WAIT, session.claimRestoreWhen { observed ->
+                assertEquals(selected, observed)
+                f.epoch++
+                path.ready(null, null, null, f.epoch, f.elapsed, until)
+            })
+            assertEquals(Phase.RESTORE_PENDING, session.phase)
+            assertEquals(entry, f.journal().read())
+            assertTrue(f.pending(entry).released(null, true, true, true))
+            f.epoch++
+            assertEquals(LocalTrialSession.RestoreDecision.CLAIMED, session.claimRestoreWhen { observed ->
+                observed == f.epoch && path.ready(10L, usable, usable, observed, f.elapsed, until)
+            })
+            f.owner = f.restored
+            assertTrue(session.dispatchBaseline(f.restored))
+            val batch = checkNotNull(session.ready(f.restored))
+            assertEquals(LocalTrialRestoreCheck.Result.PASSED, session.complete(batch, booleanArrayOf(true, true)))
+            f.assertClosed()
+        }
+    }
+
+    @Test fun restrictedUnderlayMustRemainStableAndCannotExtendTheDeadline() {
+        val path = LocalTrialRestorePath()
+        val link = PhysicalCandidate(10L, PhysicalTransport.CELLULAR, false, false, true)
+        val portal = link.copy(captive = true)
+        val valid = link.copy(validated = true)
+        assertFalse(path.ready(10L, link, link, 2, 1_000L, 12_000L))
+        assertFalse(path.ready(10L, link, link, 2, 3_999L, 12_000L))
+        assertFalse(path.ready(10L, link, link, 3, 4_000L, 12_000L))
+        assertFalse(path.ready(10L, portal, portal, 3, 7_000L, 12_000L))
+        assertFalse(path.ready(10L, link, link, 3, 7_001L, 12_000L))
+        assertTrue(path.ready(10L, link, link, 3, 10_001L, 12_000L))
+        assertFalse(path.ready(10L, link, null, 3, 10_002L, 12_000L))
+        assertFalse(path.ready(10L, link, link, 3, 10_003L, 12_000L))
+        assertFalse(path.ready(11L, valid, valid, 4, 10_004L, 12_000L))
+        assertFalse(path.ready(10L, valid, valid, 4, 9_999L, 12_000L))
+        assertFalse(path.ready(10L, valid, valid, 4, 12_000L, 12_000L))
     }
 
     @Test fun restartSkipsFreshForEmptyClosedAndSpentRecords() {

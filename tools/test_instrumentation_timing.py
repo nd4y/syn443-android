@@ -277,7 +277,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual('io.syn443.android.TrialEngineHostTest', TRIAL_HOST_CLASS)
         self.assertEqual(90, TRIAL_HOST_SECONDS)
         trial_host = {identity for identity in observed if identity[0] == TRIAL_HOST_CLASS}
-        self.assertEqual(2, len(trial_host))
+        self.assertEqual(3, len(trial_host))
         self.assertEqual(trial_host, phase_inventory(observed)[-2])
         excluded = (LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES, *LOCAL_ROUTE_CLASSES, CHAT_STORAGE_CLASS,
                     *ADMIN_UI_CLASSES, *invitation_classes, *state_classes, *editor_classes, TRIAL_HOST_CLASS)

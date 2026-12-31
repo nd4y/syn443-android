@@ -21,7 +21,16 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.EngineHostService
 import io.syn443.android.vpn.IEngineHost
 import io.syn443.android.vpn.IPlatform
+import io.syn443.android.vpn.LocalTrialCandidate
+import io.syn443.android.vpn.LocalTrialExit
+import io.syn443.android.vpn.LocalTrialSession
 import io.syn443.android.vpn.NativeRetirement
+import io.syn443.android.vpn.SlowEngineStop
+import io.syn443.host.NativeBindGuard
+import io.syn443.recovery.LocalTrialLifecycle.Phase
+import io.syn443.recovery.LocalTrialLifecycle.Record
+import io.syn443.recovery.LocalTrialLifecycle.Report
+import io.syn443.recovery.LocalTrialRestoreCheck.Result
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -67,7 +76,7 @@ class TrialEngineHostTest {
         }
     }
 
-    private class Remote(val service: IEngineHost, val pid: Int, val signedUntil: Long) {
+    private class Remote(val service: IEngineHost, val pid: Int, val captured: Long, val signedUntil: Long) {
         val binder: IBinder = service.asBinder()
         val died = CountDownLatch(1)
         val exitMs = AtomicLong(-1)
@@ -77,7 +86,13 @@ class TrialEngineHostTest {
         }
     }
 
-    private fun isolated(work: (Remote, LocalTrialSessionTest.Fixture) -> Unit) {
+    private fun isolated(work: (Remote, LocalTrialSessionTest.Fixture) -> Unit) =
+        isolatedWithExit(work) { _, _ -> }
+
+    private fun <T> isolatedWithExit(
+        work: (Remote, LocalTrialSessionTest.Fixture) -> T,
+        afterExit: (T, LocalTrialSessionTest.Fixture) -> Unit,
+    ) {
         requireDisposableHost()
         LocalTrialSessionTest.Fixture().use { fixture ->
             val captured = SystemClock.elapsedRealtime()
@@ -94,17 +109,16 @@ class TrialEngineHostTest {
                 }
                 override fun onServiceDisconnected(name: ComponentName) = Unit
             }
-            val remote = try {
+            val (remote, result) = try {
                 check(context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE))
                 try {
                     val binder = checkNotNull(attached.poll(10_000, MILLISECONDS))
                     check(binder !is Binder && binder.isBinderAlive)
                     val service = checkNotNull(IEngineHost.Stub.asInterface(binder))
-                    Remote(service, service.pid(), signedUntil).also {
-                        requireRemoteOwner(it.pid)
-                        binder.linkToDeath(it.death, 0)
-                        work(it, fixture)
-                    }
+                    val host = Remote(service, service.pid(), captured, signedUntil)
+                    requireRemoteOwner(host.pid)
+                    binder.linkToDeath(host.death, 0)
+                    host to work(host, fixture)
                 } finally {
                     context.unbindService(connection)
                 }
@@ -120,6 +134,7 @@ class TrialEngineHostTest {
                 if (SystemClock.elapsedRealtime() >= until) fail("Previous trial process or identity is still held")
                 SystemClock.sleep(50)
             }
+            afterExit(result, fixture)
         }
     }
 
@@ -129,8 +144,21 @@ class TrialEngineHostTest {
         private val events = ArrayBlockingQueue<Int>(1)
         private val unexpected = AtomicBoolean()
 
+        private val stopping = AtomicBoolean()
+        private val stopSample = AtomicBoolean()
+
+        fun stop(service: IEngineHost) {
+            assertQuiet()
+            assertTrue(stopping.compareAndSet(false, true))
+            service.stop(token)
+        }
+
         override fun event(session: String, kind: Int) {
-            if (Binder.getCallingUid() != Process.myUid() || session != token || !events.offer(kind)) deny()
+            if (Binder.getCallingUid() != Process.myUid() || session != token) return deny()
+            if (stopping.get()) {
+                // A slow but timely shutdown may report one bounded stage.
+                if (!SlowEngineStop.isSignal(kind) || !stopSample.compareAndSet(false, true)) deny()
+            } else if (!events.offer(kind)) deny()
         }
 
         fun outcome(): Int = checkNotNull(events.poll(8_000, MILLISECONDS)).also { assertQuiet() }
@@ -160,6 +188,7 @@ class TrialEngineHostTest {
     private fun dispatch(
         remote: Remote, fixture: LocalTrialSessionTest.Fixture, deadline: Long,
         digest: String = fixture.permit.candidateContentHash,
+        start: LocalTrialCandidate.Start<LocalTrialSessionTest.Owner>? = null,
         observe: (Platform, ParcelFileDescriptor) -> Unit,
     ) {
         val loopback = checkNotNull(NetworkInterface.getByName("lo"))
@@ -168,8 +197,23 @@ class TrialEngineHostTest {
         val (send, peer) = ParcelFileDescriptor.createSocketPair()
         peer.use {
             send.use {
-                remote.service.startTrial(send, fixture.candidate, digest, callback.token, loopback.name,
-                    loopback.index, deadline, fixture.testing.generation, fixture.epoch, callback)
+                fun handoff(bytes: ByteArray) {
+                    remote.service.startTrial(send, bytes, digest, callback.token, loopback.name,
+                        loopback.index, deadline, fixture.testing.generation, fixture.epoch, callback)
+                }
+                if (start == null) handoff(fixture.candidate) else {
+                    assertEquals(start.deadlineMs, deadline)
+                    var transferred: ByteArray? = null
+                    assertTrue(start.send(fixture.testing, SystemClock.elapsedRealtime()) { bytes ->
+                        assertArrayEquals(fixture.candidate, bytes)
+                        transferred = bytes
+                        handoff(bytes)
+                    })
+                    assertTrue(checkNotNull(transferred).all { it == 0.toByte() })
+                    assertFalse(start.send(fixture.testing, SystemClock.elapsedRealtime()) {
+                        fail("The candidate was sent twice")
+                    })
+                }
             }
             observe(callback, peer)
             callback.assertQuiet()
@@ -200,6 +244,85 @@ class TrialEngineHostTest {
         reject(remote, fixture, SystemClock.elapsedRealtime() + 180_000)
         reject(remote, fixture, SystemClock.elapsedRealtime())
         assertEquals(-1L, remote.exitMs.get())
+    }
+
+    private fun confirmedCandidate(
+        remote: Remote, f: LocalTrialSessionTest.Fixture,
+    ): LocalTrialSession<LocalTrialSessionTest.Owner> {
+        // Translate both synthetic elapsed deadlines to this boot. The signed UTC
+        // window starts at capture, so binding and journal I/O spend that window.
+        f.clockOffset = f.elapsed - remote.captured
+        f.service.leaseDeadline -= f.clockOffset
+        val session = checkNotNull(LocalTrialSession.review(f.journal(), f.permit, f.candidate) {
+            f.elapsed = SystemClock.elapsedRealtime()
+            f.fresh()
+        })
+        assertEquals(remote.signedUntil, session.trialWindow.trialDeadlineMs)
+        val candidate = checkNotNull(LocalTrialCandidate.claim(session, f.proof(session), f.candidate, true) {
+            f.desired && remote.binder.isBinderAlive && SystemClock.elapsedRealtime() < remote.signedUntil
+        })
+        candidate.use {
+            assertEquals(Record.CANDIDATE_CLAIMED, f.journal().read()?.record)
+            // Only the ordinary owner and its preflight response are simulated.
+            f.owner = null
+            assertEquals(LocalTrialExit.Next.CANDIDATE, LocalTrialExit.after(session, f.original,
+                original = true, dispatched = false, fenced = true, exited = true, released = true))
+            f.owner = f.testing
+            checkNotNull(candidate.prepare(f.testing)).use { start ->
+                assertEquals(remote.signedUntil, start.deadlineMs)
+                dispatch(remote, f, start.deadlineMs, start = start) { callback, peer ->
+                    val event = callback.outcome()
+                    assertTrue(event in setOf(EngineHostService.INVALID, EngineHostService.FAILED, EngineHostService.READY))
+                    requireRemoteOwner(remote.pid)
+                    requireEngineLock()
+                    assertFalse(NativeRetirement.released(context))
+                    // A socket pair may fail at SDK startup. READY alone cannot
+                    // prove the management route, so model its loss in that case.
+                    val report = if (event == EngineHostService.READY) Report.MANAGEMENT_LOST else Report.CANDIDATE_FAILED
+                    assertTrue(session.report(f.testing, report))
+                    f.owner = null
+                    f.binding = null
+                    assertEquals(LocalTrialExit.Next.BLOCK, LocalTrialExit.after(session, f.testing,
+                        original = false, dispatched = true, fenced = true, exited = false, released = false))
+                    assertFalse(session.claimRestore())
+                    assertEquals(Phase.RETIRING, session.phase)
+                    assertEquals(Record.CANDIDATE_CLAIMED, f.journal().read()?.record)
+                    callback.stop(remote.service)
+                    assertTrue(remote.died.await(NativeBindGuard.STOP_GRACE_MS, MILLISECONDS))
+                    assertFalse(remote.binder.isBinderAlive)
+                    assertTrue(remote.exitMs.get() in remote.captured until start.deadlineMs)
+                    closed(peer)
+                }
+            }
+        }
+        return session
+    }
+
+    @Test fun confirmedSessionRestoresOnlyAfterRemoteCandidateExit() = isolatedWithExit(::confirmedCandidate) { session, f ->
+        // The helper has now observed death, EOF, PID disappearance and identity release.
+        assertEquals(LocalTrialExit.Next.RESTORE, LocalTrialExit.after(session, f.testing,
+            original = false, dispatched = true, fenced = true, exited = true, released = true))
+        assertEquals(Phase.RESTORE_PENDING, session.phase)
+        val stale = checkNotNull(f.resume())
+        assertTrue(stale.released(null, true, true, true))
+        assertTrue(session.claimRestore())
+        val spent = checkNotNull(f.journal().read())
+        assertEquals(session.journalBinding, spent.binding)
+        assertEquals(Record.RESTORE_CLAIMED, spent.record)
+        // A second snapshot opened before the claim cannot consume or close it.
+        assertFalse(stale.claimRestore())
+        assertFalse(session.claimRestore())
+        assertNull(f.resume())
+        assertEquals(spent, f.journal().read())
+
+        // Synthetic baseline observations exercise only the controller state machine.
+        f.owner = f.restored
+        assertTrue(session.dispatchBaseline(f.restored))
+        assertNull(session.ready(f.testing))
+        val batch = checkNotNull(session.ready(f.restored))
+        assertEquals(Result.PASSED, session.complete(batch, booleanArrayOf(true, true)))
+        assertEquals(Phase.RESTORED, session.phase)
+        f.assertClosed()
     }
 
     @Test fun signedTrialHostCannotOutliveItsOriginalBootDeadline() = isolated { remote, fixture ->

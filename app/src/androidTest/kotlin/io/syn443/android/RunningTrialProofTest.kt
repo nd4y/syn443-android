@@ -8,6 +8,7 @@ import io.syn443.android.vpn.LocalTrialPreflight.Request
 import io.syn443.android.vpn.LocalTrialSession
 import io.syn443.android.vpn.RunningTrialDispatch
 import io.syn443.identity.BootstrapTrust
+import io.syn443.identity.TrustedTime
 import io.syn443.recovery.LocalTrialLifecycle.End
 import io.syn443.recovery.LocalTrialLifecycle.Phase
 import io.syn443.recovery.LocalTrialLifecycle.Record
@@ -29,6 +30,7 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
     private var cancels = 0
     private var returned: ByteArray? = null
     var confirmed = true
+    var reserve: (Request) -> Unit = {}
     var receive: (Request) -> ByteArray? = { f.service.reply().body }
     var onCancel: () -> Unit = {}
 
@@ -57,6 +59,7 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
         assertEquals(mapOf("Accept" to "application/jose", "Cache-Control" to "no-store"), r.headers)
         assertEquals(f.elapsed, r.startedMs)
         assertTrue(r.deadlineMs - r.startedMs in 1L..20_000L && r.deadlineMs <= trialDeadline)
+        reserve(r)
         RunningTrialDispatch.isolatedForTest(r,
             begin = {
                 assertTrue(startConfirmed)
@@ -181,6 +184,56 @@ class RunningTrialProofTest {
             assertTrue(offset in 1 until body.size)
             body[offset] = if (body[offset] == 'A'.code.toByte()) 'B'.code.toByte() else 'A'.code.toByte()
             receive = { body }
+        }
+    }
+
+    @Test fun runningProofAcceptsBoundedClockDrift() {
+        Fixture().use { f ->
+            val session = f.start()
+            f.service.runningHash = f.evidence.candidateContentHash
+            val deadline = session.trialWindow.trialDeadlineMs
+            f.elapsed = deadline - 20_000L
+            val initial = f.fresh()
+            val clock = TrustedTime(f.boot, f.elapsed, initial.lowerMs, initial.upperMs)
+            fun advance(byMs: Long) {
+                f.elapsed = initial.elapsedMs + byMs
+                f.clockOffset = clock.window(f.boot, f.elapsed).upperMs - (initial.upperMs + byMs)
+            }
+
+            val check = RunningCheck(f, session).apply {
+                reserve = { request ->
+                    assertEquals(deadline - 4L, request.deadlineMs)
+                    advance(5_000L)
+                    assertEquals(1L, f.clockOffset)
+                }
+                receive = { request ->
+                    advance(19_995L)
+                    assertEquals(4L, f.clockOffset)
+                    assertEquals(request.deadlineMs - 1L, f.elapsed)
+                    assertEquals(f.permit.trialUntilMs - 1L, f.fresh().upperMs)
+                    f.service.reply().body
+                }
+            }
+            assertTrue(check.exchange())
+            check.checkCalls()
+            assertEquals(Phase.TESTING, session.phase)
+            assertNull(session.end)
+            assertEquals(deadline, session.trialWindow.trialDeadlineMs)
+            noRetry(f, session)
+        }
+    }
+
+    @Test fun runningProofRejectsEarlierProjectedCutoff() {
+        reject(End.MANAGEMENT_LOST) { f ->
+            f.elapsed = trialDeadline - 20_000L
+            receive = { request ->
+                f.elapsed += 5_000L
+                f.clockOffset = 5L
+                val remaining = f.permit.trialUntilMs - f.fresh().upperMs
+                assertTrue(remaining > 0L && f.elapsed < request.deadlineMs)
+                assertEquals(request.deadlineMs - 1L, f.elapsed + remaining)
+                f.service.reply().body
+            }
         }
     }
 

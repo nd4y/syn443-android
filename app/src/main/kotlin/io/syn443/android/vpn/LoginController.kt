@@ -1796,7 +1796,46 @@ class LoginController private constructor(private val context:android.app.Applic
             }}
         }
     }
-    fun recover() {submit {
+    // Only the first restore of the process can race an uninitialized
+    // assignment cache. Signal before remote work, or at a terminal failure.
+    private val initialAssignment = LocalTrialRestart.Startup { recover() }
+    internal fun recoverOnStartup() = initialAssignment.begin()
+    internal fun awaitTrialAssignment(
+        entry: LocalTrialJournal.Entry, generation: Long, attached: () -> Boolean,
+    ): Boolean {
+        val epoch = commandEpoch
+        val store = state()
+        return LocalTrialRestart.awaitAssignment(entry, {
+            attached() && commandEpoch == epoch && LifecycleAccess.unlocked(context) &&
+                io.syn443.recovery.Recovery.current(store.checkpoint(), generation)
+        }, ::boot, ::elapsed, initialAssignment::await)
+    }
+
+    fun recover() { submit {
+        try {
+            recoverLogin()
+        } finally {
+            initialAssignment.settled()
+        }
+    } }
+
+    /** A validated startup record only defers a remote refresh. It grants
+     * no policy authority. The ordinary assignment must still be verified
+     * locally, and the trial worker independently reopens both journals. */
+    private fun recoveringLocalTrial(s: LoginIntent): Boolean {
+        if (namespace != "device-login-v1" || s.phase != LoginPhase.POLICY_CACHED || !s.maybeRegistered)
+            return false
+        return runCatching {
+            val entry = LocalTrialJournal.open(context)?.read() ?: return@runCatching false
+            val window = entry.binding.verifiedWindow
+            entry.record == io.syn443.recovery.LocalTrialLifecycle.Record.CANDIDATE_CLAIMED &&
+                s.policyHash == entry.binding.baselineEnvelopeHash && window.boot == boot() &&
+                elapsed() in entry.lastElapsedMs until window.restoreDeadlineMs &&
+                state().checkpoint().desiredOn
+        }.getOrDefault(false)
+    }
+
+    private fun recoverLogin() {
         selectedEntry=null
         configured=runCatching {
             bootstrap()
@@ -1823,7 +1862,7 @@ class LoginController private constructor(private val context:android.app.Applic
                         if(runCatching { noVpn() }.isFailure)false
                         else { reauthenticate(s);true }
                     }
-                })return@submit
+                })return
         }
         if(s.generation>0 && s.phase==LoginPhase.RETIRING)synchronized(commands) {
             current(s)
@@ -1833,9 +1872,9 @@ class LoginController private constructor(private val context:android.app.Applic
             LoginPhase.SIGNED_OUT->Unit
             LoginPhase.RETIRING->retire(s)
             LoginPhase.RESERVED->if(s.method=="invite"){val retired=commit(s,LoginRecovery.cancel(s,s.generation));retire(retired)}else prepareBrowser(s,bootstrap())
-            else->resumeWorker(s)
+            else->resumeWorker(s, restoringTrial = recoveringLocalTrial(s))
         }
-    }}
+    }
     fun start(expectedGeneration:Long) {
         val epoch=synchronized(commands) {
             val s=journal.snapshot()
@@ -3849,7 +3888,8 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    private fun resumeWorker(initial:LoginIntent, retryPath: RefreshPath? = null, observeOverlay:Boolean=false) {
+    private fun resumeWorker(initial:LoginIntent, retryPath: RefreshPath? = null, observeOverlay:Boolean=false,
+                             restoringTrial:Boolean=false) {
         var s=initial
         if(s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.ENROLLING))lastAssignmentFetch=elapsed()
         val p=payload(s)
@@ -3868,10 +3908,14 @@ class LoginController private constructor(private val context:android.app.Applic
                     val selected=checkNotNull(journal.readAssignmentWithExpiry(s))
                     val prepared=assignedRuntime.prepare(s,p,selected.state,subscriptionUntilMs=selected.subscriptionUntilMs)
                     synchronized(commands) {current(s);assignedRuntime.publish(prepared)}
+                    initialAssignment.settled()
                     policyChanged()
                 }
             }
         }
+        // A pending restore must not depend on a working network. Normal
+        // assignment polling resumes under service ownership after recovery.
+        if (restoringTrial) return
         // Keep the installed same-boot permit under its own deadline. The
         // immutable stale record also forbids session replay after recreation.
         if(refreshReplayExpired(s)) {

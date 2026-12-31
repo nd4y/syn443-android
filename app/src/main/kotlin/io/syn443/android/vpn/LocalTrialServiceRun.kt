@@ -30,7 +30,9 @@ internal class LocalTrialServiceRun private constructor(
                 { service.localTrialPoint(this, saved.verifiedWindow.restoreDeadlineMs) }, ::attached)
 
         fun inspect(journal: LocalTrialJournal): LocalTrialRestart.Result<DispatchReceipt> =
-            LocalTrialRestart.inspect(journal) { saved -> frame(saved, null) }
+            LocalTrialRestart.inspect(journal, { entry ->
+                LoginController.get(service).awaitTrialAssignment(entry, generation, ::attached)
+            }) { saved -> frame(saved, null) }
     }
 
     val hash: String get() = grant.permit.candidateContentHash
