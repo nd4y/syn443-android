@@ -497,6 +497,16 @@ class ControlProvider : ContentProvider() {
                         route?.service?.let {putBundle("selection",it.extras())}
                     }
                 }
+                "admin-local-trial-progress" -> {
+                    require(caller == Process.myUid() && arg == null)
+                    val input = requireNotNull(extras)
+                    require(input.keySet() == setOf("generation", "owner"))
+                    val generation = input.getLong("generation", -1)
+                    require(generation in 0L..9_007_199_254_740_991L)
+                    val owner = requireNotNull(input.getBinder("owner"))
+                    val phase = AdminController.get(context).trialProgress(generation, owner)
+                    return Bundle().apply { putBoolean("ok", true); putInt("stage", phase) }
+                }
                 "admin-local-trial-prepare", "admin-local-trial-confirm" -> {
                     require(caller == Process.myUid())
                     val controller = AdminController.get(context)

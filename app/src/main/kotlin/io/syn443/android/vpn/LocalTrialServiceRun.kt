@@ -18,7 +18,11 @@ internal class LocalTrialServiceRun private constructor(
     /** This identity is shared with the controller only. It stays valid
      * across both native retirements. Permission to try a path is separate
      * from the independently verified authority to restore the baseline. */
-    class Controller(val service: TunnelService, val generation: Long) {
+    class Controller(
+        val service: TunnelService,
+        val generation: Long,
+        val progress: LocalTrialProgress? = null,
+    ) {
         fun attached() = service.trialControllerAttached(this)
 
         fun frame(saved: LocalTrialJournal.Binding, grant: LocalTrialServiceGrant?) =

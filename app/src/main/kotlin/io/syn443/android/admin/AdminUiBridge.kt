@@ -9,6 +9,7 @@ import io.syn443.android.vpn.AdminReturnRoute
 import io.syn443.android.vpn.AdminServiceEntry
 import io.syn443.android.vpn.AdminTrialRequest
 import io.syn443.android.vpn.AdminTrialReply
+import io.syn443.android.vpn.LocalTrialProgress
 import io.syn443.android.vpn.serviceAdminSelection
 import io.syn443.identity.AdminPublicationDelta
 import io.syn443.policy.Canonical
@@ -125,6 +126,14 @@ internal fun adminErrorText(code:String)=when(code.uppercase(Locale.ROOT)) {
     else->"Данные временно недоступны. Обновите состояние и повторите попытку."
 }
 
+/** A missing grant is an explicit end of the visit, not a stale phase. */
+internal fun readTrialProgress(value: Bundle): LocalTrialProgress.State {
+    if (value.keySet() != setOf("ok", "stage") || !value.getBoolean("ok"))
+        throw AdminUiFailure("UNAVAILABLE")
+    return LocalTrialProgress.State.decode(value.getInt("stage", 0))
+        ?: throw AdminUiFailure("REVIEW_EXPIRED")
+}
+
 internal interface AdminUiBridge {
     suspend fun status():AdminUiStatus
     suspend fun login(generation:Long):Boolean
@@ -150,6 +159,7 @@ internal interface AdminUiBridge {
     suspend fun reviewLocalTrial(
         generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
     ): AdminTrialReply = AdminTrialReply.checked(checkLocalTrial(generation, review, owner))
+    suspend fun trialProgress(generation: Long, owner: AdvisoryScreen): LocalTrialProgress.State? = null
     suspend fun confirmLocalTrial(
         generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
     ): Boolean = false
@@ -466,6 +476,14 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
         generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
     ): AdminTrialReply = trialReply(generation, review, owner, false, AdminTrialReply.MAX_BYTES) { bytes ->
         AdminTrialReply.decode(bytes, SystemClock.elapsedRealtime())
+    }
+
+    override suspend fun trialProgress(generation: Long, owner: AdvisoryScreen): LocalTrialProgress.State? {
+        if (service != null || !owner.active || generation !in 0L..9_007_199_254_740_991L) return null
+        val input = Bundle().apply { putLong("generation", generation); putBinder("owner", owner.token) }
+        val value = rpc("admin-local-trial-progress", extras = input)
+        if (!owner.active) return null
+        return readTrialProgress(value)
     }
 
     override suspend fun confirmLocalTrial(

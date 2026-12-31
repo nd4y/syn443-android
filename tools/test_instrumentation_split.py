@@ -124,6 +124,14 @@ EDITOR_METHODS = {
         'trialRouteRejectedConfirmationImmediatelyReleasesOwner',
         'trialRouteRevokesUnconfirmedOfferAcrossFocusLossAndPause',
         'trialRouteFocusLossDuringCheckRetiresADeferredOffer',
+        'trialProgressRestoresAcrossFirstDeadlineWithoutPublishing',
+        'trialProgressShowsUnverifiedAndStopsPolling',
+        'trialProgressRejectsLateReplyAfterFocusLoss',
+        'trialProgressExpiresAtOriginalReviewAndRejectsLateSuccess',
+        'trialProgressExpiresAtEarlierRestoreCutoff',
+        'trialProgressRejectsChangedGeneration',
+        'trialProgressDoesNotExtendALateConfirmation',
+        'trialRouteRevokesOfferWhenPublicationDialogLosesFocus',
     ),
     'io.syn443.android.AdminTrialConsentTest': (
         'trialOfferNeedsVerifiedCurrentReviewAndBothTimeBounds',
@@ -227,8 +235,8 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual(51, len(admin_ui))
         self.assertEqual({identity for identity in observed if identity[0] in UI_CLASSES}, admin_ui)
         self.assertEqual(EDITOR_OWNERS, EDITOR_UI_CLASSES)
-        self.assertEqual(dict(zip(EDITOR_OWNERS, (18, 3, 8, 4), strict=True)), EDITOR_UI_COUNTS)
-        self.assertEqual(33, len(editor_ui))
+        self.assertEqual(dict(zip(EDITOR_OWNERS, (18, 3, 16, 4), strict=True)), EDITOR_UI_COUNTS)
+        self.assertEqual(sum(EDITOR_UI_COUNTS.values()), len(editor_ui))
         self.assertEqual(EDITOR_CASES, editor_ui)
         self.assertEqual(4, len(set(INVITE_OWNERS)))
         self.assertEqual(INVITE_OWNERS, INVITATION_CLASSES)

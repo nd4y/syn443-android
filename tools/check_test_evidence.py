@@ -2107,6 +2107,28 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.AdminTrialRouteTest", "trialRouteRejectedConfirmationImmediatelyReleasesOwner"),
         ("io.syn443.android.AdminTrialRouteTest", "trialRouteRevokesUnconfirmedOfferAcrossFocusLossAndPause"),
         ("io.syn443.android.AdminTrialRouteTest", "trialRouteFocusLossDuringCheckRetiresADeferredOffer"),
+        ("io.syn443.android.LocalTrialProgressTest", "trialStatusCodesAreClosedAndDoNotConferSuccess"),
+        ("io.syn443.android.LocalTrialProgressTest", "routeProofAndRestorationHaveDifferentMilestones"),
+        ("io.syn443.android.LocalTrialProgressTest", "failedCandidateCanReturnWithoutClaimingRouteProof"),
+        ("io.syn443.android.LocalTrialProgressTest", "interruptedBaselineNeverAcceptsLateProofOrSuccess"),
+        ("io.syn443.android.LocalTrialProgressTest", "trialReadbackIsPrivateToOneBinderAndGeneration"),
+        ("io.syn443.android.LocalTrialProgressTest", "staleTimeoutCannotClearASecondTrialVisit"),
+        ("io.syn443.android.LocalTrialProgressTest", "readbackEndsAtExpiryOrReversedClockWithoutExtendingTrial"),
+        ("io.syn443.android.LocalTrialProgressTest", "finalRestoreCheckSamplesTimeAfterOwnerPersistence"),
+        ("io.syn443.android.LocalTrialProbeAdmissionTest", "threeTrialChecksWaitForSharedSpacingWithoutReplay"),
+        ("io.syn443.android.LocalTrialProbeAdmissionTest", "rejectedReservationIsNeverRepeated"),
+        ("io.syn443.android.LocalTrialProbeAdmissionTest", "focusOrOwnerLossStopsBeforeReservation"),
+        ("io.syn443.android.LocalTrialProbeAdmissionTest", "expiredOrReversedClockCannotReserve"),
+        ("io.syn443.android.LocalTrialProbeAdmissionTest", "staleAssignmentAfterWaitCannotSpendQuota"),
+        ("io.syn443.android.LocalTrialProbeAdmissionTest", "unavailableBudgetAndInterruptedWaitStayBounded"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressRestoresAcrossFirstDeadlineWithoutPublishing"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressShowsUnverifiedAndStopsPolling"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressRejectsLateReplyAfterFocusLoss"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressExpiresAtOriginalReviewAndRejectsLateSuccess"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressExpiresAtEarlierRestoreCutoff"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressRejectsChangedGeneration"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialProgressDoesNotExtendALateConfirmation"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteRevokesOfferWhenPublicationDialogLosesFocus"),
         ("io.syn443.android.LocalTrialServiceViewTest", "signedWitnessBuildsFreshEvidenceBeforeAndAfterRetirement"),
         ("io.syn443.android.LocalTrialServiceViewTest", "ordinaryRecoveryNeedsNoSessionOrRunningOwner"),
         ("io.syn443.android.LocalTrialServiceViewTest", "trialLossOrExceptionKeepsOnlyOrdinaryAuthority"),
@@ -2195,7 +2217,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 170}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 192}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

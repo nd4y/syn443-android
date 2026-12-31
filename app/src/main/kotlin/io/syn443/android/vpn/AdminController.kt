@@ -142,6 +142,7 @@ internal class AdminController private constructor(private val context:Applicati
     private var retirementRequested=false
     private var retirementPhase=Phase.REAUTHENTICATE
     private var retirementReason="REAUTHENTICATE"
+    private val trialObservation = AdminTrialObservation()
     private val pendingTrial = AdminTrialPending<LocalTrialOffer>(::elapsed)
     private val offerTimer = java.util.concurrent.atomic.AtomicReference<Any?>()
     init {enqueue {recover()}}
@@ -1021,6 +1022,40 @@ internal class AdminController private constructor(private val context:Applicati
     private fun clearPendingTrial() {
         offerTimer.set(null)
         pendingTrial.clear()
+        trialObservation.clear()
+    }
+
+    // The remaining state has no credential or material for a second launch.
+    // The UI can only read the phase while this same signed-in visit is live.
+    internal fun trialProgress(expected: Long, screen: IBinder): Int {
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return 0
+        return synchronized(commands) {
+            val current = owner?.session ?: return@synchronized 0
+            val at = elapsed()
+            if (retirementRequested || phase != Phase.AUTHENTICATED || generation != expected ||
+                owner?.generation != expected || at < 0 || at >= current.accessUntilElapsedMs ||
+                at >= current.sessionUntilElapsedMs) return@synchronized 0
+            trialObservation.read(screen, expected, at)?.code ?: 0
+        }
+    }
+
+    private fun observeTrial(
+        request: AdminTrialRequest, screen: IBinder, restoreUntil: Long,
+        start: (LocalTrialProgress) -> Boolean,
+    ): Boolean {
+        val progress = LocalTrialProgress()
+        val at = elapsed()
+        val cutoff = minOf(request.deadline, restoreUntil)
+        if (!trialObservation.register(screen, request.generation, at, cutoff, progress)) return false
+        var sent = false
+        try {
+            // A timer may clear only its own attempt and owns no credential.
+            if (!uiDeadline.postDelayed({ trialObservation.clear(progress) }, cutoff - at)) return false
+            sent = start(progress)
+            return sent
+        } finally {
+            if (!sent) trialObservation.clear(progress)
+        }
     }
 
     private fun unlockedTrial(screen: AdminTrialScreen) = screen.current() &&
@@ -1101,7 +1136,10 @@ internal class AdminController private constructor(private val context:Applicati
                                     val generation = StateStore.get(context).checkpoint().generation
                                     val service = LifecycleAccess.localRouteOwner(generation)
                                     service != null && unlockedTrial(screen) && trial.current() &&
-                                        service.acceptLocalTrial(generation, trial, value, input, confirmed = true)
+                                        observeTrial(request, owner, value.original.verifiedWindow.restoreDeadlineMs) { progress ->
+                                            service.acceptLocalTrial(generation, trial, value, input, confirmed = true,
+                                                progress = progress)
+                                        }
                                 }
                                 if (!unlockedTrial(screen)) throw AdminException(AdminFailure.CANCELLED)
                                 AdminTrialRequest.result(accepted)

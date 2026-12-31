@@ -45,6 +45,7 @@ import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class AdminActivity:ComponentActivity() {
@@ -192,22 +193,56 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
             model = model.copy(working = false, editor = model.editor?.withBusy(false))
         }
     }
-    fun expireTrial() {
+    fun expireTrial(expired: Boolean = true) {
         clearTrial()
         val editor = model.editor ?: return
-        if (editor.canCheckLocalTrial) model = model.copy(editor = editor.withoutTrialReview())
+        if (editor.canCheckLocalTrial) model = model.copy(editor = editor.withoutTrialReview(expired))
     }
     trialVisit?.let { active ->
         SideEffect {
-            if (trialVisit === active && (!active.sameReview(model.editor) || model.comparison != null ||
-                    model.status.phase != AdminUiPhase.AUTHENTICATED)) clearTrial()
+            if (trialVisit === active) {
+                if (!active.sameReview(model.editor) || model.comparison != null ||
+                    model.status.phase != AdminUiPhase.AUTHENTICATED) clearTrial()
+                else if (!active.current(model, foregroundSession, resumedVisit, readClock())) expireTrial()
+            }
         }
-        val cutoff = active.offer?.let { minOf(it.untilElapsedMs, active.deadline) } ?: active.deadline
+        val cutoff = active.cutoff
         LaunchedEffect(active, cutoff) {
             val remaining = cutoff - readClock()
             if (remaining > 0) delay(remaining)
-            if (trialVisit === active) {
+            // A confirmation may have been accepted before this timer's cancellation.
+            if (trialVisit === active && active.cutoff == cutoff) {
                 if (active.sameReview(model.editor)) expireTrial() else clearTrial()
+            }
+        }
+        val document = model.editor
+        if (active.status == AdminTrialStatus.SUBMITTED && active.progress?.terminal != true &&
+            document != null && !document.busy && !model.working &&
+            androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) {
+            LaunchedEffect(active, document, trialWindow) {
+                fun bound() = isActive && trialVisit === active && visible && !bridge.servicePortal &&
+                    model.editor === document && model.comparison == null && invitationVisit == null &&
+                    !model.working && !model.status.busy && trialWindow.isAttachedToWindow &&
+                    trialWindow.hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    active.current(model, foregroundSession, resumedVisit, readClock())
+                try {
+                    active.observeProgress(bridge, { readClock() }, ::bound)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    val code = (error as? AdminUiFailure)?.code
+                    if (code != null && endsAdminVisit(code) && bound()) {
+                        clearTrial()
+                        recentInvitation.clear()
+                        model = if (code == "SERVICE_CHANGED")
+                            AdminUiModel(status = AdminUiStatus(phase = AdminUiPhase.UNAVAILABLE, reason = code))
+                        else AdminUiModel(
+                            status = model.status.copy(phase = AdminUiPhase.REAUTHENTICATE, busy = false, reason = code),
+                            message = adminErrorText(code))
+                    }
+                }
+                if (isActive && trialVisit === active && model.editor === document && active.progress?.terminal != true)
+                    expireTrial()
             }
         }
     }
@@ -397,9 +432,9 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
         review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="",initialDraft:AdminInitialDraft?=null) {
         val captured=model.editor?:return
         val visit = resumedVisit
-        if (trialVisit?.inFlight == true) return
-        if (kind == io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH && trialVisit?.status in
-            setOf(AdminTrialStatus.SUBMITTED, AdminTrialStatus.REJECTED)) return
+        if (trialVisit?.inFlight == true || trialVisit?.status == AdminTrialStatus.SUBMITTED) return
+        if (kind == io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH &&
+            trialVisit?.status == AdminTrialStatus.REJECTED) return
         if (kind == io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH && captured.canCheckLocalTrial &&
             (captured.reviewBinding != review || captured.reviewDeadlineElapsed != deadline ||
                 readClock() !in 0L until deadline || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
@@ -1288,8 +1323,9 @@ private fun endsAdminVisit(code: String): Boolean = when (code) {
                 checkNotNull(trialVisit).status
             else -> AdminTrialStatus.HIDDEN
         },
-        trialOffer = offer, endTrialVisit = {
-            if (activeTrial != null && activeTrial === trialVisit) expireTrial()
+        trialOffer = offer, trialProgress = activeTrial?.progress, endTrialVisit = {
+            if (activeTrial != null && activeTrial === trialVisit)
+                expireTrial(expired = activeTrial.progress?.terminal != true)
         },
         promotion=model.promotion,promotionError=model.promotionError,promotionDraftStatus=model.promotionDraftStatus,promotionSealBinding=model.promotionSealBinding)
     }
