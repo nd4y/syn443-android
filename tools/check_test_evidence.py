@@ -3681,6 +3681,10 @@ if mode == 'emulator':
             'elapsedRollbackAndTheOriginalStartDeadlineFailClosed',
         },
         'LocalOrderedDnsTest': {
+            'tlsProjectionDistinguishesApexFromChildren',
+            'tlsProjectionChecksNestedNamesAcrossWifiScopes',
+            'tlsProjectionRejectsOpaqueInterceptionBeforePrivateFinal',
+            'tlsProjectionKeepsUnconditionalPrivateFallbackAndSourcePriority',
             'rejectsNetBirdDnsShadowAcrossNamesAndSuffixes',
             'keepsNetBirdDnsLabelAndApexBoundaries',
             'checksNetBirdDnsOnlyOnSharedWifiScopes',
@@ -3712,6 +3716,7 @@ if mode == 'emulator':
             'replyPathsFitAllRulesAndDefaultAtMaximumCounts',
         },
         'LocalRouteControlsTest': {
+            'ssidDnsConflictExplainsWhyTlsIsUnavailableUntilRefresh',
             'localActivityWithoutWindowKeepsOnlyCumulativeCounts',
             'localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals',
             'localActivityExpiredMarkReturnsToExplanationFromLastRule',
@@ -3863,6 +3868,10 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'ssidOnlyMeshZoneKeepsOriginalOrderAndRejectsTls',
+            'meshFinalCannotHideInterceptionAfterWifiRulesDrop',
+            'unconditionalMeshSuffixProtectsTlsBeforeAndAfterProof',
+            'meshFinalProtectsTlsWithoutMatchingFallbackRules',
             'meshPreviewTracksPreparedPeerAndRejectsChangedRegistration',
             'preparedTransferReachesPackagedEngineOnBothNetworks',
             'importedMeshSelectorWarnsAcrossManualSelections',

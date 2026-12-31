@@ -1201,6 +1201,64 @@ class LocalRouteControlsTest {
         ui.onNodeWithTag(udp).assertDoesNotExist()
     }
 
+    @Test fun ssidDnsConflictExplainsWhyTlsIsUnavailableUntilRefresh() {
+        val blockedDigest = "d".repeat(64)
+        val safeDigest = "e".repeat(64)
+        val requests = mutableListOf<String>()
+        var conflict = true
+        var mode = "ssid"
+        ui.setContent {
+            Syn443Theme {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    LocalRouteControls(Uri.EMPTY, current = true, generation = 7L,
+                        desiredOn = false, revision = blockedDigest,
+                        subscriptionCall = { action, extras ->
+                            requests.add(action)
+                            if (action == "state") {
+                                assertNull(extras)
+                            } else {
+                                assertEquals("home", action)
+                                assertFalse(conflict)
+                                assertEquals("ssid", mode)
+                                val args = checkNotNull(extras)
+                                assertEquals(setOf("digest", "mode"), args.keySet())
+                                assertEquals(safeDigest, args.getString("digest"))
+                                assertEquals("tls", args.getString("mode"))
+                                mode = "tls"
+                            }
+                            JSONObject().put("ok", true).put("available", true).put("installed", true)
+                                .put("writable", true).put("active", false)
+                                .put("digest", if (conflict) blockedDigest else safeDigest)
+                                .put("hasHome", true).put("homeMode", mode)
+                                .put("tlsAvailable", !conflict).put("tlsDnsConflict", conflict)
+                        }, legacyImport = { fail("unexpected import") })
+                }
+            }
+        }
+        val warning = ui.onNodeWithTag("local-routes-tls-dns-conflict")
+        val tls = ui.onNodeWithTag("local-routes-tls")
+        ui.onNodeWithText("Определение по имени Wi-Fi").assertExists()
+        tls.assertDoesNotExist()
+        warning.performScrollTo().assertIsDisplayed().assertHasNoClickAction()
+            .assertTextContains("правило DNS для имён NetBird без условия по Wi-Fi", substring = true)
+            .performTouchInput { click() }
+        ui.runOnIdle {
+            assertEquals(listOf("state"), requests)
+            conflict = false
+        }
+        ui.onNodeWithTag("local-routes-refresh").performScrollTo().performClick()
+        tls.performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        warning.assertDoesNotExist()
+        ui.onNodeWithText("Определение по имени Wi-Fi").assertExists()
+        ui.runOnIdle { assertEquals(listOf("state", "state"), requests) }
+        tls.performClick()
+        ui.onNodeWithText("Способ определения домашней сети сохранён.").assertExists()
+        ui.onNodeWithText("Проверка домашнего сервера по TLS").assertExists()
+        tls.assertDoesNotExist()
+        warning.assertDoesNotExist()
+        ui.runOnIdle { assertEquals(1, requests.count { it == "home" }) }
+    }
+
     @Test fun manualGroupSelectionRejectsOldVisitsAndLateOwnerReplies() {
         val visit = mutableStateOf(Any())
         val generation = mutableStateOf(7L)

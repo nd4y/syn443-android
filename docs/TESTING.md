@@ -2213,6 +2213,15 @@ network epochs. Virtual time and explicit queues make the ordering repeatable.
 
 ## NetBird and Wi-Fi route overlap
 
+The DNS check evaluates both first-match orders. It checks every private
+name and suffix on its original SSIDs. Before enabling home TLS verification
+it also checks the rules that remain when Wi-Fi exceptions are removed.
+Private names still need a guaranteed NetBird resolver during this interval.
+A physical fallback or a possible public interception prevents switching to
+TLS. SSID-only profiles keep their original ordering. The UI explains the
+conflict and rechecks the current selection when the profile changes.
+The nine additional local route tests run on all three emulator versions.
+
 For NB-07, Android checks the declared NetBird IPv4 destinations against the
 selected Wi-Fi interface before dispatching the engine. Link changes while
 binding or running repeat the comparison with the current network epoch.

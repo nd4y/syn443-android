@@ -5,6 +5,7 @@ import io.syn443.android.vpn.LocalRoutePlan
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -156,6 +157,61 @@ class LocalOrderedDnsTest {
         validate(document().withRules(early, mesh))
         hosts.put(2047, "host.n2047.$zone")
         rejectRules(early, mesh)
+    }
+
+    @Test fun tlsProjectionDistinguishesApexFromChildren() {
+        val zone = "mesh.example.invalid"
+        val children = rule("mesh-dns", "domain_suffix", ".$zone")
+        val apex = rule("physical", "domain", zone)
+        assertTrue(validate(document().withRules(
+            rule("mesh-dns", "domain_suffix", ".$zone").onWifi(), apex, children)))
+        assertFalse(validate(document().withRules(
+            rule("mesh-dns", "domain_suffix", zone).onWifi(), apex, children)))
+        assertFalse(validate(document().withRules(
+            rule("mesh-dns", "domain_suffix", ".$zone").onWifi(), rule("mesh-dns", "domain", zone))))
+    }
+
+    @Test fun tlsProjectionChecksNestedNamesAcrossWifiScopes() {
+        val zone = "mesh.example.invalid"
+        val host = "nas.lab.$zone"
+        val mesh = rule("mesh-dns", "domain_suffix", zone).onWifi().put("wifi_ssid", array("Lab 2"))
+        val physical = rule("physical", "domain", host)
+        val dns = document().put("final", "mesh-dns")
+        // The exception on another SSID disappears too. A permanent exception survives.
+        assertTrue(validate(dns.withRules(rule("physical", "domain", host).onWifi(), mesh)))
+        assertFalse(validate(dns.withRules(mesh, physical)))
+        assertFalse(validate(dns.withRules(mesh, rule("wire", "domain_suffix", ".lab.$zone"))))
+        assertTrue(validate(dns.withRules(mesh, rule("wire", "domain_suffix", "other$zone"))))
+    }
+
+    @Test fun tlsProjectionRejectsOpaqueInterceptionBeforePrivateFinal() {
+        val host = "nas.mesh.example.invalid"
+        val mesh = rule("mesh-dns", "domain", host).onWifi()
+        for (wide in listOf(rule("named", "rule_set", "names"), rule("boot", "outbound", "any"))) {
+            val dns = document().put("final", "mesh-dns")
+            assertFalse(validate(dns.withRules(mesh, wide)))
+            assertTrue(validate(dns.withRules(mesh, rule("mesh-dns", "domain_suffix", "mesh.example.invalid"), wide)))
+            // An opaque private rule cannot guarantee protection for every query.
+            assertFalse(validate(document().withRules(mesh, wide.put("server", "mesh-dns"))))
+        }
+    }
+
+    @Test fun tlsProjectionKeepsUnconditionalPrivateFallbackAndSourcePriority() {
+        val zone = "mesh.example.invalid"
+        val host = "nas.$zone"
+        val mesh = rule("mesh-dns", "domain", host).onWifi()
+        val physical = rule("physical", "domain", host)
+        assertFalse(validate(document().withRules(mesh)))
+        assertTrue(validate(document().withRules(mesh).put("final", "mesh-dns")))
+        assertFalse(validate(document().withRules(mesh, physical)))
+        val guarded = document().withRules(mesh, rule("mesh-dns", "domain_suffix", zone), physical)
+        val source = guarded.toString()
+        assertTrue(validate(guarded))
+        assertEquals(source, guarded.toString())
+        // An invalid source must still throw, even when removing the exception would hide the conflict.
+        rejectRules(rule("physical", "domain_suffix", zone), mesh)
+        // An unsafe apex projection must not short-circuit validation of the children.
+        rejectRules(rule("physical", "domain_suffix", ".$zone"), rule("mesh-dns", "domain_suffix", zone).onWifi())
     }
 
     @Test fun validatesMixedServersAndKeepsOrderedSourceUnchanged() {

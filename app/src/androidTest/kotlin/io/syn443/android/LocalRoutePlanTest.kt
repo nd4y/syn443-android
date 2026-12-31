@@ -676,6 +676,97 @@ class LocalRoutePlanTest {
         }
     }
 
+    private fun scopedMeshDns(finalServer: String = "physical") = document().also { source ->
+        source.getJSONArray("outbounds").getJSONObject(6).put("default", "lan")
+        val dns = source.getJSONObject("dns").put("final", finalServer)
+        dns.getJSONArray("rules").getJSONObject(2)
+            .put("network_type", array("wifi")).put("wifi_ssid", array("Example"))
+    }
+
+    private fun assertMeshDnsProjection(
+        source: JSONObject, plan: LocalRoutePlan, verified: Boolean, vararg positions: Int,
+    ) {
+        val original = source.getJSONObject("dns")
+        val rules = original.getJSONArray("rules")
+        val expected = JSONArray()
+        for (index in positions) expected.put(rules.getJSONObject(index))
+        val routes = if (plan.homeMode == "tls" && !verified) listOf(0, 1, 2, 3, 5, 6, 7) else (0..7).toList()
+        assertEquals(1, plan.positions().getInt("6"))
+        for (cellular in listOf(false, true)) {
+            var origins = intArrayOf()
+            val rendered = plan.render(root, cellular, verified, plan.resolve({ 12001 })) { origins = it }
+            assertEquals(routes, origins.toList())
+            val dns = rendered.getJSONObject("dns")
+            assertTrue(dns.getString("final") == original.getString("final"))
+            assertTrue(dns.getJSONArray("rules").toString() == expected.toString())
+        }
+    }
+
+    private fun assertMeshDnsConflict(source: JSONObject): LocalRoutePlan {
+        val raw = source.toString()
+        val plan = LocalRoutePlan.parse(raw)
+        assertTrue(plan.matches("Example") && plan.proof != null && plan.homeMode == "ssid")
+        val summary = plan.describe()
+        assertTrue(summary.opt("tlsAvailable") == false && summary.opt("tlsDnsConflict") == true)
+        val strict = JSONObject(raw)
+        strict.getJSONObject("local_routes").put("home_mode", "tls")
+        val switched = assertThrows(IllegalArgumentException::class.java) { plan.home("tls") }
+        val imported = assertThrows(IllegalArgumentException::class.java) { LocalRoutePlan.parse(strict.toString()) }
+        for (error in listOf(switched, imported)) {
+            assertTrue(error.message == "invalid_local_route_document")
+            assertNull(error.cause)
+        }
+        assertTrue(plan.raw == raw && plan.homeMode == "ssid")
+        return plan
+    }
+
+    @Test fun ssidOnlyMeshZoneKeepsOriginalOrderAndRejectsTls() {
+        val source = scopedMeshDns()
+        val plan = assertMeshDnsConflict(source)
+        assertMeshDnsProjection(source, plan, false, 0, 1, 2)
+        assertMeshDnsProjection(source, plan, true, 0, 1, 2)
+        // A leading dot protects children but leaves the private apex uncovered.
+        source.getJSONObject("dns").getJSONArray("rules").put(JSONObject()
+            .put("domain_suffix", array(".mesh.example.invalid")).put("server", "overlay"))
+        assertMeshDnsProjection(source, assertMeshDnsConflict(source), false, 0, 1, 2, 3)
+    }
+
+    @Test fun meshFinalCannotHideInterceptionAfterWifiRulesDrop() {
+        val source = scopedMeshDns("overlay")
+        // The Wi-Fi suffix wins on the source network. Removing it exposes a
+        // specific child to the physical resolver before dns.final is reached.
+        source.getJSONObject("dns").getJSONArray("rules").put(JSONObject()
+            .put("domain", array("nas.mesh.example.invalid")).put("server", "physical"))
+        assertMeshDnsProjection(source, assertMeshDnsConflict(source), false, 0, 1, 2, 3)
+    }
+
+    @Test fun unconditionalMeshSuffixProtectsTlsBeforeAndAfterProof() {
+        val source = scopedMeshDns()
+        val rules = source.getJSONObject("dns").getJSONArray("rules")
+        rules.getJSONObject(2).put("domain_suffix", array("lab.mesh.example.invalid"))
+        rules.put(JSONObject().put("domain_suffix", array("mesh.example.invalid")).put("server", "overlay"))
+        val plan = LocalRoutePlan.parse(source.toString())
+        val summary = plan.describe()
+        assertTrue(summary.opt("tlsAvailable") == true && !summary.optBoolean("tlsDnsConflict"))
+        val strict = plan.home("tls")
+        assertEquals("tls", strict.homeMode)
+        assertMeshDnsProjection(source, strict, false, 1, 3)
+        assertMeshDnsProjection(source, strict, true, 0, 1, 2, 3)
+        assertMeshDnsProjection(source, strict.home("ssid"), false, 0, 1, 2, 3)
+    }
+
+    @Test fun meshFinalProtectsTlsWithoutMatchingFallbackRules() {
+        val source = scopedMeshDns("overlay")
+        source.getJSONObject("local_routes").put("home_mode", "tls")
+        val strict = LocalRoutePlan.parse(source.toString())
+        val summary = strict.describe()
+        assertTrue(summary.opt("tlsAvailable") == true && !summary.optBoolean("tlsDnsConflict"))
+        assertEquals("tls", strict.homeMode)
+        assertMeshDnsProjection(source, strict, false, 1)
+        assertMeshDnsProjection(source, strict, true, 0, 1, 2)
+        assertMeshDnsProjection(source, strict, false, 1)
+    }
+
     @get:Rule val folder = TemporaryFolder()
 
     private fun legacySelections(root: File, base: LocalRoutePlan, selected: LocalRoutePlan) {
