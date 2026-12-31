@@ -408,7 +408,24 @@ synthetic responses. A different receipt, policy, path, lease or stale
 response prevents a pass. A fully checked restore gives control back to
 normal VPN probes, which must establish health independently.
 
+A running check reserves up to four milliseconds from its UTC allowance
+for the normal increase in clock uncertainty. The elapsed deadline and
+the original signature bounds still apply at every handoff.
+
 After process loss, an unresolved record blocks ordinary auto-start.
+The worker waits for the first local assignment publication or the end
+of startup recovery before it reads the ordinary permit. Only an unspent
+candidate record can wait. A different boot, expired deadline, changed
+generation or changed record prevents that read. Publication alone cannot
+authorize a dispatch.
+
+The previous policy can be tried once. The service waits for the selected
+physical network and the live system read to agree. A validated path can
+proceed immediately. A restricted network that never validates must stay
+unchanged and free of a captive portal for three seconds within the same
+epoch. This wait never extends the original deadline. A full baseline
+probe batch on the restored path remains mandatory.
+
 When manual resumption is required, the worker can retire the exact
 blocked claim only after the refusal has been saved. A changed record
 remains untouched. This never starts a VPN.

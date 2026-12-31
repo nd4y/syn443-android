@@ -2051,7 +2051,9 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 192 outcomes for this group. Twenty cover
+Each emulator must report 198 outcomes for this group. Six cover the startup publication, the
+original restore deadline and network selection before claiming a return.
+Twenty cover
 the separate offer reply, its retained owner, a second foreground pipe,
 a declined start and the confirmed editor flow. The identity suite also
 requires three independent launch discovery outcomes. The next 22 cases check shared
@@ -2132,12 +2134,16 @@ These tests do not switch a physical device to a trial policy.
 
 Immediately before the lifecycle tests, the disposable emulator runs
 TrialEngineHostTest alone. Its 90-second trial_host phase must account for
-two methods. Only this invocation receives the syn443CiTrialHost marker.
+three methods. Only this invocation receives the syn443CiTrialHost marker.
 A silent socket pair replaces the TUN. Invalid requests must close
 descriptors without consuming a host. The next test holds a remote Binder
 and a descriptor open while it attempts a duplicate start and two lease
 changes. It checks for the same process and identity lock before the
 original deadline, then for Binder death, EOF and identity release.
+A third test joins the confirmed session, one-use delivery and a real
+remote start. It waits for the process to release its identity before the
+restore claim, then rejects a second claim from an older read. Its initial
+owner, management failure and baseline check results are synthetic.
 The test requires no active VPN. It proves neither successful packet
 delivery nor the reason Android assigned to the process death.
 
@@ -2165,7 +2171,9 @@ expired clock and a second attempt. Only the authenticated TLS path can
 return a descriptor. A refused hop cannot trigger a direct request. The
 read and cancellation code share one socket close and wait for its result.
 
-Each emulator must report all 48 preflight outcomes. Fourteen cover the
+Each emulator must report all 50 preflight outcomes. Two check a bounded
+increase in clock uncertainty and rejection of an earlier cutoff.
+Fourteen cover the
 separate live request and Binder handoff, including real signed receipts,
 cancellation, exhausted deadlines, network changes and replacement owners. Four exercise the
 running host contract, including an expired start, owner loss, a late reply

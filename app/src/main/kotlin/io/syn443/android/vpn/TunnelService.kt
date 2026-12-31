@@ -1644,7 +1644,14 @@ class TunnelService : VpnService() {
         }
         physicalDns.cancelStale()
         if (pathChanged && selected != null) setUnderlyingNetworks(arrayOf(selected))
-        trialMove?.let { it.networkUpdated(); return }
+        trialMove?.let {
+            if (selected == null) {
+                RouteSnapshot.owner(null)
+                phase("NoNetwork", networkWaitReason, it.generation)
+            }
+            it.networkUpdated()
+            return
+        }
         if (selected == null) { RouteSnapshot.owner(null);phase("NoNetwork", networkWaitReason); return }
         if (ready) {
             phase("Recovering", when {
@@ -2139,6 +2146,7 @@ class TunnelService : VpnService() {
         private var hostReady = false
         private var sent = false
         private var nextObservation = 0L
+        private val restorePath = LocalTrialRestorePath()
 
         private fun attached() = trialMove === this && owner.attached()
         private fun intended() = attached() && Recovery.current(store.checkpoint(), generation)
@@ -2231,14 +2239,27 @@ class TunnelService : VpnService() {
             wakeTrial()
         }
 
+        private fun pathReady(): Boolean {
+            val physical = network
+            val observation = probeContext?.network
+            return restorePath.ready(physical?.networkHandle, observation, physical?.let { liveUnderlayCandidate(it) },
+                epoch, currentTime(), window.restoreDeadlineMs)
+        }
+
+        fun awaitRestorePath(): Boolean {
+            if (reportTransportWait(generation)) return false
+            if (pathReady()) return true
+            phase("Recovering", "network_changed", generation)
+            return false
+        }
+
         private fun canRestore(): Boolean {
             val cp = store.checkpoint()
+            if (!Recovery.current(cp, generation) || !awaitRestorePath()) return false
             val now = System.currentTimeMillis()
-            return Recovery.current(cp, generation) && now >= cp.nextWallMs &&
-                Recovery.replacementReady(cp, now, slots = 1) && network != null &&
+            return now >= cp.nextWallMs && Recovery.replacementReady(cp, now, slots = 1) &&
                 OsIntentGate.allowed(this@TunnelService, store) && !store.read().optBoolean("resumeRequired") &&
-                !policies.awaitingInitialPermit() && !reportTransportWait(generation) &&
-                currentNativeUnderlay(generation) != null
+                !policies.awaitingInitialPermit() && currentNativeUnderlay(generation) != null
         }
 
         private fun bindCandidate() {
@@ -2278,7 +2299,7 @@ class TunnelService : VpnService() {
         fun permitsBaselineStart(receipt: DispatchReceipt, lease: Long): Boolean =
             LocalTrialRestoreDispatch.allowed(session.lastObservationMs, window.restoreDeadlineMs, lease, {
                 step == TrialStep.RESTORING && sent && !busy && !hostReady &&
-                    expected === receipt && runningConfigHash == baseline && livePath() &&
+                    expected === receipt && runningConfigHash == baseline && livePath() && pathReady() &&
                     !store.read().optBoolean("resumeRequired") && OsIntentGate.allowed(this@TunnelService, store)
             }, ::currentTime)
 
@@ -2521,12 +2542,29 @@ class TunnelService : VpnService() {
             if (waitingExit || step == TrialStep.ORIGINAL) return
             if (step == TrialStep.WAIT_RESTORE) {
                 if (!busy && canRestore()) {
-                    launch({ session.claimRestore() }) { claimed ->
-                        if (!claimed) abort()
-                        else {
-                            step = TrialStep.RESTORING
-                            retryHeavy = true
-                            wakeTrial()
+                    val physical = network ?: return
+                    val context = probeContext ?: return
+                    val path = physicalPathContinuity.currentToken ?: return
+                    val selectedEpoch = epoch
+                    launch({
+                        session.claimRestoreWhen { observed ->
+                            observed == selectedEpoch && liveUnderlayCandidate(physical) == context.network &&
+                                LocalTrialControllerCall.sample(handler, window.restoreDeadlineMs, owner::attached) {
+                                    attached() && step == TrialStep.WAIT_RESTORE && !retiring && !waitingExit &&
+                                        expected == null && dispatchReceipt == null && epoch == selectedEpoch &&
+                                        network == physical && probeContext === context &&
+                                        physicalPathContinuity.currentToken === path
+                                } == true && liveUnderlayCandidate(physical) == context.network
+                        }
+                    }) { decision ->
+                        when (decision) {
+                            LocalTrialSession.RestoreDecision.WAIT -> Unit
+                            LocalTrialSession.RestoreDecision.BLOCKED -> abort()
+                            LocalTrialSession.RestoreDecision.CLAIMED -> {
+                                step = TrialStep.RESTORING
+                                retryHeavy = true
+                                wakeTrial()
+                            }
                         }
                     }
                 }
@@ -2661,6 +2699,8 @@ class TunnelService : VpnService() {
             val now = System.currentTimeMillis()
             if (now < cp.nextWallMs) { phase("Recovering", "retry_scheduled"); return }
             trialMove?.let { move ->
+                // Reconciliation can also be entered directly from a network callback.
+                if (!move.awaitRestorePath()) return
                 check(move.permitsBaselineBind() && local == null && transition == null &&
                     !held && launchStamp == null && runningConfigHash == move.baseline &&
                     pendingLeaseDeadline > move.window.restoreDeadlineMs)

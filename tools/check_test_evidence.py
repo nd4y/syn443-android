@@ -305,6 +305,7 @@ LOCAL_TRIAL_REQUIRED = {
         ("io.syn443.android.LocalTrialSessionTest", "repeatedReviewRejectsRegressedProjectionAndExpiredWindow"),
         ("io.syn443.android.TrialEngineHostTest", "invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost"),
         ("io.syn443.android.TrialEngineHostTest", "signedTrialHostCannotOutliveItsOriginalBootDeadline"),
+        ("io.syn443.android.TrialEngineHostTest", "confirmedSessionRestoresOnlyAfterRemoteCandidateExit"),
     ],
 }
 if mode in LOCAL_TRIAL_REQUIRED:
@@ -1945,6 +1946,8 @@ TRIAL_PREFLIGHT_REQUIRED = {
         ("io.syn443.android.RunningTrialProofTest", "runningHashMustMatchBeforeAndAfterReply"),
         ("io.syn443.android.RunningTrialProofTest", "equalReplacementOwnerDropsSignedRunningReply"),
         ("io.syn443.android.RunningTrialProofTest", "directManagementReportCannotReplaceRunningProof"),
+        ("io.syn443.android.RunningTrialProofTest", "runningProofAcceptsBoundedClockDrift"),
+        ("io.syn443.android.RunningTrialProofTest", "runningProofRejectsEarlierProjectedCutoff"),
         ("io.syn443.android.LocalTrialPreflightTest", "workerVerifiesSignedManifestBeforeConsent"),
         ("io.syn443.android.LocalTrialPreflightTest", "workerRejectsChangedCandidateBeforeDispatch"),
         ("io.syn443.android.LocalTrialPreflightTest", "workerCancelsOnTerminalReplyOrTransportFailure"),
@@ -2057,6 +2060,12 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialRestartTest", "restartReturnsNoAuthorityOnReadOrWorkerFailure"),
         ("io.syn443.android.LocalTrialRestartTest", "restartAllowsOnlyOneOfTwoPendingRestorations"),
         ("io.syn443.android.LocalTrialRestartTest", "restartDropsPendingWhenAnotherReaderConsumesDuringInspection"),
+        ("io.syn443.android.LocalTrialRestartTest", "startupWaitsForPublicationAndChecksTheSavedBindingAgain"),
+        ("io.syn443.android.LocalTrialRestartTest", "startupReadinessNeverReplacesTheIndependentAssignmentRead"),
+        ("io.syn443.android.LocalTrialRestartTest", "startupPublicationAtDeadlineOrAfterStopCannotGrantRestore"),
+        ("io.syn443.android.LocalTrialRestartTest", "startupDoesNotSampleAnAlreadySpentClaimAfterWaiting"),
+        ("io.syn443.android.LocalTrialRestartTest", "newWifiWaitsForValidationBeforeSpendingTheRestore"),
+        ("io.syn443.android.LocalTrialRestartTest", "restrictedUnderlayMustRemainStableAndCannotExtendTheDeadline"),
         ("io.syn443.android.LocalTrialCandidateTest", "candidateClaimsOnlyCurrentConsentBytesAndFreshProof"),
         ("io.syn443.android.LocalTrialCandidateTest", "candidateRevocationClosesOnlyItsOwnClaim"),
         ("io.syn443.android.LocalTrialCandidateTest", "candidateDispatchesOneVerifiedCopyAndErasesIt"),
@@ -2217,7 +2226,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 192}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 198}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

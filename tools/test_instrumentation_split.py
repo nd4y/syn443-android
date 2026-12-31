@@ -158,6 +158,7 @@ TRIAL_CLASS = 'io.syn443.android.TrialEngineHostTest'
 TRIAL_HOST = {
     (TRIAL_CLASS, 'invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost'),
     (TRIAL_CLASS, 'signedTrialHostCannotOutliveItsOriginalBootDeadline'),
+    (TRIAL_CLASS, 'confirmedSessionRestoresOnlyAfterRemoteCandidateExit'),
 }
 EXPECTED = frozenset({OTHER} | STATE_CASES | ADMIN_UI | INVITATIONS | CHAT_STORAGE |
                      LOCAL_ROUTES | EDITOR_CASES | ADMIN_LOGIN | TRIAL_HOST | LIFECYCLE)
@@ -296,7 +297,7 @@ class InstrumentationSplitTest(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'Incomplete instrumentation phase inventory'):
                 phase_inventory(EXPECTED)
 
-    def test_trial_host_opt_in_requires_exactly_both_distinct_source_methods(self):
+    def test_trial_host_opt_in_requires_all_three_distinct_source_methods(self):
         extra = (TRIAL_CLASS, 'unexpected')
         for identity in TRIAL_HOST:
             for changed in (EXPECTED - {identity}, EXPECTED | {extra}, (EXPECTED - {identity}) | {extra},
