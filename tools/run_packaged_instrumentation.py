@@ -25,6 +25,7 @@ TRIAL_HOST_CASES = frozenset({
     (TRIAL_HOST_CLASS, 'invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost'),
     (TRIAL_HOST_CLASS, 'signedTrialHostCannotOutliveItsOriginalBootDeadline'),
     (TRIAL_HOST_CLASS, 'confirmedSessionRestoresOnlyAfterRemoteCandidateExit'),
+    (TRIAL_HOST_CLASS, 'oneTunCarriesSignedBaselineCandidateAndRestoredBaseline'),
 })
 # Group account, overlay, shared ingress and editor navigation checks in
 # one bounded invocation using only the ordinary test driver's arguments.

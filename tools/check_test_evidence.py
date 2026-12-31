@@ -306,6 +306,7 @@ LOCAL_TRIAL_REQUIRED = {
         ("io.syn443.android.TrialEngineHostTest", "invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost"),
         ("io.syn443.android.TrialEngineHostTest", "signedTrialHostCannotOutliveItsOriginalBootDeadline"),
         ("io.syn443.android.TrialEngineHostTest", "confirmedSessionRestoresOnlyAfterRemoteCandidateExit"),
+        ("io.syn443.android.TrialEngineHostTest", "oneTunCarriesSignedBaselineCandidateAndRestoredBaseline"),
     ],
 }
 if mode in LOCAL_TRIAL_REQUIRED:

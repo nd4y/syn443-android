@@ -159,6 +159,7 @@ TRIAL_HOST = {
     (TRIAL_CLASS, 'invalidTrialTransactionsCloseEveryDescriptorWithoutClaimingTheHost'),
     (TRIAL_CLASS, 'signedTrialHostCannotOutliveItsOriginalBootDeadline'),
     (TRIAL_CLASS, 'confirmedSessionRestoresOnlyAfterRemoteCandidateExit'),
+    (TRIAL_CLASS, 'oneTunCarriesSignedBaselineCandidateAndRestoredBaseline'),
 }
 EXPECTED = frozenset({OTHER} | STATE_CASES | ADMIN_UI | INVITATIONS | CHAT_STORAGE |
                      LOCAL_ROUTES | EDITOR_CASES | ADMIN_LOGIN | TRIAL_HOST | LIFECYCLE)

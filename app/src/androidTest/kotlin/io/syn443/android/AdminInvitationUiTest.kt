@@ -43,7 +43,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 // The form may already have semantics while Android is still transferring input
 // to the secure dialog. The Activity window has focus only outside that dialog.
-internal fun ComposeTestRule.invitationField(host: ComponentActivity, tag: String, expected: String? = null): SemanticsNodeInteraction {
+internal fun ComposeTestRule.invitationField(
+    host: ComponentActivity, tag: String, expected: String? = null, settled: (() -> Boolean)? = null,
+): SemanticsNodeInteraction {
     fun focusedDialog(view: View): Boolean =
         if (view is DialogWindowProvider) view.isAttachedToWindow && view.isShown && view.hasWindowFocus()
         else view is ViewGroup && (0 until view.childCount).any { focusedDialog(view.getChildAt(it)) }
@@ -52,12 +54,14 @@ internal fun ComposeTestRule.invitationField(host: ComponentActivity, tag: Strin
     val editable = hasTestTag(name) and isEnabled() and hasSetTextAction()
     val ready = if (expected == null) editable else editable and
         SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(expected))
+    fun windowReady() = host.lifecycle.currentState == Lifecycle.State.RESUMED &&
+        WindowInspector.getGlobalWindowViews().count(::focusedDialog) == 1
+    if (settled != null) {
+        return settledInvitationControl(tag) { windowReady() && settled() }.assert(ready)
+    }
     waitUntil(10_000) {
         onAllNodes(ready).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1 &&
-            runOnIdle {
-                host.lifecycle.currentState == Lifecycle.State.RESUMED &&
-                    WindowInspector.getGlobalWindowViews().count(::focusedDialog) == 1
-            }
+            runOnIdle { windowReady() }
     }
     return onNodeWithTag(name).performScrollTo().assertIsDisplayed().assertIsEnabled()
         .assertHasClickAction().assert(ready)
@@ -71,34 +75,34 @@ internal fun ComposeTestRule.enterInvitationText(host: ComponentActivity, tag: S
 }
 
 internal fun ComposeTestRule.activateInvitationButton(tag: String, ready: () -> Boolean) {
-    settledInvitationButton(tag, ready)
+    settledInvitationControl(tag, ready)
         .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
 }
 
 internal fun ComposeTestRule.clickInvitationButton(tag: String, ready: (() -> Boolean)? = null) {
-    settledInvitationButton(tag, ready).performClick()
+    settledInvitationControl(tag, ready).performClick()
 }
 
-private fun ComposeTestRule.settledInvitationButton(
+private fun ComposeTestRule.settledInvitationControl(
     tag: String, ready: (() -> Boolean)?,
 ): SemanticsNodeInteraction {
-    val button = onNodeWithTag("admin-invite-$tag").performScrollTo()
-    // The keyboard and a multiline identifier can move the button after
-    // editing. Check the same bounds for touch and accessibility activation.
+    val control = onNodeWithTag("admin-invite-$tag").performScrollTo()
+    // Both fields and buttons can move as a multiline identifier wraps
+    // and Android changes the keyboard insets.
     var previous: Rect? = null
     waitUntil(10_000) {
         if (ready != null && !runOnIdle(ready)) {
             previous = null
             return@waitUntil false
         }
-        val node = button.fetchSemanticsNode()
+        val node = control.fetchSemanticsNode()
         val bounds = node.boundsInWindow
         // A clipped edge can appear steady while focus scrolls the field
-        // back above the keyboard. Reveal the button, never retry a tap.
+        // back above the keyboard. Only repeat the scroll, never the action.
         if (bounds.isEmpty || bounds.height + 1f < node.size.height ||
             bounds.width + 1f < node.size.width) {
             previous = null
-            button.performScrollTo()
+            control.performScrollTo()
             false
         } else {
             val steady = bounds == previous
@@ -106,7 +110,7 @@ private fun ComposeTestRule.settledInvitationButton(
             steady
         }
     }
-    return button.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+    return control.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
 }
 
 /** Real secure frame with an in-memory controller. No clipboard calls or external accounts. */
@@ -342,11 +346,23 @@ class AdminInvitationUiTest {
         type("grant", grant.dropLast(1) + "B")
         node("prepare").assertIsNotEnabled()
         type("grant", grant)
-        for (invalid in listOf("0", "11")) {
-            type("minutes", invalid)
-            node("prepare").assertIsNotEnabled()
+        // The wrapped grant can scroll back into view while the keyboard changes.
+        // End the previous edit and settle the numeric field before its single replacement.
+        fun duration(previous: String, value: String) {
+            compose.runOnIdle { finishInput() }
+            node("grant").assertIsNotFocused()
+            node("minutes").assertIsNotFocused()
+            compose.invitationField(compose.activity, "minutes", previous, dialogReady)
+                .performTextReplacement(value)
+            input("minutes", value)
+            input("grant", grant)
+            assertTrue(actions().isEmpty())
         }
-        type("minutes", "1")
+        duration("10", "0")
+        node("prepare").assertIsNotEnabled()
+        duration("0", "11")
+        node("prepare").assertIsNotEnabled()
+        duration("11", "1")
         prepare(minutes = 1)
         val prepared = bridge.commands.single()
         assertTrue(prepared.action == "prepare" && prepared.owner == owner && prepared.grant == grant && prepared.minutes == 1)
@@ -420,7 +436,7 @@ class AdminInvitationUiTest {
         input("owner", owner)
         input("minutes", "10")
         assertTrue(actions().isEmpty())
-        val button = compose.settledInvitationButton("resolve", dialogReady)
+        val button = compose.settledInvitationControl("resolve", dialogReady)
         val resolve = checkNotNull(button.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         assertTrue(actions().isEmpty())
         try {

@@ -94,16 +94,20 @@ class LocalTrialSessionTest {
 
     internal class Fixture(
         reserve: Long = 60_000, adminOrigin: String = TrialService.API, panelOrigin: String = TrialService.API,
+        baselinePort: Int? = null, candidatePort: Int? = null,
     ) : Closeable {
         init { assumeTrue(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish")) }
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val namespace = "local-trial-test-" + UUID.randomUUID().toString().replace("-", "")
-        val service = TrialService(CREATED, adminOrigin, panelOrigin)
-        val candidate = ("""{"dns":{"final":"syn443_dns_system","rules":[],"servers":[{"tag":"syn443_dns_system","type":"local"}],""" +
-            """"strategy":"prefer_ipv4"},"outbounds":[{"type":"direct","tag":"direct"},""" +
-            """{"server":"proxy.example.invalid","server_port":443,"tag":"proxy","type":"http"}],""" +
-            """"route":{"final":"proxy","rules":[{"action":"reject","method":"drop","network":["udp"]}]}}""").toByteArray()
+        init {
+            require((baselinePort == null && candidatePort == null) ||
+                (baselinePort != null && candidatePort != null && baselinePort != candidatePort))
+        }
+
+        // Both actual listener ports are bound into the signatures before any review.
+        val service = TrialService(CREATED, adminOrigin, panelOrigin, baselinePort)
+        val candidate = TrialService.proxyEngine(candidatePort).toByteArray()
         val original = Owner()
         val testing = Owner()
         val restored = Owner()

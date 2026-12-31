@@ -150,7 +150,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_held_peer_needs_an_authorized_first_path(self):
         self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
-            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 12, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing held peer launch outcomes')
 
     def test_wifi_return_requires_fresh_physical_and_management_evidence(self):
@@ -364,7 +364,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('recovery', 13, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
-            ('emulator', 22, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 23, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing verified trial lifecycle outcomes')
 
     def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):

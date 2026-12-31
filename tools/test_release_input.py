@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import xml.etree.ElementTree as ET
 
-from release_input import ANDROID, PACKAGE, inspect_manifest, inspect_vpn_service, main
+from release_input import ANDROID, PACKAGE, inspect_debug_vpn_service, inspect_manifest, inspect_vpn_service, main
 
 
 class ReleaseInputTests(unittest.TestCase):
@@ -31,6 +31,15 @@ class ReleaseInputTests(unittest.TestCase):
 
     def inspect(self):
         return inspect_manifest(ET.tostring(self.manifest), self.metadata)
+
+    def add_debug_trial(self):
+        app = self.manifest.find("application")
+        app.set(ANDROID + "debuggable", "true")
+        return ET.SubElement(app, "service", {
+            ANDROID + "name": ".TrialFixtureVpnService",
+            ANDROID + "permission": "android.permission.BIND_VPN_SERVICE",
+            ANDROID + "exported": "false",
+        })
 
     def test_inspects_packaged_versions_and_private_control_provider(self):
         self.assertEqual({"minSdk": 29, "targetSdk": 37}, self.inspect())
@@ -97,6 +106,114 @@ class ReleaseInputTests(unittest.TestCase):
         app.set(ANDROID + "permission", "android.permission.BIND_VPN_SERVICE")
         with self.assertRaises(ValueError):
             self.inspect()
+
+    def test_debug_manifest_requires_exactly_one_private_trial_service(self):
+        app = self.manifest.find("application")
+        trial = self.add_debug_trial()
+        for name in (".TrialFixtureVpnService", PACKAGE + ".TrialFixtureVpnService"):
+            trial.set(ANDROID + "name", name)
+            xml = ET.tostring(self.manifest)
+            with self.subTest(name=name):
+                inspect_debug_vpn_service(xml)
+                with self.assertRaises(ValueError):
+                    inspect_vpn_service(xml)
+        duplicate = ET.SubElement(app, "service", dict(trial.attrib))
+        duplicate.set(ANDROID + "name", ".TrialFixtureVpnService")
+        with self.assertRaises(ValueError):
+            inspect_debug_vpn_service(ET.tostring(self.manifest))
+        app.remove(duplicate)
+        app.remove(trial)
+        with self.assertRaises(ValueError):
+            inspect_debug_vpn_service(ET.tostring(self.manifest))
+
+    def test_release_forbids_trial_service_even_without_vpn_markers(self):
+        trial = self.add_debug_trial()
+        del self.manifest.find("application").attrib[ANDROID + "debuggable"]
+        for name in (".TrialFixtureVpnService", "TrialFixtureVpnService", PACKAGE + ".TrialFixtureVpnService"):
+            trial.attrib.clear()
+            trial.set(ANDROID + "name", name)
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    inspect_vpn_service(ET.tostring(self.manifest))
+                with self.assertRaises(ValueError):
+                    self.inspect()
+
+    def test_debug_trial_rejects_attribute_drift_and_nested_declarations(self):
+        trial = self.add_debug_trial()
+        for key, value in (
+                ("name", "TrialFixtureVpnService"), ("name", "other.TrialFixtureVpnService"),
+                ("exported", "true"), ("exported", None), ("exported", "@bool/exported"),
+                ("permission", None), ("permission", "android.permission.DUMP"),
+                ("process", ":controller"), ("process", PACKAGE), ("enabled", "false"),
+                ("isolatedProcess", "true"), ("externalService", "true"), ("directBootAware", "true")):
+            original = dict(trial.attrib)
+            if value is None:
+                del trial.attrib[ANDROID + key]
+            else:
+                trial.set(ANDROID + key, value)
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                inspect_debug_vpn_service(ET.tostring(self.manifest))
+            trial.attrib.clear()
+            trial.attrib.update(original)
+        for tag in ("intent-filter", "meta-data", "property"):
+            child = ET.SubElement(trial, tag)
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                inspect_debug_vpn_service(ET.tostring(self.manifest))
+            trial.remove(child)
+
+    def test_debug_vpn_check_requires_current_application_and_exclusive_controller(self):
+        self.add_debug_trial()
+        app = self.manifest.find("application")
+        vpn = app.find("service")
+        action = vpn.find("intent-filter/action")
+        for node, key, value in (
+                (self.manifest, "package", "other.android"), (app, ANDROID + "debuggable", None),
+                (app, ANDROID + "debuggable", "false"), (app, ANDROID + "debuggable", "@bool/debug"),
+                (app, ANDROID + "process", ":other"), (app, ANDROID + "enabled", "false"),
+                (app, ANDROID + "permission", "android.permission.BIND_VPN_SERVICE"),
+                (vpn, ANDROID + "exported", "false"), (vpn, ANDROID + "permission", None),
+                (vpn, ANDROID + "process", ":engine"), (action, ANDROID + "name", "other")):
+            original = dict(node.attrib)
+            if value is None:
+                del node.attrib[key]
+            else:
+                node.set(key, value)
+            with self.subTest(node=node.tag, key=key, value=value), self.assertRaises(ValueError):
+                inspect_debug_vpn_service(ET.tostring(self.manifest))
+            node.attrib.clear()
+            node.attrib.update(original)
+        for marker in ("name", "permission", "action"):
+            other = ET.SubElement(app, "service", {ANDROID + "name": ".Other", ANDROID + "enabled": "false"})
+            if marker == "action":
+                ET.SubElement(ET.SubElement(other, "intent-filter"), "action", {ANDROID + "name": "android.net.VpnService"})
+            elif marker == "permission":
+                other.set(ANDROID + "permission", "android.permission.BIND_VPN_SERVICE")
+            else:
+                other.set(ANDROID + "name", PACKAGE + ".vpn.TunnelService")
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                inspect_debug_vpn_service(ET.tostring(self.manifest))
+            app.remove(other)
+
+    def test_debug_vpn_cli_rejects_mixed_modes_and_inventory_arguments(self):
+        flag = "--check-debug-vpn-service"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.xml"
+            output = Path(directory) / "inventory.json"
+            path.write_bytes(ET.tostring(self.manifest))
+            main(["--check-vpn-service", str(path)])
+            with self.assertRaises(ValueError):
+                main([flag, str(path)])
+            self.add_debug_trial()
+            path.write_bytes(ET.tostring(self.manifest))
+            main([flag, str(path)])
+            with self.assertRaises(ValueError):
+                main(["--check-vpn-service", str(path)])
+            for args in ([flag], [flag, "--check-vpn-service", str(path)], ["--check-debug-vpn", str(path)],
+                         [flag, str(path), "a" * 40], [flag, str(path), "a" * 40, str(output)]):
+                with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                    main(args)
+                self.assertEqual(2, error.exception.code)
+            self.assertFalse(output.exists())
 
     def test_debug_vpn_check_cannot_produce_release_inventory(self):
         app = self.manifest.find("application")
