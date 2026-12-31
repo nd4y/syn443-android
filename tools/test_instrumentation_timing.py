@@ -272,7 +272,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         self.assertEqual(set(invitation_classes), {owner for owner, _ in invitation})
         self.assertEqual(invitation, phase_inventory(observed)[3])
         editor_ui = {identity for identity in observed if identity[0] in editor_classes}
-        self.assertEqual(29, len(editor_ui))
+        self.assertEqual(sum(EDITOR_UI_COUNTS.values()), len(editor_ui))
         self.assertEqual(editor_ui, phase_inventory(observed)[6])
         self.assertEqual('io.syn443.android.TrialEngineHostTest', TRIAL_HOST_CLASS)
         self.assertEqual(90, TRIAL_HOST_SECONDS)
