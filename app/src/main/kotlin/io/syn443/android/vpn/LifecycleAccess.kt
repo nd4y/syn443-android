@@ -117,6 +117,11 @@ object LifecycleAccess {
             ?.takeIf { service?.get() === owner }
     }
 
+    internal fun netBirdWifiOverlap(status: JSONObject): Boolean {
+        val owner = service?.get() ?: return false
+        return owner.warnsAboutWifiOverlap(status) && service?.get() === owner
+    }
+
     internal fun physicalLink(status: JSONObject): JSONObject? =
         if (status.optBoolean("desiredOn")) service?.get()?.physicalLinkReport(
             status.optLong("generation", -1), status.optLong("networkEpoch", -1)) else null

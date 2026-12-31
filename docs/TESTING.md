@@ -1946,12 +1946,28 @@ cache and the host fallback for dynamic routes. Bootstrap and direct ICE can
 still resolve their own infrastructure names.
 
 The SDK tests use the dedicated `syn443_dns_guard` build tag in the disposable
-module. Both ordinary and race-enabled reports require six package-bound
-roots and four named mode cases. The handler test replaces the address of a
+module. Both ordinary and race-enabled reports require seven package-bound
+roots and six named mode cases. The handler test replaces the address of a
 running local record, withdraws it, removes the zone and reassigns the name
 to an upstream reached through the test netstack. The hosted checks also
 ask the actual SDK and the normal DNS router about an unassigned private
 name. The only allowed physical question is the separate positive control.
+
+The embedded legacy dynamic route path resolves exact names against a
+completed SDK assignment and the same WireGuard netstack. Its A and AAAA
+queries exclude the management cache, recursive route handlers and root
+fallbacks. A withdrawn zone or two NXDOMAIN answers retire the assigned
+prefixes even with KeepRoute. Temporary failures preserve the previous
+prefixes. The direct and proxy cases also replace an assignment while a
+lookup is pending, then replace the session. These are isolated SDK tests.
+
+After interrupted local registration, the hosted test routes numeric TCP and
+UDP destinations through the real router. The same address must hit an
+explicit reject until the peer DNS reply supplies the domain. After that
+reply each challenge needs exactly one echo from the other peer and a
+matching selector decision. The test uses in-memory ingress. It does not
+exercise Android TUN, a managed policy, a cellular transition or withdrawal
+of an address already known to the local router.
 
 The NetBird transport owns freshness. The sing-box DNS client bypasses
 both the shared and per-transport cache on wire exchanges and address
@@ -2284,11 +2300,19 @@ conflict and rechecks the current selection when the profile changes.
 The nine additional local route tests run on all three emulator versions.
 
 For NB-07, Android checks the declared NetBird IPv4 destinations against the
-selected Wi-Fi interface before dispatching the engine. Link changes while
-binding or running repeat the comparison with the current network epoch.
-The handset needs no LAN probe or name lookup. Diagnostics expose only a
-positive warning. Policy order, VPN activation, route selection and closed
-private destinations stay unchanged.
+selected Wi-Fi interface after a successful render and admission, before
+the controller can establish the tunnel for the plan. Link changes while
+binding or running repeat the comparison even on the same network handle.
+The main status can show a positive overlap warning before native readiness.
+The owner, generation, configuration and observed link must all remain
+current. Losing the link, stopping, replacing the owner or receiving a stale
+network epoch invalidates that observation. The application reads only a
+boolean. Detailed link information keeps its existing readiness requirement.
+
+The handset needs no LAN probe or name lookup. The comparison never changes
+routing, VPN activation, home identification or policy order. A warning does
+not authorize a direct path. When diagnostics are expanded the warning still
+appears only once.
 
 An explicit prefix can point at NetBird directly or through a selector.
 Both local and managed configurations use the validated graph, including
@@ -2309,10 +2333,13 @@ of 4096 values covers these conditions and all projected prefixes.
 Unsupported groups are skipped as a whole. Dynamic SDK routes, inverted
 predicates and local IPv6 conflicts remain outside this comparison.
 
-The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case
-in PhysicalLinkDetailsTest. They cover priority, adjacent subnets, the
-prefix limit, stale epochs, rendering parity and redaction. Acceptance on
-a physical network with overlapping assignments is a separate check.
+The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning
+cases in PhysicalLinkDetailsTest. They cover priority, adjacent subnets,
+the prefix limit, stale epochs, rendering parity and redaction. A synthetic
+mask change from /25 to /24 and back uses one physical handle. An earlier
+direct /32 shields only the covered destination. The UI tests cover
+revocation, missed polls, a changed generation and the legacy fallback.
+Physical Wi-Fi with overlapping assignments is a separate check.
 
 ## SSH host pins and scheduled recovery
 

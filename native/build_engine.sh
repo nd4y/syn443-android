@@ -333,6 +333,9 @@ run_embedded_dns_tests() {
         internal/dns/local:TestEmbeddedDNSRejectsExternalCNAME
         internal/dns/mgmt:TestEmbeddedDNSRejectsSystemLookup
         internal/routemanager/dynamic:TestEmbeddedDNSRejectsDynamicHostFallback
+        internal/routemanager/dynamic:TestEmbeddedDNSLegacyDynamic
+        internal/routemanager/dynamic:TestEmbeddedDNSLegacyDynamic/direct
+        internal/routemanager/dynamic:TestEmbeddedDNSLegacyDynamic/proxy
     )
     go test "$@" -tags=syn443_dns_guard -json -count=1 -run '^TestEmbeddedDNS' \
         "$prefix"/{underlay,internal/dns,internal/dns/local,internal/dns/mgmt,internal/routemanager/dynamic} | tee "$report"

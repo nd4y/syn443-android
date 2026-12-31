@@ -406,7 +406,30 @@ func runHostedReceiver(t *testing.T, local bool) {
 			t.Fatal("invalid userspace overlay UDP listener")
 		}
 		ready.UDP = netip.AddrPortFrom(overlayAddress, hostedUDPPort)
-		go hostedUDPEcho(packet, overlayAddress)
+		go hostedUDPEcho(packet, overlayAddress, 3)
+
+		// Independent endpoints on the same assigned SDK peer. Publish ready
+		// only after they can receive the routed challenges as well.
+		stream, err := peer.ListenTCP(":" + strconv.Itoa(hostedRoutedTCPPort))
+		if err != nil {
+			t.Fatal("cannot open userspace overlay listener")
+		}
+		defer stream.Close()
+		_, port, err := net.SplitHostPort(stream.Addr().String())
+		if err != nil || port != strconv.Itoa(hostedRoutedTCPPort) {
+			t.Fatal("second SDK listener did not report a valid port")
+		}
+		routed, err := peer.ListenUDP(":" + strconv.Itoa(hostedRoutedUDPPort))
+		if err != nil {
+			t.Fatal("cannot open userspace overlay UDP listener")
+		}
+		defer routed.Close()
+		addr, ok = routed.LocalAddr().(*net.UDPAddr)
+		if !ok || addr == nil || addr.Port != hostedRoutedUDPPort {
+			t.Fatal("invalid userspace overlay UDP listener")
+		}
+		go hostedEcho(stream, 4)
+		go hostedUDPEcho(routed, overlayAddress, 5)
 	}
 	// Publish only an assignment from the receiver's own SDK recorder.
 	// The sender independently checks the matching live peer in its roster.

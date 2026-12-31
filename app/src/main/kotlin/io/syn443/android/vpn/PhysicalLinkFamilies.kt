@@ -47,6 +47,9 @@ internal data class PhysicalLinkReport(
     fun withOverlay(routes: NetBirdWifiRoutes?, local: NetBirdWifiRoutes?) =
         copy(netBirdOverlap = transport == PhysicalTransport.WIFI && routes?.overlaps(local) == true)
 
+    internal val warnsAboutNetBird: Boolean
+        get() = transport == PhysicalTransport.WIFI && netBirdOverlap
+
     fun forStatus(networkEpoch: Long): JSONObject? {
         if (epoch != networkEpoch) return null
         val link = JSONObject().put("transport", transport.name)

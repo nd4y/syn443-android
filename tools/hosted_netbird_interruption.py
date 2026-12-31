@@ -73,6 +73,14 @@ def _event(line):
 # The following labels can narrow a failed stage. They cannot establish
 # success, and no free-form text is ever copied to the report.
 PROBLEMS = {
+    LOCAL: {
+        "invalid local router peer": "router_peer",
+        "cannot encode local router": "router_config",
+        "cannot construct local router": "router_construct",
+        "cannot start local router": "router_start",
+        "missing recovery outbound": "router_outbound",
+        "local router attempted a physical socket": "router_socket",
+    },
     LOCAL_CASES[0]: {
         "sender exited during registration": "sender_exit",
         "sender did not report acceptance": "sender_timeout",
@@ -85,10 +93,26 @@ PROBLEMS = {
         "local recovery did not commit the original owner using IP-only bootstrap": "owner_commit",
     },
     LOCAL_CASES[3]: {
+        "cold IP was not rejected by local router": "cold_route",
+        "local router did not reject the cold IP in time": "cold_timeout",
+        "local peer address was not cold before DNS": "cold_setup",
+        "local DNS no longer identified the connected peer": "reverse_mapping",
+        "local router lost the selected overlay path": "router_path",
+        "local router challenge unavailable": "router_unavailable",
+        "cold IP selected an outbound": "cold_outbound",
         "unassigned private DNS did not return a matching refusal": "zone_boundary",
         "unexpected physical DNS exchange": "physical_dns",
     },
     LOCAL_CASES[4]: {
+        "routed keyless TCP delivery failed": "routed_tcp",
+        "routed keyless UDP delivery failed": "routed_udp",
+        "local router did not select the peer domain exactly once per transport": "routed_selection",
+        "local router challenge failed": "routed_challenge",
+        "local router did not retire the challenge": "routed_retirement",
+        "local router challenge expired": "routed_deadline",
+        "local router lost the selected overlay path": "router_path",
+        "local router challenge unavailable": "router_unavailable",
+        "cold IP selected an outbound": "cold_outbound",
         "keyless TCP delivery failed": "tcp",
         "keyless UDP delivery failed": "udp",
         "unexpected final delivery count or path": "delivery",
@@ -129,11 +153,16 @@ def failure(stream, exit_code, *, local=False):
                 if step == 0 or (case is not None and case not in active):
                     return "invalid_report"
                 if case in PROBLEMS:
-                    source = r"overlay_(?:local_)?interruption_test" if local else r"overlay_interruption_test"
+                    source = r"overlay_interruption_test"
+                    if local:
+                        source = r"overlay_(?:(?:local_)?interruption|local_router)_test"
                     frame = re.fullmatch(source + r"[.]go:[1-9][0-9]{0,5}: (.{1,96})", output.strip())
                     if frame and frame[1] in PROBLEMS[case]:
                         details[case] = PROBLEMS[case][frame[1]] if case not in details else None
                 continue
+            if (local and action == "fail" and case == LOCAL and details.get(case)
+                    and expected[step] == ("run", LOCAL_CASES[2])):
+                return case + " " + details[case]
             if action == "fail" and expected[step] == ("pass", case) and details.get(case):
                 return case + " " + details[case]
             if (action, case) != expected[step]:

@@ -2,7 +2,11 @@ package io.syn443.android
 
 import android.net.LinkProperties
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.android.vpn.NetBirdWifiNotice
 import io.syn443.android.vpn.NetBirdWifiRoutes
+import io.syn443.host.HostFence
+import io.syn443.host.NativeDispatchOwner
+import io.syn443.recovery.PhysicalCandidate
 import io.syn443.android.vpn.PhysicalLinkFamilies
 import io.syn443.android.vpn.PhysicalLinkReport
 import io.syn443.recovery.PhysicalTransport
@@ -328,6 +332,145 @@ class NetBirdWifiRoutesTest {
         assertFalse(routes.overlaps(lan("2001:db8::1", 64)))
         assertFalse(routes.overlaps(NetBirdWifiRoutes.observe(LinkProperties())))
         assertFalse(routes.toString().contains("192.0.2"))
+    }
+
+    private class Observation {
+        val native = NativeDispatchOwner()
+        val notice = NetBirdWifiNotice(native)
+        val owner = checkNotNull(native.reserve(7, 9))
+        val profile = "a".repeat(64)
+        val path = PhysicalCandidate(11L, PhysicalTransport.WIFI, validated = true, captive = false, metered = false)
+        val families = PhysicalLinkFamilies(true, true, false, false)
+        var link: PhysicalLinkReport? = null
+
+        fun observe(prefixes: NetBirdWifiRoutes?, epoch: Long = 9, network: PhysicalCandidate = path) {
+            link = notice.refresh(PhysicalLinkReport(epoch, network, families), prefixes)
+        }
+
+        fun status(epoch: Long = 9) = JSONObject()
+            .put("generation", 7L).put("networkEpoch", epoch)
+            .put("desiredOn", true).put("engineActive", false).put("phase", "Connecting")
+
+        fun shown(snapshot: JSONObject = status()): Boolean =
+            notice.visible(snapshot) { active, config, current ->
+                active === owner && config == profile && current === link
+            }
+    }
+
+    @Test fun warningRequiresAdmittedProjectionAndSurvivesActualDispatch() {
+        val snapshot = config(rule("192.0.2.200/32"))
+        val local = NetBirdWifiRoutes.configured(snapshot, setOf("mesh"))
+        val managed = render(rule("192.0.2.200/32"))
+        for (projected in listOf(checkNotNull(local), checkNotNull(managed))) {
+            val h = Observation()
+            // A render callback alone is not an admission or an activation.
+            h.observe(lan())
+            assertFalse(h.shown())
+            h.notice.arm(h.owner, "", projected)
+            h.observe(lan())
+            assertFalse(h.shown())
+            h.notice.arm(h.owner, h.profile, projected)
+            h.observe(lan())
+            assertTrue(h.shown())
+            val fence = HostFence("a".repeat(32))
+            val host = checkNotNull(fence.reserveStart(1).snapshot.token)
+            assertTrue(h.native.bind(h.owner, host))
+            assertTrue(h.native.dispatch(h.owner, host, 7, 9, 9))
+            assertTrue(h.native.ready(h.owner, host))
+            assertTrue(h.shown(h.status().put("engineActive", true).put("phase", "Online")))
+            assertTrue(h.native.revoke(h.owner))
+            assertFalse(h.shown())
+        }
+    }
+
+    @Test fun wifiMaskChangeRefreshesOnlyTheCurrentLinkAndEpoch() {
+        val h = Observation()
+        h.notice.arm(h.owner, h.profile, checkNotNull(render(rule("192.0.2.200/32"))))
+        h.observe(lan(bits = 25))
+        assertFalse(h.shown())
+        h.observe(lan(), epoch = 10)
+        assertFalse(h.shown(h.status(9)))
+        assertTrue(h.shown(h.status(10)))
+        val older = h.link
+        h.observe(lan(), epoch = 10)
+        assertFalse(h.notice.visible(h.status(10)) { _, _, link -> link === older })
+        assertTrue(h.shown(h.status(10)))
+        h.observe(lan(bits = 25), epoch = 10)
+        assertFalse(h.shown(h.status(10)))
+        h.observe(lan(), epoch = 11)
+        assertTrue(h.shown(h.status(11)))
+        h.observe(lan(bits = 25), epoch = 12)
+        assertFalse(h.shown(h.status(11)))
+        assertFalse(h.shown(h.status(12)))
+    }
+
+    @Test fun wifiWarningDoesNotOverrideEarlierDirectRouteOrFollowCellular() {
+        val h = Observation()
+        val mesh = rule("192.0.2.200/32")
+        val earlier = rule("192.0.2.200/32", "local")
+        h.notice.arm(h.owner, h.profile, render(earlier, mesh))
+        h.observe(lan())
+        assertFalse(h.shown())
+        h.notice.arm(h.owner, h.profile, render(mesh, earlier))
+        h.observe(lan())
+        assertTrue(h.shown())
+        h.observe(lan(), network = h.path.copy(transport = PhysicalTransport.CELLULAR))
+        assertFalse(h.shown())
+        h.observe(lan())
+        assertTrue(h.shown())
+        assertNull(h.notice.refresh(null, null))
+        assertFalse(h.shown())
+        h.observe(null)
+        assertFalse(h.shown())
+        h.observe(lan())
+        assertTrue(h.shown())
+        h.notice.clear()
+        h.observe(lan())
+        assertFalse(h.shown())
+    }
+
+    @Test fun warningRejectsStaleStatusEvenBeforeBindingAndAfterStop() {
+        val h = Observation()
+        val projected = checkNotNull(render(rule("192.0.2.200/32")))
+        h.notice.arm(h.owner, h.profile, projected)
+        h.observe(lan())
+        assertTrue(h.shown())
+        for ((key, value) in listOf(
+            "desiredOn" to false, "desiredOn" to "true", "resumeRequired" to true,
+            "networkEpoch" to "9", "networkEpoch" to 9.0, "generation" to 8, "generation" to "7",
+            "phase" to "NoNetwork", "phase" to "Off", "phase" to "NeedsUnlock",
+            "phase" to "BlockedByPolicy", "phase" to JSONObject.NULL,
+        )) {
+            assertFalse(h.shown(h.status().put(key, value)))
+        }
+        assertFalse(h.notice.visible(h.status()) { _, hash, _ -> hash == "b".repeat(64) })
+        assertTrue(h.native.revoke(h.owner))
+        assertTrue(h.native.dispatcherAborted(h.owner))
+        assertTrue(h.native.release(h.owner))
+        val replacement = checkNotNull(h.native.reserve(7, 9))
+        assertFalse(h.shown())
+        h.notice.arm(replacement, h.profile, projected)
+        h.observe(lan())
+        assertFalse(h.shown())
+        assertTrue(h.notice.visible(h.status()) { active, _, _ -> active === replacement })
+        h.notice.arm(h.owner, h.profile, null)
+        assertTrue(h.notice.visible(h.status()) { active, _, _ -> active === replacement })
+    }
+
+    @Test fun oldWarningCannotFinishAcrossRevocationOrLinkReplacement() {
+        val h = Observation()
+        h.notice.arm(h.owner, h.profile, checkNotNull(render(rule("192.0.2.200/32"))))
+        h.observe(lan())
+        assertFalse(h.notice.visible(h.status()) { _, _, _ ->
+            h.observe(lan())
+            true
+        })
+        assertTrue(h.shown())
+        assertFalse(h.notice.visible(h.status()) { _, _, _ ->
+            h.native.revoke(h.owner)
+            true
+        })
+        assertFalse(h.shown())
     }
 
     @Test fun epochAndTransportFenceTheRedactedWarning() {

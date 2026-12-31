@@ -20,7 +20,8 @@ const hostedUDPPort = 18103
 
 // NetBird assigns the sending port dynamically. The receiver reports the
 // observed port so the sender can compare it with its own userspace socket.
-func hostedUDPEcho(conn net.PacketConn, receiver netip.Addr) {
+func hostedUDPEcho(conn net.PacketConn, receiver netip.Addr, label byte) {
+	path := "endpoint." + strconv.Itoa(int(label)) + ".deliveries"
 	for deliveries := 1; ; deliveries++ {
 		var challenge [24 + 1]byte // Detect truncated oversized datagrams.
 		n, source, err := conn.ReadFrom(challenge[:])
@@ -28,7 +29,7 @@ func hostedUDPEcho(conn net.PacketConn, receiver netip.Addr) {
 			return
 		}
 		// Record every delivery, including a duplicate, before responding.
-		if os.WriteFile("endpoint.3.deliveries", []byte(strconv.Itoa(deliveries)), 0o600) != nil ||
+		if os.WriteFile(path, []byte(strconv.Itoa(deliveries)), 0o600) != nil ||
 			deliveries != 1 || n != 24 {
 			return
 		}
@@ -44,7 +45,7 @@ func hostedUDPEcho(conn net.PacketConn, receiver netip.Addr) {
 			return
 		}
 		var reply [3 + 24]byte
-		reply[0] = 3
+		reply[0] = label
 		binary.BigEndian.PutUint16(reply[1:3], uint16(from.Port))
 		copy(reply[3:], challenge[:n])
 		if err := conn.SetWriteDeadline(time.Now().Add(4 * time.Second)); err != nil {

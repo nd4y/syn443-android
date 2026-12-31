@@ -7,7 +7,15 @@ import androidx.compose.ui.platform.testTag
 import org.json.JSONObject
 
 @Composable
-internal fun PhysicalLinkDetails(link: JSONObject?) {
+internal fun NetBirdWifiOverlapWarning(modifier: Modifier) {
+    Text(
+        "Маршруты NetBird и Wi-Fi пересекаются. Некоторые устройства в локальной сети могут быть недоступны.",
+        modifier,
+    )
+}
+
+@Composable
+internal fun PhysicalLinkDetails(link: JSONObject?, showOverlapWarning: Boolean = true) {
     val transport = when (link?.optString("transport")) {
         "WIFI" -> "Wi-Fi"
         "CELLULAR" -> "Мобильная сеть"
@@ -33,11 +41,8 @@ internal fun PhysicalLinkDetails(link: JSONObject?) {
                 Modifier.testTag("physical-wifi-metered"),
             )
         }
-        if (link.opt("netBirdWifiOverlap") == true) {
-            Text(
-                "Маршруты NetBird и Wi-Fi пересекаются. Если локальный ресурс недоступен, проверьте порядок правил.",
-                Modifier.testTag("physical-netbird-overlap"),
-            )
+        if (showOverlapWarning && link.opt("netBirdWifiOverlap") == true) {
+            NetBirdWifiOverlapWarning(Modifier.testTag("physical-netbird-overlap"))
         }
         val home=when(link.optString("homeProof")) {
             "verified" -> "Домашний узел подтверждён по TLS"

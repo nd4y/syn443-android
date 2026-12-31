@@ -1321,10 +1321,20 @@
         "native/engine-netbird/dns_assignment_test.go",
         "native/build_engine.sh",
         "tools/check_native_report_evidence.py",
-        "tools/test_native_report_evidence.py"
+        "tools/test_native_report_evidence.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdWifiNotice.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LifecycleAccess.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnStatusPresentation.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/PhysicalLinkDetails.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/PhysicalLinkDetailsTest.kt",
+        "native/netbird-hosted/overlay_local_router_test.go",
+        "native/netbird-hosted/overlay_local_interruption_test.go"
       ],
-      "implementationScope": "Android compares explicit IPv4 destinations with on-link Wi-Fi prefixes using first match per protocol. Managed and local group paths retain all reachable NetBird exits. Supported nested AND and OR predicates are bounded. Local import checks first-match DNS scope for explicit NetBird names and suffixes, including overlapping Wi-Fi rules. Mixed DNS checks count both public and physical transport calls during an offline mesh lookup across a change of SSID. The isolated SDK test requires A and empty AAAA for the assigned peer, a fresh application nonce via the routed answer, and no internal questions at the instrumented physical adapter before or after cutting the VLESS entrance. The embedded resolver requires an assigned zone in both modes. DNS Exchange and Lookup consult the current peer owner even when a positive or negative answer was cached. The SDK and hosted fixtures cover resolver withdrawal and unassigned names separately.",
-      "remainingScope": "Live assignment changes, numeric route selection after DNS, unsupported predicates, pre-activation overlap and physical cellular acceptance remain open."
+      "implementationScope": "Android compares explicit IPv4 destinations with on-link Wi-Fi prefixes using first match per protocol. Managed and local group paths retain all reachable NetBird exits. Supported nested AND and OR predicates are bounded. Local import checks first-match DNS scope for explicit NetBird names and suffixes, including overlapping Wi-Fi rules. Mixed DNS checks count both public and physical transport calls during an offline mesh lookup across a change of SSID. The isolated SDK test requires A and empty AAAA for the assigned peer, a fresh application nonce via the routed answer, and no internal questions at the instrumented physical adapter before or after cutting the VLESS entrance. The embedded resolver requires an assigned zone in both modes. DNS Exchange and Lookup consult the current peer owner even when a positive or negative answer was cached. The SDK and hosted fixtures cover resolver withdrawal and unassigned names separately. The admitted IPv4 projection is checked against selected Wi-Fi before establishing a tunnel for the plan. The main screen ties a redacted warning to the current launch and link even before READY. The isolated local router fixture checks numeric TCP and UDP after DNS and a cold-address reject. Embedded legacy dynamic routes use the assigned local and split handlers with explicit withdrawal checks.",
+      "remainingScope": "Physical overlap, live assignment changes after network transitions, managed numeric destination enforcement, unsupported predicates and cellular acceptance remain open."
     },
     {
       "id": "OVL-01",

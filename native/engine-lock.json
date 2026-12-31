@@ -43,7 +43,7 @@
       "url": "https://github.com/netbirdio/netbird.git",
       "base": "cf017119711184a0661062a0c8ac2043e4e8d411",
       "revision": "cf017119711184a0661062a0c8ac2043e4e8d411",
-      "patchSha256": "ffa5b86326dce353ae81e82b12c658fd3c2c9b5ae6f25455853a542b0fa3debf",
+      "patchSha256": "b642a80f7eb5e31b7ab3e5d2b9dd8ed4001b73defb16bd8d8725ae621929785b",
       "localWorkingPatch": true,
       "license": "BSD-3-Clause with upstream AGPL directory exceptions; original licenses retained"
     }
