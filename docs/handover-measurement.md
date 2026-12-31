@@ -54,9 +54,12 @@ stable and agree with the physical default when Android reports one. A
 usable LTE default starts the clock even if the VPN still points at Wi-Fi.
 Before and after each request the observer uses a fresh Android connectivity
 snapshot to check both ownership and physical readiness. Separate snapshots
-could describe different networks during a switch. The final physical check
-after reading the policy is independent. Changing either network requires a
-fresh probe on the original clock. The owner UID must match the
+could describe different networks during a switch. After the policy and
+physical checks, a third joint snapshot must still show the same VPN, owner,
+interface, underlying network and transport. If routes changed, the observer
+confirms that the same remote address is still covered. Switching to another
+network of the same type also requires a fresh probe on the original clock.
+The owner UID must match the
 baseline across the entire run. This demonstrates routing of that request. It cannot
 prove the remote exit country or the path of traffic from every other app.
 
@@ -67,7 +70,7 @@ on the original recovery clock. A new attempt never resets that clock.
 
 | Reason | Observation after the request |
 | --- | --- |
-| `owner_changed` | The second snapshot lacked the same VPN and underlying network. |
+| `owner_changed` | A post-request snapshot no longer showed the same VPN and underlying network. |
 | `after_not_ready` | The client no longer reported a ready path for the intended policy. |
 | `epoch_changed` | The client reported a different network epoch. |
 | `confirmation_failed` | The response, TLS or route did not meet the probe criteria. |

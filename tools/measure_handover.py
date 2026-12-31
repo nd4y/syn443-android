@@ -204,10 +204,14 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                 checks = _prior_checks(before, after)
                 if checks is not None:
                     trace["policyChecksBefore"] = checks
+
+            def confirmed(snapshot):
+                return confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,
+                                     tun_after=snapshot.tun, **guard, **outcome)
+
             if end_owner is None or end_owner.identity != owner.identity:
                 reject("owner_changed", response_ms)
-            elif not confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,
-                                   tun_after=end_owner.tun, **guard, **outcome):
+            elif not confirmed(end_owner):
                 if not ready(after, **guard):
                     reject("after_not_ready", response_ms)
                 elif after["networkEpoch"] != before["networkEpoch"]:
@@ -217,9 +221,19 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             elif not reader.physical(target):
                 reject("physical_changed", response_ms)
             else:
-                if trace is not None:
-                    trace["validatedMs"] = elapsed(clock, start)
-                return after["networkEpoch"], response_ms
+                # The control reads can outlast a switch to another network of
+                # the same type. Check the original VPN and underlay again.
+                final = reader.owned_for(target)
+                if final is None or final.identity != owner.identity:
+                    reject("owner_changed", response_ms)
+                elif final.tun != end_owner.tun and not confirmed(final):
+                    # An unrelated route change is harmless if the same remote
+                    # address is still covered by this TUN.
+                    reject("confirmation_failed", response_ms)
+                else:
+                    if trace is not None:
+                        trace["validatedMs"] = elapsed(clock, start)
+                    return after["networkEpoch"], response_ms
             return None
 
         # The initial working path is mandatory and excluded from p95.

@@ -671,6 +671,21 @@ when evaluating physical handover. Do not count the retry as user recovery.
 The [physical handover observer](handover-measurement.md) verifies an existing
 pilot tunnel and a fixed policy across Wi-Fi and LTE. The host unittest suite
 checks the USB parser, recovery clock, negative evidence and planned denominator.
+A second Wi-Fi connection that takes over during status confirmation can no
+longer inherit the first connection's HTTPS latency. A change to the routing
+table must preserve coverage of the actual remote address.
+
+The Android handover gate requires thirteen named outcomes. Eight cover DNS
+freshness. On the same VPN interface a physical path change or a new policy
+causes the next mandatory batch to bypass the platform DNS lookup cache.
+The resolver still uses the VPN and permits normal cache writes. Admission
+failure, cancellation, a failed lookup or a stale callback cannot clear an
+outstanding refresh. A later TLS failure still confirms that DNS completed.
+Activation and local restoration must also make a fresh DNS lookup per
+independent decision. Neither can consume an in-flight handover refresh.
+Ordinary probes and validation-only updates keep their previous behavior.
+The tests use synthetic links and an injected DNS callback. They verify flag
+selection and state ownership without measuring radio or resolver latency.
 Physical AC12 remains open until the required devices and runs are recorded.
 
 ## Local trial authorization and recovery
@@ -2392,6 +2407,15 @@ its complete success. A concurrent read is provisional until that write
 returns. Deterministic barriers cover the order, short writes and errors.
 EOF before the first write, a reset or an invalid disconnect still fails the
 attempt. Both half-closes and the original deadline remain mandatory.
+
+The standalone rejected upload carries bounded records from the emulator
+to its loopback peer. Android emits a terminal record only after reading
+the real local client's EOF. The peer validates the disconnect and sends
+its TCP FIN. Android drains the raw download through real EOF before
+half-closing the TCP upload. The peer must observe physical EOF with no
+trailing bytes. This keeps the two FINs ordered across the emulator.
+A reset, missing record, timeout or extra dial still fails the check.
+Neither the accepted exchange nor the TUN fixture uses these records.
 
 ## Lost session reply during chat
 

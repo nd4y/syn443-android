@@ -296,7 +296,7 @@ internal class PackagedSshFixture {
                 client.soTimeout = remaining().toInt()
                 server.soTimeout = remaining().toInt()
                 stage = "$side-check"
-                val outbound = workers.submit { relay(client, server, "outbound") }
+                val outbound = workers.submit { relay(client, server, "outbound", frameRefusal = !correct) }
                 workers.execute {
                     try {
                         relay(server, client, "inbound")
@@ -315,6 +315,13 @@ internal class PackagedSshFixture {
                 stage = "$side-inbound"
                 await(inbound)
                 stage = "$side-close"
+                // The raw server FIN crossed the emulator. Only now let the
+                // runner observe our physical EOF. Never accept a reset here.
+                if (!correct) {
+                    remaining()
+                    server.shutdownOutput()
+                    remaining()
+                }
             }
         }
     }
@@ -328,8 +335,10 @@ internal class PackagedSshFixture {
     }
 
     // Both endpoints must exchange an SSH identification and key exchange bytes.
-    // Forward EOF as a half-close so the server can distinguish rejection from a timeout.
-    private fun relay(source: Socket, sink: Socket, direction: String) {
+    // On the refused upload only, frame each chunk and signal the local
+    // client's EOF without half-closing the emulator socket ahead of the
+    // server. The server requires both the terminal frame and real EOF.
+    private fun relay(source: Socket, sink: Socket, direction: String, frameRefusal: Boolean = false) {
         val prefix = ByteArray(8)
         val input = relayStep(direction, "prefix") {
             DataInputStream(source.getInputStream()).also {
@@ -338,7 +347,10 @@ internal class PackagedSshFixture {
             }
         }
         val output = relayStep(direction, "write") {
-            sink.getOutputStream().also { it.write(prefix) }
+            DataOutputStream(sink.getOutputStream()).also {
+                if (frameRefusal) it.writeShort(prefix.size)
+                it.write(prefix)
+            }
         }
         val buffer = ByteArray(8192)
         var total = 0
@@ -362,8 +374,13 @@ internal class PackagedSshFixture {
             relayStep(direction, "read-progress") { check(count > 0) }
             relayStep(direction, "read-limit") { check(total + count <= 256 * 1024) }
             total += count
-            relayStep(direction, "write") { output.write(buffer, 0, count) }
+            relayStep(direction, "write") {
+                if (frameRefusal) output.writeShort(count)
+                output.write(buffer, 0, count)
+            }
         }
-        relayStep(direction, "shutdown") { sink.shutdownOutput() }
+        relayStep(direction, "shutdown") {
+            if (frameRefusal) output.writeShort(0) else sink.shutdownOutput()
+        }
     }
 }

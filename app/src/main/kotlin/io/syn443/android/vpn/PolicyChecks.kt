@@ -15,8 +15,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Process-wide worker cap also applies to cancelled jobs and later service generations. */
-class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = false) {
-    private val job = CheckJob(pool, NetworkProbe(synthetic, resolve = AndroidProbeResolver()::resolveAll,
+class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = false, freshDns: Boolean = false) {
+    internal val refreshesDns = freshDns && !synthetic
+    private val job = CheckJob(pool, NetworkProbe(synthetic, resolve = AndroidProbeResolver(freshDns = refreshesDns)::resolveAll,
         retryClosedHandshake = retryClosedHandshake), { android.os.SystemClock.elapsedRealtime() })
     fun cancel() = job.cancel()
     fun run(checks: List<Check>) = job.run(checks)
@@ -24,6 +25,12 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
     val failureStage get() = job.failureStage
     companion object {
         private val pool = ProbePool()
+
+        // Activation and restoration are independent decisions. Their probes
+        // can run before a mandatory health batch refreshes a retained TUN.
+        internal fun forPolicyDecision(synthetic: Boolean, retryClosedHandshake: Boolean = false) =
+            PolicyChecks(synthetic, retryClosedHandshake, freshDns = true)
+
         internal fun isHandoverRecoveryTimeout(
             failure: Failure?, stage: Stage?, transport: PhysicalTransport, networkValidated: Boolean,
         ): Boolean {

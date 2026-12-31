@@ -2303,6 +2303,14 @@ if mode in WIFI_WINNER_REQUIRED:
 
 HANDOVER_CONFIRMATION_REQUIRED = {
     "emulator": [
+        ("io.syn443.android.HealthChecksTest", "androidDnsHandoverRefreshReplacesStaleAnswerWithoutDisablingCacheWrites"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsRefreshesOncePerTransportChangeDespiteStableHandle"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsDecisionDoesNotConsumeConcurrentRefresh"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsRejectedBatchesLeaveLastAdmittedPathIntact"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsCancelledRefreshSurvivesLateCompletionOnSamePath"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsIgnoresUnsupervisedAndMissingPaths"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsTracksEachRevisionAndForgetsReplacedTun"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsTimeoutKeepsRefreshUntilAllRequiredLookupsHaveFinished"),
         ("io.syn443.android.HealthChecksTest", "handoverTimeoutEligibilityIsBoundToTransportValidationAndStage"),
         ("io.syn443.android.HealthChecksTest", "isolatedWifiConnectAndResponseTimeoutUseOnlyInitialPathAllowance"),
         ("io.syn443.android.HealthChecksTest", "isolatedServfailConfirmsOnlyOneRequiredRealHttpsTargetOnValidatedWifi"),

@@ -5,6 +5,7 @@ import io.syn443.policy.Check
 import io.syn443.recovery.PhysicalTransport
 import io.syn443.android.vpn.AndroidProbeResolver
 import io.syn443.android.vpn.PolicyChecks
+import android.net.DnsResolver
 import android.os.CancellationSignal
 import org.junit.Assert.*
 import org.junit.Test
@@ -219,20 +220,41 @@ class HealthChecksTest {
         }
     }
 
+    @Test fun androidDnsHandoverRefreshReplacesStaleAnswerWithoutDisablingCacheWrites() {
+        val stale = InetAddress.getByAddress(byteArrayOf(192.toByte(), 0, 2, 1))
+        val current = InetAddress.getByAddress(byteArrayOf(192.toByte(), 0, 2, 2))
+        var cached = stale
+        val seen = mutableListOf<Int>()
+        fun query(fresh: Boolean) = AndroidProbeResolver(
+            query = { _, flags, _, answer ->
+                seen += flags
+                if (flags == DnsResolver.FLAG_NO_CACHE_LOOKUP) cached = current
+                answer.onAnswer(listOf(cached), 0)
+            },
+            freshDns = fresh,
+        )
+        val host = "probe.example.invalid"
+        assertEquals(stale, query(false).resolve(host))
+        assertEquals(current, query(true).resolve(host))
+        assertEquals(current, query(false).resolve(host))
+        assertEquals(stale, query(true).resolve("192.0.2.1"))
+        assertEquals(listOf(DnsResolver.FLAG_EMPTY, DnsResolver.FLAG_NO_CACHE_LOOKUP, DnsResolver.FLAG_EMPTY), seen)
+    }
+
     @Test fun androidDnsLiteralNeverStartsPlatformQuery() {
-        val resolver = AndroidProbeResolver(query = { _, _, _ -> error("literal must not query DNS") })
+        val resolver = AndroidProbeResolver(query = { _, _, _, _ -> error("literal must not query DNS") })
         assertEquals("192.0.2.1", resolver.resolve("192.0.2.1").hostAddress)
         assertEquals(16, resolver.resolve("2001:db8::1").address.size)
     }
     @Test fun androidDnsCallbacksKeepFailuresDistinctAndCancelQuery() {
         val expected = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         var signal: CancellationSignal? = null
-        val success = AndroidProbeResolver(query = { _, cancel, callback ->
+        val success = AndroidProbeResolver(query = { _, _, cancel, callback ->
             signal = cancel; callback.onAnswer(listOf(expected), 0)
         })
         assertEquals(expected, success.resolve("host.example.org")); assertTrue(checkNotNull(signal).isCanceled)
         for (mode in 0..2) {
-            val failure = AndroidProbeResolver(query = { _, cancel, callback ->
+            val failure = AndroidProbeResolver(query = { _, _, cancel, callback ->
                 signal = cancel
                 when (mode) {
                     0 -> callback.onAnswer(listOf(expected), 3)
@@ -248,12 +270,12 @@ class HealthChecksTest {
         val first=InetAddress.getByAddress(ByteArray(16).apply {this[15]=1})
         val other=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
         lateinit var signal:CancellationSignal
-        val resolver=AndroidProbeResolver(query={_,cancel,callback->
+        val resolver=AndroidProbeResolver(query={_, _,cancel,callback->
             signal=cancel;callback.onAnswer(listOf(first,first,other),0)
         })
         assertEquals(listOf(first,other),resolver.resolveAll("host.example.org"));assertTrue(signal.isCanceled)
         val answers=(1..20).map {InetAddress.getByAddress(byteArrayOf(198.toByte(),51,100,it.toByte()))}
-        val bounded=AndroidProbeResolver(query={_,_,callback->callback.onAnswer(answers,0)})
+        val bounded=AndroidProbeResolver(query={_, _,_,callback->callback.onAnswer(answers,0)})
         assertEquals(answers.take(16),bounded.resolveAll("host.example.org"))
         assertEquals(listOf(other),resolver.resolveAll("127.0.0.1"))
     }
@@ -264,7 +286,7 @@ class HealthChecksTest {
             0 to DnsResult.NO_ADDRESSES, 4 to DnsResult.OTHER_RCODE, -1 to DnsResult.RESOLVER_ERROR)
         ProbePool().use { pool ->
             for ((rcode, expected) in cases) {
-                val resolver = AndroidProbeResolver(query = { _, _, callback ->
+                val resolver = AndroidProbeResolver(query = { _, _, _, callback ->
                     if (rcode < 0) callback.onError() else callback.onAnswer(emptyList(),rcode)
                     callback.onAnswer(listOf(InetAddress.getLoopbackAddress()), 0)
                 })
@@ -286,7 +308,7 @@ class HealthChecksTest {
     @Test fun androidDnsDeadlineCancelsQueryAndRejectsLateSuccess() {
         lateinit var callback: AndroidProbeResolver.Answer
         lateinit var signal: CancellationSignal
-        val resolver = AndroidProbeResolver(query = { _, cancel, cb -> signal = cancel; callback = cb }, timeoutMillis = 50)
+        val resolver = AndroidProbeResolver(query = { _, _, cancel, cb -> signal = cancel; callback = cb }, timeoutMillis = 50)
         assertThrows(java.net.SocketTimeoutException::class.java) { resolver.resolve("host.example.org") }
         assertTrue(signal.isCanceled)
         callback.onAnswer(listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))), 0)
@@ -300,7 +322,7 @@ class HealthChecksTest {
             try {
                 repeat(3) {
                     val entered = CountDownLatch(1); val cancelled = CountDownLatch(1)
-                    val resolver = AndroidProbeResolver(query = { _, signal, _ ->
+                    val resolver = AndroidProbeResolver(query = { _, _, signal, _ ->
                         signal.setOnCancelListener { cancelled.countDown() }; entered.countDown()
                     })
                     val job = CheckJob(pool, Probe { _, scope ->
@@ -311,7 +333,7 @@ class HealthChecksTest {
                     assertEquals(Outcome.CANCELLED, result.get(2, TimeUnit.SECONDS).outcomes.single())
                     assertTrue(cancelled.await(2, TimeUnit.SECONDS))
                 }
-                val resolver = AndroidProbeResolver(query = { _, _, callback ->
+                val resolver = AndroidProbeResolver(query = { _, _, _, callback ->
                     callback.onAnswer(listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))), 0)
                 })
                 val next = CheckJob(pool, Probe { _, _ -> resolver.resolve("host.example.org"); true })

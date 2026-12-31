@@ -14,14 +14,15 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Uses the current VPN DNS path. Cancellation releases the platform query, not just its caller. */
 internal class AndroidProbeResolver(
-    private val query: (String, CancellationSignal, Answer) -> Unit = { host, cancel, callback ->
-        DnsResolver.getInstance().query(null, host, DnsResolver.FLAG_EMPTY,
+    private val query: (String, Int, CancellationSignal, Answer) -> Unit = { host, flags, cancel, callback ->
+        DnsResolver.getInstance().query(null, host, flags,
             Executor { it.run() }, cancel, object : DnsResolver.Callback<List<InetAddress>> {
                 override fun onAnswer(answer: List<InetAddress>, rcode: Int) = callback.onAnswer(answer, rcode)
                 override fun onError(error: DnsResolver.DnsException) = callback.onError()
             })
     },
-    private val timeoutMillis: Long = 2_500
+    private val timeoutMillis: Long = 2_500,
+    private val freshDns: Boolean = false,
 ) {
     interface Answer {
         fun onAnswer(answer: List<InetAddress>, rcode: Int)
@@ -39,7 +40,10 @@ internal class AndroidProbeResolver(
             if (!cancel.isCanceled && reply.compareAndSet(null, result)) done.countDown()
         }
         try {
-            query(host, cancel, object : Answer {
+            // Keep the VPN resolver and normal cache writes. A new path and
+            // independent policy decisions must not reuse old answers.
+            val flags = if (freshDns) DnsResolver.FLAG_NO_CACHE_LOOKUP else DnsResolver.FLAG_EMPTY
+            query(host, flags, cancel, object : Answer {
                 override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
                     val failure = when (rcode) {
                         0 -> if (answer.isEmpty()) DnsResult.NO_ADDRESSES else null
