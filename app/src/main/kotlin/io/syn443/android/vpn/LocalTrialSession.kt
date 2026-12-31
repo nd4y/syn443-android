@@ -265,11 +265,66 @@ internal class LocalTrialSession<O : Any> private constructor(
             life.cancel(now)
             return@transition false
         }
-        life.dispatchCandidate(receipt, now)
+        life.dispatchCandidate(receipt, now).also { if (it) runningReceipt = receipt }
     }
 
-    fun report(receipt: O, result: LocalTrialLifecycle.Report) =
-        transition { life.report(receipt, current(), result) }
+    // A health report can stop the attempt. Only the engine exchange below
+    // can confirm it. Never let a callback manufacture a successful proof.
+    fun report(receipt: O, result: LocalTrialLifecycle.Report): Boolean = transition {
+        result != LocalTrialLifecycle.Report.MANAGEMENT_REACHABLE && life.report(receipt, current(), result)
+    }
+
+    private var runningReceipt: O? = null
+    private var runningAttempted = false
+
+    fun checkRunning(receipt: O, service: TunnelService, attached: () -> Boolean): Boolean =
+        checkRunningOnce(receipt, attached) { request ->
+            service.prepareRunningTrialService(request, trialWindow.trialDeadlineMs, attached)
+        }
+
+    internal fun checkRunningForTest(
+        receipt: O, dispatch: (LocalTrialPreflight.Request) -> RunningTrialDispatch?,
+    ): Boolean {
+        require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        return checkRunningOnce(receipt, { true }, dispatch)
+    }
+
+    private fun checkRunningOnce(
+        receipt: O, attached: () -> Boolean,
+        dispatch: (LocalTrialPreflight.Request) -> RunningTrialDispatch?,
+    ): Boolean = transition {
+        LocalTrialPreflight.worker()
+        val verifier = preflight ?: return@transition false
+        if (phase != Phase.TESTING || runningAttempted || runningReceipt !== receipt) return@transition false
+        runningAttempted = true
+        fun lost(): Boolean {
+            life.report(receipt, current(), LocalTrialLifecycle.Report.MANAGEMENT_LOST)
+            return false
+        }
+        if (!owned() || !attached()) return@transition lost()
+        val first = sample()
+        if (life.tick(current(first)) != Phase.TESTING) return@transition false
+        val request = verifier.running(receipt, first) ?: return@transition lost()
+        val transport = try { dispatch(request) } catch (_: Exception) { null } ?: return@transition lost()
+        // The budget request can block. Read protected state again before handing
+        // control to the single-use Binder. Deadline and UI checks continue there.
+        val before = sample()
+        if (life.tick(current(before)) != Phase.TESTING) return@transition false
+        if (!verifier.runningCurrent(request, before) || !owned() || !attached()) return@transition lost()
+        val response = LocalTrialPreflight.Response.running(request, transport, attached) ?: return@transition lost()
+        try {
+            val after = sample()
+            if (life.tick(current(after)) != Phase.TESTING) return@transition false
+            if (!verifier.verifyRunning(request, response, after) || !owned() || !attached()) return@transition lost()
+            val latestFrame = sample()
+            val observation = current(latestFrame)
+            if (life.tick(observation) != Phase.TESTING) return@transition false
+            if (!verifier.runningCurrent(request, latestFrame) || !attached()) return@transition lost()
+            life.report(receipt, observation, LocalTrialLifecycle.Report.MANAGEMENT_REACHABLE)
+        } finally {
+            response.reply.body.fill(0)
+        }
+    }
 
     fun claimRestore(): Boolean = transition {
         val now = current()

@@ -1,5 +1,8 @@
 package io.syn443.android
 
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -9,6 +12,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.identity.Identity
@@ -153,12 +159,19 @@ class AdminInvitationReturnTest {
     }
 
     private fun enter() {
+        enter(compose.activity)
+        expectInvitationForm()
+    }
+
+    private fun enter(activity: ComponentActivity) {
         // The previous secure dialog may release the window after its IO cleanup has started.
-        val activity = compose.activity
         compose.waitUntil(10_000) { compose.runOnIdle { activity.hasWindowFocus() } }
         compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag("admin-invitations"))
         compose.onNodeWithTag("admin-invitations").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
-        compose.invitationField(activity, "owner", "")
+    }
+
+    private fun expectInvitationForm() {
+        compose.invitationField(compose.activity, "owner", "")
         for (tag in listOf("qr", "copy", "pair", "reference", "status", "issue", "approve"))
             node(tag).assertDoesNotExist()
     }
@@ -186,19 +199,34 @@ class AdminInvitationReturnTest {
         }
     }
 
-    private fun issue(press: (String) -> Unit = { click(it) }) {
-        val expected = generation.get()
-        val before = commands.size
+    // A stable boundsInWindow does not mean the IME has released the dialog.
+    // Called on Main by clickInvitationButton within its existing touch budget.
+    private fun editorClosed(): Boolean {
+        fun ready(view: View): Boolean =
+            if (view is DialogWindowProvider) {
+                view.isAttachedToWindow && view.isShown && view.hasWindowFocus() && !view.isLayoutRequested &&
+                    ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+            } else view is ViewGroup && (0 until view.childCount).any { ready(view.getChildAt(it)) }
+        return WindowInspector.getGlobalWindowViews().count(::ready) == 1
+    }
+
+    private val enteredOwner = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(owner))
+
+    private fun ownerField(expected: Long, before: Int): SemanticsNodeInteraction {
         assertEquals(expected, pages.last())
         assertEquals(before, visits.size)
         node("recent").assertDoesNotExist()
         val field = compose.invitationField(compose.activity, "owner", "")
         node("resolve").assertIsNotEnabled()
-        field.performTextReplacement(owner)
-        val entered = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(owner))
-        await("resolve", hasTestTag("admin-invite-owner") and isEnabled() and hasSetTextAction() and entered)
-        field.assert(entered)
-        press("resolve")
+        return field
+    }
+
+    private fun awaitOwner(field: SemanticsNodeInteraction) {
+        await("resolve", hasTestTag("admin-invite-owner") and isEnabled() and hasSetTextAction() and enteredOwner)
+        field.assert(enteredOwner)
+    }
+
+    private fun review(expected: Long, before: Int): Pair<Long, String> {
         await("issue", hasTestTag("admin-invite-recipient") and hasText("Получатель - $owner"))
         assertEquals(before + 1, commands.size)
         assertEquals(before + 1, visits.size)
@@ -208,13 +236,28 @@ class AdminInvitationReturnTest {
         assertEquals(generation.get(), reviewed.first)
         assertTrue(visits.dropLast(1).none { it.second == reviewed.second })
         assertTrue(retired.none { it.second == reviewed.second })
-        press("issue")
+        return reviewed
+    }
+
+    private fun delivery(before: Int, reviewed: Pair<Long, String>) {
         await("qr")
         node("qr").performScrollTo().assertIsDisplayed()
         assertEquals(before + 2, commands.size)
         assertEquals(before + 2, visits.size)
         assertTrue(commands.last().action == "issue")
         assertTrue(visits.last().first == generation.get() && visits.last() == reviewed)
+    }
+
+    private fun issue(press: (String) -> Unit) {
+        val expected = generation.get()
+        val before = commands.size
+        val field = ownerField(expected, before)
+        field.performTextReplacement(owner)
+        awaitOwner(field)
+        press("resolve")
+        val reviewed = review(expected, before)
+        press("issue")
+        delivery(before, reviewed)
     }
 
     private fun install() {
@@ -224,13 +267,6 @@ class AdminInvitationReturnTest {
             }
         }
         compose.waitUntil(10_000) { pages.size == 1 }
-    }
-
-    private fun start() {
-        install()
-        enter()
-        issue()
-        assertActions("resolve", "issue")
     }
 
     private fun returnToForm(changeLogin: Boolean = false) {
@@ -423,7 +459,28 @@ class AdminInvitationReturnTest {
     }
 
     @Test fun recentInvitationRequiresExplicitStatusReadAfterReturn() {
-        start()
+        // Keep each wait on a distinct test line for the sanitized CI report.
+        install()
+        enter(compose.activity)
+        expectInvitationForm()
+        val expected = generation.get()
+        val field = ownerField(expected, 0)
+        field.performTextInput(owner)
+        field.assert(enteredOwner)
+        field.performImeAction()
+        field.assertIsNotFocused()
+        assertActions()
+        awaitOwner(field)
+
+        // The in-memory status and invitation replies run on Main without
+        // suspension. Distinguish a missed tap from a missing review or QR.
+        compose.clickInvitationButton("resolve", ::editorClosed)
+        assertActions("resolve")
+        val reviewed = review(expected, 0)
+        compose.clickInvitationButton("issue", ::editorClosed)
+        assertActions("resolve", "issue")
+        delivery(0, reviewed)
+        assertActions("resolve", "issue")
         val previous = visits.last()
         val staleInspect = handler("inspect")
         returnToForm()

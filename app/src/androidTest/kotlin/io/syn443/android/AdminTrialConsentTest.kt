@@ -1,11 +1,19 @@
 package io.syn443.android
 
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.Display
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +27,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,6 +46,7 @@ class AdminTrialConsentTest {
     private val status = mutableStateOf(AdminTrialStatus.VERIFIED)
     private val offer = mutableStateOf<AdminTrialOffer?>(null)
     private val overlay = mutableStateOf(false)
+    private val touchSurface = mutableStateOf<View?>(null)
 
     private fun review(device: String = "device-a", binding: String = "review-a", eligible: Boolean = true) =
         AdminEditorModel(device = device, localRevision = 2L, privateDraftRevision = 1L, desiredHeadRevision = 4L,
@@ -49,6 +59,11 @@ class AdminTrialConsentTest {
 
     private fun show(large: Boolean = false) {
         compose.setContent {
+            val surface = touchSurface.value
+            if (surface != null) {
+                AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize().safeDrawingPadding())
+                return@setContent
+            }
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides if (large) Density(density.density, 2f) else density) {
                 MaterialTheme {
@@ -121,6 +136,7 @@ class AdminTrialConsentTest {
     }
 
     @Test fun trialConsentKeyboardConfirmsOnceAtLargeTextWithoutPublishing() {
+        check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
         offer.value = fresh()
         show(large = true)
         val confirm = open()
@@ -157,6 +173,79 @@ class AdminTrialConsentTest {
         compose.onNodeWithTag("editor-trial-dialog").assertDoesNotExist()
         editor("editor-publish").assertIsNotEnabled()
         compose.runOnIdle { assertEquals(1, confirmed); assertEquals(0, published) }
+        restoreTouchMode()
+    }
+
+    // TAB/ENTER can leave the AVD in keyboard mode across instrumentation runs.
+    // Replace the editor entirely before sending one touchscreen gesture to our own window.
+    private fun restoreTouchMode() {
+        val activity = compose.activity
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val actions = mutableListOf<Int>()
+        var clicks = 0
+        var validTouch = true
+        val target = compose.runOnIdle {
+            check(activity.applicationInfo.uid == android.os.Process.myUid() &&
+                activity.packageName == instrument.targetContext.packageName)
+            object : View(activity) {
+                override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                    actions += event.actionMasked
+                    validTouch = validTouch && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
+                        event.pointerCount == 1 && hasWindowFocus() && event.x >= 0f && event.x < width &&
+                        event.y >= 0f && event.y < height
+                    return super.dispatchTouchEvent(event)
+                }
+            }.apply {
+                setOnClickListener { clicks++ }
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isLongClickable = false
+                filterTouchesWhenObscured = true
+                touchSurface.value = this
+            }
+        }
+        fun ready(): Boolean {
+            val decor = activity.window.decorView
+            val visible = Rect()
+            return activity.lifecycle.currentState == Lifecycle.State.RESUMED && !activity.isFinishing &&
+                !activity.isDestroyed && !activity.isInMultiWindowMode && activity.hasWindowFocus() &&
+                target.rootView === decor && target.display?.displayId == Display.DEFAULT_DISPLAY &&
+                target.isAttachedToWindow && target.isShown && target.hasWindowFocus() && !target.isLayoutRequested &&
+                target.getLocalVisibleRect(visible) && visible.contains(target.width / 2, target.height / 2) &&
+                WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow && it.isShown }.singleOrNull() === decor
+        }
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        compose.waitUntil(5_000L) { compose.runOnIdle { ready() } }
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.onNodeWithTag("editor-content").assertDoesNotExist()
+        val center = compose.runOnIdle {
+            check(ready() && actions.isEmpty() && clicks == 0)
+            val origin = IntArray(2)
+            target.getLocationOnScreen(origin)
+            (origin[0] + target.width / 2f) to (origin[1] + target.height / 2f)
+        }
+        val down = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, center.first, center.second, 0)
+            try {
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                instrument.sendPointerSync(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        // A View can post its click after UP. Wait only for observation, never replay the gesture.
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        check(remaining > 0L)
+        compose.waitUntil(remaining) { compose.runOnIdle { clicks > 0 && target.isInTouchMode && ready() } }
+        compose.runOnIdle {
+            assertTrue(ready() && validTouch)
+            assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), actions)
+            assertEquals(1, clicks)
+            assertTrue(target.isInTouchMode)
+            assertEquals(1, confirmed)
+            assertEquals(0, published)
+        }
     }
 
     @Test fun trialConsentExcludesPublicationAndRejectsLateOrRepeatedTaps() {

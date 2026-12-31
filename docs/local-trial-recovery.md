@@ -330,6 +330,16 @@ cancellation, boot and epoch changes, absent READY, clock regression, the
 exclusive deadline, incomplete batches and failed checks. The hosted gates also require a Go-issued compact, shared contract vectors,
 lifecycle tests and isolated emulator Keystore and session tests. Reopening
 objects exercises durable state without killing a real host process.
+During TESTING the approved owner gets one fresh, signed service request.
+Only the engine already running the candidate may service it. The controller
+checks the actual host, session, platform Binder, network epoch, boot, lease,
+candidate digest, live underlay and the remaining restart budget. The
+ordinary host and its preflight reply cannot supply this proof. The
+controller rechecks the signed response after the transport returns and
+clears the response buffer on all paths. A missing proof triggers recovery.
+A successful proof records management reachability only. Restoration still
+needs its own READY and the mandatory checks on the baseline.
+
 The installation owner still needs to enable the complete server path.
 The engine service can invoke the temporary constructor. The VPN
 controller still needs a distinct confirmation, safe native handoff,

@@ -1,5 +1,9 @@
 package io.syn443.android
 
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -9,6 +13,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import io.syn443.android.admin.*
 import io.syn443.android.vpn.AdminEditorCoordinator.Command
@@ -359,14 +366,47 @@ class AdminOperationRouteTest {
     }
 
     private fun enterConfirmation(bridge: Bridge) {
+        val activity = compose.activity
+        fun readyDialog(view: View): Boolean =
+            if (view is DialogWindowProvider) {
+                view.isAttachedToWindow && view.isShown && view.hasWindowFocus() && !view.isLayoutRequested &&
+                    ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+            } else view is ViewGroup && (0 until view.childCount).any { readyDialog(view.getChildAt(it)) }
+        fun ready() = compose.runOnIdle {
+            activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                WindowInspector.getGlobalWindowViews().count(::readyDialog) == 1
+        }
+        fun unique(matcher: SemanticsMatcher) =
+            compose.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+
         clickInventory("admin-card-access")
-        acknowledge("admin-block-start")
-        waitNode("admin-block-confirm")
-        val field = compose.onNodeWithTag("admin-block-confirm").performScrollTo()
-        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        // The secure dialog can publish semantics before Android transfers input to it.
+        val start = hasTestTag("admin-block-start") and isEnabled() and hasClickAction()
+        compose.waitUntil(5_000L) { unique(start) && ready() }
+        compose.onNodeWithTag("admin-block-start").performScrollTo().assertIsDisplayed()
+            .assertIsEnabled().assertHasClickAction().performClick()
+
+        // Share the original field timeout between opening, input and IME dismissal.
+        val until = SystemClock.elapsedRealtime() + 5_000L
+        fun awaitField(condition: () -> Boolean) {
+            val remaining = until - SystemClock.elapsedRealtime()
+            assertTrue("Confirmation field deadline", remaining > 0L)
+            compose.waitUntil(remaining) { condition() }
+        }
+        val editable = hasTestTag("admin-block-confirm") and isEnabled() and hasSetTextAction()
+        val empty = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
+        val entered = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(bridge.device))
+        awaitField { unique(editable and empty) && ready() }
+        val field = compose.onNodeWithTag("admin-block-confirm").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        field.assert(empty)
         field.performTextInput(bridge.device)
-        field.performImeAction()
-        field.assertIsNotFocused()
+        awaitField { unique(editable and entered and isFocused()) }
+        field.assert(entered).assertIsFocused().performImeAction()
+
+        // Done clears focus, but the window can still resize above the keyboard.
+        val apply = hasTestTag("admin-block-apply") and isEnabled() and hasClickAction()
+        awaitField { unique(editable and entered and isFocused().not()) && unique(apply) && ready() }
+        field.assert(entered).assertIsNotFocused()
         compose.onNodeWithTag("admin-block-apply").assertIsEnabled()
         assertTrue(bridge.dispatched.isEmpty())
     }

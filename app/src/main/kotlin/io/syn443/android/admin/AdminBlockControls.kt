@@ -6,7 +6,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -73,6 +78,9 @@ internal fun AdminBlockControls(view: AdminAccessView, enabled: Boolean, elapsed
             var input by remember { mutableStateOf("") }
             var invalid by remember { mutableStateOf(false) }
             val focus = LocalFocusManager.current
+            val keyboard = LocalSoftwareKeyboardController.current
+            val mode = LocalInputModeManager.current
+            val cancelFocus = remember { FocusRequester() }
             val confirm = rememberDraftConfirmation(view) {
                 val entered = input
                 if (!fresh()) {
@@ -106,7 +114,14 @@ internal fun AdminBlockControls(view: AdminAccessView, enabled: Boolean, elapsed
                 textStyle = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false,
                     imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                keyboardActions = KeyboardActions(onDone = {
+                    keyboard?.hide()
+                    // In keyboard mode clearing focus alone can reselect the
+                    // first field. Keep Enter away from the destructive action.
+                    if (mode.inputMode == InputMode.Keyboard && enabled && editing && !submitted) {
+                        cancelFocus.requestFocus()
+                    } else focus.clearFocus()
+                }),
                 modifier = Modifier.fillMaxWidth().testTag("admin-block-confirm"),
             )
             if (mismatch) Text("ID не совпадает. Проверьте каждый символ.",
@@ -122,7 +137,7 @@ internal fun AdminBlockControls(view: AdminAccessView, enabled: Boolean, elapsed
             OutlinedButton(
                 shapes = ButtonDefaults.shapes(), enabled = enabled,
                 onClick = { if (enabled && !submitted) { input = ""; editing = false; focus.clearFocus() } },
-                modifier = Modifier.blockAction("cancel"), contentPadding = blockInsets,
+                modifier = Modifier.blockAction("cancel").focusRequester(cancelFocus), contentPadding = blockInsets,
             ) { Text("Отмена", textAlign = TextAlign.Center) }
         }
     }
