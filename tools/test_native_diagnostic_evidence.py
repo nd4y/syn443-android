@@ -124,7 +124,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(242, verify(rows, names, package))
+        self.assertEqual(246, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -178,7 +178,10 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         carrier = 'TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP'
         required.add(carrier)
         required.update(carrier + '/' + case for case in ('valid', 'wrong-carrier-uuid', 'wrong-exit-uuid'))
-        self.assertEqual(required, {name for name in names if name.startswith((chain, local, carrier))})
+        socks = 'TestRegisteredDNSAAAAIPv6ThroughSOCKS5ToH3XHTTP'
+        required.add(socks)
+        required.update(socks + '/' + case for case in ('valid', 'wrong-password', 'wrong-exit-uuid'))
+        self.assertEqual(required, {name for name in names if name.startswith((chain, local, carrier, socks))})
         for name in sorted(required):
             others = self.rows(names - {name}, package=package)
             success = self.rows({name}, package=package)

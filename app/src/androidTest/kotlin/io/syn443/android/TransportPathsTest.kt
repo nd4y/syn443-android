@@ -176,6 +176,11 @@ class TransportPathsTest {
         denied(root, "vless_carrier_unavailable")
         entry.put("type", "socks").put("version", "5")
         valid(root)
+        // The resolver can be UDP over the exit while the H3 carrier
+        // independently requires UDP ASSOCIATE on the SOCKS entry.
+        resolver.put("type", "udp")
+        valid(root)
+        resolver.put("type", "tls")
         entry.put("version", "4a")
         denied(root, "vless_carrier_unavailable")
         exit.remove("tls")
