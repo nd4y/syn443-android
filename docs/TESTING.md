@@ -55,6 +55,9 @@ Five invitation classes each retain the 90% line coverage requirement.
 The recipient lookup accepts the exact account, signed service ID and
 revision only. A 280 dp screen with 200% font scale verifies the displayed
 expiration. Changing owners and switching to manual entry retire the review.
+After expiry, verify a blank recipient and the original duration. Dismiss
+the editor and wait for one fully visible, settled action. The fourth lookup
+must have the new form values and cannot authorize an expired invitation.
 Stop and resume the activity with an issued invitation. Verify that only
 an explicit status check reads it again and that no QR code is restored.
 Open the completed device only on request. Check the exact recipient,
@@ -1969,8 +1972,9 @@ separate from ordinary login rejection and stale or unavailable reports.
 
 ### Interrupted sender process
 
-An additional scratch container runs only the interruption scenario on
-loopback. Two Go overlays are confined to the hosted test binary. The first
+Two fresh scratch containers exercise managed and local interruption
+separately on loopback. Two Go overlays are confined to the hosted test
+binary. The first
 blocks return from the real embedded Start after management and signal are
 connected. The other returns a boolean indicating whether setup material
 was absent in the replacement SDK.
@@ -1979,15 +1983,28 @@ Before terminating the blocked child, the parent requires an attempt record,
 no completed start, and two distinct peer assignments in the disposable
 provider database. Each single-use credential must have been used once.
 The parent waits for a forced process exit, then reopens the same directory
-through the standard registry with the old controller plan. The recovered
+through the standard registry with the old managed controller plan. The recovered
 session must be keyless, deliver one fresh P2P challenge and preserve both
 assignments, public keys, addresses and usage counts. A successful response
 requires a new live proof. The same interruption is not injected into the
 emergency start timer or the direct bridge scenario.
 
-Only three ordered test outcomes plus the parent and package may pass the
-report gate. Output has no authority over the outcome. A fixed failure label
-can identify a failing stage. All other diagnostics stay in the fixture.
+The local import container opens the same SDK directory with only the
+recovery binding after its original process exits. It checks P2P, the exact
+IP of the sender, live registration and the local namespace. Both the SDK and
+the resolver must identify the receiving peer. The only physical DNS lookup
+is a positive control. A fresh TCP challenge and one UDP round trip go to
+the resolved address. The UDP check compares both socket ports, both peer
+addresses and an unpredictable payload. After shutdown the receipt must
+be gone while the provider assignments and use counts stay unchanged.
+
+The managed report requires three ordered stages and the local report
+requires six. Each includes its own parent and package and must come from
+a successful process. The two reports cannot substitute for one another.
+Only fixed stage and failure labels leave the fixture. These runs exercise
+the interval between SDK acceptance and local commit. They do not prove
+a lost network response, process recovery on a physical phone or cloud
+provider cleanup.
 
 ## Account and document picker ownership
 

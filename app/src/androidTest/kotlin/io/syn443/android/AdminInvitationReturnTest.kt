@@ -252,8 +252,13 @@ class AdminInvitationReturnTest {
         val expected = generation.get()
         val before = commands.size
         val field = ownerField(expected, before)
-        field.performTextReplacement(owner)
+        field.performTextInput(owner)
         awaitOwner(field)
+        field.performImeAction()
+        field.assertIsNotFocused()
+        field.assert(enteredOwner)
+        assertEquals(before, commands.size)
+        assertEquals(before, visits.size)
         press("resolve")
         val reviewed = review(expected, before)
         press("issue")
@@ -514,7 +519,7 @@ class AdminInvitationReturnTest {
         // above still enters the same form by touch.
         install()
         enter()
-        issue { compose.activateInvitationButton(it) }
+        issue { compose.activateInvitationButton(it, ::editorClosed) }
         assertActions("resolve", "issue")
         returnToForm()
         val oldLogin = handler("recent")
@@ -527,7 +532,7 @@ class AdminInvitationReturnTest {
         assertActions("resolve", "issue")
 
         // Exercise only the new visit after rejecting the old callback.
-        issue { compose.activateInvitationButton(it) }
+        issue { compose.activateInvitationButton(it, ::editorClosed) }
         assertActions("resolve", "issue", "resolve", "issue")
         returnToForm()
         val atDeadline = handler("recent")

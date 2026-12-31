@@ -70,16 +70,21 @@ internal fun ComposeTestRule.enterInvitationText(host: ComponentActivity, tag: S
     if (tag != "pair") field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(value)))
 }
 
-internal fun ComposeTestRule.activateInvitationButton(tag: String) {
-    onNodeWithTag("admin-invite-$tag").performScrollTo().assertIsDisplayed()
-        .assertIsEnabled().assertHasClickAction()
+internal fun ComposeTestRule.activateInvitationButton(tag: String, ready: () -> Boolean) {
+    settledInvitationButton(tag, ready)
         .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
 }
 
 internal fun ComposeTestRule.clickInvitationButton(tag: String, ready: (() -> Boolean)? = null) {
+    settledInvitationButton(tag, ready).performClick()
+}
+
+private fun ComposeTestRule.settledInvitationButton(
+    tag: String, ready: (() -> Boolean)?,
+): SemanticsNodeInteraction {
     val button = onNodeWithTag("admin-invite-$tag").performScrollTo()
-    // The keyboard and a multiline identifier can move the hit target after
-    // editing. Observe the layout across frames, then send just one real tap.
+    // The keyboard and a multiline identifier can move the button after
+    // editing. Check the same bounds for touch and accessibility activation.
     var previous: Rect? = null
     waitUntil(10_000) {
         if (ready != null && !runOnIdle(ready)) {
@@ -101,7 +106,7 @@ internal fun ComposeTestRule.clickInvitationButton(tag: String, ready: (() -> Bo
             steady
         }
     }
-    button.assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
+    return button.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
 }
 
 /** Real secure frame with an in-memory controller. No clipboard calls or external accounts. */
@@ -410,9 +415,14 @@ class AdminInvitationUiTest {
             node("resolve").assertIsNotEnabled()
         }
         type("minutes", "10")
+        compose.runOnIdle { finishInput() }
+        node("minutes").assertIsNotFocused()
+        input("owner", owner)
+        input("minutes", "10")
         assertTrue(actions().isEmpty())
-        val resolve = checkNotNull(node("resolve").performScrollTo().assertIsDisplayed().assertIsEnabled()
-            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val button = compose.settledInvitationButton("resolve", dialogReady)
+        val resolve = checkNotNull(button.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        assertTrue(actions().isEmpty())
         try {
             compose.runOnIdle { resolve(); resolve() }
             waitFor("busy")
@@ -491,7 +501,7 @@ class AdminInvitationUiTest {
                 answer.await().also { returned.complete(Unit) }
             }
         }
-        open()
+        open(observeInput = true)
         click("resolve")
         val other = digest(12)
         try {
@@ -522,11 +532,24 @@ class AdminInvitationUiTest {
         text("notice", "Срок проверки истёк")
         node("hash").assertDoesNotExist()
         node("issue").assertDoesNotExist()
+        input("owner", "")
+        input("minutes", "10")
+        node("resolve").assertIsNotEnabled()
+        assertEquals(List(3) { "resolve" }, actions())
         type("owner", owner)
         // The next result must come from the rebuilt form and a fourth request.
+        // Leave the clock at the exclusive deadline during the entire action.
+        compose.runOnIdle { finishInput() }
+        node("owner").assertIsNotFocused()
+        input("owner", owner)
+        input("minutes", "10")
         node("notice").assertDoesNotExist()
-        compose.activateInvitationButton("resolve")
+        assertEquals(List(3) { "resolve" }, actions())
+        compose.activateInvitationButton("resolve", dialogReady)
         waitFor("notice")
+        assertEquals(checked.untilElapsedMs, now.get())
+        assertEquals(10, bridge.commands.last().minutes)
+        assertEquals(owner, bridge.commands.last().owner)
         text("notice", "Срок проверки истёк")
         node("recipient").assertDoesNotExist()
         node("issue").assertDoesNotExist()
@@ -626,8 +649,10 @@ class AdminInvitationUiTest {
         val preceding = actions()
         // The first approval above uses a touch. Also exercise the live
         // accessibility action with large text after entering another code.
-        node("approve").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
-            .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        compose.runOnIdle { finishInput() }
+        node("pair").assertIsNotFocused()
+        assertEquals(preceding, actions())
+        compose.activateInvitationButton("approve", dialogReady)
         waitFor("notice")
         assertEquals(preceding + "approve", actions())
         text("notice", "Код принят")

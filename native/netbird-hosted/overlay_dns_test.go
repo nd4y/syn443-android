@@ -17,11 +17,12 @@ import (
 	"github.com/sagernet/sing/service"
 )
 
-// The two endpoint nonces and DNS record must identify the same receiver.
-// This handoff lives only in the isolated fixture's private temporary directory.
+// The two TCP endpoints, optional UDP listener and DNS record must identify
+// the same receiver. This handoff stays in the fixture's private directory.
 type hostedPeerReady struct {
 	Endpoints [2]netip.AddrPort
 	Name      string
+	UDP       netip.AddrPort `json:",omitzero"`
 }
 
 const hostedControlName = "physical-control.example.invalid"
@@ -133,7 +134,12 @@ func hostedDNSRecord(r *mdns.Msg, question mdns.Question, address netip.Addr) bo
 
 func (d *hostedPeerDNS) verify(t *testing.T, parent, boxCtx context.Context, address netip.Addr) netip.Addr {
 	t.Helper()
-	if !hostedPeerAssignment(address, "vless", "exit", true, d.name) {
+	return d.verifyForPath(t, parent, boxCtx, address, "vless", "exit", true)
+}
+
+func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Context, address netip.Addr, mode, proxy string, relayed bool) netip.Addr {
+	t.Helper()
+	if !hostedPeerAssignment(address, mode, proxy, relayed, d.name) {
 		t.Fatal("managed DNS peer identity did not match")
 	}
 	manager := service.FromContext[adapter.DNSTransportManager](boxCtx)
@@ -149,6 +155,9 @@ func (d *hostedPeerDNS) verify(t *testing.T, parent, boxCtx context.Context, add
 	defer cancel()
 	routed := func(ctx context.Context, q *mdns.Msg) (*mdns.Msg, error) {
 		return router.Exchange(ctx, q, adapter.DNSQueryOptions{DisableCache: true})
+	}
+	if d.controls.Load() != 0 || d.unexpected.Load() != 0 {
+		t.Fatal("unexpected physical DNS exchange before control")
 	}
 	if !hostedDNSAnswer(ctx, routed, hostedControlName, mdns.TypeA, netip.AddrFrom4([4]byte{192, 0, 2, 19})) ||
 		d.controls.Load() != 1 {
@@ -176,7 +185,7 @@ func (d *hostedPeerDNS) verify(t *testing.T, parent, boxCtx context.Context, add
 	if d.controls.Load() != 1 || d.unexpected.Load() != 0 {
 		t.Fatal("unexpected physical DNS exchange")
 	}
-	if !hostedPeerAssignment(address, "vless", "exit", true, d.name) {
+	if !hostedPeerAssignment(address, mode, proxy, relayed, d.name) {
 		t.Fatal("managed DNS peer identity did not match")
 	}
 	return resolved.Unmap()

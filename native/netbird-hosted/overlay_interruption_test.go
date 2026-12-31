@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,20 +30,25 @@ func interruptedNamespace() string {
 	return "managed-netbird/" + base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func bindInterruptedLoopback(t *testing.T) {
+func bindInterruptedLoopback(t *testing.T) *atomic.Bool {
 	t.Helper()
 	previous := netbird.PhysicalResolver
 	t.Cleanup(func() { netbird.PhysicalResolver = previous })
+	var attempted atomic.Bool
 	installOverlayPlatform(dnsProtector{exchange: func([]byte) ([]byte, error) {
+		attempted.Store(true)
 		return nil, net.ErrClosed
 	}})
+	return &attempted
 }
 
 // Run only in the isolated child. The SDK has already returned success
 // when the barrier is published, but its outer owner cannot commit Start.
 func TestHostedNetBirdRegistrationChild(t *testing.T) {
 	requireHostedNetBirdIsolation(t)
-	if os.Getenv(hostedRoleEnv) != "registration" {
+	role := os.Getenv(hostedRoleEnv)
+	local := role == "local-registration"
+	if !local && role != "registration" {
 		t.Fatal("expected interrupted sender process")
 	}
 	root, err := os.Getwd()
@@ -53,13 +59,18 @@ func TestHostedNetBirdRegistrationChild(t *testing.T) {
 	if err != nil || len(grant) != 36 || os.Remove("sender.key") != nil {
 		t.Fatal("missing disposable sender enrollment")
 	}
-	bindInterruptedLoopback(t)
+	physical := bindInterruptedLoopback(t)
 	namespace := interruptedNamespace()
 	options := netbird.OutboundOptions{
 		ConnectionMode: "direct", Hostname: "hosted-peer-a", ManagementURL: hostedServerURL,
 		ManagedNamespace: namespace, StateDirectory: filepath.Join(root, namespace), SetupKey: string(grant),
 	}
 	clear(grant)
+	if local {
+		options.ManagedNamespace = ""
+		options.LocalNamespace = interruptedLocalNamespace()
+		options.StateDirectory = filepath.Join(root, options.LocalNamespace)
+	}
 	netbird.HostedStartBeforeCommit(context.Background(), options, func(ctx context.Context, sdk *embed.Client) {
 		var address netip.Addr
 		hostedUntil(t, ctx, "sender management and signal not connected", func() bool {
@@ -75,6 +86,9 @@ func TestHostedNetBirdRegistrationChild(t *testing.T) {
 		if netbird.ManagedRegistrationProof() != "{}" || ctx.Err() != nil {
 			t.Fatal("receipt authorized before owner commit")
 		}
+		if local && physical.Load() {
+			t.Fatal("local bootstrap used physical DNS")
+		}
 		writeHostedPrivate(t, "accepted", []byte(address.String()))
 		<-ctx.Done()
 	})
@@ -86,7 +100,7 @@ type interruptedSender struct {
 	exited  chan error
 }
 
-func startInterruptedSender(t *testing.T, ctx context.Context, root string) *interruptedSender {
+func startInterruptedSender(t *testing.T, ctx context.Context, root string, local bool) *interruptedSender {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -94,7 +108,11 @@ func startInterruptedSender(t *testing.T, ctx context.Context, root string) *int
 	}
 	command := exec.CommandContext(ctx, binary, "-test.run=^TestHostedNetBirdRegistrationChild$", "-test.timeout=70s")
 	command.Dir = root
-	command.Env = append(os.Environ(), hostedRoleEnv+"=registration")
+	role := "registration"
+	if local {
+		role = "local-registration"
+	}
+	command.Env = append(os.Environ(), hostedRoleEnv+"="+role)
 	command.Stdout, command.Stderr = io.Discard, io.Discard
 	if err := command.Start(); err != nil {
 		t.Fatal("cannot start interruption fixture")
@@ -210,6 +228,11 @@ func pendingHostedOwner(t *testing.T, directory, namespace string) string {
 // Keep process interruption independent of the emergency latency sample.
 // No server process, setup material, observers or databases are reused.
 func TestHostedNetBirdRegistrationInterruption(t *testing.T) {
+	runHostedRegistrationInterruption(t, false)
+}
+
+func runHostedRegistrationInterruption(t *testing.T, local bool) {
+	t.Helper()
 	requireHostedNetBirdIsolation(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	t.Cleanup(cancel)
@@ -224,7 +247,15 @@ func TestHostedNetBirdRegistrationInterruption(t *testing.T) {
 		return hostedManagementLive(ctx, ca)
 	})
 	writeHostedPrivate(t, filepath.Join(root, "peer.key"), []byte(second))
-	hostedNetBirdChild(t, ctx, root, "peer")
+	receiver := "peer"
+	namespace := interruptedNamespace()
+	pending := pendingHostedOwner
+	if local {
+		receiver = "local-peer"
+		namespace = interruptedLocalNamespace()
+		pending = pendingHostedLocalOwner
+	}
+	hostedNetBirdChild(t, ctx, root, receiver)
 	var ready hostedPeerReady
 	hostedUntil(t, ctx, "receiver startup failed", func() bool {
 		raw, err := os.ReadFile(filepath.Join(root, "peer.ready"))
@@ -236,7 +267,10 @@ func TestHostedNetBirdRegistrationInterruption(t *testing.T) {
 			a.Port() != 0 && b.Port() != 0 && a.Port() != b.Port()
 	})
 	endpoint := ready.Endpoints[0]
-	namespace := interruptedNamespace()
+	if local && (ready.UDP.Addr() != endpoint.Addr() || ready.UDP.Port() == 0 ||
+		ready.Name == "" || hostedDNSName(ready.Name) != ready.Name) {
+		t.Fatal("invalid local receiver assignment")
+	}
 	directory := filepath.Join(root, namespace)
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(root, "store.db")+"?mode=ro&_query_only=1&_busy_timeout=500")
 	if err != nil {
@@ -245,7 +279,10 @@ func TestHostedNetBirdRegistrationInterruption(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	writeHostedPrivate(t, filepath.Join(root, "sender.key"), []byte(first))
-	child := startInterruptedSender(t, ctx, root)
+	if local {
+		first = ""
+	}
+	child := startInterruptedSender(t, ctx, root, local)
 	var evidence string
 	var sender netip.Addr
 	var assigned interruptedAssignments
@@ -268,16 +305,21 @@ func TestHostedNetBirdRegistrationInterruption(t *testing.T) {
 			assigned, ok = readInterruptedAssignments(ctx, db, sender, endpoint.Addr())
 			return ok
 		})
-		evidence = pendingHostedOwner(t, directory, namespace)
+		evidence = pending(t, directory, namespace)
 	}) {
 		return
 	}
 	if !t.Run("process_stopped_with_attempt_only", func(t *testing.T) {
 		child.interrupt(t, ctx)
-		if pendingHostedOwner(t, directory, namespace) != evidence || !hostedManagementLive(ctx, ca) {
+		if pending(t, directory, namespace) != evidence || !hostedManagementLive(ctx, ca) {
 			t.Fatal("unexpected state after forced sender interruption")
 		}
 	}) {
+		return
+	}
+	if local {
+		owner := &directLocalOwner{namespace: namespace, directory: directory, evidence: evidence}
+		recoverInterruptedLocalOwner(t, ctx, root, owner, ready, sender, db, assigned)
 		return
 	}
 	t.Run("same_peer_keyless_delivery", func(t *testing.T) {
