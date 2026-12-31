@@ -37,6 +37,13 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
         private val domainLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
         private val terminal = setOf("", "route", "reject")
 
+        // The method of a reject action never narrows its destination.
+        // Accept only the explicit drop form emitted by the control plane.
+        private fun knownKeys(rule: JSONObject, allowed: Set<String>): Boolean {
+            val drop = rule.opt("action") == "reject" && rule.opt("method") == "drop" && !rule.has("outbound")
+            return rule.keys().asSequence().all { it in allowed || (drop && it == "method") }
+        }
+
         private fun prefix(address: InetAddress?, bits: Int): LongRange? {
             if (address !is Inet4Address || bits !in 0..32) return null
             val ip = address.address.fold(0L) { value, byte -> (value shl 8) or (byte.toLong() and 255L) }
@@ -61,6 +68,21 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 }
             }
             return NetBirdWifiRoutes(intervals.toList())
+        }
+
+        /** DNS detours dial outside the TUN route rules. Keep only the
+         * exact resolver addresses and never infer their surrounding subnet. */
+        fun resolverTargets(hosts: Collection<Inet4Address>): NetBirdWifiRoutes? {
+            if (hosts.isEmpty()) return null
+            val addresses = onLink(hosts.map { it to 32 }).ranges
+            if (addresses.isEmpty()) return null
+            return NetBirdWifiRoutes(combine(listOf(addresses), 1))
+        }
+
+        fun withResolvers(routes: NetBirdWifiRoutes?, resolvers: NetBirdWifiRoutes?): NetBirdWifiRoutes? {
+            if (resolvers == null) return routes
+            if (routes == null) return resolvers
+            return NetBirdWifiRoutes(combine(listOf(routes.ranges, resolvers.ranges), 1))
         }
 
         private fun prefixLength(raw: String, width: Int): Int? {
@@ -173,7 +195,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
         // action. Unsupported children invalidate the whole expression before
         // it can shadow later routes. No expansion into combinations of leaves.
         private fun logical(rule: JSONObject, budget: Budget, mesh: Boolean, depth: Int = 0): Map<String, List<LongRange>>? {
-            if (depth >= MAX_DEPTH || rule.keys().asSequence().any { it !in logicalKeys } ||
+            if (depth >= MAX_DEPTH || !knownKeys(rule, logicalKeys) ||
                 (depth > 0 && (rule.has("action") || rule.has("outbound"))) ||
                 (rule.has("invert") && rule.opt("invert") != false)) return null
             val children = rule.optJSONArray("rules") ?: return null
@@ -260,11 +282,22 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                     }
                     continue
                 }
-                if (!mesh && rule.keys().asSequence().any { it !in simple }) continue
-                val values = rule.opt("ip_cidr") ?: continue
+                if (!mesh && !knownKeys(rule, simple)) continue
+                val values = rule.opt("ip_cidr")
+                // A protocol-wide rejection can shadow that protocol for
+                // every destination. No address is invented for mesh rules.
+                val protocolDrop = values == null && action == "reject" && rule.opt("method") == "drop" &&
+                    !rule.has("outbound") && rule.has("network") && rule.keys().asSequence().all {
+                        it == "action" || it == "method" || it == "network"
+                    }
+                if (values == null && !protocolDrop) continue
                 val selected = selectedNetworks(rule, budget)
                 if (selected == null) {
                     if (budget.remaining < 0) return null
+                    continue
+                }
+                if (protocolDrop) {
+                    selected.forEach { edges.getValue(it).claim(0L..0xffff_ffffL, false) }
                     continue
                 }
                 val array = values as? JSONArray

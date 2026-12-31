@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import android.net.InetAddresses
+import java.net.Inet4Address
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -89,13 +90,14 @@ internal object ManagedMeshDns {
         return privateDefault
     }
 
-    fun validate(config: JSONObject, paths: TransportPaths.Capabilities, peer: String) {
+    fun validate(config: JSONObject, paths: TransportPaths.Capabilities, peer: String): NetBirdWifiRoutes? {
         val dns = config.optJSONObject("dns")
         require(dns == null || dns.keys().asSequence().all { it == it.lowercase() }) { INVALID }
         val targets = mutableSetOf<Name>()
         val possible = mutableSetOf<String>()
         val definite = mutableSetOf<String>()
         val bootstrap = mutableSetOf<Name>()
+        val resolvers = mutableSetOf<Inet4Address>()
         for (server in dns.items("servers", 17)) {
             val tag = server.text("tag")
             val type = server.text("type")
@@ -112,7 +114,15 @@ internal object ManagedMeshDns {
                 if (detour !in paths.overlayTags) continue
                 require(tag.isNotEmpty()) { INVALID }
                 possible.add(tag)
-                if (type in numericTypes && literal && detour in paths.onlyNetBirdTags) definite.add(tag)
+                if (type in numericTypes && literal) {
+                    // A mixed group may put this host on the mesh. Only an
+                    // exclusively mesh detour can protect a private name.
+                    if (detour in paths.onlyNetBirdTags) definite.add(tag)
+                    if (tag in paths.lookupResolvers && ':' !in address) {
+                        val ip = InetAddresses.parseNumericAddress(address)
+                        if (ip is Inet4Address && ip.hostAddress == address) resolvers.add(ip)
+                    }
+                }
             }
         }
         val routing = config.optJSONObject("route")
@@ -136,5 +146,6 @@ internal object ManagedMeshDns {
         for (name in targets) {
             require(covered(name, rules, privateDefault) && bootstrap.none { name.overlaps(it) }) { INVALID }
         }
+        return NetBirdWifiRoutes.resolverTargets(resolvers)
     }
 }

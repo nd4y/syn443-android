@@ -19,11 +19,11 @@ import org.junit.Test
 
 class OverlayHandoffTest {
     internal class Fixture(val restricted: Boolean = true, private val includeMeshRoute: Boolean = false,
-                           private val allowReturn: Boolean = !restricted) {
+                           private val allowReturn: Boolean = !restricted, engine: String? = null) {
         val digest: String = Identity.hash("fixture-reference".toByteArray())
         val origin = "https://control.example.invalid"
         private val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
-        val raw: String = buildEngine(digest)
+        val raw: String = engine ?: buildEngine(digest)
         private fun buildEngine(reference: String): String {
             val material = JSONObject().put("overlayId", "overlay").put("resourceId", "resource")
                 .put("networkId", "tenant").put("identityEpoch", 1)

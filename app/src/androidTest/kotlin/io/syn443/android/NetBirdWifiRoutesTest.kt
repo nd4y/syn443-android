@@ -79,6 +79,24 @@ class NetBirdWifiRoutesTest {
         assertTrue(checkNotNull(render(direct.put("port", 443), mesh)).overlaps(left))
     }
 
+    @Test fun explicitDropShieldsOnlyItsOwnRangeAndTransport() {
+        val mesh = rule("192.0.2.0/24")
+        fun drop() = JSONObject().put("action", "reject").put("method", "drop")
+        val prefix = drop().put("ip_cidr", "192.0.2.0/25")
+        val warning = checkNotNull(render(prefix, mesh))
+        assertFalse(warning.overlaps(lan("192.0.2.88", 32)))
+        assertTrue(warning.overlaps(lan("192.0.2.200", 32)))
+        val tcp = drop().put("network", JSONArray().put("tcp"))
+        val udp = drop().put("network", JSONArray().put("udp"))
+        assertTrue(checkNotNull(render(tcp, mesh)).overlaps(lan()))
+        assertFalse(checkNotNull(render(tcp, udp, mesh)).overlaps(lan()))
+        assertTrue(checkNotNull(render(mesh, tcp, udp)).overlaps(lan()))
+        assertTrue(checkNotNull(render(tcp.put("port", 443), udp, mesh)).overlaps(lan()))
+        val denied = nested("or", cidr("192.0.2.0/25"), cidr("192.0.2.128/25"))
+            .put("action", "reject").put("method", "drop")
+        assertFalse(checkNotNull(render(denied, mesh)).overlaps(lan()))
+    }
+
     @Test fun logicalDestinationsCombineByChildAndPreservePriority() {
         val left = lan("192.0.2.13", 25)
         val right = lan("192.0.2.150", 25)

@@ -2373,6 +2373,22 @@ network epochs. Virtual time and explicit queues make the ordering repeatable.
 
 ## NetBird and Wi-Fi route overlap
 
+Managed DNS checks include a numeric IPv4 resolver as a single host when
+a configured lookup can reach it over NetBird. A mixed selector can trigger
+a warning even if its default uses a different transport. It still cannot
+establish private DNS coverage. The check follows DNS rules, the default
+resolver, named bootstrap dependencies, routes and probes. A numeric
+upstream or an idle proxy does not trigger a bootstrap lookup. The entire
+graph is still checked for invalid dependencies.
+
+A DNS detour dials the resolver independently of the ordinary route to
+its address. A direct or reject rule covering the subnet leaves that one
+resolver host visible. For ordinary traffic, an earlier explicit drop
+shields only the protocols and addresses it covers. Six held-overlay
+cases and one route case exercise these boundaries on each emulator.
+They also cover the held, direct and restricted branches without changing
+the signed DNS settings or the order of ordinary routes.
+
 The DNS check evaluates both first-match orders. It checks every private
 name and suffix on its original SSIDs. Before enabling home TLS verification
 it also checks the rules that remain when Wi-Fi exceptions are removed.

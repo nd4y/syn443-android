@@ -1,8 +1,11 @@
 package io.syn443.android
 
+import android.net.InetAddresses
 import io.syn443.android.support.ReadyConfig
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.android.vpn.NetBirdWifiRoutes
 import io.syn443.android.vpn.OverlayRuntimeMaterial
+import io.syn443.android.vpn.RestrictedOverlayRender
 import io.syn443.identity.OverlayCredentialBinding
 import io.syn443.identity.TimeWindow
 import io.syn443.policy.Policy
@@ -200,14 +203,16 @@ class HeldOverlayRenderTest {
             .put("rules", JSONArray().put(rule("resolver"))).put("final", systemDns))
     }
 
-    private fun OverlayHandoffTest.Fixture.checkDns(config: JSONObject, error: String? = null) {
+    private fun OverlayHandoffTest.Fixture.checkDns(config: JSONObject, error: String? = null): NetBirdWifiRoutes? {
         val bytes = config.toString()
         val current = forBytes(bytes)
         assertEquals(Policy.hash(bytes), current.configHash)
         current.validateOutbound(peer(config))
         if (error == null) {
             EngineConfig.validateAssigned(bytes, current)
-            val rendered = JSONObject(EngineConfig.renderManaged(bytes, root, current))
+            val observations = mutableListOf<NetBirdWifiRoutes?>()
+            val rendered = JSONObject(EngineConfig.renderManaged(bytes, root, current,
+                routes = { observations.add(it) }))
             assertEquals(config.getJSONObject("dns").toString(), rendered.getJSONObject("dns").toString())
             val paths = config.getJSONArray("outbounds")
             for (i in 0 until paths.length()) {
@@ -223,6 +228,7 @@ class HeldOverlayRenderTest {
             for (i in 0 until expected.length()) {
                 assertEquals(expected.getJSONObject(i).toString(), actual.getJSONObject(i + 1).toString())
             }
+            return observations.single()
         } else {
             assertEquals(error, assertThrows(IllegalArgumentException::class.java) {
                 EngineConfig.validateAssigned(bytes, current)
@@ -232,6 +238,174 @@ class HeldOverlayRenderTest {
                 EngineConfig.renderManaged(bytes, root, current, { published = true }, { published = true })
             }.message)
             assertFalse(published)
+            return null
+        }
+    }
+
+    private fun onLink(host: String, bits: Int = 32) =
+        NetBirdWifiRoutes.onLink(listOf(InetAddresses.parseNumericAddress(host) to bits))
+
+    private fun independentMeshRoute() = JSONObject().put("action", "route").put("outbound", "Mesh")
+        .put("ip_cidr", JSONArray().put("198.51.100.8/32"))
+
+    private fun assertResolverHost(routes: NetBirdWifiRoutes?) {
+        val result = checkNotNull(routes)
+        assertEquals("NetBirdWifiRoutes([redacted])", result.toString())
+        assertTrue(result.overlaps(onLink("192.0.2.53")))
+        assertTrue(result.overlaps(onLink("192.0.2.41", 24)))
+        assertFalse(result.overlaps(onLink("192.0.2.52")))
+        assertFalse(result.overlaps(onLink("192.0.2.54")))
+        assertFalse(result.overlaps(onLink("192.0.2.5"))) // VLESS endpoint
+    }
+
+    @Test fun managedDnsRuleProjectsOnlyTheResolverHost() {
+        with(OverlayHandoffTest.Fixture()) {
+            for (detour in listOf("Mesh", "alias", "nested", "probe")) {
+                val config = dnsConfig(detour)
+                if (detour == "probe") {
+                    config.getJSONArray("outbounds").put(JSONObject().put("type", "urltest").put("tag", "probe")
+                        .put("outbounds", JSONArray().put("nested").put("Mesh"))
+                        .put("url", "https://health.example.invalid/check").put("interval", "1m"))
+                }
+                config.getJSONObject("route").put("rules", JSONArray())
+                assertResolverHost(checkDns(config))
+                config.getJSONObject("route").getJSONArray("rules").put(independentMeshRoute())
+                val combined = checkNotNull(checkDns(config))
+                assertResolverHost(combined)
+                assertTrue(combined.overlaps(onLink("198.51.100.8")))
+                assertFalse(combined.overlaps(onLink("198.51.100.7")))
+            }
+        }
+    }
+
+    @Test fun managedDnsFinalSurvivesDirectAndRejectRoutes() {
+        with(OverlayHandoffTest.Fixture()) {
+            for (shield in listOf(
+                JSONObject().put("action", "route").put("outbound", "direct"),
+                JSONObject().put("action", "reject"),
+                JSONObject().put("action", "reject").put("method", "drop"),
+            )) {
+                val config = dnsConfig("nested")
+                config.getJSONObject("dns").put("rules", JSONArray()).put("final", "resolver")
+                shield.put("ip_cidr", JSONArray().put("192.0.2.0/24"))
+                // Ordinary traffic to the entire subnet is shielded. The DNS
+                // transport dials just one host independently of route order.
+                val mesh = JSONObject().put("action", "route").put("outbound", "Mesh")
+                    .put("ip_cidr", JSONArray().put("192.0.2.0/24"))
+                config.getJSONObject("route").put("rules", JSONArray().put(shield).put(mesh))
+                assertResolverHost(checkDns(config))
+            }
+        }
+    }
+
+    @Test fun managedDnsDistinguishesPossibleAndUnusedResolvers() {
+        with(OverlayHandoffTest.Fixture()) {
+            for (detour in listOf("nested", "mixed", "outer", "Exit", "direct", null)) {
+                val config = dnsConfig(detour ?: "direct")
+                val dns = config.getJSONObject("dns")
+                val servers = dns.getJSONArray("servers")
+                if (detour == null) servers.getJSONObject(1).remove("detour")
+                servers.put(JSONObject().put("type", "udp").put("server", "192.0.2.54").put("server_port", 53))
+                // Use the SDK for the private zone. The pure mesh resolver is
+                // deliberately unused. Other paths handle the default queries.
+                dns.put("rules", JSONArray().put(rule("private")))
+                if (detour != "nested") dns.put("final", "resolver")
+                config.getJSONObject("route").put("rules", JSONArray().put(independentMeshRoute()))
+                val result = checkNotNull(checkDns(config))
+                assertTrue(result.overlaps(onLink("198.51.100.8")))
+                if (detour == "mixed" || detour == "outer") {
+                    // The default of outer is a proxy. Another selection
+                    // can still route these general lookups over NetBird.
+                    assertResolverHost(result)
+                } else {
+                    assertFalse(result.overlaps(onLink("192.0.2.41", 24)))
+                }
+            }
+        }
+    }
+
+    @Test fun managedDnsFollowsOnlyActiveBootstrapLookups() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            config.getJSONObject("route").put("rules", JSONArray())
+            val dns = config.getJSONObject("dns")
+            dns.put("rules", JSONArray().put(rule("private")))
+            val bootstrap = JSONObject().put("type", "tcp").put("tag", "bootstrap")
+                .put("server", "resolver.other.invalid").put("server_port", 53)
+                .put("domain_resolver", JSONObject().put("server", "resolver"))
+            dns.getJSONArray("servers").put(bootstrap)
+            assertNull(checkDns(config))
+            dns.put("final", "bootstrap")
+            assertResolverHost(checkDns(config))
+            bootstrap.put("server", "192.0.2.9")
+            assertNull(checkDns(config))
+
+            val paths = config.getJSONArray("outbounds")
+            val proxy = (0 until paths.length()).map(paths::getJSONObject).single { it.getString("tag") == "Exit" }
+            proxy.put("domain_resolver", "resolver")
+            proxy.put("server", "proxy.other.invalid")
+            // The named proxy is idle, even as a member of an unused selector.
+            assertNull(checkDns(config))
+            val route = config.getJSONObject("route")
+            route.put("final", "outer")
+            assertResolverHost(checkDns(config))
+            route.put("final", "direct")
+            val rules = route.getJSONArray("rules")
+            rules.put(JSONObject().put("outbound", "Exit").put("ip_cidr", JSONArray().put("203.0.113.8/32")))
+            assertResolverHost(checkDns(config))
+            rules.remove(0)
+            assertNull(checkDns(config))
+            route.put("final", "Exit")
+            assertResolverHost(checkDns(config))
+            proxy.put("server", "192.0.2.5")
+            assertNull(checkDns(config))
+        }
+    }
+
+    @Test fun managedDnsLegacyFallbackUsesOnlyTheFirstTransport() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            config.getJSONObject("route").put("rules", JSONArray())
+            val dns = config.getJSONObject("dns")
+            dns.put("rules", JSONArray().put(rule("private")))
+            dns.remove("final")
+            assertNull(checkDns(config))
+            val nodes = dns.getJSONArray("servers")
+            val ordered = JSONArray().put(nodes.getJSONObject(1)).put(nodes.getJSONObject(0)).put(nodes.getJSONObject(2))
+            dns.put("servers", ordered)
+            assertResolverHost(checkDns(config))
+            // The overlap warning does not prove that the private name is protected.
+            dns.put("rules", JSONArray())
+            config.getJSONObject("route").getJSONArray("rules").put(JSONObject()
+                .put("outbound", "Mesh").put("domain", JSONArray().put(hostName)))
+            checkDns(config, scopeError)
+        }
+    }
+
+    @Test fun restrictedDnsProjectsResolverDuringHoldAndBothHandoffs() {
+        val config = with(OverlayHandoffTest.Fixture(allowReturn = true)) {
+            dnsConfig("nested", restrictedGraph = true)
+        }
+        val target = JSONObject().put("action", "route").put("outbound", "Mesh")
+            .put("domain", JSONArray().put(hostName))
+        config.getJSONObject("route").put("rules", JSONArray().put(target))
+        val approved = config.toString()
+        for (restricted in listOf(true, false)) with(OverlayHandoffTest.Fixture(restricted, engine = approved)) {
+            val observations = mutableListOf<NetBirdWifiRoutes?>()
+            val held = JSONObject(EngineConfig.renderHeld(raw, root, material, plan,
+                routes = { observations.add(it) }))
+            assertResolverHost(observations.single())
+            observations.clear()
+            val confirmed = JSONObject(RestrictedOverlayRender.render(raw, root, material, ready(),
+                routes = { observations.add(it) }))
+            assertResolverHost(observations.single())
+            assertEquals(if (restricted) "vless" else "direct", peer(confirmed).getString("connection_mode"))
+            for (rendered in listOf(held, confirmed)) {
+                assertEquals(config.getJSONObject("dns").toString(), rendered.getJSONObject("dns").toString())
+                val rules = rendered.getJSONObject("route").getJSONArray("rules")
+                assertEquals("hijack-dns", rules.getJSONObject(0).getString("action"))
+                assertEquals(target.toString(), rules.getJSONObject(1).toString())
+            }
         }
     }
 
