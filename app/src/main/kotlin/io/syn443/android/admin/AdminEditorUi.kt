@@ -6,7 +6,9 @@ import io.syn443.identity.AdminPromotionTargetKind
 import java.util.Collections
 import java.util.Base64
 
-internal enum class AdminTrialStatus { HIDDEN, AVAILABLE, CHECKING, VERIFIED, FAILED }
+internal enum class AdminTrialStatus {
+    HIDDEN, AVAILABLE, CHECKING, VERIFIED, FAILED, SUBMITTING, SUBMITTED, REJECTED,
+}
 
 /** A single foreground offer. Its identity changes with the authorization. */
 internal class AdminTrialOffer(

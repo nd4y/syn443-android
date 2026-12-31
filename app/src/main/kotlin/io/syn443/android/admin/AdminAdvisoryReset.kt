@@ -34,6 +34,8 @@ internal class AdvisoryScreen : AutoCloseable {
     val id = UUID.randomUUID().toString().replace("-", "")
     val token = Binder()
     private var writer: ParcelFileDescriptor? = null
+    private var confirmationWriter: ParcelFileDescriptor? = null
+    private var confirmationClaimed = false
     @Volatile var active = true
         private set
 
@@ -45,11 +47,23 @@ internal class AdvisoryScreen : AutoCloseable {
         return read
     }
 
+    /** The caller checks the review. This screen owns only the two foreground signals. */
+    @Synchronized
+    fun confirmationPipe(): ParcelFileDescriptor {
+        check(active && writer != null && !confirmationClaimed)
+        confirmationClaimed = true
+        val (read, write) = ParcelFileDescriptor.createPipe()
+        confirmationWriter = write
+        return read
+    }
+
     @Synchronized
     override fun close() {
         active = false
         runCatching { writer?.close() }
+        runCatching { confirmationWriter?.close() }
         writer = null
+        confirmationWriter = null
     }
 }
 

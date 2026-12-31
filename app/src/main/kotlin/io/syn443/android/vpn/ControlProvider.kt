@@ -497,6 +497,14 @@ class ControlProvider : ContentProvider() {
                         route?.service?.let {putBundle("selection",it.extras())}
                     }
                 }
+                "admin-local-trial-prepare", "admin-local-trial-confirm" -> {
+                    require(caller == Process.myUid())
+                    val controller = AdminController.get(context)
+                    val admitted = AdminTrialRequest.submit(arg, requireNotNull(extras),
+                        if (method == "admin-local-trial-prepare") controller::prepareLocalTrialOffer
+                        else controller::confirmLocalTrialOffer)
+                    return Bundle().apply { putBoolean("ok", true); putBoolean("admitted", admitted) }
+                }
                 "admin-local-trial-check" -> {
                     require(caller == Process.myUid())
                     val admitted = AdminTrialRequest.submit(arg, requireNotNull(extras),

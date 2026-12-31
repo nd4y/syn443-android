@@ -221,11 +221,16 @@ assignment continue through the ordinary editor.
 
 One tap opens a single foreground pipe. Only the editor commitments cross
 the private request boundary. The controller reads the current device,
-its administration session and the VPN again on the worker. The response
-is one byte indicating whether the signed service descriptor was verified.
-Leaving the foreground closes the pipe. A reply for an expired review or
-different login cannot update the screen. Checking a path cannot publish
-an edit or give consent to replace the running connection.
+its administration session and the VPN again on the worker.
+
+A check-only reply is one byte. When the installation separately declares
+the confirmed mode, the review reply can include two elapsed deadlines.
+No route material is included. Only the same live Binder, review, operator
+and device may consume the pending offer. A distinct confirmation opens
+a second one-use pipe and repeats service eligibility and local authority
+checks. The review control cannot submit the confirmation or publish an
+edit. Losing the foreground closes both pipes. An accepted handoff is a
+request to the service, never a successful connection or proof of recovery.
 
 ## A hard stop in the engine process
 
@@ -286,8 +291,8 @@ Stop, a new Connect or lost assignment authority bars both paths. Cold
 recovery has no foreground grant and may only restore the ordinary VPN.
 
 These checks prepare a new observation for one state transition. They do
-not write a trial claim or release an engine on their own. The installed
-application still advertises checks only.
+not write a trial claim or release an engine on their own. An installation without an explicit launch
+capability can offer checks only.
 
 ## Verifying the running path
 
@@ -392,6 +397,6 @@ blocked claim only after the refusal has been saved. A changed record
 remains untouched. This never starts a VPN.
 
 The installation owner still needs to enable the complete server path.
-The editor check has no permission to enter the confirmed service path.
+The editor requires a separate explicit confirmation to start the trial.
 These component checks do not prove a live handoff, process recovery
 or radio transitions on a physical device.

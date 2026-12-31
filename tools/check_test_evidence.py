@@ -2087,6 +2087,26 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialServiceViewTest", "retiredOwnerKeepsOnlyTheIndependentBaseline"),
         ("io.syn443.android.LocalTrialServiceViewTest", "ownerLossCannotBypassBaselineOrIntentChecks"),
         ("io.syn443.android.LocalTrialServiceViewTest", "retiredOwnerCannotConfirmAnOldRestoreBatch"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialTransfersOnlyOnceAndReleasesItsReader"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialRequiresExactReviewAndBinderIdentity"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialRejectsExpiredDelayedOrReversedClocks"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialLosesAuthorityWithForegroundOrOwner"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialReplacesDiscardsAndRejectsDuplicateOffers"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialExpiryOnlyRetiresTheObservedOffer"),
+        ("io.syn443.android.AdminTrialPendingTest", "pendingTrialCancellationWinsDuringPutAndTake"),
+        ("io.syn443.android.AdminTrialReplyTest", "trialReplyPreservesCanonicalCheckOnlyResults"),
+        ("io.syn443.android.AdminTrialReplyTest", "trialReplyUsesBigEndianAbsoluteCutoffsWithoutExtension"),
+        ("io.syn443.android.AdminTrialReplyTest", "trialReplyRejectsEveryUnknownTagAndWrongLength"),
+        ("io.syn443.android.AdminTrialReplyTest", "trialReplyEnforcesBothIntervalsAndSafeElapsedBounds"),
+        ("io.syn443.android.AdminTrialScreenPipeTest", "confirmationRequiresAnOpenScreenAndPriorPipe"),
+        ("io.syn443.android.AdminTrialScreenPipeTest", "screenKeepsTwoIndependentReadersLiveUntilClose"),
+        ("io.syn443.android.AdminTrialScreenPipeTest", "failedConfirmationDispatchCannotReopenEitherPipe"),
+        ("io.syn443.android.AdminTrialScreenPipeTest", "concurrentConfirmationsYieldExactlyOneReader"),
+        ("io.syn443.android.AdminTrialScreenPipeTest", "closingDuringConfirmationNeverLeavesALiveReader"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteExplicitConfirmationKeepsSameOwnerUntilStop"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteRejectedConfirmationImmediatelyReleasesOwner"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteRevokesUnconfirmedOfferAcrossFocusLossAndPause"),
+        ("io.syn443.android.AdminTrialRouteTest", "trialRouteFocusLossDuringCheckRetiresADeferredOffer"),
         ("io.syn443.android.LocalTrialServiceViewTest", "signedWitnessBuildsFreshEvidenceBeforeAndAfterRetirement"),
         ("io.syn443.android.LocalTrialServiceViewTest", "ordinaryRecoveryNeedsNoSessionOrRunningOwner"),
         ("io.syn443.android.LocalTrialServiceViewTest", "trialLossOrExceptionKeepsOnlyOrdinaryAuthority"),
@@ -2175,7 +2195,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 150}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 170}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 
@@ -2816,6 +2836,9 @@ ADMIN_OPERATION_RECONCILE_REQUIRED = {
         ('io.syn443.identity.AdminOperationVersionTest', 'optionalPromotionFeatureIsExactAndDoesNotChangeDefaultNegotiation'),
         ('io.syn443.identity.AdminOperationVersionTest', 'oldPromotionProbeDeniedIsUnavailableButMfaAndOrdinaryDenialStayStrict'),
         ('io.syn443.identity.AdminOperationVersionTest', 'guardedDraftDiscoveryIsIndependentAndKeepsExactDeclaredMutationVersion'),
+        ('io.syn443.identity.AdminOperationVersionTest', 'localTrialLaunchRequiresItsOwnVersionTwoReadAfterPreflight'),
+        ('io.syn443.identity.AdminOperationVersionTest', 'localTrialLaunchRejectsMixedAndMalformedDescriptorsWithoutReplay'),
+        ('io.syn443.identity.AdminOperationVersionTest', 'localTrialLaunchFencesSessionClockCancellationAndMfa'),
         ('io.syn443.identity.AdminOperationVersionTest', 'closedVersionReplyRejectsNumbersShapeUtf8AndHeadersWithoutPublishingRejectedClock'),
         ('io.syn443.identity.AdminOperationVersionTest', 'onlyExplicitOldUnsupportedRoutesReturnOneWithoutAuthorityOrClockPromotion'),
         ('io.syn443.identity.AdminOperationVersionTest', 'deniedMfaQuotaTransientMalformedAndNonceRepliesNeverFallbackOrRetry'),

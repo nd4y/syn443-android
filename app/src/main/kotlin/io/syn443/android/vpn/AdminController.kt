@@ -142,6 +142,8 @@ internal class AdminController private constructor(private val context:Applicati
     private var retirementRequested=false
     private var retirementPhase=Phase.REAUTHENTICATE
     private var retirementReason="REAUTHENTICATE"
+    private val pendingTrial = AdminTrialPending<LocalTrialOffer>(::elapsed)
+    private val offerTimer = java.util.concurrent.atomic.AtomicReference<Any?>()
     init {enqueue {recover()}}
     private fun elapsed()=test?.elapsed?.invoke() ?:SystemClock.elapsedRealtime()
     private fun boot()=test?.boot?.invoke() ?:Settings.Global.getInt(context.contentResolver,Settings.Global.BOOT_COUNT,0)
@@ -377,7 +379,7 @@ internal class AdminController private constructor(private val context:Applicati
         val retired=synchronized(commands) {
             if(epoch!=expected)return
             epoch++;retirementRequested=true;retirementPhase=Phase.REAUTHENTICATE;retirementReason=why
-            phase=Phase.REAUTHENTICATE;reason=why;clearMailbox();clearBrowser();clearAdvisory();clearRevocation();clearInvitation()
+            phase=Phase.REAUTHENTICATE;reason=why;clearMailbox();clearBrowser();clearAdvisory();clearRevocation();clearInvitation();clearPendingTrial()
             owner to activeScope
         }
         closeSession(retired.first);retired.second?.cancel()
@@ -439,7 +441,7 @@ internal class AdminController private constructor(private val context:Applicati
                 return // Keep retirementRequested set: a new sign-in cannot bypass an unknown cleanup.
             }
             synchronized(commands) {
-                owner=null;editorCoordinator=null;clearMailbox();clearBrowser();clearInvitation();retirementRequested=false;phase=retirementPhase;reason=retirementReason
+                owner=null;editorCoordinator=null;clearMailbox();clearBrowser();clearInvitation();clearPendingTrial();retirementRequested=false;phase=retirementPhase;reason=retirementReason
             }
         }
     }
@@ -647,7 +649,7 @@ internal class AdminController private constructor(private val context:Applicati
             if(generation!=expectedGeneration)return false
             if(!retirementRequested)epoch++
             retirementRequested=true;retirementPhase=Phase.SIGNED_OUT;retirementReason=""
-            phase=Phase.REAUTHENTICATE;reason="SIGNING_OUT";clearMailbox();clearBrowser();clearAdvisory();clearRevocation();clearInvitation()
+            phase=Phase.REAUTHENTICATE;reason="SIGNING_OUT";clearMailbox();clearBrowser();clearAdvisory();clearRevocation();clearInvitation();clearPendingTrial()
             if(!busy) {busy=true;schedule=true}
             owner to activeScope
         }
@@ -1013,12 +1015,64 @@ internal class AdminController private constructor(private val context:Applicati
         }
     private interface EditorAccess : AdminEditorCoordinator.Access {
         fun trial(preview: AdminTrialPreview): AdminTrialAccess
+        fun launchEnabled(): Boolean
     }
 
-    /** Binder owns only a revocable foreground pipe and editor commitments.
-     * The current service and the authenticated recipient are worker reads. */
+    private fun clearPendingTrial() {
+        offerTimer.set(null)
+        pendingTrial.clear()
+    }
+
+    private fun unlockedTrial(screen: AdminTrialScreen) = screen.current() &&
+        context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false && screen.current()
+
+    // A timer has no reference to the editor, operator, Binder, or offer.
+    // Reclaimed and later offers cannot be expired by an older callback.
+    private fun retainTrialOffer(
+        request: AdminTrialRequest, owner: IBinder, input: ParcelFileDescriptor,
+        current: AdminTrialScreen, offer: LocalTrialOffer,
+    ): ByteArray {
+        var retained = false
+        var transferred = false
+        val timer = Any()
+        try {
+            val at = elapsed()
+            val cutoff = minOf(request.deadline, offer.untilElapsedMs)
+            val reply = AdminTrialReply.offer(at, offer.untilElapsedMs, offer.restoreUntilElapsedMs)
+            check(at < cutoff && unlockedTrial(current) && offer.available())
+            transferred = true
+            check(pendingTrial.put(request, owner, input, cutoff, offer))
+            offerTimer.set(timer)
+            check(uiDeadline.postDelayed({
+                if (offerTimer.compareAndSet(timer, null)) pendingTrial.discardExpired()
+            }, cutoff - at))
+            check(unlockedTrial(current) && elapsed() in at until cutoff && offer.available())
+            return reply.encode().also { retained = true }
+        } finally {
+            if (!retained) {
+                offerTimer.compareAndSet(timer, null)
+                if (transferred) pendingTrial.discard(request, owner) else offer.close()
+            }
+        }
+    }
+
+    private enum class TrialCommand { CHECK, PREPARE, CONFIRM }
+
     internal fun startLocalTrialReview(
         id: String, request: AdminTrialRequest, owner: IBinder, input: ParcelFileDescriptor,
+    ): Boolean = startTrialOperation(id, request, owner, input, TrialCommand.CHECK)
+
+    internal fun prepareLocalTrialOffer(
+        id: String, request: AdminTrialRequest, owner: IBinder, input: ParcelFileDescriptor,
+    ): Boolean = startTrialOperation(id, request, owner, input, TrialCommand.PREPARE)
+
+    internal fun confirmLocalTrialOffer(
+        id: String, request: AdminTrialRequest, owner: IBinder, input: ParcelFileDescriptor,
+    ): Boolean = startTrialOperation(id, request, owner, input, TrialCommand.CONFIRM)
+
+    private fun startTrialOperation(
+        id: String, request: AdminTrialRequest, owner: IBinder, input: ParcelFileDescriptor,
+        command: TrialCommand,
     ): Boolean {
         val foreground = DiagnosticWindowSendFence(input)
         val screen = AdminTrialScreen { owner.isBinderAlive && foreground.open() }
@@ -1028,16 +1082,44 @@ internal class AdminController private constructor(private val context:Applicati
             scheduled = editorOperationStart(id, request.generation, refreshAccess = false,
                 reviewUntilElapsed = request.deadline, trialScreen = screen, releaseTrial = foreground::close
             ) { coordinator, access ->
-                val reviewed = coordinator.captureTrialPreview(request.document, request.revision,
-                    request.review, request.deadline, access) ?: throw AdminException(AdminFailure.CANCELLED)
-                if (!coordinator.trialAvailable(reviewed) || !screen.current() ||
-                    context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false)
-                    throw AdminException(AdminFailure.CANCELLED)
-                access.trial(reviewed).run { trial ->
-                    val passed = LocalTrialRouteReview.checkPath(context, trial)
-                    if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false)
+                val confirming = command == TrialCommand.CONFIRM
+                val held = if (confirming) pendingTrial.take(request, owner) else null
+                if (confirming && held == null) throw AdminException(AdminFailure.CANCELLED)
+                if (confirming) offerTimer.set(null) else clearPendingTrial()
+                try {
+                    val reviewed = coordinator.captureTrialPreview(request.document, request.revision,
+                        request.review, request.deadline, access) ?: throw AdminException(AdminFailure.CANCELLED)
+                    if ((!confirming && !coordinator.trialAvailable(reviewed)) || !unlockedTrial(screen))
                         throw AdminException(AdminFailure.CANCELLED)
-                    AdminTrialRequest.result(passed)
+                    val launch = command != TrialCommand.CHECK && access.launchEnabled()
+                    if (confirming && !launch || !unlockedTrial(screen))
+                        throw AdminException(AdminFailure.CANCELLED)
+                    access.trial(reviewed).run { trial ->
+                        when {
+                            confirming -> {
+                                val accepted = LocalTrialRouteReview.confirm(context, trial, checkNotNull(held)) { value ->
+                                    val generation = StateStore.get(context).checkpoint().generation
+                                    val service = LifecycleAccess.localRouteOwner(generation)
+                                    service != null && unlockedTrial(screen) && trial.current() &&
+                                        service.acceptLocalTrial(generation, trial, value, input, confirmed = true)
+                                }
+                                if (!unlockedTrial(screen)) throw AdminException(AdminFailure.CANCELLED)
+                                AdminTrialRequest.result(accepted)
+                            }
+                            launch -> {
+                                val value = LocalTrialRouteReview.prepare(context, trial)
+                                if (value == null) AdminTrialReply.checked(false).encode()
+                                else retainTrialOffer(request, owner, input, screen, value)
+                            }
+                            else -> {
+                                val passed = LocalTrialRouteReview.checkPath(context, trial)
+                                if (!unlockedTrial(screen)) throw AdminException(AdminFailure.CANCELLED)
+                                AdminTrialRequest.result(passed)
+                            }
+                        }
+                    }
+                } finally {
+                    held?.close()
                 }
             }
             return scheduled
@@ -1071,6 +1153,7 @@ internal class AdminController private constructor(private val context:Applicati
                 minOf(until, session.accessUntilElapsedMs - 1, session.sessionUntilElapsedMs - 1)
             }
             val ticket = Mailbox(id,expectedGeneration,now,deadline,trialScreen=trialScreen)
+            if (trialScreen == null) clearPendingTrial()
             clearMailbox();mailbox=ticket
             busy=true;activeRead=id;Triple(epoch,owned,ticket)
         }
@@ -1113,6 +1196,14 @@ internal class AdminController private constructor(private val context:Applicati
                         if (!owned.protocol.localTrialPreflightSupported(session, scope)) return false
                         return session === checkedSession(false) && login.loginIntent() == intent &&
                             !scope.isCancelled && runtime.confirmed()
+                    }
+                    override fun launchEnabled(): Boolean {
+                        if (test != null || owned.binding.service != null || trialScreen == null ||
+                            !trialScreen.current() || scope.isCancelled || refreshAccess) return false
+                        val session = checkedSession(false)
+                        if (original !== session || !owned.protocol.localTrialLaunchSupported(session, scope))
+                            return false
+                        return checkedSession(false) === original && trialScreen.current() && !scope.isCancelled
                     }
                     override fun trialForeground(): (() -> Boolean)? {
                         val screen = trialScreen ?: return null
@@ -1184,7 +1275,7 @@ internal class AdminController private constructor(private val context:Applicati
     internal fun shutdownForTest():Boolean {
         check(test!=null && android.os.Looper.myLooper()!=android.os.Looper.getMainLooper() &&
             !Thread.currentThread().name.startsWith("Binder:"))
-        synchronized(commands) {if(busy)return false;clearRevocation();clearInvitation();clearMailbox();worker.shutdown()}
+        synchronized(commands) {if(busy)return false;clearRevocation();clearInvitation();clearMailbox();clearPendingTrial();worker.shutdown()}
         val stopped=worker.awaitTermination(10,TimeUnit.SECONDS)
         if(stopped)http.close()
         return stopped

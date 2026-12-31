@@ -32,9 +32,32 @@ internal class AdminTrialVisit(
             foreground == session && resumed == visit && started >= 0 && now in started until deadline &&
             model.selected == device && sameReview(model.editor) && model.editor?.readOnly == false
 
-    fun complete(verified: Boolean) {
-        if (owner.active && status == AdminTrialStatus.CHECKING)
-            status = if (verified) AdminTrialStatus.VERIFIED else AdminTrialStatus.FAILED
+    var offer by mutableStateOf<io.syn443.android.vpn.AdminTrialReply?>(null)
+        private set
+
+    val submitting get() = status == AdminTrialStatus.SUBMITTING
+    val inFlight get() = status == AdminTrialStatus.CHECKING || submitting
+
+    fun complete(reply: io.syn443.android.vpn.AdminTrialReply, now: Long) {
+        if (!owner.active || status != AdminTrialStatus.CHECKING || now !in started until deadline) return
+        if (reply.verified && now < reply.untilElapsedMs && reply.restoreUntilElapsedMs > reply.untilElapsedMs)
+            offer = reply
+        status = if (reply.verified) AdminTrialStatus.VERIFIED else AdminTrialStatus.FAILED
+    }
+
+    fun claim(expected: io.syn443.android.vpn.AdminTrialReply, now: Long): Boolean {
+        if (status != AdminTrialStatus.VERIFIED || !owner.active || offer !== expected ||
+            now !in started until minOf(deadline, expected.untilElapsedMs)) return false
+        status = AdminTrialStatus.SUBMITTING
+        return true
+    }
+
+    fun submitted(accepted: Boolean) {
+        if (!submitting) return
+        if (!accepted || !owner.active) {
+            owner.close()
+            status = AdminTrialStatus.REJECTED
+        } else status = AdminTrialStatus.SUBMITTED
     }
 
     override fun toString() = "AdminTrialVisit([redacted])"
