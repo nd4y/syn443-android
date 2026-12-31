@@ -290,6 +290,7 @@ internal object TransportPaths {
         val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>,
         val onlyIPv4Tags: Set<String> = emptySet(),
         val onlyNetBirdTags: Set<String> = emptySet(),
+        val udpTags: Set<String>,
     )
 
     // Only declared bootstrap lookups are dependencies. The resolver for
@@ -788,6 +789,7 @@ internal object TransportPaths {
             cache.filterValues { it.tcp }.keys.toSet(),
             cache.filterValues { it.onlyIPv4 }.keys.toSet(),
             cache.filterValues { it.onlyNetBird }.keys.toSet(),
+            cache.filterValues { it.udp }.keys.toSet(),
         )
     }
 }

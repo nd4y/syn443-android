@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/service"
@@ -62,8 +64,31 @@ func (t *dnsTransport) Start(stage adapter.StartStage) error {
 // Never reuse another resolver's cached answer, including in Lookup.
 func (*dnsTransport) RequiresLiveDNS() bool { return true }
 
-func (*dnsTransport) Close() error { return nil }
-func (*dnsTransport) Reset()       {}
+// The state belongs to a single managed owner, shared by its DNS aliases.
+// Local imports retain the resolver behavior of the imported configuration.
+func (t *dnsTransport) assignments() *managedNames {
+	peer, ok := t.peer.(*Deferred)
+	if !ok || peer.options.ManagedNamespace == "" || peer.options.LocalNamespace != "" {
+		return nil
+	}
+	return &peer.assigned
+}
+
+func (t *dnsTransport) Close() error { t.Reset(); return nil }
+func (t *dnsTransport) Reset() {
+	if table := t.assignments(); table != nil {
+		table.reset()
+	}
+}
+
+func (t *dnsTransport) LookupAssignedDomain(ip netip.Addr) (string, bool) {
+	if table := t.assignments(); table != nil {
+		return table.lookup(ip, time.Now())
+	}
+	return "", true
+}
+
+var errAssignment = errors.New("managed DNS assignment unavailable")
 
 func (t *dnsTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
 	if t.peer == nil {
@@ -75,7 +100,33 @@ func (t *dnsTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.M
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return exchangeDNS(ctx, client, message)
+	table := t.assignments()
+	metadata := adapter.ContextFrom(ctx)
+	if table == nil || metadata == nil || metadata.InboundType != C.TypeTun || len(message.Question) != 1 {
+		return exchangeDNS(ctx, client, message)
+	}
+	question := message.Question[0]
+	if question.Qtype != mDNS.TypeA && question.Qtype != mDNS.TypeAAAA {
+		return exchangeDNS(ctx, client, message)
+	}
+	source, ok := client.(interface{ DNSAssignment() assignmentGuard })
+	if !ok {
+		return nil, errAssignment
+	}
+	owner := source.DNSAssignment()
+	pending, ok := table.begin(owner, question)
+	if !ok {
+		return nil, errAssignment
+	}
+	defer table.discard(pending)
+	response, err := exchangeDNS(ctx, client, message)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil || !table.commit(pending, response, time.Now()) {
+		return nil, errAssignment
+	}
+	return response, nil
 }
 
 type dnsExchanger interface {

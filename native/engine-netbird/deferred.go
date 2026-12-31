@@ -29,6 +29,7 @@ type Deferred struct {
 	adapter.Outbound
 	mu             sync.RWMutex
 	current        *Outbound
+	assigned       managedNames
 	probeCancel    context.CancelFunc   // occupied through actual management probe completion
 	controlReady   *restrictedReadiness // last unspent management sample, guarded by mu
 	returnReady    *directReturnSample  // the reverse transition shares the same probe slot
@@ -168,6 +169,8 @@ func (d *Deferred) ListenPacket(ctx context.Context, address M.Socksaddr) (net.P
 	return peer.ListenPacket(ctx, address)
 }
 func (d *Deferred) InterfaceUpdated() {
+	d.assigned.reset()
+	defer d.assigned.reset()
 	d.mu.Lock()
 	d.controlReady, d.returnReady = nil, nil
 	peer := d.current
@@ -375,6 +378,7 @@ func (d *Deferred) run() {
 			d.probeCancel()
 		}
 		d.controlReady, d.returnReady = nil, nil
+		d.assigned.reset()
 		d.current = nil
 		d.mu.Unlock()
 		if d.ctx.Err() != nil {
@@ -469,6 +473,8 @@ func writeRetry(path string, state retryState) error {
 }
 func (d *Deferred) Close() error {
 	d.cancel()
+	d.assigned.reset()
+	defer d.assigned.reset()
 	d.mu.Lock()
 	d.controlReady, d.returnReady = nil, nil
 	d.mu.Unlock()

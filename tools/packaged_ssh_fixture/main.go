@@ -142,7 +142,10 @@ func (w *observedWire) Read(p []byte) (int, error) {
 }
 
 func (w *observedWire) Write(p []byte) (int, error) {
-	signed := w.signed.Load()
+	return w.write(p, w.signed.Load())
+}
+
+func (w *observedWire) write(p []byte, signed bool) (int, error) {
 	n, err := w.Conn.Write(p)
 	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
 		w.disconnected.Store(true)
@@ -161,9 +164,23 @@ type refusalWire struct {
 	*observedWire
 	readMu, writeMu sync.Mutex
 	closed, failed  atomic.Bool
+	firstReply      atomic.Pointer[refusalReply]
 	done, eof       bool
 	received        int
 	tail            []byte
+}
+
+// The peer may consume the reply and close before the first signed Write
+// returns. Publish its start separately from proof of a complete write.
+type refusalReply struct {
+	done chan struct{}
+}
+
+func (w *refusalWire) waitForFirstReply() {
+	// No I/O locks held here. The original TCP deadline bounds the write.
+	if first := w.firstReply.Load(); first != nil {
+		<-first.done
+	}
 }
 
 const refusalLimit = len("SSH-2.0-") + 256*1024
@@ -194,13 +211,15 @@ func (w *refusalWire) read(p []byte) (int, error) {
 	}
 	// One byte beyond the limit distinguishes an exact fit from overflow.
 	n, err := w.observedWire.Read(p[:min(len(p), refusalLimit-w.received+1)])
+	// Record a provisional EOF or disconnect while the write is in flight.
+	// finish still requires a full signed write and no transport failures.
+	replyStarted := w.firstReply.Load() != nil
 	w.received += n
-	sent := w.sent.Load()
-	if w.received > refusalLimit || (n == 0 && err == nil) || (err != nil && (err != io.EOF || !sent)) {
+	if w.received > refusalLimit || (n == 0 && err == nil) || (err != nil && (err != io.EOF || !replyStarted)) {
 		w.failed.Store(true)
 		return 0, errProtocol
 	}
-	if sent && n > 0 {
+	if replyStarted && n > 0 {
 		w.tail = append(w.tail, p[:n]...)
 	}
 	w.eof = err == io.EOF
@@ -213,7 +232,13 @@ func (w *refusalWire) Write(p []byte) (int, error) {
 	if w.closed.Load() {
 		return 0, net.ErrClosed
 	}
-	n, err := w.observedWire.Write(p)
+	signed := w.signed.Load()
+	if signed && len(p) > 0 && w.firstReply.Load() == nil {
+		first := &refusalReply{done: make(chan struct{})}
+		w.firstReply.Store(first)
+		defer close(first.done)
+	}
+	n, err := w.observedWire.write(p, signed)
 	if err != nil || n != len(p) {
 		w.failed.Store(true)
 	}
@@ -349,6 +374,9 @@ func authenticatePeer(c net.Conn, host ssh.Signer, pin string, allow bool, end t
 	}
 	server, channels, requests, err := ssh.NewServerConn(transport, config)
 	if !allow {
+		if refusal != nil {
+			refusal.waitForFirstReply()
+		}
 		var timeout net.Error
 		if err == nil || server != nil || authAttempted || !wire.sent.Load() ||
 			!time.Now().Before(end) || errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {

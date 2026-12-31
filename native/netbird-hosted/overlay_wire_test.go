@@ -110,7 +110,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	if !ok {
 		t.Fatal("registered NetBird outbound missing")
 	}
-	routed := trackHostedManagedRoute(t, box.Router(), mesh, endpoints[0].Addr())
+	routed := trackHostedManagedRoute(t, box.Router(), mesh, endpoints[0].Addr(), peerDNS.name)
 	if !waitHosted(ctx, func() bool {
 		return hostedRelayPeer(endpoints[0].Addr())
 	}) {
@@ -143,8 +143,9 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		}
 		outcome, measured = "measured", received
 	})
+	var sender netip.Addr
 	t.Run("second_overlay_endpoint", func(t *testing.T) {
-		if !hostedProbe(ctx, mesh, endpoints[1], 2) {
+		if !hostedProbeFrom(ctx, mesh, endpoints[1], 2, &sender) {
 			t.Fatal("second nonce was not returned through the overlay")
 		}
 		if hostedDeliveryCount(root, 2) != 1 {
@@ -155,19 +156,26 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		t.Fatal("successful endpoint probes lack corroborating relay and VLESS ingress evidence")
 	}
 	t.Run("managed_peer_dns", func(t *testing.T) {
+		if !sender.Is4() || !sender.IsGlobalUnicast() || sender == endpoints[0].Addr() {
+			t.Fatal("invalid managed peer route")
+		}
+		// Pin the first authenticated TCP source once for BOTH UDP listeners.
+		// Neither client-side name lookup nor a second dial may replace it.
+		writeHostedPrivate(t, filepath.Join(root, "accepted"), []byte(sender.String()))
+		routed.check(t, ctx, root, sender, endpoints[0].Addr(), peerDNS, ingress, false)
 		resolved := peerDNS.verify(t, ctx, boxCtx, endpoints[0].Addr())
 		// Use the routed answer for an independent exchange on the second
 		// listener. A matching record alone does not demonstrate delivery.
 		target := netip.AddrPortFrom(resolved, endpoints[1].Port())
 		start := ingress.forwarded.Load()
-		var sender netip.Addr
+		var observed netip.Addr
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 1 ||
-			!hostedProbeFrom(ctx, mesh, target, 2, &sender) || hostedDeliveryCount(root, 2) != 2 ||
+			!hostedProbeFrom(ctx, mesh, target, 2, &observed) || observed != sender || hostedDeliveryCount(root, 2) != 2 ||
 			hostedDeliveryCount(root, 1) != 1 || ingress.forwarded.Load() <= start ||
 			!hostedPeerAssignment(resolved, "vless", "exit", true, peerDNS.name) {
 			t.Fatal("routed peer DNS reply did not reach the assigned listener")
 		}
-		routed.check(t, ctx, root, sender, resolved, peerDNS, ingress)
+		routed.check(t, ctx, root, sender, resolved, peerDNS, ingress, true)
 	})
 	// Capture live registration before cutting the control transport. The
 	// emergency timing interval already ended with the first verified echo.
@@ -182,7 +190,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
 		}
 		peerDNS.verifyAfterCut(t, ctx, boxCtx, endpoints[0].Addr())
-		if !routed.counts(root, 1, 1) || hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 {
+		if !routed.counts(root, 4) || hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 {
 			t.Fatal("managed route changed after VLESS closed")
 		}
 	})
@@ -201,6 +209,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		}
 		requireStoppedOverlay(t, box.Close)
 		stage("owner-stopped")
+		peerDNS.requireAssignment(t, endpoints[0].Addr(), "", false)
 		if netbird.ManagedRegistrationProof() != "{}" {
 			t.Fatal("stopped managed owner retained a live registration")
 		}
@@ -257,7 +266,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 ||
 			!hostedProbe(ctx, direct, endpoints[0], 1) ||
 			hostedDeliveryCount(root, 1) != 2 || hostedDeliveryCount(root, 2) != 2 ||
-			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, 1, 1) ||
+			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, 4) ||
 			peerDNS.controls.Load() != 1 || peerDNS.unexpected.Load() != 0 {
 			t.Fatal("managed restart did not prove one fresh delivery with VLESS closed")
 		}
@@ -413,29 +422,36 @@ func runHostedReceiver(t *testing.T, role string) {
 		ready.UDP = netip.AddrPortFrom(overlayAddress, hostedUDPPort)
 		go hostedUDPEcho(packet, overlayAddress, 3)
 	}
+	var pairs []hostedRoutedPair
 	if role == "local-peer" || role == "managed-router-peer" {
+		pairs = append(pairs, hostedRouted)
+	}
+	if role == "managed-router-peer" {
+		pairs = append(pairs, hostedNamed)
+	}
+	for _, pair := range pairs {
 		// Independent endpoints on the same assigned SDK peer. Publish ready
 		// only after they can receive the routed challenges as well.
-		stream, err := peer.ListenTCP(":" + strconv.Itoa(hostedRoutedTCPPort))
+		stream, err := peer.ListenTCP(":" + strconv.Itoa(pair.tcpPort))
 		if err != nil {
 			t.Fatal("cannot open userspace overlay listener")
 		}
 		defer stream.Close()
 		_, port, err := net.SplitHostPort(stream.Addr().String())
-		if err != nil || port != strconv.Itoa(hostedRoutedTCPPort) {
+		if err != nil || port != strconv.Itoa(pair.tcpPort) {
 			t.Fatal("second SDK listener did not report a valid port")
 		}
-		routed, err := peer.ListenUDP(":" + strconv.Itoa(hostedRoutedUDPPort))
+		routed, err := peer.ListenUDP(":" + strconv.Itoa(pair.udpPort))
 		if err != nil {
 			t.Fatal("cannot open userspace overlay UDP listener")
 		}
 		defer routed.Close()
 		addr, ok := routed.LocalAddr().(*net.UDPAddr)
-		if !ok || addr == nil || addr.Port != hostedRoutedUDPPort {
+		if !ok || addr == nil || addr.Port != pair.udpPort {
 			t.Fatal("invalid userspace overlay UDP listener")
 		}
-		go hostedEcho(stream, 4)
-		go hostedUDPEcho(routed, overlayAddress, 5)
+		go hostedEcho(stream, pair.tcpID)
+		go hostedUDPEcho(routed, overlayAddress, pair.udpID)
 	}
 	// Publish only an assignment from the receiver's own SDK recorder.
 	// The sender independently checks the matching live peer in its roster.

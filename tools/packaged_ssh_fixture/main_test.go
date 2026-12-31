@@ -174,6 +174,82 @@ func TestStandaloneRefusalRejectsEarlyEndAndTransportFailure(t *testing.T) {
 	}
 }
 
+func TestStandaloneRefusalTracksFirstSignedWriteInFlight(t *testing.T) {
+	packet := disconnectPacket()
+	for _, test := range []struct {
+		name string
+		tail []byte
+		n    int
+		err  error
+		ok   bool
+	}{
+		{"eof", nil, 2, nil, true},
+		{"disconnect", packet, 2, nil, true},
+		{"truncated", packet[:23], 2, nil, false},
+		{"duplicate", bytes.Repeat(packet, 2), 2, nil, false},
+		{"short-write", packet, 1, nil, false},
+		{"broken-pipe", nil, 0, syscall.EPIPE, false},
+		{"full-with-error", packet, 2, syscall.EPIPE, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire, raw := freshRefusal(t, iotest.OneByteReader(bytes.NewReader(test.tail)))
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			raw.write = func([]byte) (int, error) {
+				close(started)
+				<-release
+				return test.n, test.err
+			}
+			wire.signed.Store(true)
+			var n int
+			var err error
+			go func() {
+				n, err = wire.Write([]byte{1, 2})
+				close(done)
+			}()
+			<-started
+			// Force every byte and EOF to arrive before Conn.Write returns.
+			// The reader must not wait on the writer or infer successful delivery.
+			got, readErr := io.ReadAll(wire)
+			provisional := wire.eof && !wire.failed.Load() && !wire.sent.Load() && bytes.Equal(wire.tail, test.tail)
+			_ = wire.Close()
+			close(release)
+			wire.waitForFirstReply()
+			sent, failed := wire.sent.Load(), wire.failed.Load()
+			<-done
+			if readErr != nil || !bytes.Equal(got, test.tail) || !provisional {
+				t.Fatal("lost provisional reply tail or accepted an incomplete write")
+			}
+			full := test.n == 2 && test.err == nil
+			if n != test.n || err != test.err || sent != full || failed != !full {
+				t.Fatal("first signed write outcome lost")
+			}
+			calls := 0
+			fin := func() error { calls++; return nil }
+			end := time.Now().Add(attemptLimit)
+			if wire.finish(fin, end) != test.ok || wire.finish(fin, end) ||
+				(test.ok && calls != 1) || (!test.ok && calls != 0) || raw.closed.Load() {
+				t.Fatal("invalid half-close after overlapping write")
+			}
+		})
+	}
+}
+
+func TestStandaloneRefusalRejectsEOFAfterSigningBeforeWrite(t *testing.T) {
+	wire, _ := freshRefusal(t, bytes.NewReader(nil))
+	wire.signed.Store(true)
+	if n, err := wire.Write(nil); n != 0 || err != nil {
+		t.Fatal("unexpected empty write result")
+	}
+	if _, err := wire.Read(make([]byte, 1)); err != errProtocol || !wire.failed.Load() {
+		t.Fatal("signing or an empty write admitted an early EOF")
+	}
+	sendRefusalReply(t, wire)
+	wire.waitForFirstReply()
+	if wire.finish(func() error { t.Fatal("unexpected half-close"); return nil }, time.Now().Add(attemptLimit)) {
+		t.Fatal("later signed write repaired an early EOF")
+	}
+}
+
 type heldRead struct {
 	started chan struct{}
 	release chan struct{}

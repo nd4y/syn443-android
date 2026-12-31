@@ -1977,14 +1977,33 @@ whose every possible exit is that overlay. A resolver bootstrap name inside
 the protected scope fails validation. The five HeldOverlayRenderTest cases
 also check that the renderer preserves signed order and configuration hashes.
 
-The managed emergency fixture drives the router using the assigned peer's
-numeric IPv4 address and an explicit /32 rule. It must first reject the
-sender's own address. Each accepted protocol needs a fresh challenge, one
-decision on that rule, one delivery at its own listener and further VLESS
-traffic. Both delivery counts must stay fixed after closing VLESS and during
-keyless restart. This fixture uses synthetic policy input. DNS name to
-numeric destination routing without an explicit /32 still needs verification.
+The managed emergency fixture sends TCP and UDP to the same numerical
+destination on both sides of a TUN DNS exchange. Before the lookup it must
+select the explicit /32. An SDK control lookup must leave that decision
+unchanged. After an assigned A reply and an empty AAAA response, a new pair
+of challenges must select the earlier domain rule and retain the actual IP.
+Reject the sender's own address. Each challenge has its own port, decision
+and receiver counter. Nothing can be delivered after VLESS closes or during
+keyless restart. Closing the old router must retire its address binding.
 The local router fixture applies the Android VPN override only on Android.
+
+Only the managed NetBird SDK DNS transport publishes this routing hint.
+The table belongs to a single live owner and is shared by its aliases.
+It accepts one complete A or AAAA response with a bounded CNAME chain, and
+keeps the minimum TTL. Unknown IPs retain the normal policy lookup. An
+expired or withdrawn address stays blocked until a fresh assignment for
+that address arrives or the runtime ends. A new DNS generation, interface
+reset or owner retirement invalidates outstanding work. The bounded table
+rejects overflow and retains existing entries to prevent unintended fallback.
+The 13 module tests cover the table and real transport boundary under both
+standard and race builds. This fixture does not establish physical overlap
+behavior, mappings for external DNS servers detoured through a group or the
+behavior of applications caching an address across process death.
+
+The limit on operator rules is 128. A possible final drop is separate from
+that budget only for the precise unsupported network of the final transport.
+Three held-overlay cases exercise full capacity, invalid extra rules and the
+last name whose lookup still needs protection.
 
 The NetBird transport owns freshness. The sing-box DNS client bypasses
 both the shared and per-transport cache on wire exchanges and address
@@ -2317,6 +2336,12 @@ refused exchange allows up to 500 ms for that observation, within the original
 70-second deadline. Both terminal streams require EOF and have a 16-byte
 limit each. No peer output is included in diagnostics. A pass_unpaired label
 means the host alone completed its checks.
+
+The loopback peer keeps the start of the first signed write separate from
+its complete success. A concurrent read is provisional until that write
+returns. Deterministic barriers cover the order, short writes and errors.
+EOF before the first write, a reset or an invalid disconnect still fails the
+attempt. Both half-closes and the original deadline remain mandatory.
 
 ## Lost session reply during chat
 

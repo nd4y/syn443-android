@@ -235,6 +235,84 @@ class HeldOverlayRenderTest {
         }
     }
 
+    private fun OverlayHandoffTest.Fixture.fullRouteBudget(): JSONObject {
+        val config = dnsConfig("nested")
+        val nodes = config.getJSONArray("outbounds")
+        val exit = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("tag") == "Exit" }
+        exit.put("network", "udp")
+        nodes.put(JSONObject().put("type", "http").put("tag", "web")
+            .put("server", "192.0.2.6").put("server_port", 8080))
+        nodes.put(JSONObject().put("type", "selector").put("tag", "pool").put("default", "direct")
+            .put("outbounds", JSONArray().put("direct").put("web")))
+        val rules = JSONArray()
+        repeat(127) { index ->
+            rules.put(JSONObject().put("action", "route").put("outbound", "direct")
+                .put("port", JSONArray().put(4000 + index)).put("network", JSONArray().put("udp")))
+        }
+        rules.put(JSONObject().put("action", "route").put("outbound", "alias")
+            .put("domain", JSONArray().put(hostName)))
+        config.getJSONObject("route").put("final", "web").put("rules", rules)
+        return config
+    }
+
+    private fun terminalDrop(blocked: String) = JSONObject().put("action", "reject").put("method", "drop")
+        .put("network", JSONArray().put(blocked))
+
+    @Test fun managedDnsPreservesFullRouteBudgetAndTerminalDrop() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = fullRouteBudget()
+            val route = config.getJSONObject("route")
+            val rules = route.getJSONArray("rules")
+            assertEquals(128, rules.length())
+            checkDns(config) // Previously issued plans without the extra drop remain valid.
+            for ((tag, blocked) in listOf("web" to "udp", "pool" to "udp", "Exit" to "tcp")) {
+                route.put("final", tag)
+                rules.put(128, terminalDrop(blocked))
+                checkDns(config)
+            }
+        }
+    }
+
+    @Test fun managedDnsRejectsExtraRoutesAndMalformedTerminalDrops() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = fullRouteBudget()
+            val route = config.getJSONObject("route")
+            val rules = route.getJSONArray("rules")
+            for (extra in listOf(
+                rules.getJSONObject(0), terminalDrop("tcp"),
+                terminalDrop("udp").put("action", "route"),
+                terminalDrop("udp").put("method", "default"),
+                terminalDrop("udp").put("network", "udp"),
+                terminalDrop("udp").put("network", JSONArray().put("udp").put("tcp")),
+                terminalDrop("udp").put("port", JSONArray().put(53)),
+            )) {
+                rules.put(128, extra)
+                checkDns(config, scopeError)
+            }
+            rules.put(128, terminalDrop("udp"))
+            for (tag in listOf("direct", "Exit")) {
+                route.put("final", tag)
+                checkDns(config, scopeError)
+            }
+            route.put("final", "web")
+            rules.put(128, rules.getJSONObject(0)).put(terminalDrop("udp"))
+            checkDns(config, scopeError)
+        }
+    }
+
+    @Test fun managedDnsChecksLastOperatorRuleBeforeTerminalDrop() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = fullRouteBudget()
+            config.getJSONObject("route").getJSONArray("rules").put(terminalDrop("udp"))
+            val dns = config.getJSONObject("dns")
+            // Only route 128 declares the mesh name when the DNS rules are empty.
+            dns.put("rules", JSONArray())
+            checkDns(config, scopeError)
+            dns.put("rules", JSONArray().put(rule("private", "domain", hostName)))
+            checkDns(config)
+        }
+    }
+
     @Test fun managedNumericDnsRequiresEverySelectorBranch() {
         with(OverlayHandoffTest.Fixture()) {
             for (detour in listOf("Exit", "Mesh", "alias", "nested")) checkDns(dnsConfig(detour))
