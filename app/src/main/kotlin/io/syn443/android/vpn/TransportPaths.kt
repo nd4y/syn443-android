@@ -290,7 +290,7 @@ internal object TransportPaths {
         val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>,
         val onlyIPv4Tags: Set<String> = emptySet(),
         val onlyNetBirdTags: Set<String> = emptySet(),
-        val udpTags: Set<String>,
+        val udpTags: Set<String>, val lookupResolvers: Set<String>,
     )
 
     // Only declared bootstrap lookups are dependencies. The resolver for
@@ -368,7 +368,7 @@ internal object TransportPaths {
     private fun checkResolverDependencies(
         config: JSONObject, outbounds: Map<String, JSONObject>, servers: JSONArray,
         local: Boolean, wireGuard: LocalWireGuard?,
-    ) {
+    ): Set<String> {
         val edges = mutableMapOf<Endpoint, MutableSet<Endpoint>>()
         val references = mutableSetOf<String>()
         val bootstrap = mutableMapOf<Endpoint, MutableSet<Endpoint>>()
@@ -490,6 +490,44 @@ internal object TransportPaths {
             checkResolverGraph(bootstrap, declared)
         }
         checkResolverGraph(edges, declared)
+        if (local || declared.isEmpty()) return emptySet()
+
+        // Validate every dependency above, but only report resolvers a
+        // live route, a configured probe or the DNS manager could select.
+        // Keep DNS and outbound tags distinct, even if they have the same text.
+        val used = linkedSetOf<Endpoint>()
+        val pending = java.util.ArrayDeque<Endpoint>()
+        fun use(node: Endpoint) {
+            if (node.tag.isNotEmpty() && used.add(node)) pending.addLast(node)
+        }
+        fun targets(rows: JSONArray?, field: String, resolver: Boolean = false) {
+            if (rows == null) return
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val tag = row.opt(field) as? String ?: continue
+                if (field == "outbound" && row.has("action") && row.optString("action") !in setOf("", "route")) continue
+                use(Endpoint(resolver, tag))
+            }
+        }
+        val route = config.optJSONObject("route")
+        val finalPath = route?.opt("final") as? String
+        use(path(finalPath.orEmpty().ifEmpty { outbounds.keys.firstOrNull().orEmpty() }))
+        targets(route?.optJSONArray("rules"), "outbound")
+        targets(route?.optJSONArray("rule_set"), "download_detour")
+        targets(config.optJSONArray("route_checks"), "outbound")
+        // URL tests and the overlay can start independently of route matches.
+        for ((tag, node) in outbounds) {
+            if (node.opt("type") == "urltest" || node.opt("type") == "netbird") use(path(tag))
+        }
+        val block = config.optJSONObject("dns")
+        targets(block?.optJSONArray("rules"), "server", resolver = true)
+        // Older signed documents sometimes omit final. The manager then
+        // chooses the first transport. This is only an overlap warning and
+        // never establishes private coverage for a managed name.
+        val last = block?.opt("final") as? String
+        use(dns(last.orEmpty().ifEmpty { servers.optJSONObject(0)?.optString("tag").orEmpty() }))
+        while (pending.isNotEmpty()) edges[pending.removeFirst()].orEmpty().forEach(::use)
+        return used.filter { it.resolver && it.tag in declared }.mapTo(linkedSetOf()) { it.tag }
     }
 
     private fun checkResolverGraph(edges: Map<Endpoint, Set<Endpoint>>, declared: Set<String>) {
@@ -723,7 +761,7 @@ internal object TransportPaths {
                 }
             }
         }
-        checkResolverDependencies(config, byTag, declaredServers ?: JSONArray(), local, wireGuard)
+        val lookupResolvers = checkResolverDependencies(config, byTag, declaredServers ?: JSONArray(), local, wireGuard)
         // Only constrain explicit transport-specific routes. A general TCP-only
         // exit can still be used with UDP blocked by the engine.
         val route = config.optJSONObject("route")
@@ -789,7 +827,7 @@ internal object TransportPaths {
             cache.filterValues { it.tcp }.keys.toSet(),
             cache.filterValues { it.onlyIPv4 }.keys.toSet(),
             cache.filterValues { it.onlyNetBird }.keys.toSet(),
-            cache.filterValues { it.udp }.keys.toSet(),
+            cache.filterValues { it.udp }.keys.toSet(), lookupResolvers,
         )
     }
 }

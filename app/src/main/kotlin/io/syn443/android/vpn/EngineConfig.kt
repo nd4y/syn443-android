@@ -16,6 +16,7 @@ object EngineConfig {
     private val supported = setOf("direct", "http", "socks", "vless", "ssh", "selector", "urltest", "netbird")
     private class CheckedGraph(
         val value: JSONObject, val overlayTags: Set<String>, val onlyIPv4Final: Boolean = false,
+        val resolverTargets: NetBirdWifiRoutes? = null,
     )
 
     fun validate(raw: String) { validated(raw) }
@@ -140,12 +141,12 @@ object EngineConfig {
             val ordinary = JSONObject().put("outbounds", JSONArray().put(node)).put("route", JSONObject().put("final", id))
             validate(ordinary.toString())
         }
-        managedOverlay?.let { ManagedMeshDns.validate(value, paths, it) }
+        val resolverTargets = managedOverlay?.let { ManagedMeshDns.validate(value, paths, it) }
         RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
         val effectiveFinal = final.ifEmpty { outbounds.getJSONObject(0).getString("tag") }
-        return CheckedGraph(value, paths.overlayTags, effectiveFinal in paths.onlyIPv4Tags)
+        return CheckedGraph(value, paths.overlayTags, effectiveFinal in paths.onlyIPv4Tags, resolverTargets)
     }
     private fun utf8Bytes(value: String): Int = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
@@ -563,7 +564,7 @@ object EngineConfig {
         value.put("route", route)
         return value.toString().also {
             if (adaptive) require(utf8Bytes(it) <= 524288) { "invalid_adaptive_engine_config" }
-            routes?.invoke(NetBirdWifiRoutes.configured(value, tags))
+            routes?.invoke(NetBirdWifiRoutes.withResolvers(NetBirdWifiRoutes.configured(value, tags), graph.resolverTargets))
             observe?.invoke(EffectiveConfig.fromRendered(value))
         }
     }
