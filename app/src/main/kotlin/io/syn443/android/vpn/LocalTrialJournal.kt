@@ -1,8 +1,11 @@
 package io.syn443.android.vpn
 
+import android.app.Application
 import android.content.Context
+import android.os.Binder
 import android.os.Build
 import android.os.Looper
+import android.os.Process
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.system.Os
@@ -45,8 +48,9 @@ internal class LocalTrialJournalException(val reason: LocalTrialJournalFailure) 
  * after authenticated readback. An interrupted rotation blocks both effects.
  * This cannot protect against resetting all app data and Keystore together.
  */
-internal class LocalTrialJournal private constructor(context: Context, private val namespace: String) {
-    constructor(context: Context) : this(context, "local-trial-v1")
+internal class LocalTrialJournal private constructor(
+    private val application: Application, private val namespace: String,
+) {
 
     data class Binding(
         val trialHash: String, val permitHash: String, val baselineEnvelopeHash: String,
@@ -102,10 +106,48 @@ internal class LocalTrialJournal private constructor(context: Context, private v
         private const val PLAIN = 4 + 1 + 8 + 4 * 43 + 64 + 8 + 4 + 4 * 8 + 4 + 3 * 8
         private const val FRAME = 1 + 12 + PLAIN + 16
 
+        // Keep the original marker, AAD and Keystore slots across upgrades.
+        private const val PRODUCTION = "local-trial-v1"
+
+        /** Open a handle on the controller worker without claiming or resetting
+         * anything. A null handle is a refusal. Only read() on a valid handle
+         * can establish that there is no previous trial. */
+        internal fun open(context: Context): LocalTrialJournal? = try {
+            if (Application.getProcessName() != BuildConfig.APPLICATION_ID + ":controller") null
+            else LocalTrialJournal(owner(context), PRODUCTION)
+        } catch (_: Exception) {
+            null
+        }
+
+        private fun worker() {
+            if (Looper.myLooper() == Looper.getMainLooper() || Thread.currentThread().name.startsWith("Binder:") ||
+                Binder.getCallingPid() != Process.myPid() || Binder.getCallingUid() != Process.myUid())
+                throw LocalTrialJournalException(LocalTrialJournalFailure.WRONG_THREAD)
+        }
+
+        private fun owner(context: Context): Application {
+            worker()
+            require(!context.isDeviceProtectedStorage && context.packageName == BuildConfig.APPLICATION_ID &&
+                context.applicationInfo.uid == Process.myUid())
+            val app = requireNotNull(context.applicationContext as? Application)
+            require(app.packageName == BuildConfig.APPLICATION_ID && app.applicationInfo.uid == Process.myUid())
+            return app
+        }
+
+        private fun storage(app: Application): File {
+            check(!app.isDeviceProtectedStorage && LifecycleAccess.unlocked(app))
+            // A caller's ContextWrapper must never select a different root
+            // while using the same two application-scoped Keystore aliases.
+            val root = app.noBackupFilesDir
+            check(root.isAbsolute && root.parentFile == app.dataDir &&
+                Files.isDirectory(root.toPath(), NOFOLLOW_LINKS) && root.canRead() && root.canWrite())
+            return root
+        }
+
         internal fun isolatedForTest(context: Context, namespace: String): LocalTrialJournal {
             require(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish") &&
                 namespace.matches(Regex("local-trial-test-[0-9a-f]{32}")))
-            return LocalTrialJournal(context, namespace)
+            return LocalTrialJournal(owner(context), namespace)
         }
 
         private fun syncDirectory(directory: File) {
@@ -114,7 +156,7 @@ internal class LocalTrialJournal private constructor(context: Context, private v
         }
     }
 
-    private val root = context.noBackupFilesDir
+    private val root = storage(application)
     private val directory = File(root, namespace)
     private val marker = File(root, "$namespace.lock")
     private val file = AtomicFile(File(directory, "claim.bin"))
@@ -263,10 +305,10 @@ internal class LocalTrialJournal private constructor(context: Context, private v
     }
 
     private fun <T> locked(action: (RandomAccessFile, Snapshot?) -> T): T {
-        if (Looper.myLooper() == Looper.getMainLooper() || Thread.currentThread().name.startsWith("Binder:"))
-            throw LocalTrialJournalException(LocalTrialJournalFailure.WRONG_THREAD)
+        worker()
         return synchronized(lock) {
             try {
+                check(storage(application) == root)
                 require(Files.notExists(marker.toPath(), NOFOLLOW_LINKS) ||
                     Files.isRegularFile(marker.toPath(), NOFOLLOW_LINKS))
                 RandomAccessFile(marker, "rw").use { guard ->

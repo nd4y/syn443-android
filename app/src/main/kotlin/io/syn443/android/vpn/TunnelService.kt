@@ -128,6 +128,44 @@ class TunnelService : VpnService() {
     @Volatile private var boundGeneration = -1L
     private var lastProbe = 0L
     private val trialHealth = LocalTrialHealth()
+    private val trialController = java.util.concurrent.atomic.AtomicReference<LocalTrialServiceRun.Controller?>()
+
+    /** Bound to the service, not to an engine. The same worker must survive
+     * the deliberate gap between native owners for rollback to be possible. */
+    internal fun trialControllerAttached(controller: LocalTrialServiceRun.Controller) =
+        trialController.get() === controller && controller.service === this && !destroyed &&
+            LifecycleAccess.controllerAttached(this)
+
+    internal fun reserveTrialController(generation: Long): LocalTrialServiceRun.Controller? {
+        if (!trialWorker() || generation < 0L || destroyed || !LifecycleAccess.controllerAttached(this) ||
+            !Recovery.current(store.checkpoint(), generation)) return null
+        val owner = LocalTrialServiceRun.Controller(this, generation)
+        if (!trialController.compareAndSet(null, owner)) return null
+        if (trialControllerAttached(owner)) return owner
+        releaseTrialController(owner)
+        return null
+    }
+
+    internal fun releaseTrialController(controller: LocalTrialServiceRun.Controller) =
+        trialController.compareAndSet(controller, null)
+
+    internal fun localTrialPoint(
+        controller: LocalTrialServiceRun.Controller, deadlineMs: Long,
+    ): LocalTrialServiceView.Point<io.syn443.host.NativeDispatchOwner.DispatchReceipt>? {
+        if (!trialWorker() || !controller.attached()) return null
+        val checkpoint = store.checkpoint()
+        val point = LocalTrialControllerCall.sample(handler, deadlineMs, controller::attached) {
+            val receipt = dispatchReceipt
+            if (localRouteSession || receipt != null && receipt.generation != controller.generation ||
+                receipt == null && (token != null || host != null || retiring || binding)) null
+            else LocalTrialServiceView.Point(checkpoint.generation, epoch, checkpoint.desiredOn,
+                receipt, runningConfigHash)
+        } ?: return null
+        // Never authorize an effect from a snapshot across Stop or Connect.
+        val latest = store.checkpoint()
+        return point.takeIf { latest.generation == checkpoint.generation &&
+            latest.desiredOn == checkpoint.desiredOn && controller.attached() }
+    }
     private var internetHealthy = false
     private val localWifiReview = PhysicalNetworkSelection.WifiReview()
     private var networkWaitReason = "network_unavailable"

@@ -340,6 +340,28 @@ clears the response buffer on all paths. A missing proof triggers recovery.
 A successful proof records management reachability only. Restoration still
 needs its own READY and the mandatory checks on the baseline.
 
+## Ownership across the two engine exits
+
+A controller identity belongs to one generation of the Android service.
+The worker checks the durable Connect intent before and after each bounded
+main-thread observation. A missing, late or retired observation cannot
+authorize an engine. The reviewed foreground pipe remains a separate veto.
+The worker consumes the offer before the fresh preflight and checks the
+admin operation until the claim is committed. The service validates the actual original host, grant,
+baseline and immutable bytes again before writing the candidate claim.
+
+Only a confirmed exit and released identity allow the worker to prepare
+one transfer to a new receipt. The transfer expires at the earlier of
+the original deadline and one second after the last worker observation.
+A wrong owner or an exception consumes the handoff. The byte array is
+cleared even if the sender fails. Lack of a reply is an uncertain dispatch.
+
+On cold recovery an unreadable journal, an ambiguous owner, an already
+claimed restore or a lost baseline blocks the attempt. Only a fresh or
+closed journal is empty. An unchanged candidate claim can yield a session
+waiting for retirement. Reading that session starts no network activity,
+closes no record and supplies no candidate bytes.
+
 The installation owner still needs to enable the complete server path.
 The engine service can invoke the temporary constructor. The VPN
 controller still needs a distinct confirmation, safe native handoff,
