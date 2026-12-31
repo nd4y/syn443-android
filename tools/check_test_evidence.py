@@ -3680,6 +3680,15 @@ if mode == 'emulator':
             'aFrozenBaselineCannotCrossAnOwnerOrEpochChange',
             'elapsedRollbackAndTheOriginalStartDeadlineFailClosed',
         },
+        'LocalMeshAttemptTest': {
+            'emptyAndBeforeRpcAreReadOnly',
+            'attemptOrRegisteredManifestRestrictsSetup',
+            'dispatchDoesNotReplaceMissingSdkMaterialOrCompletedRegistration',
+            'orphanedOrManagedRecordsRejectRecovery',
+            'canonicalEvidenceAndExactManifestAreMandatory',
+            'privateFilesAndDirectoriesCannotBeAliased',
+            'invalidNamespaceAndMainThreadNeverInspectStorage',
+        },
         'LocalOrderedDnsTest': {
             'tlsProjectionDistinguishesApexFromChildren',
             'tlsProjectionChecksNestedNamesAcrossWifiScopes',
@@ -3716,6 +3725,8 @@ if mode == 'emulator':
             'replyPathsFitAllRulesAndDefaultAtMaximumCounts',
         },
         'LocalRouteControlsTest': {
+            'recoveringLocalPeerRequiresItsOwnReviewEvenForIdenticalBytes',
+            'recoveryTransferBindsReviewToOneInstallationAndClearsBytes',
             'ssidDnsConflictExplainsWhyTlsIsUnavailableUntilRefresh',
             'localActivityWithoutWindowKeepsOnlyCumulativeCounts',
             'localActivityMarkReadsFreshCountsAndClearsWithoutChangingTotals',
@@ -3868,6 +3879,12 @@ if mode == 'emulator':
             'requestsOnlyOnTapAndExplainsDenial',
         },
         'LocalRoutePlanTest': {
+            'importRequiresNewReviewIfSetupWasAttemptedAfterPreview',
+            'importRejectsChangedOrMissingRecoveryEvidence',
+            'recoveryPinSurvivesSelectionRemovalAndReturn',
+            'recoveryRequiresExactKeylessLiveProof',
+            'importRejectsDamagedRecoveryWithoutLeakingTheCause',
+            'importPreservesConfirmedProofAcrossNewGrants',
             'ssidOnlyMeshZoneKeepsOriginalOrderAndRejectsTls',
             'meshFinalCannotHideInterceptionAfterWifiRulesDrop',
             'unconditionalMeshSuffixProtectsTlsBeforeAndAfterProof',

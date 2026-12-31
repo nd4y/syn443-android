@@ -15,10 +15,12 @@ type OutboundOptions struct {
 	// Local materialization only. A setup-key reference or ordinary imported
 	// profile cannot grant ownership of a managed SDK namespace.
 	ManagedNamespace string `json:"managed_namespace,omitempty"`
-	// Local projection only. Neither field is accepted from a remote policy or
+	// Local projection only. These fields are never accepted from a remote policy or
 	// from an imported document. Android derives the namespace from the peer.
 	LocalNamespace        string `json:"local_namespace,omitempty"`
 	LocalIdentityEvidence string `json:"local_identity_evidence,omitempty"`
+	// Reopen a sealed peer after setup. This does not confirm registration.
+	LocalRecoveryEvidence string `json:"local_recovery_evidence,omitempty"`
 	// Owner-selected, manual-only TCP check in a local route plan.
 	LocalPeerService string `json:"local_peer_service,omitempty"`
 	// Local-only fail-closed placeholder. It cannot start the SDK or touch

@@ -67,7 +67,7 @@ INVITATION_SECONDS = 420
 # exclusions from the final identity inventory. The evidence gate independently
 # checks the exact methods required for every class in this group.
 LOCAL_ROUTE_CLASSES = tuple('io.syn443.android.' + name for name in (
-    'LocalRouteTrafficReadinessTest',
+    'LocalRouteTrafficReadinessTest', 'LocalMeshAttemptTest',
     'LocalOrderedDnsTest', 'LocalProxyOptionsTest', 'LocalRouteActivityTest', 'LocalRouteControlsTest',
     'LocalRouteInputTest', 'LocalRouteReceiverTest', 'LocalRouteEnvelopeTest',
     'LocalRouteExplanationTest', 'LocalSubscriptionControlsTest', 'LocalSubscriptionJournalTest',

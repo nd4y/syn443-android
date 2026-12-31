@@ -30,15 +30,17 @@ internal class LocalRouteController(private val context: Context) {
     private class Failure(val reason: String) : Exception()
     private class Preview(
         val digest: String, val base: String, val generation: Long, val at: Long,
-        val registration: LocalMeshMaterial.Registration, val replacementReview: String?,
+        val registration: LocalMeshMaterial.Review, val replacementReview: String?, val recoveryReview: String?,
     ) {
         // A later preview can cover the same candidate but replace a different
         // engine configuration. Only its own confirmation may consume it.
         @Suppress("DEPRECATION")
         fun matchesReplacement(args: Bundle, replacing: Boolean): Boolean =
-            if (replacing) replacementReview != null && args.get("replacesEngineConfig") == true &&
-                args.get("replacementReview") == replacementReview
-            else replacementReview == null && !args.containsKey("replacesEngineConfig") && !args.containsKey("replacementReview")
+            (if (recoveryReview != null) args.get("recoveryReview") == recoveryReview
+            else !args.containsKey("recoveryReview")) &&
+                (if (replacing) replacementReview != null && args.get("replacesEngineConfig") == true &&
+                    args.get("replacementReview") == replacementReview
+                else replacementReview == null && !args.containsKey("replacesEngineConfig") && !args.containsKey("replacementReview"))
     }
     private var review: Preview? = null
     private val store = StateStore.get(context)
@@ -53,6 +55,8 @@ internal class LocalRouteController(private val context: Context) {
             failed("package_mismatch")
         } catch (_: LocalMeshMaterial.IdentityConflict) {
             failed("mesh_identity_conflict")
+        } catch (_: LocalMeshMaterial.IdentityUnavailable) {
+            failed("mesh_identity_unavailable")
         } catch (_: LocalMeshMaterial.StaleReview) {
             failed("stale")
         } catch (e: Failure) {
@@ -75,7 +79,7 @@ internal class LocalRouteController(private val context: Context) {
         val expected = when (action) {
             "state" -> emptySet()
             "preview" -> setOf("data")
-            "install" -> setOf("data", "digest") + listOf("replacesEngineConfig", "replacementReview")
+            "install" -> setOf("data", "digest") + listOf("replacesEngineConfig", "replacementReview", "recoveryReview")
                 .filter { extras?.containsKey(it) == true }
             "subscription" -> setOf("digest", "index", "mode")
             "refresh-subscription" -> setOf("digest", "index", "mode", "generation")
@@ -199,10 +203,13 @@ internal class LocalRouteController(private val context: Context) {
             if (action == "preview") {
                 val registration = store.previewLocalRegistration(candidate, previous, generation)
                 val result = response(candidate, pending = true)
-                candidate.meshPreview(registration)?.let { result.put("meshPreview", it) }
+                candidate.meshPreview(registration.registration)?.let { result.put("meshPreview", it) }
                 val replacement = if (replacing) java.util.UUID.randomUUID().toString() else null
                 if (replacement != null) result.put("replacesEngineConfig", true).put("replacementReview", replacement)
-                review = Preview(candidate.digest, previous, generation, now, registration, replacement)
+                val recovery = if (registration.registration == LocalMeshMaterial.Registration.RECOVERY)
+                    java.util.UUID.randomUUID().toString() else null
+                if (recovery != null) result.put("recoveryReview", recovery)
+                review = Preview(candidate.digest, previous, generation, now, registration, replacement, recovery)
                 return result
             }
             if (accepted == null || accepted.base != previous || accepted.generation != generation ||

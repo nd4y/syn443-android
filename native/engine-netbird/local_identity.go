@@ -20,7 +20,7 @@ const localManifestName = "syn443-local-identity.json"
 // is part of the stable peer identity. A managed namespace can never match.
 func validLocalOptions(tag string, opts OutboundOptions) bool {
 	if opts.LocalNamespace == "" {
-		return opts.LocalIdentityEvidence == "" && opts.LocalPeerService == ""
+		return opts.LocalIdentityEvidence == "" && opts.LocalRecoveryEvidence == "" && opts.LocalPeerService == ""
 	}
 	if opts.LocalPeerService != "" {
 		if _, ok := localServiceEndpoint(opts.LocalPeerService); !ok {
@@ -38,6 +38,9 @@ func validLocalOptions(tag string, opts OutboundOptions) bool {
 	if opts.LocalNamespace != "netbird/"+key || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir ||
 		filepath.Base(dir) != key || filepath.Base(filepath.Dir(dir)) != "netbird" {
 		return false
+	}
+	if recovery := opts.LocalRecoveryEvidence; recovery != "" {
+		return opts.SetupKey == "" && opts.LocalIdentityEvidence == "" && len(recovery) == 43 && managedDigest(recovery)
 	}
 	if opts.LocalIdentityEvidence != "" {
 		return opts.SetupKey == "" && managedDigest(opts.LocalIdentityEvidence)
@@ -57,7 +60,7 @@ func validLocalStorage(opts OutboundOptions) bool {
 	for _, path := range []string{parent, dir} {
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) {
-			return opts.LocalIdentityEvidence == ""
+			return opts.LocalIdentityEvidence == "" && opts.LocalRecoveryEvidence == ""
 		}
 		if err != nil || !info.IsDir() {
 			return false
@@ -65,6 +68,9 @@ func validLocalStorage(opts OutboundOptions) bool {
 	}
 	for _, name := range []string{"identity.lock", "config.json", "state.json", sharedRetryFile, directRetryFile, vlessRetryFile, localManifestName, registrationAttemptName} {
 		info, err := os.Lstat(filepath.Join(dir, name))
+		if opts.LocalRecoveryEvidence != "" && (name == localManifestName || name == "config.json") && err != nil {
+			return false
+		}
 		if !os.IsNotExist(err) && (err != nil || !info.Mode().IsRegular()) {
 			return false
 		}
@@ -140,7 +146,7 @@ func prepareLocalIdentity(opts OutboundOptions) (*localIdentity, error) {
 		return nil, errLocalIdentity
 	}
 	m, err := readLocalManifest(dir)
-	if os.IsNotExist(err) && opts.LocalIdentityEvidence == "" {
+	if os.IsNotExist(err) && opts.LocalIdentityEvidence == "" && opts.LocalRecoveryEvidence == "" {
 		// Never adopt SDK state from an unowned or damaged directory.
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -168,6 +174,11 @@ func prepareLocalIdentity(opts OutboundOptions) (*localIdentity, error) {
 	}
 	attempted, err := readRegistrationAttempt(dir, m.Evidence)
 	if err != nil {
+		return nil, errLocalIdentity
+	}
+	// The caller can identify a previous dispatch, never authorize a new one.
+	// Older registered peers may predate the separate attempt record.
+	if recovery := opts.LocalRecoveryEvidence; recovery != "" && (m.Evidence != recovery || !attempted && !m.Registered) {
 		return nil, errLocalIdentity
 	}
 	return &localIdentity{dir: dir, manifest: m, expected: evidence, attempted: attempted}, nil

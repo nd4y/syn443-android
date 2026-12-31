@@ -578,6 +578,86 @@ class LocalRouteControlsTest {
         ui.runOnIdle { assertEquals(listOf("a".repeat(64)), confirmed) }
     }
 
+    @Test fun recoveringLocalPeerRequiresItsOwnReviewEvenForIdenticalBytes() {
+        val token = java.util.UUID.randomUUID().toString()
+        val second = java.util.UUID.randomUUID().toString()
+        fun candidate(owner: String) = importPreview(meshFields("urltest", "recovery")).put("recoveryReview", owner)
+        val current = mutableStateOf(candidate(token))
+        val accepted = mutableListOf<String>()
+        ui.setContent {
+            Syn443Theme {
+                LocalRouteImportDialog("", current.value, installed = true, enabled = true, busy = false,
+                    cancel = {}, choose = {}, confirm = { accepted.add(it) })
+            }
+        }
+        val checked = ui.onNodeWithTag("local-routes-reviewed")
+        val install = ui.onNodeWithTag("local-routes-install")
+        for (owner in listOf(token, second)) {
+            if (owner == second) ui.runOnIdle { current.value = candidate(owner) }
+            ui.onNodeWithTag("local-mesh-preview").performScrollTo().assertIsDisplayed()
+                .assertTextContains("SYN443 попробует восстановить прежнего пира", substring = true)
+                .assertTextContains("Ключ из файла не будет использован.", substring = true)
+            ui.onNodeWithText(owner, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription(owner, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            install.assertIsNotEnabled()
+            checked.performScrollTo().assertIsOff().performClick()
+            install.assertIsEnabled()
+        }
+        for (bad in listOf(importPreview(meshFields(registration = "recovery")),
+            candidate("invalid"), importPreview(meshFields()).put("recoveryReview", token),
+            importPreview().put("recoveryReview", token))) {
+            ui.runOnIdle { current.value = bad }
+            ui.onNodeWithTag("local-mesh-preview-error").performScrollTo().assertIsDisplayed()
+            checked.performScrollTo().assertIsOff().assertIsNotEnabled()
+            install.assertIsNotEnabled()
+        }
+        ui.runOnIdle {
+            assertTrue(accepted.isEmpty())
+            current.value = candidate(second)
+        }
+        checked.performScrollTo().assertIsOff().assertIsEnabled().performClick()
+        install.assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf("a".repeat(64)), accepted) }
+    }
+
+    @Test fun recoveryTransferBindsReviewToOneInstallationAndClearsBytes() {
+        val owner = java.util.UUID.randomUUID().toString()
+        val replacement = java.util.UUID.randomUUID().toString()
+        val raw = """{"routes":[]}""".toByteArray()
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(Locale.ROOT, it) }
+        fun candidate() = importPreview(meshFields("vless", "recovery"))
+            .put("digest", digest).put("installed", false)
+        for (bad in listOf(candidate(), candidate().put("recoveryReview", true),
+            candidate().put("recoveryReview", "not-a-review"), candidate().put("recoveryReview", owner)
+                .put("meshPreview", meshFields(registration = "existing")))) {
+            val copy = raw.copyOf()
+            LocalRouteTransfer().use { transfer ->
+                assertThrows(IllegalArgumentException::class.java) { transfer.review(copy) { _, _ -> bad } }
+                assertTrue(copy.all { it.toInt() == 0 })
+                assertThrows(IllegalStateException::class.java) {
+                    transfer.install(digest) { _, _ -> throw AssertionError("unreviewed install") }
+                }
+            }
+        }
+        LocalRouteTransfer().use { transfer ->
+            val reviewed = transfer.review(raw) { _, _ ->
+                candidate().put("recoveryReview", owner).put("replacesEngineConfig", true).put("replacementReview", replacement)
+            }
+            reviewed.put("recoveryReview", java.util.UUID.randomUUID().toString())
+            transfer.install(digest) { action, extras ->
+                assertEquals("install", action)
+                assertEquals(setOf("data", "digest", "recoveryReview", "replacementReview", "replacesEngineConfig"), extras.keySet())
+                assertEquals(owner, extras.getString("recoveryReview"))
+                assertEquals(replacement, extras.getString("replacementReview"))
+                JSONObject().put("ok", true)
+            }
+            assertTrue(raw.all { it.toInt() == 0 })
+            assertThrows(IllegalStateException::class.java) {
+                transfer.install(digest) { _, _ -> throw AssertionError("repeated install") }
+            }
+        }
+    }
+
     @Test fun meshPreviewFitsNarrowViewportAtDoubleFontScale() {
         val review = mutableStateOf(importPreview(meshFields("urltest", "existing")))
         ui.setContent {

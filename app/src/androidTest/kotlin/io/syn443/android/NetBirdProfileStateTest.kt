@@ -661,7 +661,8 @@ class NetBirdProfileStateTest {
             confirmed.value = false
             report.value = failed("enrollment_required")
         }
-        compose.onNodeWithTag("local-mesh-registration").assertTextContains("ожидает подтверждения", substring = true)
+        compose.onNodeWithTag("local-mesh-registration").assertTextContains(
+            "Регистрация NetBird пока не подтверждена. Проверьте статус NetBird при включённом VPN.")
         compose.onNodeWithTag("netbird-action-hint").assertTextContains("нужна регистрация", substring = true)
 
         fun unconfirmed(mode: String, age: Long = 0L) = failed("enrollment_unconfirmed", age)

@@ -19,14 +19,26 @@ internal class LocalMeshMaterial private constructor(
 
     class SelectionUnavailable : Exception()
     class IdentityConflict : IllegalArgumentException()
+    class IdentityUnavailable : IllegalArgumentException()
     class StaleReview : IllegalArgumentException()
-    enum class Registration { NONE, EXISTING, REQUIRED }
+    enum class Registration { NONE, EXISTING, REQUIRED, RECOVERY }
+
+    /** Kept only in the controller. No setup key or identity hint crosses Binder. */
+    class Review internal constructor(val registration: Registration, private val binding: String?) {
+        fun matches(current: LocalMeshMaterial): Boolean =
+            registration == current.registration && binding == current.pinned()
+    }
+
+    private val recovering: Boolean get() = value?.startsWith(RECOVERY) == true
+    private fun pinned() = value?.takeIf { enrolled || recovering }
+    fun review() = Review(registration, pinned())
 
     val enrolled: Boolean get() = value?.length == 43
     val hasMesh: Boolean get() = value != null
     val registration: Registration get() = when {
         !hasMesh -> Registration.NONE
         enrolled -> Registration.EXISTING
+        recovering -> Registration.RECOVERY
         else -> Registration.REQUIRED
     }
 
@@ -36,6 +48,8 @@ internal class LocalMeshMaterial private constructor(
         private const val HEADER = "\u0000SYN443-local-routes-v2\n"
         private const val HISTORY = "\u0000SYN443-local-peer-index-v1\n"
         private const val DEFAULTS = "-"
+        // A restriction on what may be presented to the SDK, never a successful Start.
+        private const val RECOVERY = "!"
         private val digest = Regex("[0-9a-f]{64}")
         private const val SELECTION_LIMIT = 4096
 
@@ -79,7 +93,7 @@ internal class LocalMeshMaterial private constructor(
                 val parts = record.split(':')
                 require(parts.size == 3 && digest.matches(parts[0]) && digest.matches(parts[1]))
                 val namespace = "netbird/" + parts[1]
-                val proof = parts[2].takeUnless { it == DEFAULTS }?.let { evidence(it) }
+                val proof = parts[2].takeUnless { it == DEFAULTS }?.let { checkedPin(it) }
                 require(namespaces.add(namespace))
                 require(result.put(parts[0], SavedPeer(namespace, proof)) == null)
             }
@@ -91,6 +105,11 @@ internal class LocalMeshMaterial private constructor(
             val data = Base64.getUrlDecoder().decode(value)
             require(data.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(data) == value)
             return value
+        }
+
+        private fun checkedPin(text: String): String {
+            evidence(text.removePrefix(RECOVERY))
+            return text
         }
 
         fun fromStorage(plaintext: String): LocalMeshMaterial {
@@ -123,7 +142,7 @@ internal class LocalMeshMaterial private constructor(
             val split = body.indexOf('\n', PREFIX.length)
             require(split > PREFIX.length)
             val value = body.substring(PREFIX.length, split)
-            if (value.length == 43) evidence(value) else require(LocalRoutePlan.validSetupKey(value))
+            if (value.length == 43 || value.startsWith(RECOVERY)) checkedPin(value) else require(LocalRoutePlan.validSetupKey(value))
             return LocalMeshMaterial(body.substring(split + 1), value, choices, history)
         }
 
@@ -140,6 +159,30 @@ internal class LocalMeshMaterial private constructor(
             return next
         }
 
+        /** Called only while local routes are writable. Re-read on installation,
+         * even for the same document, because the SDK and the receipt have
+         * separate durability boundaries. A grant must not survive a retry.
+         */
+        fun prepareImport(
+            candidate: LocalRoutePlan, prior: LocalMeshMaterial?, reviewed: Review? = null,
+            recovery: (String, Boolean) -> String?,
+        ): LocalMeshMaterial {
+            val proposed = try {
+                prepare(candidate, prior)
+            } catch (conflict: IdentityConflict) {
+                if (reviewed != null) throw StaleReview()
+                throw conflict
+            }
+            val restricted = try {
+                proposed.restrictRegistration(recovery)
+            } catch (_: Exception) {
+                if (reviewed != null) throw StaleReview()
+                throw IdentityUnavailable()
+            }
+            if (reviewed != null && !reviewed.matches(restricted)) throw StaleReview()
+            return restricted
+        }
+
         private fun replacement(candidate: LocalRoutePlan, prior: LocalMeshMaterial?): LocalMeshMaterial {
             val history = prior?.savedPeers.orEmpty().toMutableMap()
             val obj = JSONObject(candidate.raw)
@@ -148,9 +191,8 @@ internal class LocalMeshMaterial private constructor(
             val same = prior?.takeIf { it.hasMesh && it.namespace() == next }
             if (prior != null && prior.hasMesh && same == null) {
                 val old = checkNotNull(mesh(JSONObject(prior.document)))
-                // Keep only the proof of an already enrolled peer. A pending
-                // setup key is never copied into the historical index.
-                val entry = SavedPeer(prior.namespace(), prior.value?.takeIf { prior.enrolled })
+                // Retain the recovery restriction or the proof, never an unused setup key.
+                val entry = SavedPeer(prior.namespace(), prior.pinned())
                 require(history.put(peerKey(old), entry) == null)
             }
             if (node == null) return LocalMeshMaterial(candidate.raw, null, DEFAULTS, history)
@@ -166,12 +208,23 @@ internal class LocalMeshMaterial private constructor(
             node.put("local_registration", true)
             val stored = LocalRoutePlan.parse(obj.toString())
             // A reimport must never downgrade a confirmed identity to a fresh enrollment.
-            val receipt = same?.takeIf { it.enrolled }?.value ?: returning?.proof
+            val receipt = same?.pinned() ?: returning?.proof
             return LocalMeshMaterial(stored.raw, receipt ?: key, DEFAULTS, history)
         }
     }
 
     private fun namespace() = LocalRoutePlan.namespace(checkNotNull(mesh(JSONObject(document))))
+
+    private fun restrictRegistration(read: (String, Boolean) -> String?): LocalMeshMaterial {
+        if (!hasMesh) return this
+        val observed = read(namespace(), enrolled)?.let { evidence(it) }
+        if (enrolled || recovering) {
+            require(observed != null && observed == checkNotNull(value).removePrefix(RECOVERY))
+            return this
+        }
+        if (observed == null) return this
+        return LocalMeshMaterial(document, RECOVERY + observed, selections, savedPeers)
+    }
 
     fun conflicts(candidate: LocalRoutePlan): Boolean {
         if (conflictsWithSavedPeer(candidate, document)) return true
@@ -219,7 +272,13 @@ internal class LocalMeshMaterial private constructor(
         val node = checkNotNull(mesh(rendered))
         require(node.text("local_namespace") == namespace() && LocalRoutePlan.namespace(node) == namespace())
         require(!node.has("setup_key") && !node.has("managed_namespace") && !node.has("local_identity_evidence"))
-        node.put(if (enrolled) "local_identity_evidence" else "setup_key", checkNotNull(value))
+        require(!node.has("local_recovery_evidence"))
+        val material = checkNotNull(value)
+        when {
+            enrolled -> node.put("local_identity_evidence", material)
+            recovering -> node.put("local_recovery_evidence", material.removePrefix(RECOVERY))
+            else -> node.put("setup_key", material)
+        }
     }
 
     fun confirmed(proof: String): LocalMeshMaterial {
@@ -233,6 +292,7 @@ internal class LocalMeshMaterial private constructor(
             require(keyless && value == received)
             return this
         }
+        if (recovering) require(keyless && value == RECOVERY + received)
         // The native registration can have completed before a controller process death.
         // On that path the first observed proof already represents keyless recovery.
         return LocalMeshMaterial(document, received, selections, savedPeers)

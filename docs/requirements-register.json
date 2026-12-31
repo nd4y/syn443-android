@@ -1157,6 +1157,23 @@
       "text": "Для автоматического зачисления предлагаются одноразовые setup keys с минимальными группами и сроком жизни. Они передаются только конкретному устройству и удаляются после использования. Обновление политики, перезапуск и смена сети не создают нового peer. [NetBird setup keys](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys).",
       "status": "partial",
       "evidence": [
+        "docs/TESTING.md#reviewing-a-local-reimport",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalMeshAttempt.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#emptyAndBeforeRpcAreReadOnly",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#attemptOrRegisteredManifestRestrictsSetup",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#dispatchDoesNotReplaceMissingSdkMaterialOrCompletedRegistration",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#orphanedOrManagedRecordsRejectRecovery",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#canonicalEvidenceAndExactManifestAreMandatory",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#privateFilesAndDirectoriesCannotBeAliased",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalMeshAttemptTest.kt#invalidNamespaceAndMainThreadNeverInspectStorage",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#importRequiresNewReviewIfSetupWasAttemptedAfterPreview",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#importRejectsChangedOrMissingRecoveryEvidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#recoveryPinSurvivesSelectionRemovalAndReturn",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#recoveryRequiresExactKeylessLiveProof",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#importRejectsDamagedRecoveryWithoutLeakingTheCause",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt#importPreservesConfirmedProofAcrossNewGrants",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#recoveringLocalPeerRequiresItsOwnReviewEvenForIdenticalBytes",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRouteControlsTest.kt#recoveryTransferBindsReviewToOneInstallationAndClearsBytes",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#expiredManagedAttemptRecoversOnSupervisorTickWithoutFetchingPolicy",
         "docs/overlay-credential-retry.md",
         "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#interruptedRegistrationErasesSetupBeforeKeylessProbeAndNeedsNativeProof",
@@ -1186,7 +1203,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#overlayErasureThrottleSurvivesGrantChangeForSamePeer",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#coldOverlayErasureWaitsThroughImmediatePolicyRefreshAfterThrottle"
       ],
-      "implementationScope": "The managed controller erases pending setup material on a possible dispatch and preserves the original operation for keyless recovery. Admission follows request preparation and precedes the RPC. The SDK guard also covers authentication retries and reconnection. Only a current live proof and the completed start record can reconcile an attempted operation. A single proof retires sibling recovery probes for the same identity while each signed policy is independently checked. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. After engine retirement the supervisor can recheck an expired credential locally using a sealed attempt in the same namespace. The operation still needs a current engine proof before acknowledgement.",
+      "implementationScope": "The managed controller erases pending setup material on a possible dispatch and preserves the original operation for keyless recovery. Admission follows request preparation and precedes the RPC. The SDK guard also covers authentication retries and reconnection. Only a current live proof and the completed start record can reconcile an attempted operation. A single proof retires sibling recovery probes for the same identity while each signed policy is independently checked. A separate disposable server checks peer assignments and setup usage after forcibly stopping the sender between enrollment and the start commit. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. After engine retirement the supervisor can recheck an expired credential locally using a sealed attempt in the same namespace. The operation still needs a current engine proof before acknowledgement. A local reimport can resume an attempted peer without storing the replacement grant. The controller checks the namespace and attempt before review and write. The NetBird adapter checks the prior SDK keys and requires authenticated start before confirmation.",
       "remainingScope": "Live provider issuance, interrupted registration, key revocation and same-peer continuity on a physical device. Outcome ambiguity between admission and provider acceptance needs provider reconciliation."
     },
     {

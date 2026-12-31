@@ -4,11 +4,18 @@
 package netbird
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/netbirdio/netbird/client/embed"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing/common/logger"
 )
 
 // Both owners use the same disk format, but only their own manifest and
@@ -252,5 +259,205 @@ func TestRegistrationAttemptRechecksIdentity(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestLocalRecoveryEvidenceRequiresExclusiveBinding(t *testing.T) {
+	base := localTestOptions(t)
+	base.SetupKey = ""
+	digest := strings.Repeat("A", 43)
+	if err := json.Unmarshal([]byte(`{"local_recovery_evidence":"`+digest+`"}`), &base); err != nil ||
+		base.LocalRecoveryEvidence != digest || !validLocalOptions("overlay", base) ||
+		retryCheckpoint(base) != filepath.Join(base.StateDirectory, sharedRetryFile) {
+		t.Fatal("recovery projection was lost or treated as a confirmed receipt")
+	}
+	for name, modify := range map[string]func(*OutboundOptions){
+		"missing_namespace": func(o *OutboundOptions) { o.LocalNamespace = "" },
+		"other_owner":       func(o *OutboundOptions) { o.Hostname = "other" },
+		"other_path":        func(o *OutboundOptions) { o.StateDirectory += "0" },
+		"setup":             func(o *OutboundOptions) { o.SetupKey = "synthetic" },
+		"confirmed":         func(o *OutboundOptions) { o.LocalIdentityEvidence = digest },
+		"managed":           func(o *OutboundOptions) { o.ManagedNamespace = "managed-netbird/" + digest },
+		"pending":           func(o *OutboundOptions) { o.CredentialPending = true },
+		"recover":           func(o *OutboundOptions) { o.RecoverExisting = true },
+		"hold":              func(o *OutboundOptions) { o.HoldForPath = true },
+		"hold_evidence":     func(o *OutboundOptions) { o.HoldIdentityEvidence = digest },
+		"short":             func(o *OutboundOptions) { o.LocalRecoveryEvidence = digest[:42] },
+		"padded":            func(o *OutboundOptions) { o.LocalRecoveryEvidence += "=" },
+		"noncanonical":      func(o *OutboundOptions) { o.LocalRecoveryEvidence = digest[:42] + "B" },
+		"alphabet":          func(o *OutboundOptions) { o.LocalRecoveryEvidence = "/" + digest[1:] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := base
+			modify(&opts)
+			if _, err := NewOutbound(localTestContext(), nil, logger.NOP(), "overlay", opts); !errors.Is(err, errLocalIdentity) {
+				t.Fatal("mixed or unbound recovery accepted")
+			}
+		})
+	}
+}
+
+func TestLocalRecoveryEvidenceRequiresExistingOwner(t *testing.T) {
+	for _, name := range []string{"missing_directory", "empty_directory", "missing_manifest", "missing_keys", "changed_keys",
+		"foreign_receipt", "lost_attempt", "foreign_attempt", "damaged_legacy_attempt"} {
+		t.Run(name, func(t *testing.T) {
+			opts := localTestOptions(t)
+			dir := opts.StateDirectory
+			missing := ""
+			other := strings.Repeat("A", 43)
+			evidence := other
+			var err error
+			switch name {
+			case "missing_directory":
+				missing = filepath.Dir(dir)
+			case "empty_directory":
+				err = os.MkdirAll(dir, 0700)
+				missing = filepath.Join(dir, localManifestName)
+			case "damaged_legacy_attempt":
+				owner, _, confirmed := localTestRegistration(t, opts)
+				if err := owner.Close(); err != nil {
+					t.Fatal(err)
+				}
+				evidence = confirmed
+				err = os.WriteFile(filepath.Join(dir, registrationAttemptName), []byte("damaged"), 0600)
+			default:
+				evidence = loseSetupResponse(t, opts)
+				switch name {
+				case "missing_manifest":
+					missing = filepath.Join(dir, localManifestName)
+					err = os.Remove(missing)
+				case "missing_keys":
+					missing = filepath.Join(dir, "config.json")
+					err = os.Remove(missing)
+				case "changed_keys":
+					writeManagedTestKeys(t, dir)
+				case "foreign_receipt":
+					evidence = other
+				case "lost_attempt":
+					missing = filepath.Join(dir, registrationAttemptName)
+					err = os.Remove(missing)
+				case "foreign_attempt":
+					err = os.WriteFile(filepath.Join(dir, registrationAttemptName), []byte(registrationAttemptPrefix+other), 0600)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.SetupKey, opts.LocalRecoveryEvidence = "", evidence
+			refuse := func(embed.Options) (peerClient, error) {
+				t.Error("invalid recovery reached the SDK")
+				return nil, errLocalIdentity
+			}
+			o := localTestOutbound(t, opts, refuse)
+			if !errors.Is(o.Start(adapter.StartStateStarted), errLocalIdentity) || o.Close() != nil || ManagedRegistrationProof() != "{}" {
+				t.Fatal("invalid recovery did not fail closed")
+			}
+			value, err := NewDeferredOutbound(localTestContext(), nil, logger.NOP(), "overlay", opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := value.(*Deferred)
+			defer d.Close()
+			d.current.newClient = refuse
+			if d.Start(adapter.StartStateStarted) != nil {
+				t.Fatal("deferred recovery did not start")
+			}
+			select {
+			case <-d.done:
+				state := d.state.Load().(moduleState)
+				if state.Phase != "NeedsAction" || state.Reason != "identity_unavailable" || state.Retry.Attempt != 0 {
+					t.Fatal("invalid recovery was retried or misclassified")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("invalid recovery did not terminate")
+			}
+			if missing != "" {
+				if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+					t.Fatal("recovery recreated missing state")
+				}
+			}
+		})
+	}
+}
+
+func TestLocalRecoveryEvidenceRestoresOnlyAfterLiveStart(t *testing.T) {
+	for _, name := range []string{"interrupted", "legacy_registered"} {
+		t.Run(name, func(t *testing.T) {
+			opts := localTestOptions(t)
+			legacy := name == "legacy_registered"
+			var expected string
+			if legacy {
+				owner, _, evidence := localTestRegistration(t, opts)
+				if owner.Close() != nil {
+					t.Fatal("previous owner did not close")
+				}
+				expected = evidence
+			} else {
+				expected = loseSetupResponse(t, opts)
+			}
+			opts.SetupKey, opts.LocalRecoveryEvidence = "", expected
+			for _, online := range []bool{false, true} {
+				o := localTestOutbound(t, opts, func(sdk embed.Options) (peerClient, error) {
+					if sdk.SetupKey != "" || sdk.JWTToken != "" || sdk.BeforeSetupRequest != nil ||
+						sdk.ConfigPath != filepath.Join(opts.StateDirectory, "config.json") {
+						t.Fatal("recovery attempted another enrollment or selected other storage")
+					}
+					peer := localTestPeer()
+					peer.start = func(context.Context) error {
+						if ManagedRegistrationProof() != "{}" {
+							t.Fatal("disk state alone produced a live receipt")
+						}
+						if !online {
+							return context.DeadlineExceeded
+						}
+						return nil
+					}
+					return peer, nil
+				})
+				err := o.Start(adapter.StartStateStarted)
+				m, readErr := readLocalManifest(opts.StateDirectory)
+				if readErr != nil || m.Registered != (legacy || online) || m.Evidence != expected ||
+					!registrationAttemptMatches(opts.StateDirectory, expected, !legacy) || o.recoveringSetup.Load() != !legacy {
+					t.Fatal("recovery changed owner, registration, or attempt history")
+				}
+				if !online {
+					if !errors.Is(err, context.DeadlineExceeded) || ManagedRegistrationProof() != "{}" {
+						t.Fatal("failed recovery produced a receipt")
+					}
+				} else {
+					var proof localRegistrationProof
+					if err != nil || json.Unmarshal([]byte(ManagedRegistrationProof()), &proof) != nil ||
+						!proof.Keyless || proof.LocalNamespace != opts.LocalNamespace || proof.IdentityEvidence != expected {
+						t.Fatal("live recovery did not confirm the original keyless owner")
+					}
+				}
+				if o.Close() != nil || ManagedRegistrationProof() != "{}" {
+					t.Fatal("closed recovery retained a receipt")
+				}
+			}
+		})
+	}
+}
+
+func TestLocalRecoveryEvidenceFencesMarkerLossDuringStart(t *testing.T) {
+	opts := localTestOptions(t)
+	expected := loseSetupResponse(t, opts)
+	opts.SetupKey, opts.LocalRecoveryEvidence = "", expected
+	o := localTestOutbound(t, opts, func(sdk embed.Options) (peerClient, error) {
+		if sdk.SetupKey != "" || sdk.BeforeSetupRequest != nil {
+			t.Fatal("recovery attempted enrollment")
+		}
+		peer := localTestPeer()
+		peer.start = func(context.Context) error {
+			return os.Remove(filepath.Join(opts.StateDirectory, registrationAttemptName))
+		}
+		return peer, nil
+	})
+	if !errors.Is(o.Start(adapter.StartStateStarted), errLocalIdentity) || !o.startRecordFailed.Load() || ManagedRegistrationProof() != "{}" {
+		t.Fatal("a racing marker loss authorized a receipt")
+	}
+	m, err := readLocalManifest(opts.StateDirectory)
+	if err != nil || m.Evidence != expected || m.Registered || !registrationAttemptMatches(opts.StateDirectory, expected, false) {
+		t.Fatal("marker loss was repaired or promoted to registration")
 	}
 }

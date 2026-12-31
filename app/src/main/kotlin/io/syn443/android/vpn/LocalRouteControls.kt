@@ -70,6 +70,7 @@ private fun digestOf(value: ByteArray): String {
 
 internal fun localRouteError(code: String): String = when (code) {
     "invalid_document" -> "В файле есть неподдерживаемые настройки. Проверьте исходные правила."
+    "mesh_identity_unavailable" -> "Не удалось проверить сохранённые данные пира NetBird. Маршруты не изменены. Обратитесь к администратору."
     "mesh_identity_conflict" -> "Для сохранения пира NetBird укажите прежнее имя, метку выхода и точный URL сервера. Для нового пира выберите другое имя."
     "package_mismatch" -> "Список приложений на телефоне не совпадает с файлом. Проверьте приложения и повторите импорт."
     "managed" -> "Маршруты назначает администратор. Локальные изменения недоступны."
@@ -106,6 +107,14 @@ private fun JSONObject.engineReplacement(): String? {
     return (opt("replacementReview") as? String)?.takeIf(replacementToken::matches)
 }
 
+// Returning to an interrupted peer must be reviewed independently, even
+// when a second picker submits exactly the same bytes and route digest.
+private fun JSONObject.recoveryOwner(): String? {
+    val recovering = optJSONObject("meshPreview")?.opt("registration") == "recovery"
+    if (!recovering) return if (has("recoveryReview")) null else ""
+    return (opt("recoveryReview") as? String)?.takeIf(replacementToken::matches)
+}
+
 internal object LocalRoutePicker : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
@@ -125,7 +134,7 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
     private val started = elapsedMs()
     private var last = started
     private var recipient: LocalRouteEnvelope? = null
-    private class Pending(val bytes: ByteArray, val replacement: String)
+    private class Pending(val bytes: ByteArray, val replacement: String, val recovery: String)
     private var pending: Pending? = null
     private var closed = false
     private var opened = false
@@ -201,7 +210,8 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
                 check(remainingMs() > 0 && pending == null)
                 if (reply.opt("ok") != true) return reply
                 require(reply.opt("digest") == digest)
-                pending = Pending(raw, requireNotNull(reply.engineReplacement()))
+                requireNotNull(meshPreviewText(reply))
+                pending = Pending(raw, requireNotNull(reply.engineReplacement()), requireNotNull(reply.recoveryOwner()))
                 kept = true
             }
             return reply
@@ -221,6 +231,7 @@ internal class LocalRouteTransfer(private val elapsedMs: () -> Long = SystemCloc
             val extras = Bundle().apply {
                 putByteArray("data", raw)
                 putString("digest", digest)
+                if (reviewed.recovery.isNotEmpty()) putString("recoveryReview", reviewed.recovery)
                 if (reviewed.replacement.isNotEmpty()) {
                     putBoolean("replacesEngineConfig", true)
                     putString("replacementReview", reviewed.replacement)
@@ -259,7 +270,7 @@ internal fun LocalMeshRegistration(enrolled: Boolean) {
     // The local receipt survives offline operation and cannot prove that the
     // remote service still accepts the peer or that any peer is reachable.
     Text(if (enrolled) "Одноразовый ключ NetBird удалён после регистрации. Текущее соединение проверяйте в диагностике."
-        else "Пир NetBird ожидает подтверждения регистрации.",
+        else "Регистрация NetBird пока не подтверждена. Проверьте статус NetBird при включённом VPN.",
         Modifier.testTag("local-mesh-registration"), style = MaterialTheme.typography.bodyMedium)
 }
 
@@ -763,7 +774,9 @@ private fun RouteCounts(state: JSONObject) {
 // An omitted object is the legacy response or a plan without NetBird.
 // Only the two validated choices and the registration decision may be displayed.
 private fun meshPreviewText(preview: JSONObject?): String? {
-    if (preview == null || !preview.has("meshPreview")) return ""
+    if (preview == null) return ""
+    if (preview.recoveryOwner() == null) return null
+    if (!preview.has("meshPreview")) return ""
     val mesh = preview.optJSONObject("meshPreview") ?: return null
     if (mesh.length() != 3 || mesh.opt("wifi") != "direct") return null
     val mobile = when (mesh.opt("cellular")) {
@@ -774,6 +787,7 @@ private fun meshPreviewText(preview: JSONObject?): String? {
     val registration = when (mesh.opt("registration")) {
         "required" -> "Потребуется регистрация нового пира."
         "existing" -> "Будет использована сохранённая регистрация пира."
+        "recovery" -> "Регистрация не подтверждена. SYN443 попробует восстановить прежнего пира. Ключ из файла не будет использован."
         else -> return null
     }
     return "NetBird по Wi-Fi - напрямую. Мобильная сеть - $mobile. $registration"
@@ -808,9 +822,10 @@ internal fun LocalRouteImportDialog(
 ) {
     val digest = preview?.optString("digest")?.takeIf(routeDigest::matches)
     val meshInfo = meshPreviewText(preview)
+    val recovery = preview?.recoveryOwner()
     val replacement = preview?.engineReplacement()?.takeUnless { installed && it.isNotEmpty() }
     val canReview = enabled && !busy && digest != null && meshInfo != null && replacement != null
-    val confirmation = remember(digest, enabled, meshInfo, installed, replacement) { mutableStateOf(false) }
+    val confirmation = remember(digest, enabled, meshInfo, installed, replacement, recovery) { mutableStateOf(false) }
     val currentConfirmation by rememberUpdatedState(confirmation)
     var checked by confirmation
     val retry = retryState?.takeIf { !enabled && !busy }
@@ -826,7 +841,7 @@ internal fun LocalRouteImportDialog(
             })
         },
         text = {
-            val scroll = remember(digest, meshInfo, installed, replacement) { ScrollState(0) }
+            val scroll = remember(digest, meshInfo, installed, replacement, recovery) { ScrollState(0) }
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (preview == null && recipient.isNotEmpty()) {
                     // This is the public SPKI only. Keep the receiver's private material out of UI state.

@@ -351,12 +351,14 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun previewLocalRegistration(
         plan: LocalRoutePlan, previous: String, generation: Long,
-    ): LocalMeshMaterial.Registration =
-        LocalMeshMaterial.prepare(plan, currentRouteBase(previous, generation)).registration
+    ): LocalMeshMaterial.Review =
+        LocalMeshMaterial.prepareImport(plan, currentRouteBase(previous, generation)) {
+            namespace, registered -> LocalMeshAttempt.recovery(directory, namespace, registered)
+        }.review()
 
     @Synchronized internal fun saveLocalRoutes(
         plan: LocalRoutePlan, previous: String, generation: Long, changedSlot: Int? = null,
-        reviewed: LocalMeshMaterial.Registration? = null,
+        reviewed: LocalMeshMaterial.Review? = null,
     ): LocalRoutePlan {
         val old = currentRouteBase(previous, generation)
         if (changedSlot != null) {
@@ -368,7 +370,10 @@ class StateStore private constructor(private val application: Application) {
             require(current.subscriptions[changedSlot].mode != mode &&
                 current.subscription(changedSlot, mode).raw == plan.raw)
         }
-        val next = LocalMeshMaterial.prepare(plan, old, reviewed)
+        val next = if (reviewed == null) LocalMeshMaterial.prepare(plan, old)
+        else LocalMeshMaterial.prepareImport(plan, old, reviewed) {
+            namespace, registered -> LocalMeshAttempt.recovery(directory, namespace, registered)
+        }
         val base = if (next.document == plan.raw) plan else LocalRoutePlan.parse(next.document)
         require(changedSlot == null || base.raw == plan.raw)
         if (old?.encoded() != next.encoded()) {

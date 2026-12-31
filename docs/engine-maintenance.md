@@ -63,7 +63,11 @@ The [compatibility matrix](../native/engine-compatibility.json) lists complete
 combinations. Each row binds the host API, native orchestrator, proxy adapter
 and NetBird adapter to the exact Binder surface and source lock. The current
 matrix uses schema version 1 and declares Engine API 10. Its single row uses
-ABI 1 for the orchestrator and proxy adapter and ABI 2 for NetBird.
+ABI 1 for the orchestrator and proxy adapter and ABI 3 for NetBird.
+The adapter accepts a recovery-only local binding without a setup key.
+A previous attempt or completed registration must already exist for the
+same SDK keys. Only a successful live start can establish the local receipt.
+Reject ABI 2 because it cannot interpret this separate recovery instruction.
 Every shipped combination needs its own complete CI run.
 
 API 8 introduced `IEngineHost.beginTrialServiceCheck`. Its private
@@ -93,7 +97,7 @@ one-use `ITrialServiceCheck` handle type. The checker rejects API versions
    It hashes the sorted, relative POSIX names and contents of every AIDL file
    under the main source set, with a NUL after each name and each payload.
 3. Update [the host's `EXPECTED`](../app/src/main/kotlin/io/syn443/android/vpn/EngineCompatibility.kt)
-   from the same row. The current format is `syn443/10/1/1/2/<engineLockSha256>`.
+   from the same row. The current format is `syn443/10/1/1/3/<engineLockSha256>`.
    Remove obsolete rows. Require [TestEngineCompatibilityIdentity](../native/bridge/compatibility_test.go)
    in ordinary and race runs, the [matrix rejection tests](../tools/test_engine_compatibility.py)
    and [EngineCompatibilityTest](../app/src/androidTest/kotlin/io/syn443/android/EngineCompatibilityTest.kt)
