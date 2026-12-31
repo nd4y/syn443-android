@@ -2,14 +2,26 @@ package io.syn443.android
 
 import android.net.LinkProperties
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import io.syn443.android.vpn.PhysicalLinkDetails
 import io.syn443.android.vpn.PhysicalLinkFamilies
 import io.syn443.android.vpn.PhysicalLinkReport
+import io.syn443.android.vpn.VpnHomeStatus
+import io.syn443.android.vpn.VpnSnapshotDiagnostics
+import io.syn443.android.vpn.VpnStatusSummary
 import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalTransport
 import java.net.InetAddress
@@ -104,6 +116,129 @@ class PhysicalLinkDetailsTest {
             compose.runOnIdle { current.value = changed }
             warning.assertDoesNotExist()
         }
+    }
+
+    private fun overlapSnapshot(generation: Int = 8, phase: String = "Connecting") = JSONObject()
+        .put("generation", generation).put("phase", phase).put("desiredOn", true).put("networkEpoch", 11)
+        .put("engineStateKnown", true).put("engineActive", phase == "Online")
+        .put("netBirdWifiOverlap", true)
+
+    @Test fun overlayOverlapSummaryWarnsBeforeActivationWithoutActions() {
+        val current = mutableStateOf(overlapSnapshot(phase = "Starting"))
+        compose.setContent {
+            MaterialTheme { Column { VpnStatusSummary(current.value, true, false, showIntent = true) } }
+        }
+        val warning = compose.onNodeWithTag("vpn-netbird-overlap")
+        warning.assertIsDisplayed().assertHasNoClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+            .assertTextEquals("Маршруты NetBird и Wi-Fi пересекаются. Некоторые устройства в локальной сети могут быть недоступны.")
+        for (phase in listOf("Connecting", "Recovering", "Online")) {
+            compose.runOnIdle { current.value = overlapSnapshot(phase = phase) }
+            warning.assertIsDisplayed()
+        }
+    }
+
+    @Test fun overlayOverlapSummaryDropsStalePollsAndDetachedNetworks() {
+        val old = overlapSnapshot()
+        val model = mutableStateOf(VpnHomeStatus().afterPoll(old))
+        compose.setContent {
+            Column { VpnStatusSummary(model.value.status, model.value.available, false, showIntent = true) }
+        }
+        val warning = compose.onNodeWithTag("vpn-netbird-overlap")
+        warning.assertExists()
+        compose.runOnIdle { model.value = model.value.awaitingPoll() }
+        warning.assertDoesNotExist()
+        compose.runOnIdle { model.value = model.value.afterPoll(old) }
+        warning.assertExists()
+        compose.runOnIdle { model.value = model.value.afterPoll(null) }
+        warning.assertDoesNotExist()
+        compose.runOnIdle { model.value = model.value.afterIntent(overlapSnapshot(9)) }
+        warning.assertDoesNotExist()
+        compose.runOnIdle { model.value = model.value.afterPoll(old) }
+        warning.assertDoesNotExist()
+        compose.runOnIdle { model.value = model.value.afterPoll(overlapSnapshot(9)) }
+        warning.assertExists()
+        compose.runOnIdle {
+            model.value = model.value.afterPoll(overlapSnapshot(9).apply { remove("netBirdWifiOverlap") })
+        }
+        warning.assertDoesNotExist()
+        compose.runOnIdle { model.value = model.value.afterPoll(overlapSnapshot(9, "Recovering")) }
+        warning.assertExists()
+        compose.runOnIdle { model.value = model.value.afterPoll(overlapSnapshot(9, "NoNetwork").put("networkEpoch", 12)) }
+        warning.assertDoesNotExist()
+        // The generation is still current, but the reply describes a lost Wi-Fi.
+        compose.runOnIdle { model.value = model.value.afterPoll(overlapSnapshot(9)) }
+        warning.assertDoesNotExist()
+        compose.runOnIdle { model.value = model.value.afterPoll(overlapSnapshot(9, "Online").put("networkEpoch", 13L)) }
+        warning.assertExists()
+        compose.runOnIdle { model.value = model.value.afterPoll(overlapSnapshot(10, "NoNetwork")) }
+        warning.assertDoesNotExist()
+    }
+
+    @Test fun overlayOverlapSummaryRejectsInactiveAndMalformedSnapshots() {
+        val current = mutableStateOf(overlapSnapshot())
+        compose.setContent { Column { VpnStatusSummary(current.value, true, false) } }
+        val warning = compose.onNodeWithTag("vpn-netbird-overlap")
+        warning.assertExists()
+        for (invalid in listOf(
+            overlapSnapshot().put("desiredOn", false),
+            overlapSnapshot().put("desiredOn", "true"),
+            overlapSnapshot(phase = "Off"),
+            overlapSnapshot(phase = "NeedsUnlock"),
+            overlapSnapshot().put("generation", "8"),
+            overlapSnapshot().put("networkEpoch", "11"),
+            overlapSnapshot().put("networkEpoch", JSONObject.NULL),
+            overlapSnapshot().put("resumeRequired", true),
+            overlapSnapshot().put("resumeRequired", "false"),
+            overlapSnapshot().put("netBirdWifiOverlap", "true"),
+            overlapSnapshot().put("netBirdWifiOverlap", false),
+            overlapSnapshot().put("netBirdWifiOverlap", JSONObject.NULL),
+        )) {
+            compose.runOnIdle { current.value = invalid }
+            warning.assertDoesNotExist()
+        }
+    }
+
+    @Test fun overlayOverlapDiagnosticsPreserveLegacyWarningWithoutDuplicates() {
+        val link = JSONObject().put("transport", "WIFI").put("netBirdWifiOverlap", true)
+        val current = mutableStateOf(overlapSnapshot(phase = "Online").put("physicalLink", link))
+        val expanded = mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    VpnStatusSummary(current.value, true, false, showIntent = true)
+                    if (expanded.value) VpnSnapshotDiagnostics(current.value, true) { _, _ ->
+                        error("Unexpected diagnostic command")
+                    }
+                }
+            }
+        }
+        val summary = compose.onNodeWithTag("vpn-netbird-overlap")
+        val detail = compose.onNodeWithTag("physical-netbird-overlap")
+        summary.assertIsDisplayed()
+        compose.runOnIdle { expanded.value = true }
+        compose.onNodeWithTag("physical-link-transport").assertExists()
+        summary.assertIsDisplayed()
+        detail.assertDoesNotExist()
+        compose.onAllNodesWithText("NetBird и Wi-Fi", substring = true).assertCountEquals(1)
+        compose.runOnIdle {
+            current.value = overlapSnapshot(phase = "Online").put("physicalLink", link).apply { remove("netBirdWifiOverlap") }
+        }
+        summary.assertDoesNotExist()
+        detail.assertExists()
+        for (invalid in listOf(
+            overlapSnapshot(phase = "Online").put("resumeRequired", true),
+            overlapSnapshot(phase = "Online").put("networkEpoch", "11"),
+            overlapSnapshot(0, "Online"),
+        )) {
+            compose.runOnIdle {
+                current.value = invalid.put("physicalLink", link).apply { remove("netBirdWifiOverlap") }
+            }
+            summary.assertDoesNotExist()
+            detail.assertDoesNotExist()
+        }
+        compose.runOnIdle { current.value = overlapSnapshot(phase = "NoNetwork").put("physicalLink", link) }
+        compose.onAllNodesWithText("NetBird и Wi-Fi", substring = true).assertCountEquals(0)
     }
 
     @Test fun homeProofStatusRequiresCurrentWiFiObservation() {

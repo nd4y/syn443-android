@@ -794,26 +794,197 @@ index 0000000..e20f3c3
 +	})
 +}
 diff --git a/client/internal/dns/handler_chain.go b/client/internal/dns/handler_chain.go
-index dc20146..9f2b0b0 100644
 --- a/client/internal/dns/handler_chain.go
 +++ b/client/internal/dns/handler_chain.go
-@@ -17,2 +17,3 @@ import (
+@@ -15,6 +15,7 @@
+ 	log "github.com/sirupsen/logrus"
+
  	"github.com/netbirdio/netbird/client/internal/dns/resutil"
 +	"github.com/netbirdio/netbird/client/underlay"
  )
-@@ -226,5 +227,12 @@ func (c *HandlerChain) dispatch(w dns.ResponseWriter, r *dns.Msg, maxPriority int) {
+
+ const (
+@@ -223,8 +224,15 @@
+ 	handlers := slices.Clone(c.handlers)
+ 	c.mu.RUnlock()
+
+-	// Try handlers in priority order
+-	for _, entry := range handlers {
 +	// An embedded query requires an explicit zone, including after a
 +	// local non-authoritative miss. Never try a catch-all or the original
 +	// host servers. The normal end of this chain replies REFUSED.
 +	overlayOnly := underlay.OverlayDNSOnly()
- 	// Try handlers in priority order
- 	for _, entry := range handlers {
++	// Try handlers in priority order
++	for _, entry := range handlers {
 +		if overlayOnly && (entry.Priority <= PriorityDefault || entry.Pattern == "." || entry.Pattern == "") {
 +			continue
 +		}
  		if entry.Priority > maxPriority {
  			continue
  		}
+@@ -261,6 +269,9 @@
+ 	}
+
+ 	// No handler matched or all handlers passed
++	if base, ok := w.(*internalResponseWriter); ok && overlayOnly && maxPriority == PriorityLocal {
++		base.unassigned = true
++	}
+ 	logger.Tracef("no handler found for domain=%s type=%s class=%s",
+ 		qname, dns.TypeToString[question.Qtype], dns.ClassToString[question.Qclass])
+ 	resp := &dns.Msg{}
+@@ -313,6 +324,9 @@
+ 		}
+ 	}
+
++	if base.unassigned {
++		return nil, errRouteUnassigned
++	}
+ 	if base.response == nil || base.response.Rcode == dns.RcodeRefused {
+ 		return nil, fmt.Errorf("no handler resolved %s at priority ≤ %d",
+ 			strings.ToLower(r.Question[0].Name), maxPriority)
+@@ -354,7 +368,8 @@
+
+ // internalResponseWriter captures a dns.Msg for in-process chain queries.
+ type internalResponseWriter struct {
+-	response *dns.Msg
++	response   *dns.Msg
++	unassigned bool
+ }
+
+ func (w *internalResponseWriter) WriteMsg(m *dns.Msg) error { w.response = m; return nil }
+diff --git a/client/internal/dns/embedded_route.go b/client/internal/dns/embedded_route.go
+new file mode 100644
+--- /dev/null
++++ b/client/internal/dns/embedded_route.go
+@@ -0,0 +1,128 @@
++package dns
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"strings"
++
++	"github.com/miekg/dns"
++	"golang.zx2c4.com/wireguard/tun/netstack"
++
++	"github.com/netbirdio/netbird/client/underlay"
++)
++
++// Only the end of dispatch, never an upstream REFUSED or timeout, sets this.
++var errRouteUnassigned = errors.New("no assigned DNS handler")
++
++// EmbeddedRouteDNS belongs to one completed DNS update in one SDK lease.
++// No resolver, route-manager or WireGuard lock spans a DNS exchange.
++type EmbeddedRouteDNS struct {
++	server  *DefaultServer
++	stack   *netstack.Net
++	enabled bool
++}
++
++func (s *DefaultServer) EmbeddedRouteDNS(stack *netstack.Net) *EmbeddedRouteDNS {
++	if s == nil || stack == nil || s.wgInterface == nil || s.wgInterface.GetNet() != stack {
++		return nil
++	}
++	a := s.routeDNS.Load()
++	if !a.Current() || a.stack != stack {
++		return nil
++	}
++	return a
++}
++
++func (a *EmbeddedRouteDNS) Current() bool {
++	return a != nil && a.server.ctx.Err() == nil && a.server.routeLease != nil &&
++		a.server.routeLease == underlay.DNSLease() && a.server.routeDNS.Load() == a
++}
++
++// Lookup returns nil, nil only for a confirmed withdrawal. Partial answers
++// may add addresses but must not be used to retire a failing family's routes.
++func (a *EmbeddedRouteDNS) Lookup(ctx context.Context, host string) ([]netip.Addr, error) {
++	name := dns.Fqdn(strings.ToLower(host))
++	if _, valid := dns.IsDomainName(name); !valid || name == "." || strings.Contains(name, "*") || !a.Current() || ctx.Err() != nil {
++		return nil, underlay.ErrDirectBlocked
++	}
++	if !a.enabled {
++		return nil, nil
++	}
++	var ips []netip.Addr
++	var absent, failed int
++	for _, kind := range []uint16{dns.TypeA, dns.TypeAAAA} {
++		q := new(dns.Msg).SetQuestion(name, kind)
++		query, cancel := context.WithTimeout(ctx, ClientTimeout)
++		// PriorityLocal includes local zones and split upstreams. Skip
++		// management caches and DNS routes to avoid recursive selection.
++		reply, err := a.server.handlerChain.ResolveInternal(query, q, PriorityLocal)
++		late := query.Err() != nil
++		cancel()
++		if !a.Current() || ctx.Err() != nil {
++			return nil, underlay.ErrDirectBlocked
++		}
++		switch {
++		case !late && errors.Is(err, errRouteUnassigned):
++			absent++
++		case late || err != nil || reply == nil || !reply.Response || reply.Truncated ||
++			reply.Id != q.Id || reply.Opcode != dns.OpcodeQuery || len(reply.Question) != 1 || reply.Question[0] != q.Question[0]:
++			failed++
++		case reply.Rcode == dns.RcodeNameError && len(reply.Answer) == 0:
++			absent++
++		case reply.Rcode != dns.RcodeSuccess:
++			failed++
++		default:
++			addrs, ok := embeddedRouteAnswers(name, kind, reply.Answer)
++			if !ok {
++				failed++
++			} else {
++				ips = append(ips, addrs...)
++			}
++		}
++	}
++	if absent == 2 {
++		return nil, nil
++	}
++	if failed != 0 || absent != 0 || len(ips) == 0 {
++		return ips, underlay.ErrDirectBlocked
++	}
++	return ips, nil
++}
++
++// Follow only an inline CNAME chain from the exact requested name. Never
++// issue a second lookup for an alias or install unrelated answer records.
++func embeddedRouteAnswers(name string, kind uint16, records []dns.RR) ([]netip.Addr, bool) {
++	var ips []netip.Addr
++	aliases := 0
++	for _, record := range records {
++		h := record.Header()
++		if h.Class != dns.ClassINET || !strings.EqualFold(h.Name, name) {
++			return nil, false
++		}
++		if alias, ok := record.(*dns.CNAME); ok {
++			aliases++
++			if aliases > 8 || len(ips) != 0 || alias.Target == "." || alias.Target == "" {
++				return nil, false
++			}
++			name = alias.Target
++			continue
++		}
++		var ip netip.Addr
++		switch rr := record.(type) {
++		case *dns.A:
++			ip, _ = netip.AddrFromSlice(rr.A)
++			ip = ip.Unmap()
++		case *dns.AAAA:
++			ip, _ = netip.AddrFromSlice(rr.AAAA)
++		default:
++			continue
++		}
++		if h.Rrtype != kind || !ip.IsValid() || ip.Is4In6() || (kind == dns.TypeA) != ip.Is4() ||
++			ip.IsUnspecified() || ip.IsMulticast() {
++			return nil, false
++		}
++		ips = append(ips, ip)
++	}
++	return ips, aliases == 0 || len(ips) != 0
++}
 diff --git a/client/internal/dns/local/embedded_dns_test.go b/client/internal/dns/local/embedded_dns_test.go
 new file mode 100644
 index 0000000..63fd1d2
@@ -962,6 +1133,67 @@ index ddc8cf5..e4ca672 100644
  	network := resutil.NetworkForQtype(qtype)
  	if network == "" {
  		return nil, fmt.Errorf("unsupported qtype %s", dns.TypeToString[qtype])
+diff --git a/client/internal/dns/server.go b/client/internal/dns/server.go
+--- a/client/internal/dns/server.go
++++ b/client/internal/dns/server.go
+@@ -10,6 +10,7 @@
+ 	"slices"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+
+ 	"github.com/miekg/dns"
+@@ -26,6 +27,7 @@
+ 	"github.com/netbirdio/netbird/client/internal/peer"
+ 	"github.com/netbirdio/netbird/client/internal/statemanager"
+ 	"github.com/netbirdio/netbird/client/proto"
++	"github.com/netbirdio/netbird/client/underlay"
+ 	nbdns "github.com/netbirdio/netbird/dns"
+ 	"github.com/netbirdio/netbird/route"
+ 	"github.com/netbirdio/netbird/shared/management/domain"
+@@ -150,6 +152,8 @@
+ 	currentConfig      HostDNSConfig
+ 	currentConfigHash  uint64
+ 	handlerChain       *HandlerChain
++	routeLease         <-chan struct{}
++	routeDNS           atomic.Pointer[EmbeddedRouteDNS]
+ 	extraDomains       map[domain.Domain]int
+ 	batchMode          bool
+
+@@ -292,6 +296,7 @@
+ 		disableSys:        disableSys,
+ 		service:           dnsService,
+ 		handlerChain:      handlerChain,
++		routeLease:        underlay.DNSLease(),
+ 		extraDomains:      make(map[domain.Domain]int),
+ 		localResolver:     local.NewResolver(),
+ 		wgInterface:       wgInterface,
+@@ -585,14 +590,21 @@
+ 		log.Errorf("unable to hash the dns configuration update, got error: %s", err)
+ 	}
+
+-	if s.previousConfigHash == hash {
++	if s.previousConfigHash == hash && (s.routeLease == nil || s.routeDNS.Load() != nil) {
+ 		log.Debugf("not applying the dns configuration update as there is nothing new")
+ 		s.updateSerial = serial
+ 		return nil
+ 	}
+
+-	if err := s.applyConfiguration(update); err != nil {
+-		return fmt.Errorf("apply configuration: %w", err)
++	// updateMux temporarily removes handlers. That gap is not a withdrawal.
++	if s.routeLease != nil {
++		s.routeDNS.Store(nil)
++	}
++	if err := s.applyConfiguration(update); err != nil {
++		return fmt.Errorf("apply configuration: %w", err)
++	}
++	if s.routeLease != nil && s.wgInterface != nil {
++		s.routeDNS.Store(&EmbeddedRouteDNS{server: s, stack: s.wgInterface.GetNet(), enabled: update.ServiceEnable})
+ 	}
+
+ 	s.updateSerial = serial
 diff --git a/client/internal/dns/upstream_android.go b/client/internal/dns/upstream_android.go
 index f7ab48b..168ca65 100644
 --- a/client/internal/dns/upstream_android.go
@@ -1462,10 +1694,9 @@ index 6942078..fd62419 100644
  		w.relaySupportedOnRemotePeer.Store(false)
 diff --git a/client/internal/routemanager/dynamic/embedded_dns_test.go b/client/internal/routemanager/dynamic/embedded_dns_test.go
 new file mode 100644
-index 0000000..7748252
 --- /dev/null
 +++ b/client/internal/routemanager/dynamic/embedded_dns_test.go
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,248 @@
 +//go:build syn443_dns_guard
 +
 +package dynamic
@@ -1474,9 +1705,25 @@ index 0000000..7748252
 +	"context"
 +	"errors"
 +	"net"
++	"net/netip"
++	"sync/atomic"
 +	"testing"
++	"time"
 +
++	"github.com/miekg/dns"
++	"golang.zx2c4.com/wireguard/tun/netstack"
++
++	"github.com/netbirdio/netbird/client/iface/device"
++	"github.com/netbirdio/netbird/client/iface/wgaddr"
++	resolver "github.com/netbirdio/netbird/client/internal/dns"
++	"github.com/netbirdio/netbird/client/internal/peer"
++	"github.com/netbirdio/netbird/client/internal/routemanager/common"
++	"github.com/netbirdio/netbird/client/internal/routemanager/iface"
++	"github.com/netbirdio/netbird/client/internal/routemanager/refcounter"
 +	"github.com/netbirdio/netbird/client/underlay"
++	nbdns "github.com/netbirdio/netbird/dns"
++	"github.com/netbirdio/netbird/route"
++	"github.com/netbirdio/netbird/shared/management/domain"
 +)
 +
 +func TestEmbeddedDNSRejectsDynamicHostFallback(t *testing.T) {
@@ -1494,11 +1741,288 @@ index 0000000..7748252
 +		t.Fatal("dynamic route fell back to bootstrap DNS")
 +	}
 +}
++
++type legacyDNSDialer struct{ calls *atomic.Int32 }
++
++func (d legacyDNSDialer) DialContext(context.Context, string, string) (net.Conn, error) {
++	d.calls.Add(1)
++	return nil, underlay.ErrDirectBlocked
++}
++
++// Only the in-process chain is exercised here. Never install a host listener
++// or a device filter. TestEmbeddedDNSZoneBoundary covers the real split UDP hop.
++type legacyDNSWG struct {
++	iface.WGIface
++	stack *netstack.Net
++}
++
++func (w *legacyDNSWG) GetNet() *netstack.Net        { return w.stack }
++func (*legacyDNSWG) IsUserspaceBind() bool          { return true }
++func (*legacyDNSWG) GetFilter() device.PacketFilter { return nil }
++func (*legacyDNSWG) Address() wgaddr.Address {
++	return wgaddr.Address{IP: netip.MustParseAddr("192.0.2.2"), Network: netip.MustParsePrefix("192.0.2.0/24")}
++}
++
++func TestEmbeddedDNSLegacyDynamic(t *testing.T) {
++	for _, mode := range []string{"direct", "proxy"} {
++		t.Run(mode, func(t *testing.T) {
++			var escaped atomic.Int32
++			acquire := func() func() {
++				t.Helper()
++				var release func()
++				var err error
++				if mode == "direct" {
++					release, err = underlay.AcquireDirect(func(context.Context, string) ([]net.IPAddr, error) {
++						escaped.Add(1)
++						return nil, underlay.ErrDirectBlocked
++					})
++				} else {
++					release, err = underlay.Acquire(legacyDNSDialer{&escaped})
++				}
++				if err != nil {
++					t.Fatal(err)
++				}
++				return release
++			}
++			release := acquire()
++			defer release()
++			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
++			defer cancel()
++			tun, stack, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("192.0.2.2")}, nil, 1280)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer tun.Close()
++			wg := &legacyDNSWG{stack: stack}
++			status := peer.NewRecorder("")
++			server, err := resolver.NewDefaultServer(ctx, resolver.DefaultServerConfig{WgInterface: wg, StatusRecorder: status, DisableSys: true})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer server.Stop()
++			const name = "service.overlay.invalid"
++			names := domain.List{name}
++			v4 := netip.MustParsePrefix("192.0.2.27/32")
++			v6 := netip.MustParsePrefix("2001:db8::27/128")
++			zone := nbdns.CustomZone{Domain: "overlay.invalid.", Records: []nbdns.SimpleRecord{
++				{Name: name + ".", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: v4.Addr().String()},
++				{Name: name + ".", Type: int(dns.TypeAAAA), Class: nbdns.DefaultClass, TTL: 300, RData: v6.Addr().String()},
++			}}
++			var serial uint64
++			assign := func(zones ...nbdns.CustomZone) {
++				t.Helper()
++				serial++
++				if err := server.UpdateDNSServer(serial, nbdns.Config{ServiceEnable: true, CustomZones: zones}); err != nil {
++					t.Fatal(err)
++				}
++			}
++			assign(zone)
++			server.RegisterHandler(domain.List{"."}, dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) {
++				escaped.Add(1)
++			}), resolver.PriorityDefault)
++			installed := map[netip.Prefix]bool{}
++			def := &route.Route{ID: "legacy", Domains: names, KeepRoute: true}
++			params := common.HandlerParams{
++				Route: def, WgInterface: wg, DnsServer: server, StatusRecorder: status,
++				RouteRefCounter: refcounter.New(func(netip.Prefix, struct{}) (struct{}, error) { return struct{}{}, refcounter.ErrIgnore },
++					func(netip.Prefix, struct{}) error { return nil }),
++				AllowedIPsRefCounter: refcounter.NewAllowedIPs(func(ip netip.Prefix, key string) (string, error) {
++					if key != "test-peer" || installed[ip] || (ip != v4 && ip != v6) {
++						escaped.Add(1)
++						return "", errors.New("unexpected prefix")
++					}
++					installed[ip] = true
++					return key, nil
++				}, func(ip netip.Prefix, key string) error {
++					if key != "test-peer" || !installed[ip] {
++						return errors.New("unexpected removal")
++					}
++					delete(installed, ip)
++					return nil
++				}),
++			}
++			r := NewRoute(params, netip.AddrPortFrom(server.DnsIP(), 53))
++			if err := r.AddAllowedIPs("test-peer"); err != nil {
++				t.Fatal(err)
++			}
++			check := func(want int) {
++				t.Helper()
++				if len(installed) != want || len(r.dynamicDomains[name]) != want || want == 2 && (!installed[v4] || !installed[v6]) || escaped.Load() != 0 {
++					t.Fatal("incorrect dynamic route or DNS escaped its assignment")
++				}
++			}
++			if err := r.update(ctx); err != nil {
++				t.Fatal(err)
++			}
++			check(2)
++
++			// A temporary failure is not withdrawal, even without KeepRoute.
++			def.KeepRoute = false
++			partial := dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
++				m := new(dns.Msg).SetReply(q)
++				if q.Question[0].Qtype == dns.TypeA {
++					m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: q.Question[0].Name, Class: dns.ClassINET, Rrtype: dns.TypeA}, A: v4.Addr().AsSlice()}}
++				} else {
++					m.Rcode = dns.RcodeServerFailure
++				}
++				_ = w.WriteMsg(m)
++			})
++			server.RegisterHandler(names, partial, resolver.PriorityLocal)
++			if err := r.update(ctx); err == nil {
++				t.Fatal("partial failure presented as a complete refresh")
++			}
++			check(2)
++			server.DeregisterHandler(names, resolver.PriorityLocal)
++			def.KeepRoute = true
++
++			// Pause a real chain dispatch, retire its assignment, then let
++			// the stale answer complete. Only the next poll may remove routes.
++			entered, resume := make(chan struct{}, 2), make(chan struct{})
++			server.RegisterHandler(names, dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
++				entered <- struct{}{}
++				select {
++				case <-resume:
++					m := new(dns.Msg).SetReply(q)
++					if q.Question[0].Qtype == dns.TypeA {
++						m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: q.Question[0].Name, Class: dns.ClassINET, Rrtype: dns.TypeA}, A: net.IPv4(192, 0, 2, 88)}}
++					}
++					_ = w.WriteMsg(m)
++				case <-ctx.Done():
++				}
++			}), resolver.PriorityLocal)
++			done := make(chan error, 1)
++			go func() { done <- r.update(ctx) }()
++			select {
++			case <-entered:
++			case <-ctx.Done():
++				t.Fatal("assigned handler was not called")
++			}
++			server.DeregisterHandler(names, resolver.PriorityLocal)
++			assign()
++			close(resume)
++			select {
++			case err := <-done:
++				if !errors.Is(err, underlay.ErrDirectBlocked) {
++					t.Fatal("accepted a retired DNS snapshot")
++				}
++			case <-ctx.Done():
++				t.Fatal("retired lookup did not finish")
++			}
++			check(2)
++			if err := r.update(ctx); err != nil {
++				t.Fatal(err)
++			}
++			check(0)
++
++			assign(zone)
++			if err := r.update(ctx); err != nil {
++				t.Fatal(err)
++			}
++			check(2)
++			// A still-assigned zone with a withdrawn record is authoritative
++			// NXDOMAIN for both families, not a transient resolution failure.
++			other := zone
++			other.Records = append([]nbdns.SimpleRecord(nil), zone.Records[:1]...)
++			other.Records[0].Name = "other.overlay.invalid."
++			assign(other)
++			if err := r.update(ctx); err != nil {
++				t.Fatal(err)
++			}
++			check(0)
++			assign(zone)
++			r.wgInterface = &legacyDNSWG{stack: new(netstack.Net)}
++			if r.update(ctx) == nil {
++				t.Fatal("accepted an unrelated netstack")
++			}
++			r.wgInterface = wg
++			release()
++			next := acquire()
++			defer next()
++			if r.update(ctx) == nil || ctx.Err() != nil {
++				t.Fatal("a replacement session revived the old DNS owner")
++			}
++			check(0)
++		})
++	}
++}
+diff --git a/client/internal/routemanager/dynamic/embedded_route.go b/client/internal/routemanager/dynamic/embedded_route.go
+new file mode 100644
+--- /dev/null
++++ b/client/internal/routemanager/dynamic/embedded_route.go
+@@ -0,0 +1,63 @@
++package dynamic
++
++import (
++	"context"
++	"net/netip"
++	"sync"
++
++	"github.com/netbirdio/netbird/client/underlay"
++	"github.com/netbirdio/netbird/shared/management/domain"
++)
++
++// Keep the normal per-domain fanout, but bind the entire batch to the DNS
++// server of this route manager. Don't call getIPsFromResolver on Android:
++// the upstream non-iOS implementation is itself a host lookup.
++func (r *Route) updateAssigned(ctx context.Context) error {
++	if r.assignedDNS == nil || r.wgInterface == nil || ctx.Err() != nil {
++		return underlay.ErrDirectBlocked
++	}
++	stack := r.wgInterface.GetNet()
++	assignment := r.assignedDNS.EmbeddedRouteDNS(stack)
++	if assignment == nil {
++		return underlay.ErrDirectBlocked
++	}
++	type answer struct {
++		ips []netip.Addr
++		err error
++	}
++	answers := make([]answer, len(r.route.Domains))
++	var wg sync.WaitGroup
++	for i, d := range r.route.Domains {
++		wg.Go(func() {
++			answers[i].ips, answers[i].err = assignment.Lookup(ctx, d.PunycodeString())
++		})
++	}
++	wg.Wait()
++	if ctx.Err() != nil || stack != r.wgInterface.GetNet() || r.assignedDNS.EmbeddedRouteDNS(stack) != assignment {
++		return underlay.ErrDirectBlocked
++	}
++
++	resolved := domainMap{}
++	partial := map[domain.Domain]bool{}
++	for i, d := range r.route.Domains {
++		answer := answers[i]
++		if answer.err != nil {
++			partial[d] = true
++			if len(answer.ips) == 0 {
++				continue
++			}
++		}
++		// An explicit empty set revokes this domain, even with KeepRoute.
++		resolved[d] = nil
++		for _, ip := range answer.ips {
++			resolved[d] = append(resolved[d], netip.PrefixFrom(ip, ip.BitLen()))
++		}
++	}
++	if err := r.applyDynamicRoutes(ctx, resolved, assignment, partial); err != nil {
++		return err
++	}
++	if len(partial) != 0 {
++		return underlay.ErrDirectBlocked
++	}
++	return nil
++}
 diff --git a/client/internal/routemanager/dynamic/route.go b/client/internal/routemanager/dynamic/route.go
-index bb3b1c5..c22abc4 100644
 --- a/client/internal/routemanager/dynamic/route.go
 +++ b/client/internal/routemanager/dynamic/route.go
-@@ -18,6 +18,7 @@ import (
+@@ -13,11 +13,13 @@
+ 	log "github.com/sirupsen/logrus"
+
+ 	nberrors "github.com/netbirdio/netbird/client/errors"
++	nbdns "github.com/netbirdio/netbird/client/internal/dns"
+ 	"github.com/netbirdio/netbird/client/internal/peer"
+ 	"github.com/netbirdio/netbird/client/internal/routemanager/common"
  	"github.com/netbirdio/netbird/client/internal/routemanager/iface"
  	"github.com/netbirdio/netbird/client/internal/routemanager/refcounter"
  	"github.com/netbirdio/netbird/client/internal/routemanager/util"
@@ -1506,8 +2030,112 @@ index bb3b1c5..c22abc4 100644
  	"github.com/netbirdio/netbird/route"
  	"github.com/netbirdio/netbird/shared/management/domain"
  )
-@@ -366,7 +367,10 @@ func determinePrefixChanges(oldPrefixes, newPrefixes []netip.Prefix) (toAdd, toR
- 
+@@ -51,9 +53,14 @@
+ 	statusRecorder       *peer.Status
+ 	wgInterface          iface.WGIface
+ 	resolverAddr         netip.AddrPort
++	assignedDNS          *nbdns.DefaultServer
+ }
+
+ func NewRoute(params common.HandlerParams, resolverAddr netip.AddrPort) *Route {
++	var assigned *nbdns.DefaultServer
++	if underlay.OverlayDNSOnly() {
++		assigned, _ = params.DnsServer.(*nbdns.DefaultServer)
++	}
+ 	return &Route{
+ 		route:                params.Route,
+ 		routeRefCounter:      params.RouteRefCounter,
+@@ -62,6 +69,7 @@
+ 		statusRecorder:       params.StatusRecorder,
+ 		wgInterface:          params.WgInterface,
+ 		resolverAddr:         resolverAddr,
++		assignedDNS:          assigned,
+ 		dynamicDomains:       domainMap{},
+ 	}
+ }
+@@ -185,6 +193,9 @@
+ }
+
+ func (r *Route) update(ctx context.Context) error {
++	if r.assignedDNS != nil || underlay.OverlayDNSOnly() {
++		return r.updateAssigned(ctx)
++	}
+ 	resolved, err := r.resolveDomains(ctx)
+ 	if err != nil {
+ 		if len(resolved) == 0 {
+@@ -251,6 +262,10 @@
+ }
+
+ func (r *Route) updateDynamicRoutes(ctx context.Context, newDomains domainMap) error {
++	return r.applyDynamicRoutes(ctx, newDomains, nil, nil)
++}
++
++func (r *Route) applyDynamicRoutes(ctx context.Context, newDomains domainMap, assignment *nbdns.EmbeddedRouteDNS, partial map[domain.Domain]bool) error {
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+
+@@ -261,8 +276,14 @@
+ 	var merr *multierror.Error
+
+ 	for domain, newPrefixes := range newDomains {
+-		oldPrefixes := r.dynamicDomains[domain]
+-		toAdd, toRemove := determinePrefixChanges(oldPrefixes, newPrefixes)
++		if assignment != nil && !assignment.Current() {
++			return underlay.ErrDirectBlocked
++		}
++		oldPrefixes := r.dynamicDomains[domain]
++		toAdd, toRemove := determinePrefixChanges(oldPrefixes, newPrefixes)
++		if partial[domain] {
++			toRemove = nil
++		}
+
+ 		addedPrefixes, err := r.addRoutes(domain, toAdd)
+ 		if err != nil {
+@@ -271,7 +292,8 @@
+ 			log.Debugf("Added dynamic route(s) for [%s]: %s", domain.SafeString(), strings.ReplaceAll(fmt.Sprintf("%s", addedPrefixes), " ", ", "))
+ 		}
+
+-		removedPrefixes, err := r.removeRoutes(toRemove)
++		withdrawn := assignment != nil && len(newPrefixes) == 0 && !partial[domain]
++		removedPrefixes, err := r.removeRoutes(toRemove, withdrawn)
+ 		if err != nil {
+ 			merr = multierror.Append(merr, err)
+ 		} else if len(removedPrefixes) > 0 {
+@@ -279,6 +301,11 @@
+ 		}
+
+ 		updatedPrefixes := combinePrefixes(oldPrefixes, removedPrefixes, addedPrefixes)
++		if withdrawn && len(updatedPrefixes) == 0 {
++			delete(r.dynamicDomains, domain)
++			r.statusRecorder.DeleteResolvedDomainsStates(domain)
++			continue
++		}
+ 		r.dynamicDomains[domain] = updatedPrefixes
+
+ 		r.statusRecorder.UpdateResolvedDomainsStates(domain, domain, updatedPrefixes, r.route.GetResourceID())
+@@ -307,8 +334,8 @@
+ 	return addedPrefixes, merr.ErrorOrNil()
+ }
+
+-func (r *Route) removeRoutes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
+-	if r.route.KeepRoute {
++func (r *Route) removeRoutes(prefixes []netip.Prefix, withdrawn bool) ([]netip.Prefix, error) {
++	if r.route.KeepRoute && !withdrawn {
+ 		return nil, nil
+ 	}
+
+@@ -322,6 +349,9 @@
+ 		if r.currentPeerKey != "" {
+ 			if _, err := r.allowedIPsRefcounter.Decrement(prefix, r.currentPeerKey); err != nil {
+ 				merr = multierror.Append(merr, fmt.Errorf("remove allowed IP %s: %w", prefix, err))
++				if withdrawn {
++					continue
++				}
+ 			}
+ 		}
+ 		removedPrefixes = append(removedPrefixes, prefix)
+@@ -366,7 +396,10 @@
+
  // lookupHostIPs resolves d via the system resolver, honoring ctx cancellation.
  func lookupHostIPs(ctx context.Context, d domain.Domain) ([]net.IP, error) {
 -	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, d.PunycodeString())
@@ -1970,10 +2598,9 @@ index 0000000..243adc2
 +}
 diff --git a/client/underlay/underlay.go b/client/underlay/underlay.go
 new file mode 100644
-index 0000000..a79ee49
 --- /dev/null
 +++ b/client/underlay/underlay.go
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,169 @@
 +// Package underlay provides the process-wide transport boundary for embedded clients.
 +package underlay
 +
@@ -1998,6 +2625,7 @@ index 0000000..a79ee49
 +		dialer        Dialer
 +		strict        bool
 +		active        bool
++		dnsLease      chan struct{}
 +		resolver      func(context.Context, string) ([]net.IPAddr, error)
 +		directSeconds int
 +	}
@@ -2017,9 +2645,19 @@ index 0000000..a79ee49
 +	}
 +	state.dialer = dialer
 +	state.active = true
++	state.dnsLease = make(chan struct{})
 +	state.strict = true
 +	var once sync.Once
-+	return func() { once.Do(func() { state.Lock(); state.dialer = nil; state.active = false; state.Unlock() }) }, nil
++	return func() {
++		once.Do(func() {
++			state.Lock()
++			state.dialer = nil
++			state.active = false
++			close(state.dnsLease)
++			state.dnsLease = nil
++			state.Unlock()
++		})
++	}, nil
 +}
 +
 +// Enabled reports whether all host networking must stay inside the custom transport.
@@ -2036,6 +2674,14 @@ index 0000000..a79ee49
 +	state.RLock()
 +	defer state.RUnlock()
 +	return state.active || state.strict
++}
++
++// DNSLease identifies just the current embedded owner. A new Direct or
++// proxy connection must never revive an older resolver or pending lookup.
++func DNSLease() <-chan struct{} {
++	state.RLock()
++	defer state.RUnlock()
++	return state.dnsLease
 +}
 +
 +// Dial calls only the configured transport. UDP and absent transports fail closed.
@@ -2101,6 +2747,7 @@ index 0000000..a79ee49
 +		return nil, ErrInUse
 +	}
 +	state.active = true
++	state.dnsLease = make(chan struct{})
 +	state.strict = false
 +	state.resolver = resolver
 +	state.directSeconds = seconds
@@ -2110,6 +2757,8 @@ index 0000000..a79ee49
 +			state.Lock()
 +			defer state.Unlock()
 +			state.active = false
++			close(state.dnsLease)
++			state.dnsLease = nil
 +			state.strict = true
 +			state.resolver = nil
 +			state.directSeconds = 0

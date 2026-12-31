@@ -1219,6 +1219,16 @@ class ControlProvider : ContentProvider() {
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))
                 result.put("policyChecks",PolicyChecks.view(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive")))
+                // The warning may precede READY. Never widen physicalLink or
+                // persist a device-local, time-sensitive overlap observation.
+                result.remove("netBirdWifiOverlap")
+                if (ownStatus) {
+                    if (LifecycleAccess.netBirdWifiOverlap(result)) {
+                        result.put("netBirdWifiOverlap", true)
+                    } else {
+                        result.optJSONObject("physicalLink")?.remove("netBirdWifiOverlap")
+                    }
+                }
                 // Legacy fields must not expose the old persisted sample as current.
                 for(key in listOf("alwaysOn","lockdown"))result.put(key,if(os.optBoolean("known"))os.getBoolean(key) else org.json.JSONObject.NULL)
             }

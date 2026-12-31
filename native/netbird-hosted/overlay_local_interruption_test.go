@@ -59,17 +59,8 @@ func recoverInterruptedLocalOwner(t *testing.T, ctx context.Context, root string
 	// The IP-only bootstrap has no reason to query the physical resolver.
 	// Observe both the SDK and the box through the same bounded DNS fixture.
 	peerDNS := newHostedPeerDNS(t, ready.Name)
-	resolver := dnsProtector{exchange: peerDNS.physical}
-	previous := netbird.PhysicalResolver
-	t.Cleanup(func() { netbird.PhysicalResolver = previous })
-	installOverlayPlatform(resolver)
-	recovered, boxCtx := wireNetworkBoxWithResolver(t, nil, []map[string]any{{
-		"type": "netbird", "tag": "mesh", "connection_mode": "direct",
-		"management_url": hostedServerURL, "hostname": "hosted-peer-a",
-		"state_directory": owner.directory, "local_namespace": owner.namespace,
-		"local_recovery_evidence": owner.evidence,
-	}}, peerDNS.network(), resolver)
-	mesh, ok := recovered.Outbound().Outbound("mesh")
+	recovered, platform := hostedLocalRouter(t, owner, endpoint.Addr(), peerDNS)
+	mesh, ok := recovered.box.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("missing recovery outbound")
 	}
@@ -90,10 +81,28 @@ func recoverInterruptedLocalOwner(t *testing.T, ctx context.Context, root string
 	}) {
 		return
 	}
+	requireNoDeliveries := func(t *testing.T) {
+		t.Helper()
+		for _, name := range []string{"endpoint.1.deliveries", "endpoint.2.deliveries", "endpoint.3.deliveries",
+			"endpoint.4.deliveries", "endpoint.5.deliveries"} {
+			if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
+				t.Fatal("unexpected delivery before the local challenges")
+			}
+		}
+	}
 	var resolved netip.Addr
 	if !t.Run("local_peer_dns", func(t *testing.T) {
-		resolved = peerDNS.verifyForPath(t, ctx, boxCtx, endpoint.Addr(), "direct", "", false)
-		if resolved != endpoint.Addr() || !connected() {
+		if _, found := recovered.dnsRouter.LookupReverseMapping(endpoint.Addr()); found || !connected() {
+			t.Fatal("local peer address was not cold before DNS")
+		}
+		hostedLocalRouterProbe(t, ctx, recovered, endpoint.Addr(), false, false)
+		hostedLocalRouterProbe(t, ctx, recovered, endpoint.Addr(), true, false)
+		hostedLocalRouted(t, recovered, platform, false)
+		requireNoDeliveries(t)
+
+		resolved = peerDNS.verifyForPath(t, ctx, recovered.routes.ctx, endpoint.Addr(), "direct", "", false)
+		name, found := recovered.dnsRouter.LookupReverseMapping(resolved)
+		if resolved != endpoint.Addr() || !found || name != ready.Name || !connected() {
 			t.Fatal("local DNS no longer identified the connected peer")
 		}
 	}) {
@@ -103,12 +112,11 @@ func recoverInterruptedLocalOwner(t *testing.T, ctx context.Context, root string
 		_, err := os.Lstat(filepath.Join(root, "endpoint.2.deliveries"))
 		return os.IsNotExist(err) && hostedDeliveryCount(root, 1) == 1 && hostedDeliveryCount(root, 3) == 1
 	}
+	routed := func() bool {
+		return hostedDeliveryCount(root, 4) == 1 && hostedDeliveryCount(root, 5) == 1 && platform.sockets.Load() == 0
+	}
 	if !t.Run("local_peer_tcp_udp", func(t *testing.T) {
-		for _, name := range []string{"endpoint.1.deliveries", "endpoint.2.deliveries", "endpoint.3.deliveries"} {
-			if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
-				t.Fatal("unexpected delivery before the local challenges")
-			}
-		}
+		requireNoDeliveries(t)
 		if !connected() || !hostedProbe(ctx, mesh, netip.AddrPortFrom(resolved, endpoint.Port()), 1) ||
 			hostedDeliveryCount(root, 1) != 1 {
 			t.Fatal("keyless TCP delivery failed")
@@ -119,6 +127,13 @@ func recoverInterruptedLocalOwner(t *testing.T, ctx context.Context, root string
 		if !delivered() || !connected() {
 			t.Fatal("unexpected final delivery count or path")
 		}
+		hostedLocalRouted(t, recovered, platform, false)
+		hostedLocalRouterProbe(t, ctx, recovered, resolved, false, true)
+		hostedLocalRouterProbe(t, ctx, recovered, resolved, true, true)
+		hostedLocalRouted(t, recovered, platform, true)
+		if !delivered() || !routed() || !connected() {
+			t.Fatal("unexpected final delivery count or path")
+		}
 		owner.confirm(t, ctx, true)
 	}) {
 		return
@@ -127,7 +142,7 @@ func recoverInterruptedLocalOwner(t *testing.T, ctx context.Context, root string
 		requireStoppedOverlay(t, recovered.Close)
 		owner.retired(t)
 		sameAssignments(t)
-		if !committed() || !delivered() || peerDNS.controls.Load() != 1 || peerDNS.unexpected.Load() != 0 {
+		if !committed() || !delivered() || !routed() || peerDNS.controls.Load() != 1 || peerDNS.unexpected.Load() != 0 {
 			t.Fatal("retirement changed the original identity or delivery counts")
 		}
 	})

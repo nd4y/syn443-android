@@ -493,6 +493,10 @@ if mode=="emulator":
         "wifiFactsFollowOnlyTheirCurrentPhysicalLink",
         "wifiDetailsHideInvalidValuesAndDisappearOnTransportChange",
         "overlayOverlapOnlyAppearsForCurrentWifiAndBooleanEvidence",
+        "overlayOverlapSummaryWarnsBeforeActivationWithoutActions",
+        "overlayOverlapSummaryDropsStalePollsAndDetachedNetworks",
+        "overlayOverlapSummaryRejectsInactiveAndMalformedSnapshots",
+        "overlayOverlapDiagnosticsPreserveLegacyWarningWithoutDuplicates",
     )} <= set(identities), "Missing physical link diagnostic outcomes"
     assert {("io.syn443.android.NetBirdWifiRoutesTest", name) for name in (
         "renderedOverlayFollowsSelectorsAndKeepsHostAndSubnetBoundaries",
@@ -501,6 +505,11 @@ if mode=="emulator":
         "incompleteLogicalRulesCannotHideOverlapOrExceedTheSharedBudget",
         "boundedProjectionOmitsInvalidAndUnobservedDestinations",
         "epochAndTransportFenceTheRedactedWarning",
+        "warningRequiresAdmittedProjectionAndSurvivesActualDispatch",
+        "wifiMaskChangeRefreshesOnlyTheCurrentLinkAndEpoch",
+        "wifiWarningDoesNotOverrideEarlierDirectRouteOrFollowCellular",
+        "warningRejectsStaleStatusEvenBeforeBindingAndAfterStop",
+        "oldWarningCannotFinishAcrossRevocationOrLinkReplacement",
     )} <= set(identities), "Missing NetBird Wi-Fi route overlap outcomes"
     assert {
         ('io.syn443.android.PhysicalLinkDetailsTest', 'homeProofStatusRequiresCurrentWiFiObservation'),

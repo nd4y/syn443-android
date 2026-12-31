@@ -9,29 +9,43 @@ internal fun JSONObject.vpnIntentGeneration(): Long? =
         else -> null
     }?.takeIf { it >= 0 }
 
+internal fun JSONObject.vpnNetworkEpoch(): Long? =
+    when (val value = opt("networkEpoch")) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }?.takeIf { it >= 0 }
+
 /** Intent acknowledgements can change the action immediately, but only a
  * current controller observation supplies live status and diagnostics. */
 internal class VpnHomeStatus private constructor(
     val status: JSONObject,
     val available: Boolean?,
     private val generationFloor: Long,
+    private val epochFloor: Long,
 ) {
-    constructor() : this(JSONObject(), null, -1)
+    constructor() : this(JSONObject(), null, -1, -1)
 
-    fun awaitingPoll(): VpnHomeStatus = VpnHomeStatus(status, null, generationFloor)
+    fun awaitingPoll(): VpnHomeStatus = VpnHomeStatus(status, null, generationFloor, epochFloor)
 
     fun afterPoll(reply: JSONObject?): VpnHomeStatus {
         if (reply != null) {
             if (reply.isLockedObservation())
-                return VpnHomeStatus(LifecycleAccess.lockedStatus(), true, generationFloor)
+                return VpnHomeStatus(LifecycleAccess.lockedStatus(), true, generationFloor, epochFloor)
             val generation = reply.vpnIntentGeneration()
             val phase = reply.opt("phase")
             // An initial unlocked state may omit phase before the first command.
             if (generation != null && generation >= generationFloor && reply.opt("desiredOn") is Boolean &&
-                (phase == null || phase is String) && phase != "NeedsUnlock")
-                return VpnHomeStatus(reply, true, generation)
+                (phase == null || phase is String) && phase != "NeedsUnlock") {
+                val floor = if (generation == generationFloor) epochFloor else -1L
+                val epoch = reply.vpnNetworkEpoch()
+                // Losing the network must also fence any delayed poll from
+                // the previous Wi-Fi, even while the intent stays unchanged.
+                if (epoch != null && epoch < floor) return VpnHomeStatus(status, false, generationFloor, epochFloor)
+                return VpnHomeStatus(reply, true, generation, epoch ?: floor)
+            }
         }
-        return VpnHomeStatus(status, false, generationFloor)
+        return VpnHomeStatus(status, false, generationFloor, epochFloor)
     }
 
     fun afterIntent(reply: JSONObject): VpnHomeStatus {
@@ -39,7 +53,7 @@ internal class VpnHomeStatus private constructor(
         val desiredOn = reply.opt("desiredOn") as? Boolean ?: return this
         if (generation < generationFloor) return this
         val intent = JSONObject().put("generation", generation).put("desiredOn", desiredOn)
-        return VpnHomeStatus(intent, null, generation)
+        return VpnHomeStatus(intent, null, generation, if (generation == generationFloor) epochFloor else -1L)
     }
 
     private fun JSONObject.isLockedObservation(): Boolean =

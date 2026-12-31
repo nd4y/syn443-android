@@ -1159,15 +1159,27 @@ class TunnelService : VpnService() {
         runningConfigHash.takeIf { it.isNotEmpty() && ownsReadyEngine(generation) && it == runningConfigHash }
 
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
-    // Only the controller handler owns the interval sets. Readers observe
-    // solely the selected epoch's warning and no private destination data.
-    private var overlayRoutes: NetBirdWifiRoutes? = null
-
-    private fun updateOverlayRoutes(routes: NetBirdWifiRoutes?) {
-        overlayRoutes = routes
-        val local = network?.let { networkObservations[it]?.localPrefixes }
-        selectedLinkReport = selectedLinkReport?.withOverlay(routes, local)
+    private fun reviewOverlayLink() {
+        val observation = network?.let { networkObservations[it] }
+        val path = probeContext
+        val link = if (path != null && path.network.handle == network?.networkHandle) {
+            observation?.families?.let { PhysicalLinkReport(epoch, path.network, it) }
+        } else null
+        selectedLinkReport = wifiNotice.refresh(link, observation?.localPrefixes)
     }
+
+    private fun clearOverlayRoutes() {
+        wifiNotice.clear()
+        selectedLinkReport = selectedLinkReport?.withOverlay(null, null)
+    }
+
+    internal fun warnsAboutWifiOverlap(status: JSONObject): Boolean =
+        wifiNotice.visible(status) { owner, configuration, link ->
+            !destroyed && !retiring && dispatchReceipt === owner && selectedLinkReport === link &&
+                epoch == link.epoch && runningConfigHash == configuration &&
+                probeContext?.network?.transport == PhysicalTransport.WIFI && network != null &&
+                Recovery.current(store.checkpoint(), owner.generation)
+        }
 
     private fun finalTcpOwner(policy: RuntimePolicies.Snapshot, count: Int, synthetic: Boolean): FinalTcpRecheck.Owner? {
         val path = probeContext?.network ?: return null
@@ -1238,7 +1250,8 @@ class TunnelService : VpnService() {
     private val fence = HostFence(UUID.randomUUID().toString().replace("-", ""), startTimeoutMs = 15_000,
         stopTimeoutMs = NativeBindGuard.STOP_GRACE_MS)
     private val dispatchOwner = io.syn443.host.NativeDispatchOwner()
-    private var dispatchReceipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = null
+    private val wifiNotice = NetBirdWifiNotice(dispatchOwner)
+    @Volatile private var dispatchReceipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = null
     private var staticManagedReceipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = null
     private var hostToken: HostFence.Token? = null
     private var connection: ServiceConnection? = null
@@ -1499,6 +1512,8 @@ class TunnelService : VpnService() {
         physicalPathContinuity.observe(context)
         val waiting = if (selected == null && candidates.any { it.second.network.captive }) "captive_portal" else "network_unavailable"
         if (context == probeContext) {
+            // LinkProperties may supply a new mask without a different handle.
+            if (selected != null && selected == linkEvent) reviewOverlayLink()
             if(selected==null && networkWaitReason!=waiting) {
                 networkWaitReason=waiting
                 if(store.checkpoint().desiredOn)phase("NoNetwork",waiting)
@@ -1597,12 +1612,7 @@ class TunnelService : VpnService() {
             }
             clearUnderlayWait()
             OverlaySnapshot.clear()
-            selectedLinkReport = if (selected != null && context != null) {
-                val observation = networkObservations[selected]
-                observation?.families?.let {
-                    PhysicalLinkReport(epoch, context.network, it).withOverlay(overlayRoutes, observation.localPrefixes)
-                }
-            } else null
+            reviewOverlayLink()
             internetHealthy=false
             pendingFailover = null
             failoverMeasurements = null
@@ -2720,7 +2730,13 @@ class TunnelService : VpnService() {
                 }
                 if (!allowed) { abandonUnboundDispatch(dispatch); phase("Recovering", "native_restart_budget"); return }
             }
-            if (!blackhole(cp.generation, runningConfigHash, local?.tun)) { abandonUnboundDispatch(dispatch); return }
+            val admitted = blackhole(cp.generation, runningConfigHash, local?.tun) {
+                // Both projections are now complete. Do not expose a partial
+                // render, or wait for the TUN or native READY to flag overlap.
+                wifiNotice.arm(dispatch, runningConfigHash, launchRoutes)
+                reviewOverlayLink()
+            }
+            if (!admitted) { abandonUnboundDispatch(dispatch); return }
             if (local != null) require(pendingLeaseDeadline == 0L && !policies.managed())
             localRouteSession = local != null
             appliedLeaseDeadline = pendingLeaseDeadline
@@ -2737,9 +2753,6 @@ class TunnelService : VpnService() {
                     physicalPathContinuity.currentToken, view.stamp)
                 routes.controlFrame()
             } ?: if (pendingLeaseDeadline > 0) RouteSnapshot.nativeSelectionPlan(runningConfigHash) else ""
-            // Check the selected link before dispatch. A link change while
-            // binding recomputes the warning before the new epoch is visible.
-            updateOverlayRoutes(launchRoutes)
             startingConfig = summary?.let { ReadyConfig(cp.generation, it) }
             pendingConfig = PendingConfig(rendered, routeSelection, launchStamp)
             bindReservedHost(cp.generation, dispatch)
@@ -2780,7 +2793,10 @@ class TunnelService : VpnService() {
         dispatchOwner.revoke(receipt)
         // No bind or callback was created on this synchronous early-return path.
         check(dispatchOwner.dispatcherAborted(receipt) && dispatchOwner.release(receipt))
-        if (dispatchReceipt === receipt) dispatchReceipt = null
+        if (dispatchReceipt === receipt) {
+            clearOverlayRoutes()
+            dispatchReceipt = null
+        }
         if (replacement != null) {
             discardReplacement()
             clearCellularMode()
@@ -3276,7 +3292,7 @@ class TunnelService : VpnService() {
         if (swap == null) clearCellularMode()
         appliedDetectorExpiry=0L
         startingConfig = null
-        updateOverlayRoutes(null)
+        clearOverlayRoutes()
         ReadyConfig.publish(null)
         PolicyChecks.invalidate()
         policyJob?.cancel()
@@ -3753,8 +3769,9 @@ class TunnelService : VpnService() {
         return false
     }
     private fun blackhole(generation: Long = store.checkpoint().generation, engineHash: String? = null,
-                          profile: LocalTun? = null): Boolean = store.serialized {
+                          profile: LocalTun? = null, beforeActivation: (() -> Unit)? = null): Boolean = store.serialized {
         if (!allowsDeferredFirstTunnel(generation, engineHash)) return@serialized false
+        beforeActivation?.invoke()
         val changed = if (profile == null) localTun != null else !profile.sameAs(localTun)
         if (tun == null || engineHash != null && changed) {
             val builder = Builder().setSession("SYN443")
@@ -4051,7 +4068,7 @@ class TunnelService : VpnService() {
         homeWiFi.observe(null); if(homeWorker.isInitialized())homeWorker.value.close()
         clearCellularMode()
         startingConfig = null
-        updateOverlayRoutes(null)
+        clearOverlayRoutes()
         ReadyConfig.publish(null)
         LifecycleAccess.detach(this)
         invalidatePeerStarts()

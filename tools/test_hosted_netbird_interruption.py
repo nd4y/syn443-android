@@ -67,6 +67,26 @@ class HostedNetBirdInterruptionTest(unittest.TestCase):
             return proof.failure(io.BytesIO(b"".join(events)), status, local=True)
 
         self.assertIsNone(check(rows))
+        for index, target, message, reason in (
+            (6, local, "cannot start local router", "router_start"),
+            (9, cases[3], "cold IP was not rejected by local router", "cold_route"),
+            (9, cases[3], "local DNS no longer identified the connected peer", "reverse_mapping"),
+            (11, cases[4], "routed keyless TCP delivery failed", "routed_tcp"),
+            (11, cases[4], "routed keyless UDP delivery failed", "routed_udp"),
+            (11, cases[4], "local router did not retire the challenge", "routed_retirement"),
+        ):
+            for prefix in ("overlay_local_router_test", "overlay_local_interruption_test"):
+                frame = prefix + ".go:155: " + message
+                line = event("output", target, Output=frame)
+                stop = event("fail", target)
+                with self.subTest(message=message, source=prefix):
+                    self.assertIsNone(check(rows[:index] + (line,) + rows[index:]))
+                    self.assertEqual(check(rows[:index] + (line, stop), 1), target + " " + reason)
+                    fallback = cases[2] if target == local else target
+                    self.assertEqual(check(rows[:index] + (line, line, stop), 1), fallback)
+                    for bad in (frame + " detail", "other.go:155: " + message, message):
+                        info = event("output", target, Output=bad)
+                        self.assertEqual(check(rows[:index] + (info, stop), 1), fallback)
         dns_stage = cases[3]
         for message, reason in (
             ("unassigned private DNS did not return a matching refusal", "zone_boundary"),

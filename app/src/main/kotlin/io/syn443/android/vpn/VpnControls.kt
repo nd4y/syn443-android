@@ -593,7 +593,11 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
         Text(it, Modifier.testTag("slow-engine-stop"))
     }
     if (status.opt("desiredOn") == true) {
-        PhysicalLinkDetails(status.optJSONObject("physicalLink"))
+        PhysicalLinkDetails(
+            status.optJSONObject("physicalLink"),
+            // Older snapshots only reported the warning in physicalLink.
+            showOverlapWarning = status.canShowWifiOverlap(available) && !status.has("netBirdWifiOverlap"),
+        )
         for (detail in internetCheckFailures(status.optJSONObject("internetChecks"))) Text(detail)
     }
     if (status.optBoolean("testHealth")) Text("ТЕСТОВЫЙ СТЕНД: синтетический HTTP, проверка TLS не выполняется")
@@ -650,6 +654,16 @@ internal fun VpnPortalGuidance(status: JSONObject, available: Boolean?) {
     Text(message, Modifier.testTag("wifi-portal-help").semantics { liveRegion = LiveRegionMode.Polite })
 }
 
+// The last snapshot may remain in memory between polls. Only a current
+// observation can describe the selected link, including before engine startup.
+private fun JSONObject.canShowWifiOverlap(available: Boolean?) =
+    available == true && (vpnIntentGeneration() ?: 0L) > 0L && opt("desiredOn") == true &&
+        (vpnNetworkEpoch() ?: 0L) > 0L && (!has("resumeRequired") || opt("resumeRequired") == false) &&
+        when (opt("phase")) {
+            "Starting", "Connecting", "Recovering", "Online", "Degraded" -> true
+            else -> false
+        }
+
 @Composable
 internal fun VpnStatusSummary(
     status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean, showIntent: Boolean = false,
@@ -671,6 +685,11 @@ internal fun VpnStatusSummary(
     }
     if (label != null) {
         Text(label, Modifier.testTag("vpn-status").semantics { liveRegion = LiveRegionMode.Polite })
+    }
+    if (status.canShowWifiOverlap(available) && status.opt("netBirdWifiOverlap") == true) {
+        NetBirdWifiOverlapWarning(Modifier.testTag("vpn-netbird-overlap").semantics {
+            liveRegion = LiveRegionMode.Polite
+        })
     }
     if (available == true && status.opt("desiredOn") == true && known && active &&
         phase in setOf("Online", "Degraded", "Recovering")) {
