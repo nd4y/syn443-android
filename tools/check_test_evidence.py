@@ -2062,6 +2062,31 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialCandidateTest", "candidateDispatchesOneVerifiedCopyAndErasesIt"),
         ("io.syn443.android.LocalTrialCandidateTest", "candidateCannotPrepareAcrossOwnerChangeOrCancellation"),
         ("io.syn443.android.LocalTrialCandidateTest", "candidateStartRejectsReplaysLateEventsAndClosedOwners"),
+        ("io.syn443.android.LocalTrialExitTest", "originalExitNeedsAllProofsAndExactReceiptBeforeOneCandidate"),
+        ("io.syn443.android.LocalTrialExitTest", "originalExitHonorsTrialAndRestoreCutoffsAndLostBaseline"),
+        ("io.syn443.android.LocalTrialExitTest", "interruptedExitRequiresNullReceiptAndOnlyRestores"),
+        ("io.syn443.android.LocalTrialExitTest", "dispatchedExitUsesExactCandidateBeforeReadyOrAfterManagementLoss"),
+        ("io.syn443.android.LocalTrialExitTest", "undispatchedCandidateRestoresOnlyOnceAfterConfirmedExit"),
+        ("io.syn443.android.LocalTrialExitTest", "stoppedSessionRejectsLateOriginalAndCandidateExits"),
+        ("io.syn443.android.LocalTrialWorkerTest", "lifecycleWorkRunsSeriallyAndDeliversOnMain"),
+        ("io.syn443.android.LocalTrialWorkerTest", "lifecycleWorkerRefusesWrongThreadLooperAndOverflow"),
+        ("io.syn443.android.LocalTrialWorkerTest", "lifecycleWorkerRecoversFromWorkAndCallbackExceptions"),
+        ("io.syn443.android.LocalTrialWorkerTest", "closeFencesQueuedWorkWithoutInterruptingTheJournal"),
+        ("io.syn443.android.LocalTrialWorkerTest", "closeDiscardsAPostedResultEvenAfterCallbackRemoval"),
+        ("io.syn443.android.LocalTrialWorkerTest", "rejectedOrMisdeliveredHandlerDiscardsOnlyOnce"),
+        ("io.syn443.android.LocalTrialRestoreEvidenceTest", "restoredCheckJobCommitsExactlyOneTerminalSessionResult"),
+        ("io.syn443.android.LocalTrialRestoreEvidenceTest", "restorePinsMandatoryTargetsByIdentityOrderAndType"),
+        ("io.syn443.android.LocalTrialRestoreEvidenceTest", "restoreRequiresEveryFinalResponseAndKeepsNegativeVerdicts"),
+        ("io.syn443.android.LocalTrialRestoreEvidenceTest", "restoreRequiresFreshStartFinishAndExclusiveDeadline"),
+        ("io.syn443.android.LocalTrialRestoreEvidenceTest", "restoreConsumesFirstBatchEvenIfSyntheticDetachedOrMissing"),
+        ("io.syn443.android.LocalTrialResumeTest", "blockedRestoreNeedsPersistedManualResumeAndConfirmedExit"),
+        ("io.syn443.android.LocalTrialResumeTest", "blockedCandidateClosesAfterExpiryRebootOrBaselineLoss"),
+        ("io.syn443.android.LocalTrialResumeTest", "absentAndStaleSnapshotsCannotCloseReplacementClaims"),
+        ("io.syn443.android.LocalTrialResumeTest", "blockedResumeRechecksOwnershipBeforeAndAfterCommit"),
+        ("io.syn443.android.LocalTrialResumeTest", "blockedResumeRejectsWrongThreadInterruptAndDamagedStorage"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "retiredOwnerKeepsOnlyTheIndependentBaseline"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "ownerLossCannotBypassBaselineOrIntentChecks"),
+        ("io.syn443.android.LocalTrialServiceViewTest", "retiredOwnerCannotConfirmAnOldRestoreBatch"),
         ("io.syn443.android.LocalTrialServiceViewTest", "signedWitnessBuildsFreshEvidenceBeforeAndAfterRetirement"),
         ("io.syn443.android.LocalTrialServiceViewTest", "ordinaryRecoveryNeedsNoSessionOrRunningOwner"),
         ("io.syn443.android.LocalTrialServiceViewTest", "trialLossOrExceptionKeepsOnlyOrdinaryAuthority"),
@@ -2150,7 +2175,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 125}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 150}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

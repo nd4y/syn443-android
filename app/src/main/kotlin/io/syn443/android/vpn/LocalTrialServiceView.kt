@@ -78,8 +78,11 @@ internal object LocalTrialServiceView {
             val clock = wall()
             val live = same && runCatching(trialCurrent).getOrDefault(false)
             val at = elapsed()
+            // Revocation during the independent read can keep the baseline.
+            // A missing receipt neither authorizes a trial nor proves native exit.
+            val ownerLost = first.owner != null && end.owner == null
             if (!ordinaryCurrent() || end.generation != generation || !end.desiredOn ||
-                end.networkEpoch < first.networkEpoch || end.owner !== first.owner ||
+                end.networkEpoch < first.networkEpoch || (end.owner !== first.owner && !ownerLost) ||
                 end.runningHash != first.runningHash || at !in base.elapsedMs until base.leaseDeadlineMs)
                 return rejected()
             last = at
@@ -88,7 +91,7 @@ internal object LocalTrialServiceView {
             if (time.lowerMs < base.time.lowerMs || time.upperMs < base.time.upperMs) return rejected()
 
             val active = witness?.takeIf {
-                live && end.networkEpoch == window.networkEpoch && at < window.trialDeadlineMs &&
+                !ownerLost && live && end.networkEpoch == window.networkEpoch && at < window.trialDeadlineMs &&
                     time.upperMs < saved.trialUntilMs && matches(it, saved, base, time, at)
             }
             val evidence = active?.let {

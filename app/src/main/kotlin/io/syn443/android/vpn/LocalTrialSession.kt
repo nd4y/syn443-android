@@ -284,6 +284,17 @@ internal class LocalTrialSession<O : Any> private constructor(
     }
 
     private var runningReceipt: O? = null
+    internal val wasTrialDispatched: Boolean get() = runningReceipt != null
+    private var restoreTransitionTaken = false
+
+    /** Serial worker only. Duplicate exit notifications must not queue
+     * another reservation, even before the durable restore claim. */
+    internal fun takeRestoreTransition(): Boolean {
+        LocalTrialPreflight.worker()
+        if (phase != Phase.RESTORE_PENDING || restoreTransitionTaken) return false
+        restoreTransitionTaken = true
+        return true
+    }
     private var runningAttempted = false
 
     fun checkRunning(receipt: O, service: TunnelService, attached: () -> Boolean): Boolean =
