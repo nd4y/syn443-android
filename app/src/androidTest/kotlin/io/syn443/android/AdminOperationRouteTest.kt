@@ -219,6 +219,23 @@ class AdminOperationRouteTest {
         compose.onNodeWithTag(tag).performClick()
     }
 
+    private fun selectExactOwner(bridge: Bridge, owner: String) {
+        clickInventory("admin-user-picker")
+        waitEnabled("admin-content", "admin-user-prefix")
+        val field = compose.onNodeWithTag("admin-user-prefix")
+        field.performClick().performTextReplacement(owner)
+        // Submit the exact value through Search without tapping a button while the IME moves it.
+        val entered = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(owner))
+        val focused = hasTestTag("admin-user-prefix") and entered and isFocused()
+        compose.waitUntil(5_000L) {
+            compose.onAllNodes(focused).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
+        field.assert(entered).assertIsFocused().performImeAction()
+        waitEnabled("admin-content", "admin-user-0")
+        compose.runOnIdle { assertEquals(listOf("" to owner), bridge.userSearches.toList()) }
+        compose.onNodeWithTag("admin-user-0").assertTextEquals(owner).performClick()
+    }
+
     private fun clickShortcut() {
         clickInventory("admin-favorites")
         clickInventory("admin-favorite-open-0")
@@ -555,11 +572,7 @@ class AdminOperationRouteTest {
         bridge.cardDocument = AdminDocument(listOf("synthetic configuration"), "Конфигурация пользователя", owner = owner)
         bridge.readAccess = { review(bridge, it) }
         content(bridge, mutableStateOf(true))
-        clickInventory("admin-user-picker")
-        waitEnabled(panel, "admin-user-prefix")
-        compose.onNodeWithTag("admin-user-prefix").performTextReplacement(owner)
-        clickInventory("admin-user-search")
-        clickInventory("admin-user-0")
+        selectExactOwner(bridge, owner)
         clickInventory("admin-device-$id")
         enterConfirmation(bridge)
         val beforeWrite = bridge.scopedSearches.size
@@ -686,11 +699,7 @@ class AdminOperationRouteTest {
         val exact = "admin-access-exact"
         val input = compose.onNodeWithTag("admin-prefix")
         content(bridge, mutableStateOf(true))
-        clickInventory("admin-user-picker")
-        waitEnabled(panel, "admin-user-prefix")
-        compose.onNodeWithTag("admin-user-prefix").performTextReplacement(owner)
-        clickInventory("admin-user-search")
-        clickInventory("admin-user-0")
+        selectExactOwner(bridge, owner)
         waitEnabled(panel, "admin-device-$device")
         waitEnabled(panel, "admin-prefix")
         input.performTextReplacement("not-in-scope")

@@ -2259,9 +2259,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRouteRuntime.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ProbeDnsHistory.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ProbeDnsHistoryTest.kt"
       ],
-      "implementationScope": "Android distinguishes platform-reported NXDOMAIN, SERVFAIL, REFUSED, NOERROR without addresses, other response codes, resolver errors and deadline expiry. The current Internet health result is scoped to its VPN generation, network and policy activation. Support export retains fixed counts. In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode.",
+      "implementationScope": "Android distinguishes platform-reported NXDOMAIN, SERVFAIL, REFUSED, NOERROR without addresses, other response codes, resolver errors and deadline expiry. The current Internet health result is scoped to its VPN generation, network and policy activation. Support export retains fixed counts. In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode. A retained VPN interface requests fresh DNS on the next mandatory batch after a physical path, generation, activation or engine configuration change. Ordinary periodic health checks keep normal caching.",
       "remainingScope": "DNS cache ownership and in-flight requests across selector changes, production route timing and raw protocol metrics remain to be verified."
     },
     {
@@ -4179,9 +4181,12 @@
         "tools/test_recovery_slo.py",
         "tools/hosted_netbird_emergency_slo.py",
         "docs/route-lifecycle.md#measuring-proxy-recovery-in-actions",
-        "docs/implementation-status.md#physical-handover-in-version-190"
+        "docs/implementation-status.md#physical-handover-in-version-190",
+        "tools/measure_handover.py",
+        "tools/test_measure_handover.py",
+        "docs/handover-measurement.md"
       ],
-      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95. The isolated Linux fixture separately reports one predeclared emergency VLESS attempt with a closed clock interval and retains failure or timeout. The version 190 single-client handover report includes all four complete series, the per-direction percentiles from usable network to fresh HTTPS and a separate radio-switch interval.",
+      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95. The isolated Linux fixture separately reports one predeclared emergency VLESS attempt with a closed clock interval and retains failure or timeout. The version 190 single-client handover report includes all four complete series, the per-direction percentiles from usable network to fresh HTTPS and a separate radio-switch interval. The host verifies VPN and underlay identity again after reading control state. A changed route table must still cover the actual HTTPS peer.",
       "remainingScope": "Repeat on additional physical hardware and verify cold-discovery and Android emergency-overlay timing under their distinct eligibility rules."
     },
     {
@@ -4339,9 +4344,11 @@
         "docs/implementation-status.md#physical-handover-in-version-190",
         "docs/TESTING.md#returning-to-a-primary-after-tls-failures",
         "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
-        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery",
+        "docs/handover-measurement.md",
+        "tools/test_measure_handover.py"
       ],
-      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary. A later single-device run on version 227 recovered initially but failed a follow-up HTTPS handshake on cellular. Older series cannot qualify this version. Two independent 50-cycle runs measured the first confirmed payload on version 279. Both met the p95 target per direction. Some initial TLS exchanges failed and required another attempt.",
+      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary. A later single-device run on version 227 recovered initially but failed a follow-up HTTPS handshake on cellular. Older series cannot qualify this version. Two independent 50-cycle runs measured the first confirmed payload on version 279. Both met the p95 target per direction. Some initial TLS exchanges failed and required another attempt. A same-transport network replacement during the final checks invalidates that sample without resetting the original clock.",
       "remainingScope": "Qualify a second physical device and repeat the ordinary, rapid and sustained-load campaigns on the release candidate. Account for initial TLS failures, tail latency, crashes, ANRs and deadlocks."
     },
     {

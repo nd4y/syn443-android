@@ -113,6 +113,7 @@ class TimedCampaignTest(unittest.TestCase):
             if phone.attempts == 1:
                 phone.sleep(.2)
             if phone.attempts == 2 and phone.transport == "CELLULAR":
+                # Both the immediate and final owner reads are slow.
                 phone.sleep(16)
             return Device.owned(phone)
 
@@ -129,7 +130,7 @@ class TimedCampaignTest(unittest.TestCase):
         self.assertEqual(first["firstOwnedMs"], 200)
         self.assertEqual(first["first"], first["last"])
         self.assertEqual(first["last"], dict(self.milestones(), startMs=200, responseMs=201,
-                                             validatedMs=16_201, curlExit=0, httpStatus=204))
+                                             validatedMs=32_201, curlExit=0, httpStatus=204))
         self.assertNotIn("remote_ip", str(report))
         self.assertNotIn(CONFIG, str(report))
         ordinary = Device().run()
@@ -352,6 +353,36 @@ class TimedCampaignTest(unittest.TestCase):
         self.assertEqual(report["transportTimings"][0]["last"]["dnsMs"], 1)
         self.assertNotIn(str(IPv4Address(0x08080808)), str(report))
 
+    def test_return_to_wifi_rejects_replaced_network_during_final_controls(self):
+        for field in ("underlay_id", "net_id"):
+            with self.subTest(field=field):
+                phone = Device()
+                switched = False
+
+                def change_network(state):
+                    nonlocal switched
+                    if phone.attempts == 2 and state["physicalLink"]["transport"] == "WIFI":
+                        phone.sleep(14.349)
+                    if phone.attempts == 3 and not switched:
+                        # Both snapshots around curl described the original Wi-Fi.
+                        # The radio type, interface and delayed app epoch stay the same.
+                        switched = True
+                        setattr(phone, field, getattr(phone, field) + 1)
+
+                phone.on_sample = change_network
+                phone.probe_timed = lambda: (phone.probe(), self.milestones())
+                report = self.campaign(phone)
+                self.assertEqual(report["stage"], "complete")
+                self.assertEqual(phone.attempts, 4)
+                self.assertEqual(report["rejectedProbes"], [
+                    dict(index=2, reason="owner_changed", count=1, elapsedMs=14_350)])
+                trace = report["transportTimings"][1]
+                self.assertEqual(trace["attempts"], 2)
+                self.assertNotIn("validatedMs", trace["first"])
+                self.assertEqual(trace["last"]["validatedMs"], 15_001)
+                self.assertEqual(report["directions"]["WIFI"]["p95Ms"], 15_001)
+                self.assertFalse(report["sloPassed"])
+
     def test_timeout_has_no_fabricated_owned_connection_or_curl_milestones(self):
         phone = Device()
         phone.probe_timed = lambda: (phone.probe(), self.milestones())
@@ -462,6 +493,57 @@ class CampaignTest(unittest.TestCase):
             dict(index=1, reason="physical_changed", count=1, elapsedMs=1)])
         self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
 
+    def test_final_route_change_requires_coverage_of_actual_remote_address(self):
+        remote = str(IPv4Address(0x08080808))
+        for route, covered in (
+            (f"throw {remote}/32", False),
+            (f"{remote}/32 dev tun2", False),
+            (f"{remote}/32 dev tun1", True),
+            (f"throw {IPv4Address(0x08080809)}/32", True),
+        ):
+            with self.subTest(covered=covered, route=route):
+                phone = Device()
+                changed = False
+                original = phone.owned
+
+                def new_routes():
+                    # Only the last ownership snapshot differs. Subsequent
+                    # attempts see the original, covering route again.
+                    phone.owned = original
+                    owner = original()
+                    return owner._replace(routes=f"{owner.routes}, {route}")
+
+                def update(_):
+                    nonlocal changed
+                    if phone.attempts == 2 and not changed:
+                        changed = True
+                        phone.owned = new_routes
+
+                phone.on_sample = update
+                report = phone.run()
+                self.assertTrue(report["sloPassed"])
+                self.assertEqual(phone.attempts, 3 if covered else 4)
+                self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 1 if covered else 652)
+                self.assertEqual(report["rejectedProbes"], [] if covered else [
+                    dict(index=1, reason="confirmation_failed", count=1, elapsedMs=1)])
+                self.assertNotIn(remote, str((report, phone.events)))
+                self.assertNotIn(route, str((report, phone.events)))
+
+    def test_baseline_requires_same_underlay_through_final_validation(self):
+        phone = Device()
+
+        def move(_):
+            if phone.attempts == 1:
+                phone.underlay_id += 1
+
+        phone.on_sample = move
+        report = phone.run()
+        self.assertEqual(report["stage"], "baseline")
+        self.assertFalse(report["sloPassed"])
+        self.assertEqual(phone.attempts, 1)
+        self.assertEqual(len(phone.events), 1)
+        self.assertEqual(report["rejectedProbes"], [])
+
     def test_failed_or_inconsistent_control_pair_stops_the_measurement(self):
         for at in (4, 5):  # Immediately before or after the first recovery probe.
             for change in ("provider", "generation", "session", "revision"):
@@ -543,7 +625,7 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(phone.attempts, 0)
 
     def test_joint_snapshot_cannot_be_substituted_by_a_separate_ready_network(self):
-        for reject in (3, 4):  # Before or after the first cellular HTTPS exchange.
+        for reject in (4, 5, 6):  # Before curl, after curl or after validating the controls.
             with self.subTest(snapshot=reject):
                 phone = Device()
                 calls = []
@@ -557,12 +639,13 @@ class CampaignTest(unittest.TestCase):
                 phone.owned_for = sample
                 report = phone.run()
                 self.assertTrue(report["sloPassed"])
-                self.assertEqual(3 if reject == 3 else 4, phone.attempts)
-                self.assertEqual(651 if reject == 3 else 652, report["rows"][0]["elapsedMs"])
-                self.assertEqual(report["rejectedProbes"], [] if reject == 3 else [
+                self.assertEqual(3 if reject == 4 else 4, phone.attempts)
+                self.assertEqual(651 if reject == 4 else 652, report["rows"][0]["elapsedMs"])
+                self.assertEqual(report["rejectedProbes"], [] if reject == 4 else [
                     dict(index=1, reason="owner_changed", count=1, elapsedMs=1)])
-                self.assertEqual([("WIFI", 0), ("WIFI", 1), ("CELLULAR", 1)], calls[:3])
-                self.assertEqual([("WIFI", phone.attempts - 1), ("WIFI", phone.attempts)], calls[-2:])
+                self.assertEqual([("WIFI", 0), ("WIFI", 1), ("WIFI", 1), ("CELLULAR", 1)], calls[:4])
+                self.assertEqual([("WIFI", phone.attempts - 1), ("WIFI", phone.attempts),
+                                  ("WIFI", phone.attempts)], calls[-3:])
 
     def test_joint_snapshot_failure_does_not_retry_with_independent_owner_reads(self):
         phone = Device()

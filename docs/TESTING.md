@@ -671,6 +671,19 @@ when evaluating physical handover. Do not count the retry as user recovery.
 The [physical handover observer](handover-measurement.md) verifies an existing
 pilot tunnel and a fixed policy across Wi-Fi and LTE. The host unittest suite
 checks the USB parser, recovery clock, negative evidence and planned denominator.
+A second Wi-Fi connection that takes over during status confirmation can no
+longer inherit the first connection's HTTPS latency. A change to the routing
+table must preserve coverage of the actual remote address.
+
+The Android handover gate requires twelve named outcomes. Seven cover DNS
+freshness. On the same VPN interface a physical path change or a new policy
+causes the next mandatory batch to bypass the platform DNS lookup cache.
+The resolver still uses the VPN and permits normal cache writes. Admission
+failure, cancellation, a failed lookup or a stale callback cannot clear an
+outstanding refresh. A later TLS failure still confirms that DNS completed.
+Ordinary probes and validation-only updates keep their previous behavior.
+The tests use synthetic links and an injected DNS callback. They verify flag
+selection and state ownership without measuring radio or resolver latency.
 Physical AC12 remains open until the required devices and runs are recorded.
 
 ## Local trial authorization and recovery

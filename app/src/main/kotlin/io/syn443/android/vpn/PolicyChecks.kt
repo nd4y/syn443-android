@@ -15,8 +15,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Process-wide worker cap also applies to cancelled jobs and later service generations. */
-class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = false) {
-    private val job = CheckJob(pool, NetworkProbe(synthetic, resolve = AndroidProbeResolver()::resolveAll,
+class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = false, freshDns: Boolean = false) {
+    private val job = CheckJob(pool, NetworkProbe(synthetic, resolve = AndroidProbeResolver(freshDns = freshDns && !synthetic)::resolveAll,
         retryClosedHandshake = retryClosedHandshake), { android.os.SystemClock.elapsedRealtime() })
     fun cancel() = job.cancel()
     fun run(checks: List<Check>) = job.run(checks)

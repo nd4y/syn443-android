@@ -109,7 +109,12 @@ class TunnelService : VpnService() {
     private var hostPid = 0
     private var pidIdentity: Long? = null
     private val nativeOwnerFile by lazy { NativeOwnerFile(this) }
+    private val probeDnsHistory = ProbeDnsHistory()
     private var tun: ParcelFileDescriptor? = null
+        set(value) {
+            if (field !== value) probeDnsHistory.clear()
+            field = value
+        }
     @Volatile private var ready = false
     private var lastPulse = 0L
     private var startAt = 0L
@@ -3534,7 +3539,11 @@ class TunnelService : VpnService() {
         if (trialCheck == null) trialHealth.clear()
         val wifiStart = if (synthetic) null else wifiBatch(initialPolicy)
         wifiReturn.observe(wifiStart?.fence?.scope)
-        val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
+        val dnsBatch = probeDnsHistory.prepare(
+            physicalPathContinuity.currentToken, generation, activation, reportHash,
+            supervised = !synthetic && tun != null,
+        )
+        val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic, freshDns = dnsBatch?.refresh == true)
         healthJob = job
         lastProbe = startedAt
         val accepted = RequiredProbeDispatch.submit(LoginController.get(this).admission, checks) {
@@ -3579,6 +3588,7 @@ class TunnelService : VpnService() {
                     phase("BlockedByPolicy","health_policy_not_authorized",generation)
                     return@post
                 }
+                probeDnsHistory.completed(dnsBatch, result)
                 if (trialCheck != null && observedPath != null) {
                     trialHealth.complete(trialCheck, result, synthetic, observedPath.current() &&
                         currentPolicy.ticket == trialCheck.ticket && currentPolicy.journal.phase == "committed" &&
@@ -3756,6 +3766,7 @@ class TunnelService : VpnService() {
                 }
             }
         }
+        if (accepted && healthJob === job) probeDnsHistory.admitted(dnsBatch)
         if (!accepted && healthJob === job) {
             trialHealth.clear()
             wifiReturn.observe(null)
