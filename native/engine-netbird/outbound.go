@@ -173,8 +173,10 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 			return errors.New("netbird setup_key is required for first enrollment")
 		}
 	}
-	if err := os.MkdirAll(o.options.StateDirectory, 0700); err != nil {
-		return fmt.Errorf("create netbird state directory: %w", err)
+	if o.options.LocalRecoveryEvidence == "" {
+		if err := os.MkdirAll(o.options.StateDirectory, 0700); err != nil {
+			return fmt.Errorf("create netbird state directory: %w", err)
+		}
 	}
 	if err := os.Chmod(o.options.StateDirectory, 0700); err != nil {
 		return fmt.Errorf("protect netbird state directory: %w", err)

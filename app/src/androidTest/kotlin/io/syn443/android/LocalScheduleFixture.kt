@@ -110,9 +110,9 @@ internal class LocalScheduleFixture(private val context: Context) {
         // Reject a review that promised an existing peer when only a pending
         // setup is available. Even the saved choice and outstanding reads survive.
         val registration = store.previewLocalRegistration(candidate, saved.digest, 0L)
-        check(registration == LocalMeshMaterial.Registration.REQUIRED)
+        check(registration.registration == LocalMeshMaterial.Registration.REQUIRED)
         check(runCatching {
-            store.saveLocalRoutes(candidate, saved.digest, 0L, reviewed = LocalMeshMaterial.Registration.EXISTING)
+            store.saveLocalRoutes(candidate, saved.digest, 0L, reviewed = LocalMeshMaterial.Review(LocalMeshMaterial.Registration.EXISTING, null))
         }.exceptionOrNull() is LocalMeshMaterial.StaleReview)
         check(store.localRouteImportBase() == saved.raw && store.localRoutePlan(saved.raw).raw == selected.raw)
         check(store.ownsSubscription(downloading) && store.subscriptionSchedule(schedule, started) == fresh)

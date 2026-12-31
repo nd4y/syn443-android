@@ -31,7 +31,7 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 40, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 44, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
@@ -91,6 +91,16 @@ class NativeReportEvidenceTest(unittest.TestCase):
         for name in ('TestInterruptedSetupRecoversSamePeer', 'TestInterruptedSetupDistinguishesDenialAndStorage',
                      'TestRegistrationAttemptLifecycle', 'TestRegistrationAttemptCompatibility',
                      'TestRegistrationAttemptRejectsDamagedRecord', 'TestRegistrationAttemptRechecksIdentity'):
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                self.verify([r for r in self.rows() if r.get('Test') != name])
+
+    def test_recovery_only_registration_cannot_be_omitted(self):
+        for name in (
+            'TestLocalRecoveryEvidenceRequiresExclusiveBinding',
+            'TestLocalRecoveryEvidenceRequiresExistingOwner',
+            'TestLocalRecoveryEvidenceRestoresOnlyAfterLiveStart',
+            'TestLocalRecoveryEvidenceFencesMarkerLossDuringStart',
+        ):
             with self.subTest(name=name), self.assertRaises(AssertionError):
                 self.verify([r for r in self.rows() if r.get('Test') != name])
 

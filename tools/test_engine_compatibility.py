@@ -62,7 +62,7 @@ class EngineCompatibilityTest(unittest.TestCase):
         self.assertEqual(self.identity, verify(self.root))
         self.write(dict(self.row, orchestrator=1), self.row)
         self.assertEqual(self.identity, verify(self.root))
-        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/10/1/1/2/"))
+        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/10/1/1/3/"))
 
     def test_retired_engine_apis_cannot_reuse_the_current_binder_and_lock(self):
         current = self.host.read_bytes()

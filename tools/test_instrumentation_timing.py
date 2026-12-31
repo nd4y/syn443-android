@@ -238,7 +238,8 @@ class InstrumentationTimingTest(unittest.TestCase):
             timing.return_value.write_failure.assert_called_once_with(Path(temp), 'runner_stopped')
 
     def test_existing_main_guards_publish_only_failure_timings_and_never_turn_partial_status_into_outcome(self):
-        self.assertEqual(17, len(set(LOCAL_ROUTE_CLASSES)))
+        self.assertEqual(18, len(set(LOCAL_ROUTE_CLASSES)))
+        self.assertIn('io.syn443.android.LocalMeshAttemptTest', LOCAL_ROUTE_CLASSES)
         self.assertIn('io.syn443.android.LocalRouteActivityTest', LOCAL_ROUTE_CLASSES)
         self.assertEqual(360, LOCAL_ROUTE_SECONDS)
         self.assertEqual('io.syn443.android.ChatStorageTest', CHAT_STORAGE_CLASS)

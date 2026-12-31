@@ -296,7 +296,12 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         // Report the checked branch itself. A URLTest group need not have a VLESS winner.
         fun type(network: String) = branches.getValue(networks.getValue(network)).text("type")
         return JSONObject().put("wifi", type("wifi")).put("cellular", type("cellular"))
-            .put("registration", if (registration == LocalMeshMaterial.Registration.EXISTING) "existing" else "required")
+            .put("registration", when (registration) {
+                LocalMeshMaterial.Registration.REQUIRED -> "required"
+                LocalMeshMaterial.Registration.RECOVERY -> "recovery"
+                LocalMeshMaterial.Registration.EXISTING -> "existing"
+                LocalMeshMaterial.Registration.NONE -> error("missing_local_mesh")
+            })
     }
 
     private fun project(cellular: Boolean): JSONObject {

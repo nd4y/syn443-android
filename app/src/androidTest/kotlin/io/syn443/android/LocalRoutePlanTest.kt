@@ -871,6 +871,240 @@ class LocalRoutePlanTest {
         assertFalse(candidate.describe().has("meshPreview") || plain.describe().has("meshPreview"))
     }
 
+    private fun recoveryRead(
+        namespace: String, observed: String?, expectRegistered: Boolean = false,
+    ): (String, Boolean) -> String? = { scope, requireRegistered ->
+        assertTrue(scope == namespace)
+        assertEquals(expectRegistered, requireRegistered)
+        observed
+    }
+
+    private fun LocalMeshMaterial.assertRecoveryOnly(namespace: String, pin: String, vararg discarded: String) {
+        assertTrue(hasMesh && !enrolled && registration == LocalMeshMaterial.Registration.RECOVERY)
+        assertFalse(document.contains(pin) || toString().contains(pin) || review().toString().contains(pin))
+        val stored = encoded()
+        for (grant in discarded) assertFalse(stored.contains(grant))
+        val base = LocalRoutePlan.parse(document)
+        for (mobile in listOf(false, true)) {
+            val view = base.view(cellular = mobile)
+            attach(view)
+            val mesh = view.mesh()
+            assertTrue(mesh.opt("local_namespace") == namespace && mesh.opt("local_recovery_evidence") == pin)
+            assertFalse(mesh.has("setup_key") || mesh.has("local_identity_evidence"))
+        }
+    }
+
+    @Test fun importRequiresNewReviewIfSetupWasAttemptedAfterPreview() {
+        val candidate = LocalRoutePlan.parse(document(cellularExit = "hop2").toString())
+        val node = JSONObject(candidate.raw).mesh()
+        val namespace = LocalRoutePlan.namespace(node)
+        val grant = node.getString("setup_key")
+        val evidence = proof(namespace, true).getString("identityEvidence")
+        val first = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, null))
+        val pending = LocalMeshMaterial.prepareImport(candidate, null, first.review(), recoveryRead(namespace, null))
+        val legacy = "\u0000SYN443-local-mesh-v1\n" + grant + "\n" + pending.document
+        for (saved in listOf(legacy, pending.encoded())) {
+            val prior = LocalMeshMaterial.fromStorage(saved)
+            var marker: String? = null
+            var reads = 0
+            fun observe(scope: String, requireRegistered: Boolean): String? {
+                assertFalse(requireRegistered)
+                assertTrue(scope == namespace)
+                reads++
+                return marker
+            }
+            val reviewed = LocalMeshMaterial.prepareImport(candidate, prior, recovery = ::observe).review()
+            checkMeshPreview(candidate.meshPreview(reviewed.registration), "vless", "required")
+            marker = evidence
+            assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+                LocalMeshMaterial.prepareImport(candidate, prior, reviewed, ::observe)
+            }
+            assertTrue(prior.encoded() == saved)
+            val fresh = LocalMeshMaterial.prepareImport(candidate, prior, recovery = ::observe).review()
+            checkMeshPreview(candidate.meshPreview(fresh.registration), "vless", "recovery")
+            val installed = LocalMeshMaterial.prepareImport(candidate, prior, fresh, ::observe)
+            assertEquals(4, reads)
+            LocalMeshMaterial.fromStorage(installed.encoded()).assertRecoveryOnly(namespace, evidence, grant)
+        }
+    }
+
+    @Test fun importRejectsChangedOrMissingRecoveryEvidence() {
+        val candidate = plan()
+        val namespace = LocalRoutePlan.namespace(JSONObject(candidate.raw).mesh())
+        val original = proof(namespace, true).getString("identityEvidence")
+        val changed = proof(namespace, true, 1).getString("identityEvidence")
+        val preview = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, original))
+        val review = preview.review()
+        val installed = LocalMeshMaterial.prepareImport(candidate, null, review, recoveryRead(namespace, original))
+        val saved = LocalMeshMaterial.fromStorage(installed.encoded())
+        // A different pin has exactly the same public preview and route digest.
+        val other = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, changed))
+        assertTrue(preview.document == other.document && preview.registration == other.registration)
+        assertFalse(review.matches(other))
+        for (observed in listOf(changed, null)) {
+            assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+                LocalMeshMaterial.prepareImport(candidate, null, review, recoveryRead(namespace, observed))
+            }
+            assertThrows(LocalMeshMaterial.IdentityUnavailable::class.java) {
+                LocalMeshMaterial.prepareImport(candidate, saved, recovery = recoveryRead(namespace, observed))
+            }
+            assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+                LocalMeshMaterial.prepareImport(candidate, saved, saved.review(), recoveryRead(namespace, observed))
+            }
+        }
+        assertTrue(review.matches(saved))
+        val alias = LocalRoutePlan.parse(document().also {
+            it.mesh().put("management_url", "https://management.example.invalid:443")
+        }.toString())
+        assertThrows(LocalMeshMaterial.IdentityConflict::class.java) {
+            LocalMeshMaterial.prepareImport(alias, saved) { _, _ -> throw AssertionError("unexpected marker read") }
+        }
+    }
+
+    @Test fun recoveryPinSurvivesSelectionRemovalAndReturn() {
+        val candidate = plan()
+        val node = JSONObject(candidate.raw).mesh()
+        val namespace = LocalRoutePlan.namespace(node)
+        val original = node.getString("setup_key")
+        val pin = proof(namespace, true).getString("identityEvidence")
+        val pending = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, pin))
+        val selected = pending.selectAndReopen(6)
+        selected.assertRecoveryOnly(namespace, pin, original)
+        val edited = LocalMeshMaterial.prepare(LocalRoutePlan.parse(selected.document).home("tls"), selected)
+        val saved = LocalMeshMaterial.fromStorage(edited.encoded())
+        saved.assertRecoveryOnly(namespace, pin, original)
+        val replacement = UUID(7, 8).toString()
+        val returning = LocalRoutePlan.parse(document().also { it.mesh().put("setup_key", replacement) }.toString())
+        for (next in listOf(LocalRoutePlan.parse(withoutMesh().toString()), otherPeer())) {
+            val hasPeer = next.overlayTags.isNotEmpty()
+            val other = if (hasPeer) LocalRoutePlan.namespace(JSONObject(next.raw).mesh()) else null
+            val retired = LocalMeshMaterial.prepareImport(next, saved) { scope, requireRegistered ->
+                assertFalse(requireRegistered)
+                assertTrue(other != null && scope == other && scope != namespace)
+                proof(scope, true, 9).getString("identityEvidence")
+            }.selectAndReopen(if (hasPeer) 6 else 5)
+            assertFalse(retired.encoded().contains(original))
+            assertFalse(retired.enrolled)
+            if (other != null) {
+                retired.assertRecoveryOnly(other, proof(other, true, 9).getString("identityEvidence"),
+                    JSONObject(next.raw).mesh().getString("setup_key"))
+            } else assertFalse(retired.hasMesh)
+            assertThrows(LocalMeshMaterial.IdentityUnavailable::class.java) {
+                LocalMeshMaterial.prepareImport(returning, retired, recovery = recoveryRead(namespace, null))
+            }
+            val review = LocalMeshMaterial.prepareImport(returning, retired) { scope, requireRegistered ->
+                assertFalse(requireRegistered)
+                assertTrue(scope == namespace)
+                pin
+            }.review()
+            checkMeshPreview(returning.meshPreview(review.registration), "urltest", "recovery")
+            val restored = LocalMeshMaterial.prepareImport(returning, retired, review, recoveryRead(namespace, pin))
+            restored.selectAndReopen(6).assertRecoveryOnly(namespace, pin, original, replacement)
+        }
+    }
+
+    @Test fun recoveryRequiresExactKeylessLiveProof() {
+        val candidate = plan()
+        val node = JSONObject(candidate.raw).mesh()
+        val namespace = LocalRoutePlan.namespace(node)
+        val receipt = proof(namespace, true)
+        val pin = receipt.getString("identityEvidence")
+        val saved = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, pin))
+            .selectAndReopen(6)
+        for (bad in listOf(proof(namespace, false), proof(namespace, true, 5),
+                proof("netbird/" + "f".repeat(64), true), proof(namespace, true).put("keyless", "true"))) {
+            assertThrows(IllegalArgumentException::class.java) { saved.confirmed(bad.toString()) }
+        }
+        saved.assertRecoveryOnly(namespace, pin, node.getString("setup_key"))
+        val confirmed = LocalMeshMaterial.fromStorage(saved.confirmed(receipt.toString()).encoded())
+        assertTrue(confirmed.enrolled && confirmed.document == saved.document)
+        assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+            LocalMeshMaterial.prepareImport(candidate, confirmed, saved.review(),
+                recoveryRead(namespace, pin, expectRegistered = true))
+        }
+        val active = confirmed.effective(LocalRoutePlan.parse(confirmed.document)) { error("legacy") }
+        assertEquals(1, active.positions().getInt("6"))
+        val view = active.view()
+        confirmed.attach(view)
+        assertTrue(view.mesh().opt("local_identity_evidence") == pin)
+        assertFalse(view.mesh().has("local_recovery_evidence") || view.mesh().has("setup_key"))
+        checkMeshPreview(candidate.meshPreview(confirmed.registration), "urltest", "existing")
+    }
+
+    @Test fun importRejectsDamagedRecoveryWithoutLeakingTheCause() {
+        val candidate = plan()
+        val namespace = LocalRoutePlan.namespace(JSONObject(candidate.raw).mesh())
+        val pin = proof(namespace, true).getString("identityEvidence")
+        val saved = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, pin))
+        val broken = listOf<(String, Boolean) -> String?>(
+            { scope, requireRegistered ->
+                assertFalse(requireRegistered)
+                throw IllegalStateException(scope)
+            },
+            recoveryRead(namespace, ""), recoveryRead(namespace, pin + "="),
+            recoveryRead(namespace, "A".repeat(42) + "B"),
+        )
+        for (read in broken) {
+            val refused = assertThrows(LocalMeshMaterial.IdentityUnavailable::class.java) {
+                LocalMeshMaterial.prepareImport(candidate, null, recovery = read)
+            }
+            val stale = assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+                LocalMeshMaterial.prepareImport(candidate, null, saved.review(), read)
+            }
+            for (error in listOf(refused, stale)) {
+                assertNull(error.message)
+                assertNull(error.cause)
+            }
+        }
+        val history = LocalMeshMaterial.prepareImport(LocalRoutePlan.parse(withoutMesh().toString()), saved) { _, _ ->
+            throw AssertionError("unexpected marker read")
+        }
+        for (record in listOf(saved, history)) {
+            val text = record.encoded()
+            assertTrue(text.contains(pin))
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalMeshMaterial.fromStorage(text.replace(pin, "A".repeat(42) + "B"))
+            }
+        }
+    }
+
+    @Test fun importPreservesConfirmedProofAcrossNewGrants() {
+        val candidate = plan()
+        val namespace = LocalRoutePlan.namespace(JSONObject(candidate.raw).mesh())
+        val receipt = proof(namespace, false)
+        val pin = receipt.getString("identityEvidence")
+        val established = LocalMeshMaterial.prepare(candidate, null).confirmed(receipt.toString())
+        val legacy = "\u0000SYN443-local-mesh-v1\n" + pin + "\n" + established.document
+        val grant = UUID(9, 10).toString()
+        val next = LocalRoutePlan.parse(document().also { it.mesh().put("setup_key", grant) }.toString())
+        for (text in listOf(legacy, established.encoded())) {
+            val prior = LocalMeshMaterial.fromStorage(text)
+            val exact = recoveryRead(namespace, pin, expectRegistered = true)
+            val missing = recoveryRead(namespace, null, expectRegistered = true)
+            assertThrows(LocalMeshMaterial.IdentityUnavailable::class.java) {
+                LocalMeshMaterial.prepareImport(next, prior, recovery = missing)
+            }
+            val preview = LocalMeshMaterial.prepareImport(next, prior, recovery = exact)
+            checkMeshPreview(next.meshPreview(preview.registration), "urltest", "existing")
+            assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+                LocalMeshMaterial.prepareImport(next, prior, preview.review(), missing)
+            }
+            val changed = proof(namespace, false, 17)
+            val another = LocalMeshMaterial.prepare(candidate, null).confirmed(changed.toString())
+            assertThrows(LocalMeshMaterial.StaleReview::class.java) {
+                LocalMeshMaterial.prepareImport(next, another, preview.review(),
+                    recoveryRead(namespace, changed.getString("identityEvidence"), expectRegistered = true))
+            }
+            val installed = LocalMeshMaterial.prepareImport(next, prior, preview.review(), exact)
+            assertFalse(installed.encoded().contains(grant))
+            val restored = LocalMeshMaterial.fromStorage(installed.encoded())
+            val view = LocalRoutePlan.parse(restored.document).view(cellular = true)
+            restored.attach(view)
+            assertTrue(restored.enrolled && view.mesh().opt("local_identity_evidence") == pin)
+            assertFalse(view.mesh().has("setup_key") || view.mesh().has("local_recovery_evidence"))
+        }
+    }
+
     private fun LocalMeshMaterial.selectAndReopen(group: Int): LocalMeshMaterial {
         val base = LocalRoutePlan.parse(document)
         val chosen = withSelections(base, base.select(group, 1).positions())

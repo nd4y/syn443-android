@@ -247,9 +247,11 @@ func (d *Deferred) run() {
 		d.set("NeedsAction", "identity_unavailable", retry)
 		return
 	}
-	if err := os.MkdirAll(d.options.StateDirectory, 0700); err != nil {
-		d.set("NeedsAction", "state_unavailable", retry)
-		return
+	if d.options.LocalRecoveryEvidence == "" {
+		if err := os.MkdirAll(d.options.StateDirectory, 0700); err != nil {
+			d.set("NeedsAction", "state_unavailable", retry)
+			return
+		}
 	}
 	path := retryCheckpoint(d.options)
 	if data, err := os.ReadFile(path); err == nil {

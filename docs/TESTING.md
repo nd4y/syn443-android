@@ -1934,6 +1934,24 @@ key, repeat registration or extend the VPN permit.
 
 ## Interrupted NetBird registration
 
+### Reviewing a local reimport
+
+The stopped controller checks the local namespace and bounded registration
+records before preview and again before installation. It only inspects the
+metadata of the SDK configuration file. A prior dispatch or an older registered
+manifest without a controller receipt permits keyless recovery only. The user
+reviews that action separately, even when the file digest stays unchanged.
+The private recovery hint must match the earlier keys. The SDK must complete
+a live start before Android can record a confirmed peer.
+
+The local route phase checks a changed, missing or malformed record, legacy
+receipts and review replacement. The native suites check mutually exclusive
+projected fields, missing material, a failed live start and a lost marker.
+Neither the mark nor the reviewed document proves that a provider accepted a
+request. The hosted tests do not establish availability on a physical phone.
+
+### Dispatch and retry
+
 Exercise setup admission at the real management client call site with an
 in-memory RPC stub. Server-key failure must still allow the first dispatch.
 A canceled response, reconnection or concurrent request cannot submit a second
