@@ -40,7 +40,7 @@ internal object ManagedMeshDns {
         if (has(key)) requireNotNull(opt(key) as? String) { INVALID } else ""
 
     private fun JSONObject.meshPredicates(): List<Name> = buildList {
-        val rule = this@names
+        val rule = this@meshPredicates
         for ((key, limit) in dimensions) {
             fun addName(value: Any?) {
                 require(value is String && value.isNotEmpty() && value.length <= 512) { INVALID }
