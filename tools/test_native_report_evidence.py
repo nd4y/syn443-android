@@ -31,7 +31,7 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 59, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 63, BRIDGE: 10}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
@@ -53,12 +53,33 @@ class NativeReportEvidenceTest(unittest.TestCase):
             'TestManagedTransportFencesInterruptedExchange',
             'TestManagedTransportIgnoresServiceAndLocalQueries',
             'TestManagedTransportRequiresLiveAssignmentGuard',
+            'TestRemoteDNSPreservesTransportLifecycle',
+            'TestRemoteDNSPublishesOnlyTUNAnswersAcrossAliases',
+            'TestRemoteDNSRejectsInterruptedAnswers',
+            'TestRemoteDNSRejectsMissingOrLocalOwner',
         ):
             self.assertIn(name, MODULE_ROOTS)
             rows = self.rows()
             for candidate in (
                 [row for row in rows if row.get('Test') != name],
                 [dict(row, Package=BRIDGE) if row.get('Test') == name else row for row in rows],
+            ):
+                with self.assertRaises(AssertionError):
+                    self.verify(candidate)
+
+    def test_remote_resolvers_bind_the_bridge_and_protocol_inventory(self):
+        for name in (
+            'TestManagedDNSOwnerRequiresExclusiveManagedPath',
+            'TestManagedDNSOwnerRejectsAmbiguousGraphs',
+            'TestManagedDNSOwnerBoundsNestedGroups',
+            'TestManagedDNSOwnerShadowsEarlierContexts',
+            'TestManagedDNSRemoteRegistryAcrossProtocols',
+        ):
+            self.assertIn(name, BRIDGE_ROOTS)
+            rows = self.rows()
+            for candidate in (
+                [row for row in rows if row.get('Test') != name],
+                [dict(row, Package=MODULE) if row.get('Test') == name else row for row in rows],
             ):
                 with self.assertRaises(AssertionError):
                     self.verify(candidate)

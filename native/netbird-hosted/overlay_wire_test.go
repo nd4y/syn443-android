@@ -104,8 +104,11 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		"management_url": hostedServerURL, "setup_key": firstKey,
 		"hostname": "hosted-peer-a", "state_directory": directory, "managed_namespace": namespace,
 	}
-	box, boxCtx := wireNetworkBoxWithResolver(t, nil, []map[string]any{entry, overlay},
-		hostedManagedNetwork(t, peerDNS, endpoints[0].Addr()), dnsProtector{exchange: peerDNS.physical})
+	box, boxCtx := wireNetworkBoxWithResolver(t, nil, []map[string]any{
+		entry, overlay,
+		{"type": "selector", "tag": "inner", "outbounds": []string{"mesh"}},
+		{"type": "selector", "tag": "outer", "outbounds": []string{"inner"}},
+	}, hostedManagedNetwork(t, peerDNS, endpoints[0].Addr()), dnsProtector{exchange: peerDNS.physical})
 	mesh, ok := box.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("registered NetBird outbound missing")
@@ -159,10 +162,10 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if !sender.Is4() || !sender.IsGlobalUnicast() || sender == endpoints[0].Addr() {
 			t.Fatal("invalid managed peer route")
 		}
-		// Pin the first authenticated TCP source once for BOTH UDP listeners.
+		// Pin the authenticated TCP source once for all DNS and UDP checks.
 		// Neither client-side name lookup nor a second dial may replace it.
 		writeHostedPrivate(t, filepath.Join(root, "accepted"), []byte(sender.String()))
-		routed.check(t, ctx, root, sender, endpoints[0].Addr(), peerDNS, ingress, false)
+		routed.check(t, ctx, root, sender, endpoints[0].Addr(), peerDNS, ingress, hostedRouted)
 		resolved := peerDNS.verify(t, ctx, boxCtx, endpoints[0].Addr())
 		// Use the routed answer for an independent exchange on the second
 		// listener. A matching record alone does not demonstrate delivery.
@@ -175,7 +178,8 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			!hostedPeerAssignment(resolved, "vless", "exit", true, peerDNS.name) {
 			t.Fatal("routed peer DNS reply did not reach the assigned listener")
 		}
-		routed.check(t, ctx, root, sender, resolved, peerDNS, ingress, true)
+		routed.check(t, ctx, root, sender, resolved, peerDNS, ingress, hostedNamed)
+		routed.verifyNumericDNS(t, ctx, boxCtx, root, sender, peerDNS, ingress)
 	})
 	// Capture live registration before cutting the control transport. The
 	// emergency timing interval already ended with the first verified echo.
@@ -190,7 +194,8 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
 		}
 		peerDNS.verifyAfterCut(t, ctx, boxCtx, endpoints[0].Addr())
-		if !routed.counts(root, 4) || hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 {
+		if !routed.counts(root, 6) || hostedDeliveryCount(root, 10) != 3 ||
+			hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 {
 			t.Fatal("managed route changed after VLESS closed")
 		}
 	})
@@ -266,7 +271,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 ||
 			!hostedProbe(ctx, direct, endpoints[0], 1) ||
 			hostedDeliveryCount(root, 1) != 2 || hostedDeliveryCount(root, 2) != 2 ||
-			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, 4) ||
+			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, 6) || hostedDeliveryCount(root, 10) != 3 ||
 			peerDNS.controls.Load() != 1 || peerDNS.unexpected.Load() != 0 {
 			t.Fatal("managed restart did not prove one fresh delivery with VLESS closed")
 		}
@@ -427,7 +432,7 @@ func runHostedReceiver(t *testing.T, role string) {
 		pairs = append(pairs, hostedRouted)
 	}
 	if role == "managed-router-peer" {
-		pairs = append(pairs, hostedNamed)
+		pairs = append(pairs, hostedNamed, hostedNumericPair)
 	}
 	for _, pair := range pairs {
 		// Independent endpoints on the same assigned SDK peer. Publish ready
@@ -466,6 +471,18 @@ func runHostedReceiver(t *testing.T, role string) {
 			return ready.Name != ""
 		})
 	}
+	if role == "managed-router-peer" {
+		listener, err := peer.ListenTCP(":" + strconv.Itoa(hostedNumericPort))
+		if err != nil {
+			t.Fatal("cannot open userspace overlay listener")
+		}
+		defer listener.Close()
+		_, port, err := net.SplitHostPort(listener.Addr().String())
+		if err != nil || port != strconv.Itoa(hostedNumericPort) || ready.Name == "" {
+			t.Fatal("invalid managed peer route")
+		}
+		go serveHostedNumericDNS(listener, ready.Name, overlayAddress)
+	}
 	raw, err := json.Marshal(ready)
 	if err != nil {
 		t.Fatal("cannot encode deterministic test endpoints")
@@ -487,7 +504,8 @@ func hostedEcho(listener net.Listener, label byte) {
 		if _, err := io.ReadFull(conn, nonce[:]); err == nil {
 			deliveries++
 			path := "endpoint." + strconv.Itoa(int(label)) + ".deliveries"
-			if os.WriteFile(path, []byte(strconv.Itoa(deliveries)), 0o600) == nil {
+			if os.WriteFile(path, []byte(strconv.Itoa(deliveries)), 0o600) == nil &&
+				(label != hostedNumericPair.tcpID || hostedNumericSender(conn.RemoteAddr())) {
 				_, _ = conn.Write(append([]byte{label}, nonce[:]...))
 			}
 		}

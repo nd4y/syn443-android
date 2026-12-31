@@ -13,6 +13,10 @@ ROSTER_ROOT = 'TestLocalServiceHonorsOriginalRosterLimit'
 ROSTER_CASES = ('target-retained', 'target-removed', 'oversized-tail')
 ROSTER_LEAVES = frozenset(f'{ROSTER_ROOT}/{case}' for case in ROSTER_CASES)
 MODULE_ROOTS = frozenset({
+    'TestRemoteDNSPreservesTransportLifecycle',
+    'TestRemoteDNSPublishesOnlyTUNAnswersAcrossAliases',
+    'TestRemoteDNSRejectsInterruptedAnswers',
+    'TestRemoteDNSRejectsMissingOrLocalOwner',
     'TestRegistrationAttemptLifecycle',
     'TestRegistrationAttemptCompatibility',
     'TestRegistrationAttemptRejectsDamagedRecord',
@@ -74,6 +78,11 @@ MODULE_ROOTS = frozenset({
     'TestReportViewBlockedSnapshotAndCancelledWorkerRetainAdmission',
 })
 BRIDGE_ROOTS = frozenset({
+    'TestManagedDNSOwnerRequiresExclusiveManagedPath',
+    'TestManagedDNSOwnerRejectsAmbiguousGraphs',
+    'TestManagedDNSOwnerBoundsNestedGroups',
+    'TestManagedDNSOwnerShadowsEarlierContexts',
+    'TestManagedDNSRemoteRegistryAcrossProtocols',
     'TestNetBirdAttemptedChecksCountOnlyCompletedPrefix',
     'TestNetBirdAttemptedChecksRequireCurrentConfirmedPath',
     'TestNetBirdAttemptedChecksStayOutOfOtherReports',
@@ -86,11 +95,12 @@ MAX_BYTES = 64 * 1024 * 1024
 def report_sources(root):
     module = '\n'.join((root / 'native/engine-netbird' / name).read_text(encoding='utf-8')
                        for name in ('dns_assignment_test.go', 'managed_dns_test.go', 'managed_transport_test.go',
-                                    'local_peer_service_test.go', 'managed_start_test.go',
+                                    'local_peer_service_test.go', 'managed_start_test.go', 'remote_dns_test.go',
                                     'registration_attempt_test.go', 'registration_recovery_test.go', 'report_echo_counts_test.go',
                                     'report_view_test.go', 'report_tcp_paths_test.go', 'proxy_paths_test.go'))
     bridge = '\n'.join((root / 'native/bridge' / name).read_text(encoding='utf-8')
-                       for name in ('netbird_view_test.go', 'route_attempted_checks_test.go'))
+                       for name in ('netbird_view_test.go', 'route_attempted_checks_test.go',
+                                    'managed_dns_owners_test.go', 'managed_dns_registry_test.go'))
     return module, bridge
 
 

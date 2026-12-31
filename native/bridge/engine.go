@@ -199,6 +199,7 @@ func newGuardedRuntime(config, routeSelection string, fd int32, protector Protec
 		cleanup()
 		return nil, errLeaseExpired
 	}
+	ctx = withManagedDNSOwners(ctx, options.Outbounds)
 	instance, err := box.New(box.Options{Options: options, Context: ctx})
 	if err != nil {
 		cleanup()

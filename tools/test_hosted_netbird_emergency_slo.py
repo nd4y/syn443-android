@@ -63,11 +63,18 @@ class HostedNetBirdEmergencySloTest(unittest.TestCase):
         self.assertIsNone(report["p95Ms"])
 
     def test_peer_dns_failures_expose_only_explicit_categories(self):
-        message = json.dumps({"Action": "output", "Test": CASES[2],
-                              "Output": "SDK peer DNS AAAA mismatch, opaque input"})
-        report, _, reasons = summarize([message], 1)
-        self.assertEqual(reasons, {"SDK peer DNS AAAA mismatch"})
-        self.assertNotIn("opaque input", json.dumps(report))
+        for category in (
+            'SDK peer DNS AAAA mismatch',
+            'managed numeric DNS exchange failed',
+            'managed numeric DNS assignment mismatch',
+            'managed numeric DNS withdrawal did not stop routing',
+            'managed numeric DNS route changed delivery counts',
+        ):
+            message = json.dumps({"Action": "output", "Test": CASES[2],
+                                  "Output": category + ", opaque input"})
+            report, _, reasons = summarize([message], 1)
+            self.assertEqual(reasons, {category})
+            self.assertNotIn("opaque input", json.dumps(report))
 
     def test_records_late_qualified_attempt_instead_of_discarding_it(self):
         report, _, _ = summarize(

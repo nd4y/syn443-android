@@ -169,6 +169,15 @@ func hostedLocalRouterProbe(t *testing.T, parent context.Context, r *Runtime, ip
 // Use the same numeric TUN challenge on the local and managed routers. The
 // caller reports failures in its own stage and never includes wire data.
 func hostedRouterChallenge(parent context.Context, router adapter.Router, ip netip.Addr, pair hostedRoutedPair, udp, deliver bool) string {
+	if deliver {
+		return hostedRouterExchange(parent, router, ip, pair, udp, nil)
+	}
+	return hostedRouterExchange(parent, router, ip, pair, udp, rule.IsRejected)
+}
+
+// A withdrawn managed DNS assignment is dropped before rule matching.
+// Keep that exact error separate from the existing explicit reject rule.
+func hostedRouterExchange(parent context.Context, router adapter.Router, ip netip.Addr, pair hostedRoutedPair, udp bool, reject func(error) bool) string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	client, inbound := net.Pipe()
@@ -202,12 +211,12 @@ func hostedRouterChallenge(parent context.Context, router adapter.Router, ip net
 		return "local router challenge unavailable"
 	}
 	n, err := client.Write(nonce[:])
-	if !deliver {
+	if reject != nil {
 		// The graph has no sniff step. Even a failed dial or a timeout is
-		// insufficient: no bytes may be consumed and the rule must reject.
+		// insufficient: no bytes may be consumed and the cause must match.
 		select {
 		case closed := <-done:
-			if n != 0 || err == nil || !rule.IsRejected(closed) || ctx.Err() != nil {
+			if n != 0 || err == nil || !reject(closed) || ctx.Err() != nil {
 				return "cold IP was not rejected by local router"
 			}
 		case <-ctx.Done():
