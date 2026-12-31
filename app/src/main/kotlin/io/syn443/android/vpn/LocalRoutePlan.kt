@@ -69,6 +69,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
     private val home = linkedSetOf<String>()
     private val networks = linkedMapOf<String, String>()
     private var mesh: String? = null
+    private var tlsDnsSafe = false
     val hasApplications: Boolean get() = applications.isNotEmpty()
     val hasHome: Boolean get() = home.isNotEmpty()
     val overlayTags: Set<String> = validate()
@@ -174,7 +175,8 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         require(hasHome || proof == null)
         if (mesh != null) checkMesh(branches.getValue(checkNotNull(mesh)), nbRules)
         else require(nbRules.isEmpty())
-        LocalOrderedDns.validate(dns, branches, ruleSets, home)
+        tlsDnsSafe = LocalOrderedDns.validate(dns, branches, ruleSets, home)
+        require(homeMode != "tls" || tlsDnsSafe)
         // Validate both transports, every group member and DNS bootstrap, even if the device is offline.
         val wifi = TransportPaths.validateLocalRoutes(project(false))
         if (mesh != null) TransportPaths.validateLocalRoutes(project(true))
@@ -494,7 +496,8 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             .apply {
                 if (subscriptions.isNotEmpty()) put("vlessTotal", vlessTotal).put("vlessCovered", covered)
             }
-            .put("tlsAvailable", proof != null).put("hasHome", hasHome)
+            .put("tlsAvailable", proof != null && tlsDnsSafe).put("hasHome", hasHome)
+            .apply { if (proof != null && !tlsDnsSafe) put("tlsDnsConflict", true) }
             .put("routes", rules.length()).put("dnsRules", dns.getJSONArray("rules").length())
             .put("applications", applications.values.flatten().distinct().size)
             .apply { if (peerService != null) put("peerService", true) }

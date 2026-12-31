@@ -20,10 +20,12 @@ internal object LocalOrderedDns {
     private val strategies = setOf("ipv4_only", "ipv6_only", "prefer_ipv4", "prefer_ipv6", "as_is")
     private val matchers = setOf("domain", "domain_suffix", "outbound", "rule_set")
 
+    /** Validate the source and report whether removing Wi-Fi predicates for
+     * an unverified home network keeps every declared NetBird name private. */
     fun validate(
         dns: JSONObject, outbounds: Map<String, JSONObject>, ruleSets: Set<String>, homeSsids: Set<String>,
-    ) {
-        try {
+    ): Boolean {
+        return try {
             checkDocument(dns, outbounds, ruleSets, homeSsids)
         } catch (_: Exception) {
             // JSON and URI exceptions may include private names or provider paths.
@@ -33,7 +35,7 @@ internal object LocalOrderedDns {
 
     private fun checkDocument(
         dns: JSONObject, outbounds: Map<String, JSONObject>, ruleSets: Set<String>, homeSsids: Set<String>,
-    ) {
+    ): Boolean {
         dns.fields("final", "independent_cache", "reverse_mapping", "rules", "servers")
         require(dns.flag("independent_cache") && dns.flag("reverse_mapping"))
         require(dns.toString().toByteArray().size <= LocalRouteDocument.LIMIT)
@@ -156,7 +158,7 @@ internal object LocalOrderedDns {
             }
             order?.add(server in netBirdTags, kind, values, scope)
         }
-        order?.validate()
+        return order?.validate(dns.text("final") in netBirdTags) ?: true
     }
 
     private fun outbound(
@@ -225,8 +227,9 @@ private class NetBirdDnsOrder {
         }
     }
 
-    fun validate() {
-        if (privateRules.isEmpty) return
+    fun validate(privateFinal: Boolean): Boolean {
+        if (privateRules.isEmpty) return true
+        var protectedWithoutWifi = true
         // Bit zero covers mobile, unknown SSIDs and networks without Wi-Fi exceptions.
         allNetworks.set(0, networks.size + 1)
         for ((key, name) in names) {
@@ -238,16 +241,19 @@ private class NetBirdDnsOrder {
                 names[key.substring(dot + 1)]?.let { inherited.or(it.children) }
                 dot = key.indexOf('.', dot + 1)
             }
-            checkMatches(inherited, name.apex)
-            checkMatches(inherited, name.children)
+            // Always validate both matches, even after finding an unsafe
+            // projection. A shadowed source rule still rejects the document.
+            if (!checkMatches(inherited, name.apex, privateFinal)) protectedWithoutWifi = false
+            if (!checkMatches(inherited, name.children, privateFinal)) protectedWithoutWifi = false
         }
+        return protectedWithoutWifi
     }
 
-    private fun checkMatches(inherited: BitSet, local: BitSet) {
+    private fun checkMatches(inherited: BitSet, local: BitSet, privateFinal: Boolean): Boolean {
         val matches = BitSet()
         matches.or(inherited)
         matches.or(local)
-        if (!matches.intersects(privateRules)) return
+        if (!matches.intersects(privateRules)) return true
         // In reverse order each earlier match replaces the first possible answer
         // only on its own SSIDs. At most 256 rules, regardless of list lengths.
         val declared = BitSet()
@@ -264,5 +270,9 @@ private class NetBirdDnsOrder {
             index = matches.previousSetBit(index - 1)
         }
         require(!intercepted.intersects(declared))
+        // Bit zero contains exactly the unconditional rules retained while
+        // home proof is pending or absent. A public rule (including one with
+        // an opaque matcher) can intercept even a private final resolver.
+        return !intercepted[0] && (declared[0] || privateFinal)
     }
 }

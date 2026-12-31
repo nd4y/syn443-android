@@ -490,12 +490,15 @@ internal fun LocalRouteControls(
                     LocalMeshRegistration(snapshot.opt("meshEnrolled") == true)
                 }
                 LocalNetworkPermission(current && !busy)
+                fun ownsHomeMode() = current && inView() && currentOwner === routeOwner && state === snapshot
                 LocalHomeMode(snapshot, writable) { mode ->
-                    if (writable) runOnce {
-                        val reply = withContext(Dispatchers.IO) {
-                            call("home", Bundle().apply { putString("digest", digest); putString("mode", mode) })
-                        }
-                        completed(reply, "Способ определения домашней сети сохранён.")
+                    if (writable) runOnce(::ownsHomeMode) {
+                        val reply = routeRequest("home", Bundle().apply {
+                            putString("digest", digest)
+                            putString("mode", mode)
+                        })
+                        currentCoroutineContext().ensureActive()
+                        if (ownsHomeMode()) completed(reply, "Способ определения домашней сети сохранён.")
                     }
                 }
                 val live = current && desiredOn && engineActive && snapshot.opt("active") == true
@@ -1354,7 +1357,12 @@ private fun LocalHomeMode(state: JSONObject, writable: Boolean, choose: (String)
     val background = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { version++ }
     Text("Домашняя сеть", style = MaterialTheme.typography.titleMediumEmphasized)
     Text(if (mode == "ssid") "Определение по имени Wi-Fi" else "Проверка домашнего сервера по TLS")
-    if (mode == "ssid" && state.opt("tlsAvailable") == true) {
+    if (mode == "ssid" && state.opt("tlsDnsConflict") == true) {
+        Text("Для проверки по TLS добавьте правило DNS для имён NetBird без условия по Wi-Fi. " +
+            "В этом правиле выберите DNS NetBird. " +
+            "Иначе до подтверждения сети эти запросы могут уйти внешнему серверу.",
+            Modifier.testTag("local-routes-tls-dns-conflict"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else if (mode == "ssid" && state.opt("tlsAvailable") == true) {
         TextButton(onClick = { choose("tls") }, enabled = writable, shapes = ButtonDefaults.shapes(),
             modifier = Modifier.testTag("local-routes-tls")) { Text("Перейти на проверку по TLS") }
     }
