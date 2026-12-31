@@ -139,18 +139,24 @@ class TunnelService : VpnService() {
         trialController.get() === controller && controller.service === this && !destroyed &&
             LifecycleAccess.controllerAttached(this)
 
-    internal fun reserveTrialController(generation: Long): LocalTrialServiceRun.Controller? {
+    internal fun reserveTrialController(
+        generation: Long, progress: LocalTrialProgress? = null,
+    ): LocalTrialServiceRun.Controller? {
         if (!trialWorker() || generation < 0L || destroyed || !LifecycleAccess.controllerAttached(this) ||
             !Recovery.current(store.checkpoint(), generation)) return null
-        val owner = LocalTrialServiceRun.Controller(this, generation)
+        val owner = LocalTrialServiceRun.Controller(this, generation, progress)
         if (!trialController.compareAndSet(null, owner)) return null
         if (trialControllerAttached(owner)) return owner
         releaseTrialController(owner)
         return null
     }
 
-    internal fun releaseTrialController(controller: LocalTrialServiceRun.Controller) =
-        trialController.compareAndSet(controller, null)
+    internal fun releaseTrialController(controller: LocalTrialServiceRun.Controller): Boolean {
+        if (!trialController.compareAndSet(controller, null)) return false
+        // Closing without positive baseline evidence cannot report success.
+        controller.progress?.advance(LocalTrialProgress.State.UNVERIFIED)
+        return true
+    }
 
     internal fun localTrialPoint(
         controller: LocalTrialServiceRun.Controller, deadlineMs: Long,
@@ -948,15 +954,9 @@ class TunnelService : VpnService() {
 
         if (!current() || !budget.awaitInitial(minOf(1_000L, deadline - SystemClock.elapsedRealtime())) ||
             !confirmed()) return null
-        val now = SystemClock.elapsedRealtime()
-        val admission = java.util.concurrent.CompletableFuture<AdaptiveStartAdmission.Result>()
-        if (!budget.canStart(now, routine = false) || !current() ||
-            !budget.request(now, routine = false) { admission.complete(it) }) return null
-        val outcome = awaitTrial(admission, deadline) ?: return null
-        val at = SystemClock.elapsedRealtime()
-        val latestStartMs = minOf(outcome.latestStartMs, deadline - 1L, at + io.syn443.decision.AdaptiveProbeBudget.MAX_HANDOFF_MS)
-        if (!outcome.allowed || outcome.observedAtMs < now || at !in outcome.observedAtMs..latestStartMs ||
-            !TrialServiceHost.validWindow(at, deadline, latestStartMs) || !current()) return null
+        val latestStartMs = LocalTrialProbeAdmission.reserve(
+            budget, request.startedMs, deadline, ::current, ::confirmed, ::awaitTrial,
+        ) ?: return null
 
         return TrialCheckGrant(latestStartMs, ::current, ::confirmed)
     }
@@ -2003,10 +2003,10 @@ class TunnelService : VpnService() {
      * delivery. A queued handoff is not a successful connection. */
     internal fun acceptLocalTrial(
         generation: Long, admin: AdminTrialAccess, prepared: LocalTrialPrepared,
-        input: ParcelFileDescriptor, confirmed: Boolean,
+        input: ParcelFileDescriptor, confirmed: Boolean, progress: LocalTrialProgress,
     ): Boolean {
         if (!confirmed || !trialWorker() || LifecycleAccess.localRouteOwner(generation) !== this) return false
-        val owner = reserveTrialController(generation) ?: return false
+        val owner = reserveTrialController(generation, progress) ?: return false
         var live: LocalTrialServiceRun? = null
         var posted = false
         try {
@@ -2223,6 +2223,7 @@ class TunnelService : VpnService() {
 
         private fun waitForRestore() {
             temporary?.close()
+            owner.progress?.advance(LocalTrialProgress.State.RESTORING)
             step = TrialStep.WAIT_RESTORE
             expected = null
             sent = false
@@ -2273,6 +2274,13 @@ class TunnelService : VpnService() {
                 retire(false)
             }
         }
+
+        fun permitsBaselineStart(receipt: DispatchReceipt, lease: Long): Boolean =
+            LocalTrialRestoreDispatch.allowed(session.lastObservationMs, window.restoreDeadlineMs, lease, {
+                step == TrialStep.RESTORING && sent && !busy && !hostReady &&
+                    expected === receipt && runningConfigHash == baseline && livePath() &&
+                    !store.read().optBoolean("resumeRequired") && OsIntentGate.allowed(this@TunnelService, store)
+            }, ::currentTime)
 
         fun permitsBaselineBind() = step == TrialStep.RESTORING && expected == null && !busy &&
             currentTime() < window.restoreDeadlineMs && intended()
@@ -2363,9 +2371,13 @@ class TunnelService : VpnService() {
             when (step) {
                 TrialStep.TEMPORARY -> {
                     val run = checkNotNull(temporary)
+                    owner.progress?.advance(LocalTrialProgress.State.CHECKING_ROUTE)
                     launch({ session.checkRunning(receipt, this@TunnelService, run::live) }) { passed ->
                         if (!passed || !run.live() || !livePath()) retire(false)
-                        else nextObservation = currentTime() + 1_000L
+                        else {
+                            owner.progress?.advance(LocalTrialProgress.State.ROUTE_VERIFIED)
+                            nextObservation = currentTime() + 1_000L
+                        }
                     }
                 }
                 TrialStep.RESTORING -> launch({ session.ready(receipt) }) { proof ->
@@ -2404,6 +2416,7 @@ class TunnelService : VpnService() {
             }
             check(healthJob == null && step == TrialStep.RESTORING && samePath())
             step = TrialStep.CHECKING
+            owner.progress?.advance(LocalTrialProgress.State.CHECKING_BASELINE)
             val job = PolicyChecks(synthetic = false, retryClosedHandshake = true)
             healthJob = job
             val accepted = RequiredProbeDispatch.submit(LoginController.get(this@TunnelService).admission, checks) {
@@ -2432,6 +2445,7 @@ class TunnelService : VpnService() {
 
         private fun restored() {
             val id = checkNotNull(token)
+            owner.progress?.advance(LocalTrialProgress.State.RESTORED)
             finish()
             // Only a new ordinary probe may publish a healthy connection.
             ready = true
@@ -3170,6 +3184,8 @@ class TunnelService : VpnService() {
                 check(verifiedPid())
                 nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)
                 check(verifiedPid())
+                // Owner persistence and the final identity check can block the handler.
+                if (trialMove?.permitsBaselineStart(dispatch, deadline) == false) return@effectCurrent
                 checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
                     session, underlay.name, underlay.index, deadline, generation, startNetworkEpoch,
                     localRouteSession && deadline == 0L && !policies.managed(), platform)
@@ -4002,7 +4018,7 @@ class TunnelService : VpnService() {
         LoginController.get(this).cancelOptionalNetworkWork()
         finalTcpRecheck.pathChanged()
         destroyed = true; token = null; ready = false
-        trialController.set(null)
+        trialController.getAndSet(null)?.progress?.advance(LocalTrialProgress.State.UNVERIFIED)
         admittedTrial.getAndSet(null)?.close()
         trialMove?.temporary?.close()
         trialMove = null

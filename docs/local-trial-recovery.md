@@ -175,8 +175,11 @@ and the exact installed service identity. Engine API 8 introduced a private Bind
 handle to the existing VPN process. The service rechecks the signed baseline,
 the live dispatch receipt, the same validated network and the same lease.
 The worker may wait up to one second for the first durable budget read.
-This does not extend the request or authorize a retry. The native start
-also expires within one second of the durable reservation.
+Three checks can share the same spacing limit. The worker can wait up to
+seven seconds for the read-only preview to allow a start. It checks the
+owner and original deadline on every wake and the assignment again before
+the one durable reservation. It cannot retry a refusal or extend the request.
+The native start also expires within one second of the reservation.
 
 A single successful read consumes the reply. Cancellation, client death or a
 stale owner discards it. A blocked exchange and its cancellation must both
@@ -231,6 +234,20 @@ a second one-use pipe and repeats service eligibility and local authority
 checks. The review control cannot submit the confirmation or publish an
 edit. Losing the foreground closes both pipes. An accepted handoff is a
 request to the service, never a successful connection or proof of recovery.
+
+A confirmed visit can observe the service stage over a same-UID read. The
+read requires the original Binder, generation, unlocked phone and active
+session. It carries a closed integer code and no route, token or account.
+Only the prefix of this visit before the earlier of review expiry and the
+restoration cutoff can display progress. It grants no launch or publication
+rights. Stop, background and focus loss continue to retire the foreground.
+
+Candidate proof, the return attempt and the mandatory HTTPS checks of the
+restored policy are separate stages. A late observation cannot override a
+terminal outcome. After recording the native owner, the service checks
+identity, intent, lease, the original deadline and one-second freshness
+again before dispatching a restored engine. A verified return records the
+required probes only. Normal health checks still determine online state.
 
 ## A hard stop in the engine process
 

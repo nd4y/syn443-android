@@ -16,6 +16,7 @@ import io.syn443.android.admin.*
 import io.syn443.android.vpn.AdminEditorCoordinator.Command
 import io.syn443.android.vpn.AdminEditorCoordinator.Kind
 import io.syn443.android.vpn.AdminTrialReply
+import io.syn443.android.vpn.LocalTrialProgress.State as TrialProgress
 import io.syn443.identity.Identity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -39,6 +40,12 @@ class AdminTrialRouteTest {
         val returned = CompletableDeferred<Unit>()
     }
 
+    private class Reading {
+        val requested = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<TrialProgress?>()
+        val returned = CompletableDeferred<Unit>()
+    }
+
     private class Bridge(private val offers: Boolean) : AdminUiBridge {
         val device = "synthetic-device"
         val now = AtomicLong(SystemClock.elapsedRealtime())
@@ -47,6 +54,10 @@ class AdminTrialRouteTest {
         val commands = CopyOnWriteArrayList<Kind>()
         val calls = CopyOnWriteArrayList<Call>()
         val confirmations = CopyOnWriteArrayList<Call>()
+        val progressReads = AtomicInteger()
+        @Volatile var readings = emptyList<Reading>()
+        @Volatile var trialMs = 60_000L
+        @Volatile var restoreMs = 120_000L
         private var previews = 0
 
         override suspend fun status(): AdminUiStatus {
@@ -98,7 +109,7 @@ class AdminTrialRouteTest {
             if (!offers) return super<AdminUiBridge>.reviewLocalTrial(generation, review, owner)
             if (!checkLocalTrial(generation, review, owner)) return AdminTrialReply.checked(false)
             val at = now.get()
-            return AdminTrialReply.offer(at, at + 60_000L, at + 120_000L)
+            return AdminTrialReply.offer(at, at + trialMs, at + restoreMs)
         }
 
         override suspend fun confirmLocalTrial(
@@ -111,6 +122,21 @@ class AdminTrialRouteTest {
                 call.answer.await()
             } finally {
                 call.returned.complete(Unit)
+            }
+        }
+
+        override suspend fun trialProgress(generation: Long, owner: AdvisoryScreen): TrialProgress? {
+            assertTrue(offers && owner.active)
+            val submitted = confirmations.single()
+            assertTrue(submitted.returned.isCompleted)
+            assertSame(submitted.screen, owner)
+            assertEquals(submitted.generation, generation)
+            val read = readings.getOrNull(progressReads.getAndIncrement()) ?: return null
+            assertTrue(read.requested.complete(Unit))
+            return try {
+                withContext(NonCancellable) { read.answer.await() }
+            } finally {
+                read.returned.complete(Unit)
             }
         }
 
@@ -217,6 +243,159 @@ class AdminTrialRouteTest {
         } finally { call.answer.complete(false) }
     }
 
+    private fun progressVisit(
+        count: Int, trialMs: Long = 60_000L, restoreMs: Long = 120_000L, inspect: (Bridge, Call) -> Unit,
+    ) {
+        val bridge = content(offers = true)
+        bridge.readings = List(count) { Reading() }
+        bridge.trialMs = trialMs
+        bridge.restoreMs = restoreMs
+        try {
+            open(bridge)
+            val review = offered(bridge)
+            assertEquals(0, bridge.progressReads.get())
+            confirm(bridge, review, accepted = true)
+            inspect(bridge, review)
+            assertEquals(1, bridge.confirmations.size)
+            assertEquals(listOf(Kind.OPEN, Kind.PREVIEW), bridge.commands.toList())
+        } finally {
+            bridge.readings.forEach { it.answer.complete(null) }
+        }
+    }
+
+    private fun pending(bridge: Bridge, index: Int): Reading {
+        val read = bridge.readings[index]
+        compose.mainClock.advanceTimeBy(800L)
+        compose.waitUntil(10_000L) { read.requested.isCompleted }
+        assertEquals(index + 1, bridge.progressReads.get())
+        assertFalse(read.returned.isCompleted)
+        return read
+    }
+
+    private fun reply(read: Reading, state: TrialProgress?) {
+        assertTrue(read.answer.complete(state))
+        compose.waitUntil(10_000L) { read.returned.isCompleted }
+        compose.waitForIdle()
+    }
+
+    private fun exitResult(bridge: Bridge, review: Call) {
+        assertTrue(review.screen.active)
+        item("editor-full-comparison", false).assertIsNotEnabled()
+        item("editor-publish", false).assertIsNotEnabled()
+        val exit = item("editor-trial-return", true).assertTextEquals("Вернуться к редактированию")
+        compose.onNodeWithTag("editor-trial-stop").assertDoesNotExist()
+        compose.onNodeWithTag("editor-trial-open").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(2_000L)
+        assertEquals(bridge.readings.size, bridge.progressReads.get())
+        exit.performClick()
+        item("editor-preview", true).assertIsEnabled()
+        assertFalse(review.screen.active)
+        compose.onNodeWithTag("editor-trial-status").assertDoesNotExist()
+        compose.onNodeWithTag("editor-publish").assertDoesNotExist()
+    }
+
+    @Test fun trialProgressRestoresAcrossFirstDeadlineWithoutPublishing() = progressVisit(6) { bridge, review ->
+        reply(pending(bridge, 0), TrialProgress.QUEUED)
+        item("editor-trial-status").assertTextContains("Ожидаем переключения", substring = true)
+        reply(pending(bridge, 1), TrialProgress.CHECKING_ROUTE)
+        item("editor-trial-status").assertTextContains("Проверяем доступ к панели", substring = true)
+        reply(pending(bridge, 2), TrialProgress.ROUTE_VERIFIED)
+        item("editor-trial-status").assertTextContains("Панель ответила через временный маршрут", substring = true)
+        val restoring = pending(bridge, 3)
+        bridge.now.addAndGet(bridge.trialMs)
+        reply(restoring, TrialProgress.RESTORING)
+        item("editor-trial-status").assertTextEquals("Возвращаем прежний маршрут VPN.")
+        assertTrue(review.screen.active)
+        item("editor-trial-stop", true).assertIsEnabled()
+        reply(pending(bridge, 4), TrialProgress.CHECKING_BASELINE)
+        item("editor-trial-status").assertTextEquals("Проверяем прежний маршрут VPN по HTTPS.")
+        reply(pending(bridge, 5), TrialProgress.RESTORED)
+        item("editor-trial-status").assertTextEquals(
+            "Обязательные HTTPS-проверки прежнего маршрута прошли успешно. Изменения не опубликованы.")
+        exitResult(bridge, review)
+    }
+
+    @Test fun trialProgressShowsUnverifiedAndStopsPolling() = progressVisit(3) { bridge, review ->
+        reply(pending(bridge, 0), TrialProgress.CHECKING_BASELINE)
+        reply(pending(bridge, 1), null)
+        item("editor-trial-status").assertTextEquals("Проверяем прежний маршрут VPN по HTTPS.")
+        item("editor-trial-stop", true).assertIsEnabled()
+        reply(pending(bridge, 2), TrialProgress.UNVERIFIED)
+        item("editor-trial-status").assertTextEquals(
+            "Восстановление прежнего маршрута не подтверждено. Проверьте состояние VPN.")
+        exitResult(bridge, review)
+    }
+
+    @Test fun trialProgressRejectsLateReplyAfterFocusLoss() = progressVisit(1) { bridge, review ->
+        val reading = pending(bridge, 0)
+        compose.runOnIdle { overlay.value = true }
+        compose.waitUntil(5_000L) { !compose.activity.hasWindowFocus() && !review.screen.active }
+        assertEquals(Lifecycle.State.RESUMED, compose.activityRule.scenario.state)
+        compose.onNodeWithText("Другое окно").assertIsDisplayed()
+        compose.runOnIdle { overlay.value = false }
+        compose.waitUntil(5_000L) { compose.activity.hasWindowFocus() }
+        reply(reading, TrialProgress.RESTORED)
+        item("editor-preview", true).assertIsEnabled()
+        compose.onNodeWithTag("editor-trial-status").assertDoesNotExist()
+        compose.onNodeWithTag("editor-trial-return").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(2_000L)
+        assertEquals(1, bridge.progressReads.get())
+        assertFalse(review.screen.active)
+    }
+
+    private fun expireReading(bridge: Bridge, review: Call, cutoff: Long) {
+        val reading = pending(bridge, 0)
+        bridge.now.set(cutoff)
+        reply(reading, TrialProgress.RESTORED)
+        item("editor-preview", true).assertIsEnabled()
+        assertFalse(review.screen.active)
+        assertEquals(1, bridge.progressReads.get())
+        compose.onNodeWithTag("editor-trial-return").assertDoesNotExist()
+        compose.onNodeWithTag("editor-trial-status").assertDoesNotExist()
+    }
+
+    @Test fun trialProgressExpiresAtOriginalReviewAndRejectsLateSuccess() = progressVisit(1) { bridge, review ->
+        assertTrue(review.source.reviewDeadlineElapsed < bridge.now.get() + bridge.restoreMs)
+        expireReading(bridge, review, review.source.reviewDeadlineElapsed)
+    }
+
+    @Test fun trialProgressExpiresAtEarlierRestoreCutoff() = progressVisit(1, 30_000L, 80_000L) { bridge, review ->
+        val cutoff = bridge.now.get() + bridge.restoreMs
+        assertTrue(cutoff < review.source.reviewDeadlineElapsed)
+        expireReading(bridge, review, cutoff)
+    }
+
+    @Test fun trialProgressRejectsChangedGeneration() = progressVisit(1) { bridge, review ->
+        val reading = pending(bridge, 0)
+        bridge.generation++
+        reply(reading, TrialProgress.RESTORED)
+        item("admin-login", true).assertIsDisplayed()
+        assertFalse(review.screen.active)
+        assertEquals(1, bridge.progressReads.get())
+        compose.onNodeWithTag("editor-content").assertDoesNotExist()
+    }
+
+    @Test fun trialProgressDoesNotExtendALateConfirmation() {
+        val bridge = content(offers = true)
+        open(bridge)
+        val review = offered(bridge)
+        prompt(bridge, review).performClick()
+        compose.waitUntil(10_000L) { bridge.confirmations.isNotEmpty() }
+        val call = bridge.confirmations.single()
+        try {
+            assertTrue(call.screen.active)
+            bridge.now.addAndGet(bridge.trialMs)
+            assertTrue(call.answer.complete(true))
+            compose.waitUntil(10_000L) { call.returned.isCompleted && !call.screen.active }
+            item("editor-preview", true).assertIsEnabled()
+            compose.mainClock.advanceTimeBy(2_000L)
+            assertEquals(0, bridge.progressReads.get())
+            compose.onNodeWithTag("editor-trial-status").assertDoesNotExist()
+            compose.onNodeWithTag("editor-trial-return").assertDoesNotExist()
+            assertEquals(listOf(Kind.OPEN, Kind.PREVIEW), bridge.commands.toList())
+        } finally { call.answer.complete(false) }
+    }
+
     @Test fun trialRouteExplicitConfirmationKeepsSameOwnerUntilStop() {
         val bridge = content(offers = true)
         open(bridge)
@@ -278,6 +457,45 @@ class AdminTrialRouteTest {
             assertTrue(bridge.confirmations.isEmpty())
             assertEquals(listOf(Kind.OPEN, Kind.PREVIEW), bridge.commands.toList())
         } finally { call.answer.complete(false) }
+    }
+
+    @Test fun trialRouteRevokesOfferWhenPublicationDialogLosesFocus() {
+        val bridge = content(offers = true)
+        open(bridge)
+        val review = offered(bridge)
+        fun openPublication() {
+            compose.waitUntil(5_000L) { compose.activity.hasWindowFocus() }
+            item("editor-trial-open", true).assertIsDisplayed()
+            item("editor-publish", true).performClick()
+            compose.waitUntil(5_000L) {
+                !compose.activity.hasWindowFocus() &&
+                    compose.onAllNodes(hasTestTag("editor-confirm-publish") and isEnabled()).fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithTag("editor-confirm-dialog").assertIsDisplayed()
+            compose.onNodeWithTag("editor-trial-dialog").assertDoesNotExist()
+            assertTrue(review.screen.active)
+        }
+
+        openPublication()
+        compose.onNodeWithTag("editor-confirm-cancel").performClick()
+        compose.onNodeWithTag("editor-confirm-dialog").assertDoesNotExist()
+        openPublication()
+        compose.runOnIdle { overlay.value = true }
+        compose.waitUntil(5_000L) {
+            !review.screen.active && compose.onAllNodesWithTag("editor-confirm-dialog").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithText("Другое окно").assertIsDisplayed()
+        assertEquals(Lifecycle.State.RESUMED, compose.activityRule.scenario.state)
+        compose.runOnIdle { overlay.value = false }
+        compose.waitUntil(5_000L) { compose.activity.hasWindowFocus() }
+        item("editor-preview", true).assertIsEnabled()
+        compose.onNodeWithTag("editor-confirm-dialog").assertDoesNotExist()
+        compose.onNodeWithTag("editor-trial-open").assertDoesNotExist()
+        compose.onNodeWithTag("editor-trial-status").assertDoesNotExist()
+        assertFalse(review.screen.active)
+        assertEquals(1, bridge.calls.size)
+        assertTrue(bridge.confirmations.isEmpty())
+        assertEquals(listOf(Kind.OPEN, Kind.PREVIEW), bridge.commands.toList())
     }
 
     @Test fun trialRouteRevokesUnconfirmedOfferAcrossFocusLossAndPause() {

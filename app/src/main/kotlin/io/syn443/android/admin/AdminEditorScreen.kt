@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.syn443.android.vpn.LocalTrialProgress.State as TrialProgress
 import io.syn443.identity.AdminDnsStrategy
 import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.delay
@@ -44,6 +45,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                                promotionSealBinding:String="",
                                trialStatus: AdminTrialStatus = AdminTrialStatus.HIDDEN,
                                trialOffer: AdminTrialOffer? = null,
+                               trialProgress: TrialProgress? = null,
                                endTrialVisit: () -> Unit = {}) {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
@@ -89,6 +91,8 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     SideEffect { pendingCheck.value = checkDraft }
     LaunchedEffect(model.operationBinding,model.canSeal,model.busy) {if(model.canSeal && !model.busy)sealSubmitted=false}
     val trialRunning = trialStatus == AdminTrialStatus.SUBMITTING || trialStatus == AdminTrialStatus.SUBMITTED
+    val trialFinished = trialStatus == AdminTrialStatus.SUBMITTED && trialProgress?.terminal == true
+    val latestFinished by rememberUpdatedState(trialFinished)
     val activeBusy = editorBusy(model) || trialRunning
     val editable=editorEditable(model) && !activeBusy && pages.isNotEmpty()
     // A lost reply alone cannot authorize sealing. Only the separate outcome
@@ -206,7 +210,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             }
             Text(phase, Modifier.testTag("editor-phase"))
         }
-        if(activeBusy)item {LinearProgressIndicator(Modifier.fillMaxWidth().testTag("editor-progress"))}
+        if(activeBusy && !trialFinished)item {LinearProgressIndicator(Modifier.fillMaxWidth().testTag("editor-progress"))}
         if(model.error.isNotEmpty() || localError.isNotEmpty())item {
             val code = localError.ifEmpty { model.error }
             val message = if (conflictWithoutCopy && code in setOf("CONFLICT", "CONFIGURATION_CONFLICT", "COMPARISON_STALE"))
@@ -379,22 +383,32 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                     AdminTrialStatus.VERIFIED -> "Панель ответила через предложенный маршрут. Маршрут не применён, изменения не опубликованы."
                     AdminTrialStatus.FAILED -> "Не удалось подтвердить доступ к панели. Для повтора проверьте предложение заново."
                     AdminTrialStatus.SUBMITTING -> "Передаём запрос на временное переключение VPN…"
-                    AdminTrialStatus.SUBMITTED -> "Запрос на пробу принят. Не закрывайте экран. Восстановление ещё не подтверждено."
+                    AdminTrialStatus.SUBMITTED -> when (trialProgress) {
+                        null -> "Запрос на пробу принят. Не закрывайте экран. Восстановление ещё не подтверждено."
+                        TrialProgress.QUEUED -> "Запрос на пробу принят. Ожидаем переключения маршрута VPN."
+                        TrialProgress.CHECKING_ROUTE -> "Проверяем доступ к панели через временный маршрут VPN."
+                        TrialProgress.ROUTE_VERIFIED -> "Панель ответила через временный маршрут. Проба продолжается."
+                        TrialProgress.RESTORING -> "Возвращаем прежний маршрут VPN."
+                        TrialProgress.CHECKING_BASELINE -> "Проверяем прежний маршрут VPN по HTTPS."
+                        TrialProgress.RESTORED -> "Обязательные HTTPS-проверки прежнего маршрута прошли успешно. Изменения не опубликованы."
+                        TrialProgress.UNVERIFIED -> "Восстановление прежнего маршрута не подтверждено. Проверьте состояние VPN."
+                    }
                     AdminTrialStatus.REJECTED -> "Запуск пробы не подтверждён. Проверьте состояние VPN перед повтором."
                     else -> null
                 }
                 if (status != null) item {
                     Text(status, Modifier.testTag("editor-trial-status").semantics { liveRegion = LiveRegionMode.Polite },
-                        color = if (trialStatus == AdminTrialStatus.FAILED || trialStatus == AdminTrialStatus.REJECTED)
+                        color = if (trialStatus == AdminTrialStatus.FAILED || trialStatus == AdminTrialStatus.REJECTED ||
+                            trialFinished && trialProgress == TrialProgress.UNVERIFIED)
                             MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurface)
                 }
             }
-            if (trialStatus == AdminTrialStatus.SUBMITTED || trialStatus == AdminTrialStatus.SUBMITTING) item {
+            if (trialRunning) item {
                 FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = {
-                    if (latestModel === model && latestTrial == trialStatus) leaveTrial()
-                }, modifier = Modifier.fillMaxWidth().testTag("editor-trial-stop")) {
-                    Text("Завершить пробу и вернуться к прежнему маршруту")
+                    if (latestModel === model && latestTrial == trialStatus && latestFinished == trialFinished) leaveTrial()
+                }, modifier = Modifier.fillMaxWidth().testTag(if (trialFinished) "editor-trial-return" else "editor-trial-stop")) {
+                    Text(if (trialFinished) "Вернуться к редактированию" else "Завершить пробу и вернуться к прежнему маршруту")
                 }
             }
             if (askForTrial != null) item {
@@ -541,14 +555,28 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Изменения",style=MaterialTheme.typography.titleSmall)
                 if(current.diffSummaries.isEmpty())Text("Краткое описание отсутствует; сверяйте полное предложение.")
                 current.diffSummaries.forEachIndexed {index,text->Text(text,Modifier.testTag("editor-confirm-diff-$index"))}
-            }},confirmButton={Button(shapes = ButtonDefaults.shapes(), onClick={
-                if (confirmation === captured) {
-                    val latest=latestModel;val now=latestElapsed()
-                    val allowed=publishAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
-                    confirmation=null
-                    if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
+            }},confirmButton={
+                // Publication owns the focused window until dismissed. A further
+                // transfer of focus must still revoke the outstanding trial offer.
+                val dialog = androidx.compose.ui.platform.LocalView.current
+                val watching = consent != null && trialStatus == AdminTrialStatus.VERIFIED
+                val focused = !watching || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+                if (watching) WatchTrialFocus(dialog) {
+                    if (confirmation === captured && latestConsent === consent) {
+                        confirmation = null
+                        leaveTrial()
+                    }
                 }
-            },enabled=valid,modifier=Modifier.testTag("editor-confirm-publish")) {Text("Опубликовать желаемую конфигурацию")}},
+                Button(shapes = ButtonDefaults.shapes(), onClick={
+                    if (confirmation === captured) {
+                        val latest=latestModel;val now=latestElapsed()
+                        val allowed=publishAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding &&
+                            captured.deadline==latest.reviewDeadlineElapsed && (!watching || latestConsent === consent && dialog.hasWindowFocus())
+                        confirmation=null
+                        if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
+                    }
+                },enabled=valid && focused,modifier=Modifier.testTag("editor-confirm-publish")) {Text("Опубликовать желаемую конфигурацию")}
+            },
             dismissButton={TextButton(shapes = ButtonDefaults.shapes(), onClick={confirmation=null},modifier=Modifier.testTag("editor-confirm-cancel")) {Text("Отмена")}})
     }
 }

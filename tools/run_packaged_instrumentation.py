@@ -39,7 +39,7 @@ STATE_UI_SECONDS = 300
 EDITOR_UI_COUNTS = {
     'io.syn443.android.AdminEditorUiTest': 18,
     'io.syn443.android.AdminTrialUiTest': 3,
-    'io.syn443.android.AdminTrialRouteTest': 8,
+    'io.syn443.android.AdminTrialRouteTest': 16,
     'io.syn443.android.AdminTrialConsentTest': 4,
 }
 EDITOR_UI_CLASSES = tuple(EDITOR_UI_COUNTS)
