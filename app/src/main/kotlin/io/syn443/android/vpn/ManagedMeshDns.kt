@@ -39,7 +39,7 @@ internal object ManagedMeshDns {
     private fun JSONObject.text(key: String): String =
         if (has(key)) requireNotNull(opt(key) as? String) { INVALID } else ""
 
-    private fun JSONObject.names(): List<Name> = buildList {
+    private fun JSONObject.meshPredicates(): List<Name> = buildList {
         val rule = this@names
         for ((key, limit) in dimensions) {
             fun addName(value: Any?) {
@@ -107,13 +107,13 @@ internal object ManagedMeshDns {
         for (route in config.optJSONObject("route").items("rules", 128)) {
             require(route.keys().asSequence().all { it == it.lowercase() } && !route.has("rules")) { INVALID }
             if (route.text("outbound") in paths.overlayTags && route.text("action").ifEmpty { "route" } == "route") {
-                targets.addAll(route.names())
+                targets.addAll(route.meshPredicates())
             }
         }
         val rules = dns.items("rules", 64).map { node ->
             require(node.keys().asSequence().all { it in predicates || it == "action" || it == "server" } &&
                 node.text("action").ifEmpty { "route" } == "route") { INVALID }
-            val names = node.names()
+            val names = node.meshPredicates()
             val server = node.text("server")
             if (server in possible) targets.addAll(names)
             Rule(names, server in definite, !node.has("query_type"))
