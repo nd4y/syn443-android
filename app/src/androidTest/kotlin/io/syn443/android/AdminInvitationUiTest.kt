@@ -415,9 +415,14 @@ class AdminInvitationUiTest {
             node("resolve").assertIsNotEnabled()
         }
         type("minutes", "10")
+        compose.runOnIdle { finishInput() }
+        node("minutes").assertIsNotFocused()
+        input("owner", owner)
+        input("minutes", "10")
         assertTrue(actions().isEmpty())
-        val resolve = checkNotNull(node("resolve").performScrollTo().assertIsDisplayed().assertIsEnabled()
-            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val button = compose.settledInvitationButton("resolve", dialogReady)
+        val resolve = checkNotNull(button.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        assertTrue(actions().isEmpty())
         try {
             compose.runOnIdle { resolve(); resolve() }
             waitFor("busy")
@@ -644,8 +649,10 @@ class AdminInvitationUiTest {
         val preceding = actions()
         // The first approval above uses a touch. Also exercise the live
         // accessibility action with large text after entering another code.
-        node("approve").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
-            .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        compose.runOnIdle { finishInput() }
+        node("pair").assertIsNotFocused()
+        assertEquals(preceding, actions())
+        compose.activateInvitationButton("approve", dialogReady)
         waitFor("notice")
         assertEquals(preceding + "approve", actions())
         text("notice", "Код принят")
