@@ -14,7 +14,7 @@
       "url": "https://github.com/AlwaysBusyStack/sing-box.git",
       "base": "476d2436e84995f97fb3af605934cf07d3f95907",
       "revision": "f4cd71253d9ce90126dcd78d58dd7428a6e622a0",
-      "patchSha256": "00a0aa1173c536661acd9296d83b4fc4ce3f1e9da543e563ba3d83540448cfd8",
+      "patchSha256": "017c3b9865a3dded5338da8db5d64e2d5c634a0f9763f136bf8df4184cff0759",
       "license": "GPL-3.0-or-later",
       "localWorkingPatch": true
     },
@@ -43,7 +43,7 @@
       "url": "https://github.com/netbirdio/netbird.git",
       "base": "cf017119711184a0661062a0c8ac2043e4e8d411",
       "revision": "cf017119711184a0661062a0c8ac2043e4e8d411",
-      "patchSha256": "ec844e26979bd5680816a70457d9cdbf7ccc5ed37f4cee22d447983393fe217a",
+      "patchSha256": "ffa5b86326dce353ae81e82b12c658fd3c2c9b5ae6f25455853a542b0fa3debf",
       "localWorkingPatch": true,
       "license": "BSD-3-Clause with upstream AGPL directory exceptions; original licenses retained"
     }

@@ -1935,6 +1935,32 @@ receipt and a successful policy refresh before the throttle interval ends.
 The first retry still waits a full minute. It cannot fetch another
 key, repeat registration or extend the VPN permit.
 
+## NetBird split DNS and live assignments
+
+Both direct and VLESS sessions require an explicit assigned DNS zone inside
+the embedded SDK. A missing zone must return REFUSED for A and AAAA. With no
+usable overlay network, the private upstream path must fail without using a
+system resolver. Catch-all servers cannot substitute for a withdrawn zone.
+The same restriction applies to external CNAME expansion, the management
+cache and the host fallback for dynamic routes. Bootstrap and direct ICE can
+still resolve their own infrastructure names.
+
+The SDK tests use the dedicated `syn443_dns_guard` build tag in the disposable
+module. Both ordinary and race-enabled reports require six package-bound
+roots and four named mode cases. The handler test replaces the address of a
+running local record, withdraws it, removes the zone and reassigns the name
+to an upstream reached through the test netstack. The hosted checks also
+ask the actual SDK and the normal DNS router about an unassigned private
+name. The only allowed physical question is the separate positive control.
+
+The NetBird transport owns freshness. The sing-box DNS client bypasses
+both the shared and per-transport cache on wire exchanges and address
+lookups for that transport alone. An existing physical answer, a 300-second
+record, a negative record and a retired owner cannot mask changes in the
+current assignment. The normal cache remains enabled for other transports.
+This does not flush DNS entries in separate applications or prove which
+outbound subsequent numeric connections select.
+
 ## Interrupted NetBird registration
 
 ### Reviewing a local reimport

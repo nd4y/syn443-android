@@ -58,6 +58,10 @@ func (t *dnsTransport) Start(stage adapter.StartStage) error {
 	return nil
 }
 
+// The peer map can change independently of the physical network and TTL.
+// Never reuse another resolver's cached answer, including in Lookup.
+func (*dnsTransport) RequiresLiveDNS() bool { return true }
+
 func (*dnsTransport) Close() error { return nil }
 func (*dnsTransport) Reset()       {}
 

@@ -26,13 +26,14 @@ type hostedPeerReady struct {
 }
 
 const hostedControlName = "physical-control.example.invalid"
+const hostedUnassignedName = "withdrawn.no-assignment.invalid"
 
 var hostedDNSLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func hostedDNSName(raw string) string {
 	name := strings.ToLower(strings.TrimSuffix(raw, "."))
 	// Match the complete name visible in the sender's bounded status.
-	if len(name) > 96 || name == hostedControlName || !strings.Contains(name, ".") || net.ParseIP(name) != nil {
+	if len(name) > 96 || name == hostedControlName || name == hostedUnassignedName || !strings.Contains(name, ".") || net.ParseIP(name) != nil {
 		return ""
 	}
 	for _, label := range strings.Split(name, ".") {
@@ -67,12 +68,11 @@ func newHostedPeerDNS(t *testing.T, name string) *hostedPeerDNS {
 
 func (d *hostedPeerDNS) network() map[string]any {
 	return map[string]any{"dns": map[string]any{
-		"disable_cache": true,
 		"servers": []any{
 			map[string]any{"type": "local", "tag": "physical"},
 			map[string]any{"type": "netbird", "tag": "mesh-dns", "outbound": "mesh"},
 		},
-		"rules": []any{map[string]any{"domain": []string{d.name}, "action": "route", "server": "mesh-dns"}},
+		"rules": []any{map[string]any{"domain": []string{d.name, hostedUnassignedName}, "action": "route", "server": "mesh-dns"}},
 		"final": "physical",
 	}}
 }
@@ -154,7 +154,7 @@ func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Conte
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	routed := func(ctx context.Context, q *mdns.Msg) (*mdns.Msg, error) {
-		return router.Exchange(ctx, q, adapter.DNSQueryOptions{DisableCache: true})
+		return router.Exchange(ctx, q, adapter.DNSQueryOptions{})
 	}
 	if d.controls.Load() != 0 || d.unexpected.Load() != 0 {
 		t.Fatal("unexpected physical DNS exchange before control")
@@ -163,6 +163,8 @@ func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Conte
 		d.controls.Load() != 1 {
 		t.Fatal("physical DNS control failed")
 	}
+	d.requireZoneBoundary(t, ctx, mesh.Exchange)
+	d.requireZoneBoundary(t, ctx, routed)
 	// Ask the real SDK adapter independently so a locally synthesized AAAA
 	// response cannot stand in for the overlay's answer. Then use normal rules.
 	if !hostedDNSAnswer(ctx, mesh.Exchange, d.name, mdns.TypeA, address) {
@@ -189,6 +191,24 @@ func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Conte
 		t.Fatal("managed DNS peer identity did not match")
 	}
 	return resolved.Unmap()
+}
+
+// This name is covered by the private DNS rule but absent from the SDK's
+// assigned zones. Use the same enabled cache and physical control in both
+// modes. A lookup error or an empty successful answer is not a refusal.
+func (d *hostedPeerDNS) requireZoneBoundary(t *testing.T, ctx context.Context, exchange func(context.Context, *mdns.Msg) (*mdns.Msg, error)) {
+	t.Helper()
+	for _, kind := range []uint16{mdns.TypeA, mdns.TypeAAAA} {
+		q := new(mdns.Msg).SetQuestion(mdns.Fqdn(hostedUnassignedName), kind)
+		id, question := q.Id, q.Question[0]
+		r, err := exchange(ctx, q)
+		if err != nil || ctx.Err() != nil || !hostedDNSMatches(r, id, question) || r.Rcode != mdns.RcodeRefused || len(r.Answer) != 0 {
+			t.Fatal("unassigned private DNS did not return a matching refusal")
+		}
+		if d.controls.Load() != 1 || d.unexpected.Load() != 0 {
+			t.Fatal("unexpected physical DNS exchange")
+		}
+	}
 }
 
 // Closing the VLESS entry can leave a local record in the SDK peer map.

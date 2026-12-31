@@ -17,6 +17,8 @@ MODULE_ROOTS = frozenset({
     'TestRegistrationAttemptCompatibility',
     'TestRegistrationAttemptRejectsDamagedRecord',
     'TestRegistrationAttemptRechecksIdentity',
+    'TestOverlayExchangeUsesCurrentAssignment',
+    'TestOverlayLookupUsesCurrentAssignment',
     'TestLocalRecoveryEvidenceRequiresExclusiveBinding',
     'TestLocalRecoveryEvidenceRequiresExistingOwner',
     'TestLocalRecoveryEvidenceRestoresOnlyAfterLiveStart',
@@ -70,7 +72,7 @@ MAX_BYTES = 64 * 1024 * 1024
 
 def report_sources(root):
     module = '\n'.join((root / 'native/engine-netbird' / name).read_text(encoding='utf-8')
-                       for name in ('local_peer_service_test.go', 'managed_start_test.go',
+                       for name in ('dns_assignment_test.go', 'local_peer_service_test.go', 'managed_start_test.go',
                                     'registration_attempt_test.go', 'registration_recovery_test.go', 'report_echo_counts_test.go',
                                     'report_view_test.go', 'report_tcp_paths_test.go', 'proxy_paths_test.go'))
     bridge = '\n'.join((root / 'native/bridge' / name).read_text(encoding='utf-8')

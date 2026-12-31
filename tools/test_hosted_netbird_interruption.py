@@ -67,6 +67,16 @@ class HostedNetBirdInterruptionTest(unittest.TestCase):
             return proof.failure(io.BytesIO(b"".join(events)), status, local=True)
 
         self.assertIsNone(check(rows))
+        dns_stage = cases[3]
+        for message, reason in (
+            ("unassigned private DNS did not return a matching refusal", "zone_boundary"),
+            ("unexpected physical DNS exchange", "physical_dns"),
+        ):
+            frame = "overlay_local_interruption_test.go:101: " + message
+            info = event("output", dns_stage, Output=frame)
+            self.assertEqual(check(rows[:9] + (info, event("fail", dns_stage)), 1), dns_stage + " " + reason)
+            self.assertIsNone(check(rows[:9] + (info,) + rows[9:]))
+            self.assertEqual(check(rows[:9] + (info, info, event("fail", dns_stage)), 1), dns_stage)
         stage = cases[4]
         label = "overlay_local_interruption_test.go:117: keyless UDP delivery failed"
         diagnostic = event("output", stage, Output=label)

@@ -27,6 +27,7 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     private var ac27Arguments:Bundle?=null
     private var observeCameraPermission = false
     private var observeWifi = false
+    private var selectWifiArguments: Bundle? = null
     private var verifyOutageQueue = false
     private var rootRotationPhase: String? = null
     private var localRoutePhase: String? = null
@@ -43,6 +44,7 @@ class EnrollmentDriver:AndroidJUnitRunner() {
         rootRotationPhase = args?.getString("rootRotationPhase")
         verifyOutageQueue = args?.getString("verifyOutageQueue") == "true"
         observeWifi = args?.getString("observeFixtureWifi") == "true"
+        selectWifiArguments = args?.takeIf { it.containsKey("selectFixtureWifi") }
         observeCameraPermission = args?.getString("observeCameraPermission") == "true"
         fixtureArguments=args?.takeIf {it.containsKey("fixturePort")}
         super.onCreate(args)
@@ -173,6 +175,17 @@ class EnrollmentDriver:AndroidJUnitRunner() {
             finish(if (ok) -1 else 0, Bundle().apply {
                 putString("rootRotation", if (ok) "verified" else "failed")
             })
+            return
+        }
+        selectWifiArguments?.let { args ->
+            // This invocation can only request association. A fresh instrumentation
+            // invocation must still observe usability with the app's own identity.
+            val result = runCatching {
+                require(args.getString("selectFixtureWifi") == "true" && !args.containsKey("observeFixtureWifi"))
+                selectApi29FixtureWiFi(this, args.getString("syn443CiFixtureWifi"))
+            }.getOrNull()
+            finish(if (result == null) 0 else android.app.Activity.RESULT_OK,
+                Bundle().apply { putString("wifiSelection", result ?: "failed") })
             return
         }
         if (observeWifi) {

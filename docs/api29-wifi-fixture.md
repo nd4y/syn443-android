@@ -44,3 +44,10 @@ PID or arbitrary exception details. Python tests cover the closed diagnostic
 vocabulary and runner guard admission. The previous ordinary test inventory is
 preserved. Kotlin compilation and fresh exact-source API29/35/37 outcomes must
 come from GitHub Actions; source inspection and fixture repair are not acceptance.
+
+After the reboot stage the enrollment driver also requires the same
+disposable network. On API 29, if a fresh app observation still reports
+it missing after 12 seconds, the driver may request selection once using
+the same guarded helper. The 70-second limit does not change. The request
+must finish with the shell identity dropped. Only an independent app-UID
+observation of an eligible network permits the VPN scenario to start.
