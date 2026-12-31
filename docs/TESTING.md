@@ -1969,6 +1969,23 @@ matching selector decision. The test uses in-memory ingress. It does not
 exercise Android TUN, a managed policy, a cellular transition or withdrawal
 of an address already known to the local router.
 
+Managed DNS validation runs on static, adaptive and both restricted graphs.
+An explicit traffic or DNS name can reach NetBird through any member of a
+nested group. Before any overlapping public lookup, all query types for that
+name must have coverage through the exact SDK transport or a numeric resolver
+whose every possible exit is that overlay. A resolver bootstrap name inside
+the protected scope fails validation. The five HeldOverlayRenderTest cases
+also check that the renderer preserves signed order and configuration hashes.
+
+The managed emergency fixture drives the router using the assigned peer's
+numeric IPv4 address and an explicit /32 rule. It must first reject the
+sender's own address. Each accepted protocol needs a fresh challenge, one
+decision on that rule, one delivery at its own listener and further VLESS
+traffic. Both delivery counts must stay fixed after closing VLESS and during
+keyless restart. This fixture uses synthetic policy input. DNS name to
+numeric destination routing without an explicit /32 still needs verification.
+The local router fixture applies the Android VPN override only on Android.
+
 The NetBird transport owns freshness. The sing-box DNS client bypasses
 both the shared and per-transport cache on wire exchanges and address
 lookups for that transport alone. An existing physical answer, a 300-second
@@ -2277,6 +2294,13 @@ a reset or broken pipe. It retains ownership of the TCP socket while the
 SSH library retires. A successful response requires a complete exchange
 and both half-closes. Actions also exercises the host with the race
 detector. Neither the tunnel test nor the client pin policy is relaxed.
+
+An unpaired device rejection remains fatal. The host can attach one bounded
+category from its own receipt or exit status. Only a late read failure on the
+refused exchange allows up to 500 ms for that observation, within the original
+70-second deadline. Both terminal streams require EOF and have a 16-byte
+limit each. No peer output is included in diagnostics. A pass_unpaired label
+means the host alone completed its checks.
 
 ## Lost session reply during chat
 

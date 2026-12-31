@@ -67,7 +67,9 @@ func hostedLocalRouter(t *testing.T, owner *directLocalOwner, peer netip.Addr, d
 			"final":   "physical", "reverse_mapping": true, "independent_cache": true,
 		},
 		"route": obj{
-			"auto_detect_interface": true, "concurrent_dial": false, "override_android_vpn": true, "final": "lan",
+			// The hosted Linux SDK rejects Android VPN takeover at construction.
+			// Keep the platform monitor and all Wi-Fi and cellular rules enabled.
+			"auto_detect_interface": true, "concurrent_dial": false, "override_android_vpn": C.IsAndroid, "final": "lan",
 			"rules": []obj{
 				{"action": "hijack-dns", "port": []int{53}},
 				{"protocol": []string{"netbird"}, "network_type": []string{"wifi"}, "outbound": "lan"},
@@ -91,7 +93,15 @@ func hostedLocalRouter(t *testing.T, owner *directLocalOwner, peer netip.Addr, d
 	})
 	r, err := NewRoutedRuntime(string(raw), "", 0, p, p, "test0", 1, 0, true)
 	if err != nil {
-		t.Fatal("cannot construct local router")
+		// Only report fixed stages. Never include a configuration or SDK error.
+		switch err.Error() {
+		case "invalid engine configuration":
+			t.Fatal("cannot decode local router")
+		case "engine construction failed":
+			t.Fatal("cannot initialize local router SDK")
+		default:
+			t.Fatal("cannot construct local router")
+		}
 	}
 	t.Cleanup(func() {
 		if r.routes.ctx.Err() == nil {
@@ -144,6 +154,14 @@ func (p *hostedLocalPackets) WritePacket(b *buf.Buffer, source M.Socksaddr) erro
 
 func hostedLocalRouterProbe(t *testing.T, parent context.Context, r *Runtime, ip netip.Addr, udp, deliver bool) {
 	t.Helper()
+	if reason := hostedRouterChallenge(parent, r.box.Router(), ip, udp, deliver); reason != "" {
+		t.Fatal(reason)
+	}
+}
+
+// Use the same numeric TUN challenge on the local and managed routers. The
+// caller reports failures in its own stage and never includes wire data.
+func hostedRouterChallenge(parent context.Context, router adapter.Router, ip netip.Addr, udp, deliver bool) string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	client, inbound := net.Pipe()
@@ -153,7 +171,7 @@ func hostedLocalRouterProbe(t *testing.T, parent context.Context, r *Runtime, ip
 	defer stop()
 	deadline, _ := ctx.Deadline()
 	if client.SetDeadline(deadline) != nil || ctx.Err() != nil {
-		t.Fatal("local router challenge unavailable")
+		return "local router challenge unavailable"
 	}
 	port := uint16(hostedRoutedTCPPort)
 	if udp {
@@ -168,13 +186,13 @@ func hostedLocalRouterProbe(t *testing.T, parent context.Context, r *Runtime, ip
 	onClose := func(err error) { done <- err }
 	if udp {
 		packets := &hostedLocalPackets{localReplyWirePackets{bufio.NewUnbindPacketConn(inbound), m.Destination}}
-		go r.box.Router().RoutePacketConnectionEx(ctx, packets, m, onClose)
+		go router.RoutePacketConnectionEx(ctx, packets, m, onClose)
 	} else {
-		go r.box.Router().RouteConnectionEx(ctx, inbound, m, onClose)
+		go router.RouteConnectionEx(ctx, inbound, m, onClose)
 	}
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		t.Fatal("local router challenge unavailable")
+		return "local router challenge unavailable"
 	}
 	n, err := client.Write(nonce[:])
 	if !deliver {
@@ -183,36 +201,37 @@ func hostedLocalRouterProbe(t *testing.T, parent context.Context, r *Runtime, ip
 		select {
 		case closed := <-done:
 			if n != 0 || err == nil || !rule.IsRejected(closed) || ctx.Err() != nil {
-				t.Fatal("cold IP was not rejected by local router")
+				return "cold IP was not rejected by local router"
 			}
 		case <-ctx.Done():
-			t.Fatal("local router did not reject the cold IP in time")
+			return "local router did not reject the cold IP in time"
 		}
-		return
+		return ""
 	}
 	if n != len(nonce) || err != nil {
-		t.Fatal("local router challenge failed")
+		return "local router challenge failed"
 	}
 	var reply [3 + 24 + 1]byte
 	if udp {
 		n, err = client.Read(reply[:])
 		if err != nil || n != 3+len(nonce) || reply[0] != 5 || binary.BigEndian.Uint16(reply[1:3]) == 0 ||
 			!bytes.Equal(reply[3:n], nonce[:]) {
-			t.Fatal("routed keyless UDP delivery failed")
+			return "routed keyless UDP delivery failed"
 		}
 	} else {
 		n, err = io.ReadFull(client, reply[:1+len(nonce)])
 		if err != nil || reply[0] != 4 || !bytes.Equal(reply[1:n], nonce[:]) {
-			t.Fatal("routed keyless TCP delivery failed")
+			return "routed keyless TCP delivery failed"
 		}
 	}
 	_ = client.Close()
 	select {
 	case <-done:
 	case <-ctx.Done():
-		t.Fatal("local router did not retire the challenge")
+		return "local router did not retire the challenge"
 	}
 	if ctx.Err() != nil {
-		t.Fatal("local router challenge expired")
+		return "local router challenge expired"
 	}
+	return ""
 }

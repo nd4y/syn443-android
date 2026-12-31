@@ -77,6 +77,8 @@ PROBLEMS = {
         "invalid local router peer": "router_peer",
         "cannot encode local router": "router_config",
         "cannot construct local router": "router_construct",
+        "cannot decode local router": "router_decode",
+        "cannot initialize local router SDK": "router_sdk",
         "cannot start local router": "router_start",
         "missing recovery outbound": "router_outbound",
         "local router attempted a physical socket": "router_socket",

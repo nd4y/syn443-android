@@ -436,7 +436,7 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertEqual(EXPECTED, {(c.get('classname'), c.get('name')) for c in cases})
                 self.assertEqual([identity for phase in PHASES for identity in sorted(phase)],
                                  [(c.get('classname'), c.get('name')) for c in cases])
-                self.assertEqual([seconds, 300, 360, 420, 240, 360, 300, 600, 90, 600],
+                self.assertEqual([seconds, 300, 360, 420, 240, 360, 420, 600, 90, 600],
                                  [timeout for _, timeout in calls])
                 for (command, _), (key, value) in zip(calls, filters, strict=True):
                     self.assertEqual(['-e', key, value], command[-4:-1])

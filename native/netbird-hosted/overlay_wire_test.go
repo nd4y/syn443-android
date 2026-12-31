@@ -58,7 +58,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		return hostedManagementLive(ctx, ca)
 	})
 	writeHostedPrivate(t, filepath.Join(root, "peer.key"), []byte(secondKey))
-	hostedNetBirdChild(t, ctx, root, "peer")
+	hostedNetBirdChild(t, ctx, root, "managed-router-peer")
 	var ready hostedPeerReady
 	hostedUntil(t, ctx, "second SDK peer did not publish both userspace listeners", func() bool {
 		raw, err := os.ReadFile(filepath.Join(root, "peer.ready"))
@@ -105,11 +105,12 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		"hostname": "hosted-peer-a", "state_directory": directory, "managed_namespace": namespace,
 	}
 	box, boxCtx := wireNetworkBoxWithResolver(t, nil, []map[string]any{entry, overlay},
-		peerDNS.network(), dnsProtector{exchange: peerDNS.physical})
+		hostedManagedNetwork(t, peerDNS, endpoints[0].Addr()), dnsProtector{exchange: peerDNS.physical})
 	mesh, ok := box.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("registered NetBird outbound missing")
 	}
+	routed := trackHostedManagedRoute(t, box.Router(), mesh, endpoints[0].Addr())
 	if !waitHosted(ctx, func() bool {
 		return hostedRelayPeer(endpoints[0].Addr())
 	}) {
@@ -159,12 +160,14 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		// listener. A matching record alone does not demonstrate delivery.
 		target := netip.AddrPortFrom(resolved, endpoints[1].Port())
 		start := ingress.forwarded.Load()
+		var sender netip.Addr
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 1 ||
-			!hostedProbe(ctx, mesh, target, 2) || hostedDeliveryCount(root, 2) != 2 ||
+			!hostedProbeFrom(ctx, mesh, target, 2, &sender) || hostedDeliveryCount(root, 2) != 2 ||
 			hostedDeliveryCount(root, 1) != 1 || ingress.forwarded.Load() <= start ||
 			!hostedPeerAssignment(resolved, "vless", "exit", true, peerDNS.name) {
 			t.Fatal("routed peer DNS reply did not reach the assigned listener")
 		}
+		routed.check(t, ctx, root, sender, resolved, peerDNS, ingress)
 	})
 	// Capture live registration before cutting the control transport. The
 	// emergency timing interval already ended with the first verified echo.
@@ -179,6 +182,9 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
 		}
 		peerDNS.verifyAfterCut(t, ctx, boxCtx, endpoints[0].Addr())
+		if !routed.counts(root, 1, 1) || hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 {
+			t.Fatal("managed route changed after VLESS closed")
+		}
 	})
 	if t.Failed() {
 		return
@@ -251,7 +257,8 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 ||
 			!hostedProbe(ctx, direct, endpoints[0], 1) ||
 			hostedDeliveryCount(root, 1) != 2 || hostedDeliveryCount(root, 2) != 2 ||
-			!ready() || ingress.forwarded.Load() != drained {
+			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, 1, 1) ||
+			peerDNS.controls.Load() != 1 || peerDNS.unexpected.Load() != 0 {
 			t.Fatal("managed restart did not prove one fresh delivery with VLESS closed")
 		}
 	})
@@ -287,16 +294,14 @@ func hostedManagedEvidence(t *testing.T, parent context.Context, namespace strin
 // binary entry point, with its real management, signal and authenticated relay.
 func TestHostedNetBirdChild(t *testing.T) {
 	requireHostedNetBirdIsolation(t)
-	switch os.Getenv(hostedRoleEnv) {
+	switch role := os.Getenv(hostedRoleEnv); role {
 	case "server":
 		combined.RootCmd().SetArgs([]string{"--config", "combined.json"})
 		if err := combined.Execute(); err != nil {
 			t.Fatal("combined server exited unsuccessfully")
 		}
-	case "peer":
-		runHostedReceiver(t, false)
-	case "local-peer":
-		runHostedReceiver(t, true)
+	case "peer", "local-peer", "managed-router-peer":
+		runHostedReceiver(t, role)
 	default:
 		t.Fatal("unknown fixture child role")
 	}
@@ -346,7 +351,7 @@ func hostedNetBirdChild(t *testing.T, ctx context.Context, dir, role string) {
 	})
 }
 
-func runHostedReceiver(t *testing.T, local bool) {
+func runHostedReceiver(t *testing.T, role string) {
 	key, err := os.ReadFile("peer.key")
 	if err != nil || len(key) != 36 {
 		t.Fatal("invalid disposable receiver registration")
@@ -395,7 +400,7 @@ func runHostedReceiver(t *testing.T, local bool) {
 		ready.Endpoints[index] = netip.AddrPortFrom(overlayAddress, uint16(listeningPort))
 		go hostedEcho(listener, byte(index+1))
 	}
-	if local {
+	if role == "local-peer" {
 		packet, err := peer.ListenUDP(":" + strconv.Itoa(hostedUDPPort))
 		if err != nil {
 			t.Fatal("cannot open userspace overlay UDP listener")
@@ -407,7 +412,8 @@ func runHostedReceiver(t *testing.T, local bool) {
 		}
 		ready.UDP = netip.AddrPortFrom(overlayAddress, hostedUDPPort)
 		go hostedUDPEcho(packet, overlayAddress, 3)
-
+	}
+	if role == "local-peer" || role == "managed-router-peer" {
 		// Independent endpoints on the same assigned SDK peer. Publish ready
 		// only after they can receive the routed challenges as well.
 		stream, err := peer.ListenTCP(":" + strconv.Itoa(hostedRoutedTCPPort))
@@ -424,7 +430,7 @@ func runHostedReceiver(t *testing.T, local bool) {
 			t.Fatal("cannot open userspace overlay UDP listener")
 		}
 		defer routed.Close()
-		addr, ok = routed.LocalAddr().(*net.UDPAddr)
+		addr, ok := routed.LocalAddr().(*net.UDPAddr)
 		if !ok || addr == nil || addr.Port != hostedRoutedUDPPort {
 			t.Fatal("invalid userspace overlay UDP listener")
 		}
@@ -486,6 +492,10 @@ func hostedDeliveryCount(root string, label int) int {
 }
 
 func hostedProbe(parent context.Context, mesh adapter.Outbound, endpoint netip.AddrPort, want byte) bool {
+	return hostedProbeFrom(parent, mesh, endpoint, want, nil)
+}
+
+func hostedProbeFrom(parent context.Context, mesh adapter.Outbound, endpoint netip.AddrPort, want byte, sender *netip.Addr) bool {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	conn, err := mesh.DialContext(ctx, "tcp", M.ParseSocksaddr(endpoint.String()))
@@ -505,7 +515,18 @@ func hostedProbe(parent context.Context, mesh adapter.Outbound, endpoint netip.A
 	}
 	var reply [25]byte
 	_, err = io.ReadFull(conn, reply[:])
-	return err == nil && reply[0] == want && bytes.Equal(reply[1:], nonce[:])
+	if err != nil || reply[0] != want || !bytes.Equal(reply[1:], nonce[:]) {
+		return false
+	}
+	if sender != nil {
+		// This is the established SDK stream, not the physical VLESS socket.
+		local, ok := conn.LocalAddr().(*net.TCPAddr)
+		if !ok || local == nil || local.Zone != "" || local.Port <= 0 || local.Port > 65535 {
+			return false
+		}
+		*sender = local.AddrPort().Addr().Unmap()
+	}
+	return true
 }
 
 func hostedUntil(t *testing.T, parent context.Context, failure string, check func() bool) {
