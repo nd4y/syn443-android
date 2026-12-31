@@ -316,10 +316,42 @@ run_registration_tests() {
     done
 }
 run_registration_tests "$work/registration.jsonl"
+# Use upstream package tests pinned in the reviewed patch. The dedicated
+# tag keeps the DNS lease fixture out of the SDK's default test inventory.
+run_embedded_dns_tests() {
+    local report=$1 entry
+    shift
+    local prefix=github.com/netbirdio/netbird/client
+    local cases=(
+        underlay:TestEmbeddedDNSLease
+        internal/dns:TestEmbeddedDNSZoneBoundary
+        internal/dns:TestEmbeddedDNSZoneBoundary/direct
+        internal/dns:TestEmbeddedDNSZoneBoundary/proxy
+        internal/dns:TestEmbeddedDNSWithoutNetstack
+        internal/dns:TestEmbeddedDNSWithoutNetstack/direct
+        internal/dns:TestEmbeddedDNSWithoutNetstack/proxy
+        internal/dns/local:TestEmbeddedDNSRejectsExternalCNAME
+        internal/dns/mgmt:TestEmbeddedDNSRejectsSystemLookup
+        internal/routemanager/dynamic:TestEmbeddedDNSRejectsDynamicHostFallback
+    )
+    go test "$@" -tags=syn443_dns_guard -json -count=1 -run '^TestEmbeddedDNS' \
+        "$prefix"/{underlay,internal/dns,internal/dns/local,internal/dns/mgmt,internal/routemanager/dynamic} | tee "$report"
+    for entry in "${cases[@]}"; do
+        jq -es --arg pkg "$prefix/${entry%:*}" --arg test "${entry#*:}" '
+            [.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]
+        ' "$report"
+    done
+    jq -es --argjson count "${#cases[@]}" '
+        all(.[]; .Action != "skip" and .Action != "fail") and
+        ([.[] | select(.Test and .Action == "pass")] | length) == $count
+    ' "$report"
+}
+run_embedded_dns_tests "$work/embedded-dns.jsonl"
 if [[ "${SYN443_RACE:-0}" == 1 ]]; then
     run_direct_first_tests "$work/direct-first-peer-race.jsonl" -race
     run_interface_tests "$work/physical-interface-race.jsonl" -race
     run_registration_tests "$work/registration-race.jsonl" -race
+    run_embedded_dns_tests "$work/embedded-dns-race.jsonl" -race
 fi
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1

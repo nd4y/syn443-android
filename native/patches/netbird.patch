@@ -614,8 +614,262 @@ index 18f72e8..f7d6f94 100644
  	}
  	return c.run(mobileDependency, runningChan, logPath)
  }
+diff --git a/client/internal/dns/embedded_dns_test.go b/client/internal/dns/embedded_dns_test.go
+new file mode 100644
+index 0000000..e20f3c3
+--- /dev/null
++++ b/client/internal/dns/embedded_dns_test.go
+@@ -0,0 +1,173 @@
++//go:build syn443_dns_guard && !ios
++
++package dns
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/miekg/dns"
++	"golang.zx2c4.com/wireguard/tun/netstack"
++
++	"github.com/netbirdio/netbird/client/internal/dns/local"
++	"github.com/netbirdio/netbird/client/underlay"
++	nbdns "github.com/netbirdio/netbird/dns"
++)
++
++type embeddedDNSDialer struct{}
++
++func (embeddedDNSDialer) DialContext(context.Context, string, string) (net.Conn, error) {
++	return nil, underlay.ErrDirectBlocked
++}
++
++func withEmbeddedDNS(t *testing.T, run func(*testing.T)) {
++	t.Helper()
++	for _, mode := range []string{"direct", "proxy"} {
++		t.Run(mode, func(t *testing.T) {
++			var release func()
++			var err error
++			if mode == "direct" {
++				release, err = underlay.AcquireDirect(func(context.Context, string) ([]net.IPAddr, error) {
++					t.Error("private DNS reached the physical resolver")
++					return nil, underlay.ErrDirectBlocked
++				})
++			} else {
++				release, err = underlay.Acquire(embeddedDNSDialer{})
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer release()
++			run(t)
++		})
++	}
++}
++
++func TestEmbeddedDNSZoneBoundary(t *testing.T) {
++	withEmbeddedDNS(t, func(t *testing.T) {
++		const name = "peer.overlay.invalid."
++		const zone = "overlay.invalid."
++		c := NewHandlerChain()
++		blocked := dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) { t.Error("query escaped its explicit zone") })
++		c.AddHandler(".", blocked, PriorityDefault)
++		c.AddHandler(".", blocked, PriorityFallback)
++		c.AddHandler(".", blocked, PriorityUpstream)
++		c.AddHandler("*.", blocked, PriorityUpstream)
++		resolver := local.NewResolver()
++		defer resolver.Stop()
++		c.AddHandler(zone, resolver, PriorityLocal)
++		check := func(kind uint16, code int, want string) {
++			t.Helper()
++			q := new(dns.Msg).SetQuestion(name, kind)
++			w := new(internalResponseWriter)
++			c.ServeDNS(w, q)
++			m := w.response
++			if m == nil || !m.Response || m.Id != q.Id || m.Rcode != code || len(m.Question) != 1 || m.Question[0] != q.Question[0] {
++				t.Fatal("unexpected private DNS response")
++			}
++			if want == "" {
++				if len(m.Answer) != 0 {
++					t.Fatal("retained an address after withdrawal")
++				}
++				return
++			}
++			if len(m.Answer) != 1 {
++				t.Fatal("missing or ambiguous assignment")
++			}
++			a, ok := m.Answer[0].(*dns.A)
++			if !ok || a.A.String() != want {
++				t.Fatal("stale peer assignment")
++			}
++		}
++		for _, ip := range []string{"192.0.2.10", "192.0.2.11"} {
++			resolver.Update([]nbdns.CustomZone{{Domain: zone, Records: []nbdns.SimpleRecord{{Name: name, Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 60, RData: ip}}}})
++			check(dns.TypeA, dns.RcodeSuccess, ip)
++		}
++		resolver.Update([]nbdns.CustomZone{{Domain: zone, NonAuthoritative: true}})
++		check(dns.TypeA, dns.RcodeRefused, "")
++		c.RemoveHandler(zone, PriorityLocal)
++		resolver.Update(nil)
++		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++		defer cancel()
++		for _, kind := range []uint16{dns.TypeA, dns.TypeAAAA} {
++			check(kind, dns.RcodeRefused, "")
++			q := new(dns.Msg).SetQuestion(name, kind)
++			if answer, err := c.ResolveInternal(ctx, q, PriorityUpstream); ctx.Err() != nil || err == nil || answer != nil {
++				t.Fatal("internal lookup escaped after zone removal")
++			}
++		}
++		// The split upstream lives entirely inside this in-memory WireGuard stack.
++		target := netip.MustParseAddrPort("127.0.0.198:54543")
++		tun, stack, err := netstack.CreateNetTUN([]netip.Addr{target.Addr()}, nil, 1280)
++		if err != nil {
++			t.Fatal("cannot create test netstack")
++		}
++		defer tun.Close()
++		server, err := stack.ListenUDPAddrPort(target)
++		if err != nil {
++			t.Fatal("cannot bind the assigned resolver")
++		}
++		defer server.Close()
++		if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
++			t.Fatal(err)
++		}
++		upstream := &upstreamResolver{upstreamResolverBase: newUpstreamResolverBase(context.Background(), nil, zone), nsNet: stack}
++		defer upstream.Stop()
++		upstream.upstreamClient = upstream
++		upstream.addRace([]netip.AddrPort{target})
++		c.AddHandler(zone, upstream, PriorityUpstream)
++		sent := make(chan bool, 1)
++		go func() {
++			ok := false
++			defer func() { sent <- ok }()
++			var buf [1500]byte
++			n, from, err := server.ReadFrom(buf[:])
++			q := new(dns.Msg)
++			if err != nil || q.Unpack(buf[:n]) != nil || len(q.Question) != 1 || q.Question[0].Name != name || q.Question[0].Qtype != dns.TypeA {
++				return
++			}
++			m := new(dns.Msg).SetReply(q)
++			m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.IPv4(192, 0, 2, 12)}}
++			raw, err := m.Pack()
++			if err == nil {
++				n, err = server.WriteTo(raw, from)
++				ok = err == nil && n == len(raw)
++			}
++		}()
++		defer func() {
++			if !<-sent {
++				t.Error("assigned resolver was not reached through the overlay")
++			}
++		}()
++		check(dns.TypeA, dns.RcodeSuccess, "192.0.2.12")
++	})
++}
++
++func TestEmbeddedDNSWithoutNetstack(t *testing.T) {
++	withEmbeddedDNS(t, func(t *testing.T) {
++		const zone = "overlay.invalid."
++		u := &upstreamResolver{upstreamResolverBase: newUpstreamResolverBase(context.Background(), nil, zone)}
++		defer u.Stop()
++		u.upstreamClient = u
++		u.addRace([]netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:0")})
++		query := new(dns.Msg).SetQuestion("peer.overlay.invalid.", dns.TypeA)
++		if reply, _, err := u.exchange(context.Background(), "", query); reply != nil || !errors.Is(err, underlay.ErrDirectBlocked) {
++			t.Fatal("missing netstack allowed a host exchange")
++		}
++		if client, err := GetClientPrivate(nil, netip.Addr{}, time.Second); client != nil || !errors.Is(err, underlay.ErrDirectBlocked) {
++			t.Fatal("created a private DNS client without netstack")
++		}
++		c := NewHandlerChain()
++		c.AddHandler(zone, u, PriorityUpstream)
++		c.AddHandler(".", dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) { t.Fatal("retried outside overlay") }), PriorityDefault)
++		w := new(internalResponseWriter)
++		c.ServeDNS(w, query)
++		if w.response == nil || !w.response.Response || w.response.Id != query.Id || w.response.Rcode != dns.RcodeServerFailure || len(w.response.Answer) != 0 {
++			t.Fatal("missing netstack did not fail closed")
++		}
++	})
++}
+diff --git a/client/internal/dns/handler_chain.go b/client/internal/dns/handler_chain.go
+index dc20146..9f2b0b0 100644
+--- a/client/internal/dns/handler_chain.go
++++ b/client/internal/dns/handler_chain.go
+@@ -17,2 +17,3 @@ import (
+ 	"github.com/netbirdio/netbird/client/internal/dns/resutil"
++	"github.com/netbirdio/netbird/client/underlay"
+ )
+@@ -226,5 +227,12 @@ func (c *HandlerChain) dispatch(w dns.ResponseWriter, r *dns.Msg, maxPriority int) {
++	// An embedded query requires an explicit zone, including after a
++	// local non-authoritative miss. Never try a catch-all or the original
++	// host servers. The normal end of this chain replies REFUSED.
++	overlayOnly := underlay.OverlayDNSOnly()
+ 	// Try handlers in priority order
+ 	for _, entry := range handlers {
++		if overlayOnly && (entry.Priority <= PriorityDefault || entry.Pattern == "." || entry.Pattern == "") {
++			continue
++		}
+ 		if entry.Priority > maxPriority {
+ 			continue
+ 		}
+diff --git a/client/internal/dns/local/embedded_dns_test.go b/client/internal/dns/local/embedded_dns_test.go
+new file mode 100644
+index 0000000..63fd1d2
+--- /dev/null
++++ b/client/internal/dns/local/embedded_dns_test.go
+@@ -0,0 +1,48 @@
++//go:build syn443_dns_guard
++
++package local
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++
++	"github.com/miekg/dns"
++	log "github.com/sirupsen/logrus"
++
++	"github.com/netbirdio/netbird/client/underlay"
++	nbdns "github.com/netbirdio/netbird/dns"
++)
++
++type embeddedDNSLookup struct{ calls int }
++
++func (l *embeddedDNSLookup) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
++	l.calls++
++	return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
++}
++
++func TestEmbeddedDNSRejectsExternalCNAME(t *testing.T) {
++	release, err := underlay.AcquireDirect(func(context.Context, string) ([]net.IPAddr, error) {
++		t.Error("external alias used bootstrap resolver")
++		return nil, underlay.ErrDirectBlocked
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer release()
++	r := NewResolver()
++	defer r.Stop()
++	host := new(embeddedDNSLookup)
++	r.resolver = host
++	const name = "service.overlay.invalid."
++	r.Update([]nbdns.CustomZone{{Domain: "overlay.invalid.", Records: []nbdns.SimpleRecord{
++		{Name: name, Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 60, RData: "external.invalid."},
++	}}})
++	for _, kind := range []uint16{dns.TypeA, dns.TypeAAAA} {
++		result := r.lookupRecords(log.NewEntry(log.New()), dns.Question{Name: name, Qtype: kind, Qclass: dns.ClassINET})
++		if result.rcode != dns.RcodeServerFailure || len(result.records) != 0 || host.calls != 0 {
++			t.Fatal("external alias escaped the overlay")
++		}
++	}
++}
 diff --git a/client/internal/dns/local/local.go b/client/internal/dns/local/local.go
-index fef35fd..7b72fac 100644
+index fef35fd..451f7b5 100644
 --- a/client/internal/dns/local/local.go
 +++ b/client/internal/dns/local/local.go
 @@ -17,6 +17,7 @@ import (
@@ -626,18 +880,68 @@ index fef35fd..7b72fac 100644
  	nbdns "github.com/netbirdio/netbird/dns"
  	"github.com/netbirdio/netbird/shared/management/domain"
  )
-@@ -471,6 +472,9 @@ func (d *Resolver) hasRecord(q dns.Question) bool {
+@@ -410,3 +411,7 @@ func (d *Resolver) lookupCNAMEChain(logger *log.Entry, cnameQuestion dns.Question, targetType uint16) lookupResult {
+ func (d *Resolver) buildChainResult(chain []dns.RR, target lookupResult) lookupResult {
++	if target.hasExternalData && underlay.OverlayDNSOnly() {
++		// Do not return an unresolved alias for the caller to chase.
++		return lookupResult{rcode: dns.RcodeServerFailure, hasExternalData: true}
++	}
+ 	records := chain
+ 	if len(target.records) > 0 {
+@@ -471,6 +476,9 @@ func (d *Resolver) hasRecord(q dns.Question) bool {
  // This is used to resolve CNAME targets that point outside our local zone,
  // which is required for musl libc compatibility (musl expects complete answers).
  func (d *Resolver) resolveExternal(logger *log.Entry, name string, qtype uint16) lookupResult {
-+	if underlay.Enabled() {
++	if underlay.OverlayDNSOnly() {
 +		return lookupResult{rcode: dns.RcodeServerFailure, hasExternalData: true}
 +	}
  	network := resutil.NetworkForQtype(qtype)
  	if network == "" {
  		return lookupResult{rcode: dns.RcodeNotImplemented}
+diff --git a/client/internal/dns/mgmt/embedded_dns_test.go b/client/internal/dns/mgmt/embedded_dns_test.go
+new file mode 100644
+index 0000000..1cdda4e
+--- /dev/null
++++ b/client/internal/dns/mgmt/embedded_dns_test.go
+@@ -0,0 +1,36 @@
++//go:build syn443_dns_guard
++
++package mgmt
++
++import (
++	"context"
++	"errors"
++	"net"
++	"testing"
++
++	"github.com/miekg/dns"
++
++	"github.com/netbirdio/netbird/client/underlay"
++)
++
++func TestEmbeddedDNSRejectsSystemLookup(t *testing.T) {
++	release, err := underlay.AcquireDirect(func(context.Context, string) ([]net.IPAddr, error) {
++		t.Error("management cache used bootstrap resolver")
++		return nil, underlay.ErrDirectBlocked
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer release()
++	r := NewResolver()
++	// Even a regression in the OS branch must not issue a real DNS request.
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
++		q := dns.Question{Name: "service.overlay.invalid.", Qclass: dns.ClassINET, Qtype: qtype}
++		records, err := r.lookupRecords(ctx, "service.overlay.invalid", q)
++		if records != nil || !errors.Is(err, underlay.ErrDirectBlocked) {
++			t.Fatal("missing chain consulted the system resolver")
++		}
++	}
++}
 diff --git a/client/internal/dns/mgmt/mgmt.go b/client/internal/dns/mgmt/mgmt.go
-index ddc8cf5..8c772b6 100644
+index ddc8cf5..e4ca672 100644
 --- a/client/internal/dns/mgmt/mgmt.go
 +++ b/client/internal/dns/mgmt/mgmt.go
 @@ -19,6 +19,7 @@ import (
@@ -652,14 +956,14 @@ index ddc8cf5..8c772b6 100644
  // which disambiguates NODATA from NXDOMAIN and Unmaps v4-mapped-v6. NODATA
  // returns (nil, nil).
  func (m *Resolver) osLookup(ctx context.Context, d domain.Domain, dnsName string, qtype uint16) ([]dns.RR, error) {
-+	if underlay.Enabled() {
++	if underlay.OverlayDNSOnly() {
 +		return nil, underlay.ErrDirectBlocked
 +	}
  	network := resutil.NetworkForQtype(qtype)
  	if network == "" {
  		return nil, fmt.Errorf("unsupported qtype %s", dns.TypeToString[qtype])
 diff --git a/client/internal/dns/upstream_android.go b/client/internal/dns/upstream_android.go
-index f7ab48b..917cf7a 100644
+index f7ab48b..168ca65 100644
 --- a/client/internal/dns/upstream_android.go
 +++ b/client/internal/dns/upstream_android.go
 @@ -8,15 +8,18 @@ import (
@@ -702,7 +1006,7 @@ index f7ab48b..917cf7a 100644
  // exchange in case of Android if the upstream is a local resolver then we do not need to mark the socket as protected.
  // In other case the DNS resolvation goes through the VPN, so we need to force to use the
  func (u *upstreamResolver) exchange(ctx context.Context, upstream string, r *dns.Msg) (rm *dns.Msg, t time.Duration, err error) {
-+	if underlay.Enabled() {
++	if underlay.OverlayDNSOnly() {
 +		if u.nsNet == nil {
 +			return nil, 0, underlay.ErrDirectBlocked
 +		}
@@ -717,14 +1021,14 @@ index f7ab48b..917cf7a 100644
  }
  
  func GetClientPrivate(_ privateClientIface, _ netip.Addr, dialTimeout time.Duration) (*dns.Client, error) {
-+	if underlay.Enabled() {
++	if underlay.OverlayDNSOnly() {
 +		return nil, underlay.ErrDirectBlocked
 +	}
  	return &dns.Client{
  		Timeout: dialTimeout,
  		Net:     "udp",
 diff --git a/client/internal/dns/upstream_general.go b/client/internal/dns/upstream_general.go
-index dc84175..9091ef7 100644
+index dc84175..6b95d0a 100644
 --- a/client/internal/dns/upstream_general.go
 +++ b/client/internal/dns/upstream_general.go
 @@ -12,6 +12,7 @@ import (
@@ -735,25 +1039,26 @@ index dc84175..9091ef7 100644
  	"github.com/netbirdio/netbird/shared/management/domain"
  )
  
-@@ -40,8 +41,11 @@ func (u *upstreamResolver) exchange(ctx context.Context, upstream string, r *dns
+@@ -40,8 +41,12 @@ func (u *upstreamResolver) exchange(ctx context.Context, upstream string, r *dns
  	// TODO: Check if upstream DNS server is routed through a peer before using netstack.
  	// Similar to iOS logic, we should determine if the DNS server is reachable directly
  	// or needs to go through the tunnel, and only use netstack when necessary.
 -	// For now, only use netstack on JS platform where direct access is not possible.
 -	if u.nsNet != nil && runtime.GOOS == "js" {
-+	// Strict embedding must never fall back to a host DNS socket.
-+	if underlay.Enabled() && u.nsNet == nil {
++	// Both embedded modes keep assigned upstreams inside the overlay.
++	overlayOnly := underlay.OverlayDNSOnly()
++	if overlayOnly && u.nsNet == nil {
 +		return nil, 0, underlay.ErrDirectBlocked
 +	}
-+	if u.nsNet != nil && (runtime.GOOS == "js" || underlay.Enabled()) {
++	if u.nsNet != nil && (runtime.GOOS == "js" || overlayOnly) {
  		start := time.Now()
  		reply, err := ExchangeWithNetstack(ctx, u.nsNet, r, upstream)
  		return reply, time.Since(start), err
-@@ -54,6 +58,9 @@ func (u *upstreamResolver) exchange(ctx context.Context, upstream string, r *dns
+@@ -54,6 +59,9 @@ func (u *upstreamResolver) exchange(ctx context.Context, upstream string, r *dns
  }
  
  func GetClientPrivate(_ privateClientIface, _ netip.Addr, dialTimeout time.Duration) (*dns.Client, error) {
-+	if underlay.Enabled() {
++	if underlay.OverlayDNSOnly() {
 +		return nil, underlay.ErrDirectBlocked
 +	}
  	return &dns.Client{
@@ -1155,8 +1460,42 @@ index 6942078..fd62419 100644
  	if !w.isRelaySupported(remoteOfferAnswer) {
  		w.log.Infof("Relay is not supported by remote peer")
  		w.relaySupportedOnRemotePeer.Store(false)
+diff --git a/client/internal/routemanager/dynamic/embedded_dns_test.go b/client/internal/routemanager/dynamic/embedded_dns_test.go
+new file mode 100644
+index 0000000..7748252
+--- /dev/null
++++ b/client/internal/routemanager/dynamic/embedded_dns_test.go
+@@ -0,0 +1,28 @@
++//go:build syn443_dns_guard
++
++package dynamic
++
++import (
++	"context"
++	"errors"
++	"net"
++	"testing"
++
++	"github.com/netbirdio/netbird/client/underlay"
++)
++
++func TestEmbeddedDNSRejectsDynamicHostFallback(t *testing.T) {
++	calls := 0
++	release, err := underlay.AcquireDirect(func(context.Context, string) ([]net.IPAddr, error) {
++		calls++
++		return []net.IPAddr{{IP: net.IPv4(192, 0, 2, 1)}}, nil
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer release()
++	ips, err := lookupHostIPs(context.Background(), "service.overlay.invalid")
++	if ips != nil || !errors.Is(err, underlay.ErrDirectBlocked) || calls != 0 {
++		t.Fatal("dynamic route fell back to bootstrap DNS")
++	}
++}
 diff --git a/client/internal/routemanager/dynamic/route.go b/client/internal/routemanager/dynamic/route.go
-index bb3b1c5..db564c1 100644
+index bb3b1c5..c22abc4 100644
 --- a/client/internal/routemanager/dynamic/route.go
 +++ b/client/internal/routemanager/dynamic/route.go
 @@ -18,6 +18,7 @@ import (
@@ -1167,11 +1506,14 @@ index bb3b1c5..db564c1 100644
  	"github.com/netbirdio/netbird/route"
  	"github.com/netbirdio/netbird/shared/management/domain"
  )
-@@ -366,7 +367,7 @@ func determinePrefixChanges(oldPrefixes, newPrefixes []netip.Prefix) (toAdd, toR
+@@ -366,7 +367,10 @@ func determinePrefixChanges(oldPrefixes, newPrefixes []netip.Prefix) (toAdd, toR
  
  // lookupHostIPs resolves d via the system resolver, honoring ctx cancellation.
  func lookupHostIPs(ctx context.Context, d domain.Domain) ([]net.IP, error) {
 -	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, d.PunycodeString())
++	if underlay.OverlayDNSOnly() {
++		return nil, underlay.ErrDirectBlocked
++	}
 +	addrs, err := underlay.LookupIPAddr(ctx, d.PunycodeString())
  	if err != nil {
  		return nil, err
@@ -1554,12 +1896,84 @@ index 0000000..5e8d754
 +	}
 +	release()
 +}
+diff --git a/client/underlay/embedded_dns_test.go b/client/underlay/embedded_dns_test.go
+new file mode 100644
+index 0000000..243adc2
+--- /dev/null
++++ b/client/underlay/embedded_dns_test.go
+@@ -0,0 +1,66 @@
++//go:build syn443_dns_guard
++
++package underlay
++
++import (
++	"context"
++	"errors"
++	"net"
++	"testing"
++)
++
++func TestEmbeddedDNSLease(t *testing.T) {
++	state.Lock()
++	previous := state.strict
++	state.strict = false
++	state.Unlock()
++	t.Cleanup(func() {
++		state.Lock()
++		state.strict = previous
++		state.Unlock()
++	})
++	if OverlayDNSOnly() {
++		t.Fatal("ordinary SDK inherited an embedded lease")
++	}
++	calls := 0
++	resolve := func(_ context.Context, host string) ([]net.IPAddr, error) {
++		calls++
++		if host != "bootstrap.invalid" && host != "ice.invalid" {
++			t.Fatal("unexpected physical name")
++		}
++		return []net.IPAddr{{IP: net.IPv4(192, 0, 2, 1)}}, nil
++	}
++	release, err := AcquireDirectWithTimeout(resolve, 7)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer release()
++	if !OverlayDNSOnly() || Enabled() || !DirectEnabled() || DirectICESeconds() != 7 {
++		t.Fatal("direct lease conflated overlay DNS and ICE")
++	}
++	for _, name := range []string{"bootstrap.invalid", "ice.invalid"} {
++		ips, err := LookupIPAddr(context.Background(), name)
++		if err != nil || len(ips) != 1 || ips[0].IP.String() != "192.0.2.1" {
++			t.Fatal("direct bootstrap or ICE failed")
++		}
++	}
++	release()
++	if !OverlayDNSOnly() || DirectEnabled() {
++		t.Fatal("late DNS fell through after direct release")
++	}
++	stop, err := Acquire(dialFunc(func(context.Context, string, string) (net.Conn, error) { return nil, ErrDirectBlocked }))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer stop()
++	if !Enabled() || !OverlayDNSOnly() {
++		t.Fatal("proxy DNS exposed")
++	}
++	if _, err := LookupIPAddr(context.Background(), "bootstrap.invalid"); !errors.Is(err, ErrDirectBlocked) || calls != 2 {
++		t.Fatal("physical resolver survived direct lease")
++	}
++	stop()
++	if !OverlayDNSOnly() {
++		t.Fatal("late DNS fell through after proxy release")
++	}
++}
 diff --git a/client/underlay/underlay.go b/client/underlay/underlay.go
 new file mode 100644
-index 0000000..927ef56
+index 0000000..a79ee49
 --- /dev/null
 +++ b/client/underlay/underlay.go
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,147 @@
 +// Package underlay provides the process-wide transport boundary for embedded clients.
 +package underlay
 +
@@ -1581,10 +1995,10 @@ index 0000000..927ef56
 +	ErrDirectBlocked = errors.New("direct networking is disabled by the NetBird underlay")
 +	state            struct {
 +		sync.RWMutex
-+		dialer   Dialer
-+		strict   bool
-+		active   bool
-+		resolver func(context.Context, string) ([]net.IPAddr, error)
++		dialer        Dialer
++		strict        bool
++		active        bool
++		resolver      func(context.Context, string) ([]net.IPAddr, error)
 +		directSeconds int
 +	}
 +)
@@ -1613,6 +2027,15 @@ index 0000000..927ef56
 +	state.RLock()
 +	defer state.RUnlock()
 +	return state.strict
++}
++
++// OverlayDNSOnly also protects DNS in direct mode. The physical resolver
++// remains available to bootstrap and ICE, never as a fallback for a zone.
++// After release strict stays set to fence late requests between leases.
++func OverlayDNSOnly() bool {
++	state.RLock()
++	defer state.RUnlock()
++	return state.active || state.strict
 +}
 +
 +// Dial calls only the configured transport. UDP and absent transports fail closed.

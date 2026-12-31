@@ -32,9 +32,11 @@ from run_vpn_process_faults import ControlUnavailable
 
 def prepare_emulator_wifi():
     """Require the disposable AVD to have usable Wi-Fi before starting an app scenario."""
-    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("SYN443_CI_AVD") == "syn443-ci"
-    assert adb("emu","avd","name").splitlines() == [b"syn443-ci",b"OK"]
-    assert adb("shell","getprop","ro.hardware").strip() in (b"ranchu",b"goldfish")
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("SYN443_CI_AVD") != "syn443-ci"
+            or not re.fullmatch(rb"emulator-[0-9]+", adb("get-serialno").strip())
+            or adb("emu","avd","name").splitlines() != [b"syn443-ci",b"OK"]
+            or adb("shell","getprop","ro.hardware").strip() not in (b"ranchu",b"goldfish")):
+        raise AssertionError("Wi-Fi preparation requires the disposable CI emulator")
 
     def observe():
         raw = adb("shell","am","instrument","-w","-e","observeFixtureWifi","true",
@@ -57,6 +59,7 @@ def prepare_emulator_wifi():
     next_scan = started
     attempts = 0
     observed_default = False
+    selection = None
     observations = []
     while time.monotonic()-started < 70:
         now = time.monotonic()
@@ -80,9 +83,27 @@ def prepare_emulator_wifi():
             return
         if not observations or observations[-1] != status:
             observations.append(status)
+        # Android 10 has no cmd wifi connect-network. Allow auto-association
+        # first and fit one saved-AP request inside the same 70-second budget.
+        if (sdk == 29 and status == "missing" and selection is None
+                and 12 <= time.monotonic()-started <= 70-25):
+            raw = adb("shell","am","instrument","-w","-e","selectFixtureWifi","true",
+                      "-e","syn443CiFixtureWifi","api29-open",
+                      PACKAGE+".test/io.syn443.android.EnrollmentDriver",timeout=25)
+            results = [line for line in raw.splitlines() if line.startswith(b"INSTRUMENTATION_RESULT: wifiSelection=")]
+            codes = [line for line in raw.splitlines() if line.startswith(b"INSTRUMENTATION_CODE:")]
+            outcome = re.fullmatch(rb"INSTRUMENTATION_RESULT: wifiSelection=(requested|rejected|no_match|radio_unavailable)",
+                                   results[0]) if len(results) == 1 else None
+            if not outcome or codes != [b"INSTRUMENTATION_CODE: -1"]:
+                raise AssertionError("Invalid API29 Wi-Fi selection response")
+            selection = outcome[1].decode("ascii")
+            observed_default = selection in ("requested", "rejected")
+            attempts = int(observed_default)
+            # Even an accepted request has to pass observe() in a new app process.
         time.sleep(2)
     raise AssertionError("Disposable Wi-Fi unavailable: "+",".join(observations)+
-                         f"; defaultSeen={observed_default}, connectionAttempts={attempts}")
+                         f"; defaultSeen={observed_default}, connectionAttempts={attempts}"+
+                         (f", selection={selection}" if sdk == 29 else ""))
 
 
 

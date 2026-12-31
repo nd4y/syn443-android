@@ -84,6 +84,10 @@ PROBLEMS = {
         "existing peer did not reconnect without setup": "keyless_reconnect",
         "local recovery did not commit the original owner using IP-only bootstrap": "owner_commit",
     },
+    LOCAL_CASES[3]: {
+        "unassigned private DNS did not return a matching refusal": "zone_boundary",
+        "unexpected physical DNS exchange": "physical_dns",
+    },
     LOCAL_CASES[4]: {
         "keyless TCP delivery failed": "tcp",
         "keyless UDP delivery failed": "udp",

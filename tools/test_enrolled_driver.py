@@ -1053,24 +1053,64 @@ class SignedPolicyReadinessTest(unittest.TestCase):
                     prepare.assert_not_called()
                 server.assert_not_called()
 
+    def _wifi_fixture(self, states, scan, saved=b"", sdk=35, serial=b"emulator-5554", avd=b"syn443-ci\nOK",
+                      selection=b"no_match", code=b"-1"):
+        observations = iter(states)
+        elapsed = [0.0]
+        def advance(seconds):
+            elapsed[0] += seconds
+        def respond(*args, **kwargs):
+            if args == ("get-serialno",): return serial
+            if args == ("emu","avd","name"): return avd
+            if args == ("shell","getprop","ro.hardware"): return b"ranchu"
+            if args == ("shell","getprop","ro.build.version.sdk"): return str(sdk).encode('ascii')
+            if args[:3] == ("shell","am","instrument"):
+                if "selectFixtureWifi" in args:
+                    self.assertEqual(29, sdk)
+                    self.assertEqual(("shell","am","instrument","-w","-e","selectFixtureWifi","true",
+                                      "-e","syn443CiFixtureWifi","api29-open",
+                                      "io.syn443.android.test/io.syn443.android.EnrollmentDriver"), args)
+                    self.assertGreaterEqual(elapsed[0], 2+12)
+                    self.assertLessEqual(elapsed[0]+kwargs["timeout"], 2+70)
+                    return b"INSTRUMENTATION_RESULT: wifiSelection="+selection+b"\r\nINSTRUMENTATION_CODE: "+code
+                self.assertIn("observeFixtureWifi", args)
+                self.assertNotIn("syn443CiFixtureWifi", args)
+                return b"INSTRUMENTATION_RESULT: wifiEligibility="+next(observations)+b"\nINSTRUMENTATION_CODE: -1"
+            if args == ("shell","cmd","wifi","list-scan-results"): return scan
+            if args == ("shell","cmd","wifi","list-networks"): return saved
+            return b""
+        with patch.dict(os.environ, {"GITHUB_ACTIONS":"true","SYN443_CI_AVD":"syn443-ci"}), \
+                patch("run_enrolled_vpn.adb",side_effect=respond) as adb, \
+                patch("run_enrolled_vpn.time.sleep",side_effect=advance), \
+                patch("run_enrolled_vpn.time.monotonic",side_effect=lambda:elapsed[0]):
+            prepare_emulator_wifi()
+        return [c.args for c in adb.call_args_list]
+
+    def test_api29_saved_wifi_request_needs_a_fresh_unprivileged_observation(self):
+        states = [b"missing"] * 9 + [b"unvalidated", b"eligible"]
+        calls = self._wifi_fixture(states, b"", sdk=29, selection=b"requested")
+        selected, = [index for index, call in enumerate(calls) if "selectFixtureWifi" in call]
+        self.assertIn("observeFixtureWifi", calls[selected-1])
+        self.assertIn("observeFixtureWifi", calls[selected+1])
+        self.assertEqual(len(states), sum("observeFixtureWifi" in c for c in calls))
+        self.assertFalse(any("cmd" in c for c in calls))
+        settling = self._wifi_fixture([b"unvalidated"] * 10 + [b"eligible"], b"", sdk=29)
+        self.assertFalse(any("selectFixtureWifi" in c for c in settling))
+        for selection in (b"requested", b"rejected"):
+            with self.subTest(selection=selection), self.assertRaisesRegex(
+                    AssertionError, "defaultSeen=True, connectionAttempts=1, selection="+selection.decode()):
+                self._wifi_fixture([b"missing"] * 60, b"", sdk=29, selection=selection)
+        for selection, code in ((b"requested", b"0"), (b"eligible", b"-1"),
+                                (b"requested\nINSTRUMENTATION_RESULT: wifiSelection=requested", b"-1")):
+            with self.subTest(selection=selection, code=code), self.assertRaisesRegex(
+                    AssertionError, "^Invalid API29 Wi-Fi selection response$"):
+                self._wifi_fixture(states, b"", sdk=29, selection=selection, code=code)
+        for rejected in ({"serial": b"physical"}, {"avd": b"other\nOK"}):
+            with self.subTest(rejected=rejected), self.assertRaisesRegex(AssertionError, "disposable CI emulator"):
+                self._wifi_fixture([], b"", sdk=29, **rejected)
+
     def test_wifi_reassociation_requires_disposable_emulator_and_new_app_uid_observation(self):
-        def fixture(states, scan, saved=b"", sdk=35):
-            observations = iter(states)
-            elapsed = [0.0]
-            def advance(seconds):
-                elapsed[0] += seconds
-            def respond(*args, **kwargs):
-                if args == ("emu","avd","name"): return b"syn443-ci\nOK"
-                if args == ("shell","getprop","ro.hardware"): return b"ranchu"
-                if args == ("shell","getprop","ro.build.version.sdk"): return str(sdk).encode('ascii')
-                if args[:3] == ("shell","am","instrument"):
-                    return b"INSTRUMENTATION_RESULT: wifiEligibility="+next(observations)+b"\nINSTRUMENTATION_CODE: -1"
-                if args == ("shell","cmd","wifi","list-scan-results"): return scan
-                if args == ("shell","cmd","wifi","list-networks"): return saved
-                return b""
-            with patch.dict(os.environ, {"GITHUB_ACTIONS":"true","SYN443_CI_AVD":"syn443-ci"}), patch("run_enrolled_vpn.adb",side_effect=respond) as adb, patch("run_enrolled_vpn.time.sleep",side_effect=advance), patch("run_enrolled_vpn.time.monotonic",side_effect=lambda:elapsed[0]):
-                prepare_emulator_wifi()
-            return [c.args for c in adb.call_args_list]
+        fixture = self._wifi_fixture
         no_change = fixture([b"eligible"], b"")
         self.assertFalse(any("svc" in c or "cmd" in c for c in no_change))
         # API 29 cannot use cmd wifi connect-network. Require an independent

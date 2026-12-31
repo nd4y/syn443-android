@@ -7205,11 +7205,18 @@ diff --git a/dns/client.go b/dns/client.go
  		timeout:          options.Timeout,
  		disableCache:     options.DisableCache,
  		disableExpire:    options.DisableExpire,
-@@ -106,7 +121,36 @@
+@@ -106,7 +121,43 @@
  	return 0, false
  }
  
 -func (c *Client) Exchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (*dns.Msg, error) {
++// An assigned peer or zone may disappear while the physical network and
++// the resolver instance stay unchanged. Such a transport owns freshness.
++func requiresLiveDNS(transport adapter.DNSTransport) bool {
++	live, ok := transport.(interface{ RequiresLiveDNS() bool })
++	return ok && live.RequiresLiveDNS()
++}
++
 +func (c *Client) currentEpoch() *queryEpoch {
 +	c.cacheMu.RLock()
 +	defer c.cacheMu.RUnlock()
@@ -7243,9 +7250,10 @@ diff --git a/dns/client.go b/dns/client.go
  	if len(message.Question) == 0 {
  		if c.logger != nil {
  			c.logger.WarnContext(ctx, "bad question size: ", len(message.Question))
-@@ -138,35 +182,25 @@
+@@ -138,35 +189,25 @@
  		!options.ClientSubnet.IsValid()
- 	disableCache := !isSimpleRequest || c.disableCache || options.DisableCache
+-	disableCache := !isSimpleRequest || c.disableCache || options.DisableCache
++	disableCache := !isSimpleRequest || c.disableCache || options.DisableCache || requiresLiveDNS(transport)
  	if !disableCache {
 -		if c.cache != nil {
 -			cond, loaded := c.cacheLock.LoadOrStore(question, make(chan struct{}))
@@ -7298,7 +7306,7 @@ diff --git a/dns/client.go b/dns/client.go
  		response, ttl := c.loadResponse(question, transport)
  		if response != nil {
  			logCachedResponse(c.logger, ctx, response, ttl)
-@@ -187,9 +221,21 @@
+@@ -187,9 +228,21 @@
  			return nil, ErrResponseRejectedCached
  		}
  	}
@@ -7323,7 +7331,7 @@ diff --git a/dns/client.go b/dns/client.go
  	if err != nil {
  		var rcodeError RcodeError
  		if errors.As(err, &rcodeError) {
-@@ -245,6 +291,9 @@
+@@ -245,6 +298,9 @@
  			rejected = !responseChecker(MessageToAddresses(response))
  		}
  		if rejected {
@@ -7333,7 +7341,7 @@ diff --git a/dns/client.go b/dns/client.go
  			if !disableCache && c.rdrc != nil {
  				c.rdrc.SaveRDRCAsync(transport.Tag(), question.Name, question.Qtype, c.logger)
  			}
-@@ -301,7 +350,13 @@
+@@ -301,7 +357,13 @@
  		}
  	}
  	if !disableCache {
@@ -7348,7 +7356,7 @@ diff --git a/dns/client.go b/dns/client.go
  	}
  	response.Id = messageId
  	requestEDNSOpt := message.IsEdns0()
-@@ -318,7 +373,14 @@
+@@ -318,7 +380,14 @@
  	return response, nil
  }
  
@@ -7364,7 +7372,7 @@ diff --git a/dns/client.go b/dns/client.go
  	domain = FqdnToDomain(domain)
  	dnsName := dns.Fqdn(domain)
  	var strategy C.DomainStrategy
-@@ -333,15 +395,15 @@
+@@ -333,15 +402,15 @@
  	}
  	switch strategy {
  	case C.DomainStrategyIPv4Only:
@@ -7383,7 +7391,7 @@ diff --git a/dns/client.go b/dns/client.go
  		if err != nil {
  			return err
  		}
-@@ -349,7 +411,7 @@
+@@ -349,7 +418,7 @@
  		return nil
  	})
  	group.Append("exchange6", func(ctx context.Context) error {
@@ -7392,7 +7400,7 @@ diff --git a/dns/client.go b/dns/client.go
  		if err != nil {
  			return err
  		}
-@@ -364,11 +426,17 @@
+@@ -364,11 +433,17 @@
  }
  
  func (c *Client) ClearCache() {
@@ -7410,16 +7418,17 @@ diff --git a/dns/client.go b/dns/client.go
  }
  
  func sortAddresses(response4 []netip.Addr, response6 []netip.Addr, strategy C.DomainStrategy) []netip.Addr {
-@@ -404,7 +472,7 @@
+@@ -404,7 +479,8 @@
  	}
  }
  
 -func (c *Client) lookupToExchange(ctx context.Context, transport adapter.DNSTransport, name string, qType uint16, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
 +func (c *Client) lookupToExchange(ctx context.Context, epoch *queryEpoch, transport adapter.DNSTransport, name string, qType uint16, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
++	options.DisableCache = options.DisableCache || requiresLiveDNS(transport)
  	question := dns.Question{
  		Name:   name,
  		Qtype:  qType,
-@@ -423,7 +491,7 @@
+@@ -423,7 +499,7 @@
  		},
  		Question: []dns.Question{question},
  	}
@@ -7428,7 +7437,7 @@ diff --git a/dns/client.go b/dns/client.go
  	if err != nil {
  		return nil, err
  	}
-@@ -445,6 +513,8 @@
+@@ -445,6 +521,8 @@
  }
  
  func (c *Client) loadResponse(question dns.Question, transport adapter.DNSTransport) (*dns.Msg, int) {

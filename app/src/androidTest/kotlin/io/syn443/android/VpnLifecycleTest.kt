@@ -68,6 +68,43 @@ private fun udpOwner(reply: String): String =
     Regex("""(?:^|[\[{, ])udpOwner=(stable|changed|no_vpn|no_dns|no_routes|unknown)(?=[,\]} ]|$)""")
         .findAll(reply).singleOrNull()?.groupValues?.get(1) ?: "unknown"
 
+// A selection request is never evidence of a usable physical network.
+@Suppress("DEPRECATION")
+internal fun selectApi29FixtureWiFi(
+    instrumentation: android.app.Instrumentation,
+    optIn: String?,
+    awaitEnabled: (WifiManager) -> Boolean = { it.isWifiEnabled }
+): String {
+    // The host supplies this opt-in only after verifying GitHub Actions,
+    // emulator serial and the exact disposable syn443-ci AVD name.
+    require(BuildConfig.DEBUG && Build.VERSION.SDK_INT == 29 &&
+        Build.HARDWARE in setOf("ranchu", "goldfish") && optIn == "api29-open") {
+        "Saved fixture selection requires the disposable API29 CI emulator"
+    }
+    val automation = instrumentation.uiAutomation
+    val airplane = automation.executeShellCommand("cmd connectivity airplane-mode")
+    require(ParcelFileDescriptor.AutoCloseInputStream(airplane).use {
+        it.readBytes().toString(Charsets.UTF_8).trim() == "enabled"
+    })
+    // Android10's public enableNetwork API admits NETWORK_SETTINGS callers.
+    // No manifest grant, hidden API, new network or real-device path.
+    automation.adoptShellPermissionIdentity("android.permission.NETWORK_SETTINGS",
+        "android.permission.ACCESS_WIFI_STATE")
+    try {
+        val wifi = instrumentation.targetContext.applicationContext.getSystemService(WifiManager::class.java)
+        if (!awaitEnabled(wifi)) return "radio_unavailable"
+        val fixture = wifi.configuredNetworks.orEmpty().filter { config ->
+            config.SSID == "\"AndroidWifi\"" && config.networkId >= 0 &&
+                config.allowedKeyManagement.cardinality() == 1 &&
+                config.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.NONE) &&
+                config.preSharedKey == null && config.wepKeys?.all { it == null } != false
+        }.singleOrNull() ?: return "no_match"
+        return if (wifi.enableNetwork(fixture.networkId, true)) "requested" else "rejected"
+    } finally {
+        automation.dropShellPermissionIdentity()
+    }
+}
+
 /** Hermetic real TUN -> Go TCP/IP stack -> HTTP CONNECT proxy -> synthetic HTTP response. */
 class VpnLifecycleTest {
     @get:Rule val testName = TestName()
@@ -198,40 +235,12 @@ class VpnLifecycleTest {
 
     private fun enableFixtureWiFi() {
         shell("svc wifi enable")
-        if (Build.VERSION.SDK_INT == 29) selectApi29FixtureWiFi()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun selectApi29FixtureWiFi() {
-        // The host supplies this opt-in only after verifying GitHub Actions,
-        // emulator serial and the exact disposable syn443-ci AVD name.
-        require(BuildConfig.DEBUG && Build.VERSION.SDK_INT == 29 &&
-            Build.HARDWARE in setOf("ranchu", "goldfish") &&
-            InstrumentationRegistry.getArguments().getString("syn443CiFixtureWifi") == "api29-open") {
-            "Saved fixture selection requires the disposable API29 CI emulator"
-        }
-        require(shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim() == "enabled")
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        // Android10's public enableNetwork API admits NETWORK_SETTINGS callers.
-        // No manifest grant, hidden API, new network or real-device path.
-        automation.adoptShellPermissionIdentity("android.permission.NETWORK_SETTINGS",
-            "android.permission.ACCESS_WIFI_STATE")
-        try {
-            val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-            if (!waitUntil(android.os.SystemClock.elapsedRealtime() + 8_000) { wifi.isWifiEnabled }) {
-                failDeadline("association_unavailable")
+        if (Build.VERSION.SDK_INT == 29) {
+            val result = selectApi29FixtureWiFi(instrumentation,
+                InstrumentationRegistry.getArguments().getString("syn443CiFixtureWifi")) { wifi ->
+                waitUntil(SystemClock.elapsedRealtime() + 8_000) { wifi.isWifiEnabled }
             }
-            val fixture = wifi.configuredNetworks.orEmpty().filter { config ->
-                config.SSID == "\"AndroidWifi\"" && config.networkId >= 0 &&
-                    config.allowedKeyManagement.cardinality() == 1 &&
-                    config.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.NONE) &&
-                    config.preSharedKey == null && config.wepKeys?.all { it == null } != false
-            }.singleOrNull()
-            if (fixture == null || !wifi.enableNetwork(fixture.networkId, true)) {
-                failDeadline("association_unavailable")
-            }
-        } finally {
-            automation.dropShellPermissionIdentity()
+            if (result != "requested") failDeadline("association_unavailable")
         }
     }
 
