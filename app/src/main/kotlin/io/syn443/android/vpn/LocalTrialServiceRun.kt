@@ -10,6 +10,7 @@ import io.syn443.recovery.LocalTrialLifecycle.Phase
  * engine handle, or the preflight request from the earlier review. */
 internal class LocalTrialServiceRun private constructor(
     val controller: Controller,
+    val original: DispatchReceipt,
     val session: LocalTrialSession<DispatchReceipt>,
     val candidate: LocalTrialCandidate<DispatchReceipt>,
     private val grant: LocalTrialServiceGrant,
@@ -29,6 +30,7 @@ internal class LocalTrialServiceRun private constructor(
     }
 
     val hash: String get() = grant.permit.candidateContentHash
+    fun live() = controller.attached() && grant.current(SystemClock.elapsedRealtime())
 
     /** Stop only the temporary capability. The session can still authorize
      * an ordinary restore after cancellation, expiry or network loss. */
@@ -109,7 +111,7 @@ internal class LocalTrialServiceRun private constructor(
                     candidate = held
                     check(trial.phase == Phase.RETIRING && trial.end == null && reviewing() &&
                         frame().owner === original && trial.tick() == Phase.RETIRING && trial.end == null)
-                    LocalTrialServiceRun(controller, trial, held, grant).also { accepted = true }
+                    LocalTrialServiceRun(controller, original, trial, held, grant).also { accepted = true }
                 } finally {
                     if (!accepted) {
                         candidate?.close()

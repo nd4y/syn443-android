@@ -19,7 +19,9 @@ import io.syn443.policy.Journal
 import io.syn443.policy.LocalTrialBinding
 import io.syn443.policy.Policy
 import io.syn443.recovery.Checkpoint
+import io.syn443.recovery.LocalTrialLifecycle
 import io.syn443.recovery.LocalTrialLifecycle.VerifiedWindow
+import io.syn443.recovery.LocalTrialRestoreCheck
 import kotlinx.serialization.encodeToString
 import org.junit.Test
 
@@ -235,11 +237,62 @@ class LocalTrialServiceViewTest {
         val replacement = f.original.copy()
         check(replacement == f.original && replacement !== f.original)
         f.rejected(f.read(last = f.point(owner = replacement)))
-        f.rejected(f.read(last = f.point(owner = null)))
+        f.rejected(f.read(last = f.point(owner = null, hash = f.grant.candidateContentHash)))
         f.rejected(f.read(first = f.point(owner = null), last = f.initial))
         f.rejected(f.read(last = f.point(hash = f.grant.candidateContentHash)))
         f.rejected(f.read(first = null))
         f.rejected(f.read(last = null))
+    }
+
+    @Test fun retiredOwnerKeepsOnlyTheIndependentBaseline() {
+        val f = Fixture()
+        f.onlyBaseline(f.read(last = f.point(owner = null)))
+        val candidate = f.point(hash = f.grant.candidateContentHash)
+        check(f.read(first = candidate).binding === f.grant)
+        for (epoch in listOf(EPOCH, EPOCH + 1)) {
+            val retired = f.point(owner = null, epoch = epoch, hash = candidate.runningHash)
+            val frame = f.read(first = candidate, last = retired)
+            f.onlyBaseline(frame)
+            check(frame.owner == null && frame.networkEpoch == epoch && frame.elapsedMs == END)
+        }
+    }
+
+    @Test fun ownerLossCannotBypassBaselineOrIntentChecks() {
+        val f = Fixture()
+        val retired = f.point(owner = null)
+        f.rejected(f.read(last = f.point(owner = null, generation = GENERATION + 1)))
+        f.rejected(f.read(last = f.point(owner = null, desired = false)))
+        f.rejected(f.read(first = f.point(epoch = EPOCH + 1), last = retired))
+        f.rejected(f.read(last = retired, baseline = { null }))
+        f.rejected(f.read(last = retired, baseline = { f.snapshot(lease = f.window.restoreDeadlineMs) }))
+        f.rejected(f.read(last = retired, end = f.window.restoreDeadlineMs))
+        var current = true
+        f.rejected(f.read(last = retired, ordinaryCurrent = { current },
+            baseline = { current = false; f.snapshot() }))
+        check(!current)
+    }
+
+    @Test fun retiredOwnerCannotConfirmAnOldRestoreBatch() {
+        val f = Fixture()
+        val base = LocalTrialLifecycle.BaselineBinding()
+        val idle = LocalTrialLifecycle.Current<Owner>(BOOT, EPOCH, START, true, base, null, null)
+        val life = LocalTrialLifecycle.interrupted(f.window, base, LocalTrialLifecycle.Record.CANDIDATE_CLAIMED, idle)
+        check(life.released(null, idle, true, true, true))
+        val claim = checkNotNull(life.requestRestore(idle))
+        check(life.recorded(claim, idle, true))
+        val running = LocalTrialLifecycle.Current(BOOT, EPOCH, START, true, base, null, f.original)
+        check(life.dispatchBaseline(f.original, running))
+        val batch = checkNotNull(life.ready(f.original, running))
+        check(life.phase == LocalTrialLifecycle.Phase.VERIFYING)
+
+        val frame = f.read(last = f.point(owner = null), observed = null, trial = { null })
+        f.onlyBaseline(frame)
+        val retired = LocalTrialLifecycle.Current(frame.boot, frame.networkEpoch, frame.elapsedMs,
+            frame.desiredOn, base, null, frame.owner)
+        val passed = booleanArrayOf(true, true)
+        check(life.complete(batch, retired, passed) == LocalTrialRestoreCheck.Result.UNVERIFIED)
+        check(life.phase == LocalTrialLifecycle.Phase.UNVERIFIED)
+        check(life.complete(batch, running, passed) == LocalTrialRestoreCheck.Result.STALE)
     }
 
     @Test fun stopReconnectAndRevocationFenceBothReads() {

@@ -35,6 +35,9 @@ import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.Recovery
 import io.syn443.recovery.RequiredHealthBackoff
 import io.syn443.host.HostFence
+import io.syn443.host.NativeDispatchOwner.DispatchReceipt
+import io.syn443.recovery.LocalTrialLifecycle.Phase as TrialPhase
+import io.syn443.recovery.LocalTrialRestoreCheck
 import io.syn443.host.NativeBindGuard
 import io.syn443.host.NativeRevocationFence
 import java.io.File
@@ -159,7 +162,7 @@ class TunnelService : VpnService() {
             if (localRouteSession || receipt != null && receipt.generation != controller.generation ||
                 receipt == null && (token != null || host != null || retiring || binding)) null
             else LocalTrialServiceView.Point(checkpoint.generation, epoch, checkpoint.desiredOn,
-                receipt, runningConfigHash)
+                receipt?.takeIf { dispatchOwner.current(it, controller.generation) }, runningConfigHash)
         } ?: return null
         // Never authorize an effect from a snapshot across Stop or Connect.
         val latest = store.checkpoint()
@@ -1398,6 +1401,7 @@ class TunnelService : VpnService() {
         }
         val startIntent = store.checkpoint()
         if (!startIntent.desiredOn) {
+            trialMove?.stop()
             clearUnderlayWait()
             invalidatePeerStarts()
             LoginController.get(this).cancelOptionalNetworkWork()
@@ -1639,8 +1643,9 @@ class TunnelService : VpnService() {
             }
         }
         physicalDns.cancelStale()
+        if (pathChanged && selected != null) setUnderlyingNetworks(arrayOf(selected))
+        trialMove?.let { it.networkUpdated(); return }
         if (selected == null) { RouteSnapshot.owner(null);phase("NoNetwork", networkWaitReason); return }
-        if (pathChanged) setUnderlyingNetworks(arrayOf(selected))
         if (ready) {
             phase("Recovering", when {
                 pathChanged -> "network_changed"
@@ -1681,6 +1686,7 @@ class TunnelService : VpnService() {
     private val tick = object : Runnable {
         override fun run() {
             if (!store.adjustCheckpoint { Recovery.normalizeClock(it, System.currentTimeMillis()) }.desiredOn) {
+                trialMove?.stop()
                 clearUnderlayWait()
                 retire(false)
                 return
@@ -1691,6 +1697,8 @@ class TunnelService : VpnService() {
                 retire(false)
                 return
             }
+            trialMove?.let { it.pump(); return }
+            if (inspectingTrial) return
             policyTick()
             if (retiring) return
             val now = SystemClock.uptimeMillis()
@@ -1973,12 +1981,587 @@ class TunnelService : VpnService() {
         phase("NoNetwork", "network_unavailable", generation)
         return null
     }
+    private val trialWorkerOwner = lazy { LocalTrialWorker(handler) }
+    private val trialWorkerQueue get() = trialWorkerOwner.value
+    private class TrialInspection(
+        val journal: LocalTrialJournal,
+        val entry: LocalTrialJournal.Entry?,
+        val result: LocalTrialRestart.Result<DispatchReceipt>,
+    )
+    private var trialMove: TrialMove? = null // handler only
+    private var trialInspected = false
+    private var inspectingTrial = false
+    private val admittedTrial = java.util.concurrent.atomic.AtomicReference<LocalTrialServiceRun?>()
+
+    private fun wakeTrial() {
+        if (destroyed || retiring) return
+        handler.removeCallbacks(tick)
+        handler.post(tick)
+    }
+
+    /** Called on the admin worker, after explicit confirmation and a fresh
+     * delivery. A queued handoff is not a successful connection. */
+    internal fun acceptLocalTrial(
+        generation: Long, admin: AdminTrialAccess, prepared: LocalTrialPrepared,
+        input: ParcelFileDescriptor, confirmed: Boolean,
+    ): Boolean {
+        if (!confirmed || !trialWorker() || LifecycleAccess.localRouteOwner(generation) !== this) return false
+        val owner = reserveTrialController(generation) ?: return false
+        var live: LocalTrialServiceRun? = null
+        var posted = false
+        try {
+            val current = LocalTrialServiceRun.begin(owner, admin, prepared, input, true) ?: return false
+            live = current
+            if (!current.live() || !admin.current() || !admittedTrial.compareAndSet(null, current)) return false
+            posted = handler.post { adoptTrial(current) }
+            return posted
+        } catch (_: Exception) {
+            return false
+        } finally {
+            if (!posted) {
+                live?.let {
+                    admittedTrial.compareAndSet(it, null)
+                    it.close()
+                    runCatching { it.session.stop() }
+                }
+                releaseTrialController(owner)
+            }
+        }
+    }
+
+    private fun adoptTrial(run: LocalTrialServiceRun) {
+        if (!admittedTrial.compareAndSet(run, null)) return
+        val generation = run.controller.generation
+        if (trialMove != null || !run.live() || !trialInspected || !ownsReadyEngine(generation) ||
+            !Recovery.current(store.checkpoint(), generation) || localRouteSession || replacement != null ||
+            dispatchReceipt !== run.original || staticManagedReceipt !== run.original ||
+            epoch != run.session.trialWindow.networkEpoch || runningConfigHash != run.session.journalBinding.baselineContentHash) {
+            run.close()
+            releaseTrialController(run.controller)
+            if (!destroyed) trialWorkerQueue.submit({ run.session.stop() }, {}, {})
+            return
+        }
+        trialMove = TrialMove(run.controller, run.session, run)
+        phase("Recovering", "awaiting_identity_release", generation)
+        retire(false)
+    }
+
+    /** Called only after the previous engine's release has been verified.
+     * A pending record cannot become an ordinary automatic start. */
+    private fun inspectTrial(generation: Long): Boolean {
+        if (trialInspected) return true
+        if (inspectingTrial || destroyed || trialMove != null || dispatchReceipt != null) return false
+        val owner = LocalTrialServiceRun.Controller(this, generation)
+        if (!trialController.compareAndSet(null, owner)) return false
+        inspectingTrial = true
+        if (!trialWorkerQueue.submit({
+                LocalTrialJournal.open(this)?.let { journal ->
+                    val entry = journal.read()
+                    val state = owner.inspect(journal)
+                    check(entry == journal.read())
+                    TrialInspection(journal, entry, state)
+                }
+            }, {}, { result ->
+                inspectingTrial = false
+                if (!owner.attached() || !Recovery.current(store.checkpoint(), generation)) {
+                    releaseTrialController(owner)
+                    wakeTrial()
+                } else when (val state = result?.result) {
+                    LocalTrialRestart.Empty -> {
+                        trialInspected = true
+                        releaseTrialController(owner)
+                        wakeTrial()
+                    }
+                    is LocalTrialRestart.Pending -> {
+                        trialInspected = true
+                        val move = TrialMove(owner, state.session, null)
+                        trialMove = move
+                        move.exited(null)
+                    }
+                    else -> {
+                        if (requireTrialResume(generation) && result != null &&
+                            result.result == LocalTrialRestart.Blocked && result.entry != null) {
+                            inspectingTrial = true
+                            if (!trialWorkerQueue.submit({
+                                    LocalTrialResume.closeBlocked(result.journal, result.entry) {
+                                        owner.attached() && store.read().let { persisted ->
+                                            Recovery.current(store.checkpoint(persisted), generation) &&
+                                                persisted.optBoolean("resumeRequired")
+                                        } && owner.attached()
+                                    }
+                                }, {}, {
+                                    inspectingTrial = false
+                                    releaseTrialController(owner)
+                                    wakeTrial()
+                                })) {
+                                inspectingTrial = false
+                                releaseTrialController(owner)
+                            }
+                        } else releaseTrialController(owner)
+                    }
+                }
+            })) {
+            inspectingTrial = false
+            releaseTrialController(owner)
+            requireTrialResume(generation)
+        }
+        return false
+    }
+
+    private fun requireTrialResume(generation: Long): Boolean {
+        if (!store.requireResumeIfCurrent(generation)) return false
+        phase("NeedsAction", "explicit_resume_required", generation)
+        return true
+    }
+
+    private enum class TrialStep {
+        ORIGINAL, TEMPORARY, WAIT_RESTORE, RESTORING, CHECKING, ENDED
+    }
+
+    /** Native callbacks run on main. The session, claims and disk checks
+     * run on a serial worker. Release is the only bridge between two hosts. */
+    private inner class TrialMove(
+        val owner: LocalTrialServiceRun.Controller,
+        val session: LocalTrialSession<DispatchReceipt>,
+        val temporary: LocalTrialServiceRun?,
+    ) {
+        val generation = owner.generation
+        val window = session.trialWindow
+        val baseline = session.journalBinding.baselineContentHash
+        var step = TrialStep.ORIGINAL
+            private set
+        private var busy = false
+        private var waitingExit = false
+        private var exitReceipt: DispatchReceipt? = null
+        private var expected: DispatchReceipt? = temporary?.original
+        private var dispatchEpoch = -1L
+        private var pulseAt = 0L
+        private var hostReady = false
+        private var sent = false
+        private var nextObservation = 0L
+
+        private fun attached() = trialMove === this && owner.attached()
+        private fun intended() = attached() && Recovery.current(store.checkpoint(), generation)
+        private fun livePath() = intended() && !retiring && expected != null && expected === dispatchReceipt &&
+            epoch == dispatchEpoch && network != null && pendingReadyNetwork == null &&
+            boundGeneration == generation && host != null && verifiedPid()
+        private fun currentTime() = SystemClock.elapsedRealtime()
+
+        private fun <T : Any> launch(
+            operation: () -> T?, discard: (T) -> Unit = {}, deliver: (T) -> Unit,
+        ) {
+            if (busy || !attached()) return
+            busy = true
+            val accepted = trialWorkerQueue.submit(operation, discard) { result ->
+                busy = false
+                when {
+                    !attached() -> result?.let(discard)
+                    !intended() -> {
+                        result?.let(discard)
+                        abort()
+                    }
+                    waitingExit -> {
+                        result?.let(discard)
+                        consumeExit()
+                    }
+                    retiring -> result?.let(discard)
+                    result == null -> abort()
+                    else -> try { deliver(result) } catch (_: Exception) { abort() }
+                }
+            }
+            if (!accepted) {
+                busy = false
+                abort()
+            }
+        }
+
+        /** No native release is inferred here. Only completeRetirement or
+         * a cold start past releasePreviousOwner can enter this method. */
+        fun exited(receipt: DispatchReceipt?) {
+            if (!attached()) return
+            if (!intended()) { stop(); return }
+            if (waitingExit || receipt !== expected || step == TrialStep.ORIGINAL && temporary != null && receipt == null ||
+                step !in setOf(TrialStep.ORIGINAL, TrialStep.TEMPORARY)) {
+                abort()
+                return
+            }
+            waitingExit = true
+            exitReceipt = receipt
+            if (!busy) consumeExit()
+        }
+
+        private fun consumeExit() {
+            if (!waitingExit || busy) return
+            val original = step == TrialStep.ORIGINAL
+            val receipt = exitReceipt
+            expected = null
+            waitingExit = false
+            exitReceipt = null
+            launch({
+                LocalTrialExit.after(session, receipt, original, session.wasTrialDispatched,
+                    fenced = true, exited = true, released = true)
+            }) { next ->
+                when (next) {
+                    LocalTrialExit.Next.CANDIDATE -> {
+                        if (temporary == null || !temporary.live() || epoch != window.networkEpoch || network == null)
+                            cancelBeforeBind()
+                        else bindCandidate()
+                    }
+                    LocalTrialExit.Next.RESTORE -> waitForRestore()
+                    LocalTrialExit.Next.BLOCK -> abort()
+                }
+            }
+        }
+
+        private fun cancelBeforeBind() {
+            temporary?.close()
+            launch({
+                session.cancel()
+                session.takeRestoreTransition()
+            }) { if (it) waitForRestore() else abort() }
+        }
+
+        private fun waitForRestore() {
+            temporary?.close()
+            step = TrialStep.WAIT_RESTORE
+            expected = null
+            sent = false
+            hostReady = false
+            wakeTrial()
+        }
+
+        private fun canRestore(): Boolean {
+            val cp = store.checkpoint()
+            val now = System.currentTimeMillis()
+            return Recovery.current(cp, generation) && now >= cp.nextWallMs &&
+                Recovery.replacementReady(cp, now, slots = 1) && network != null &&
+                OsIntentGate.allowed(this@TunnelService, store) && !store.read().optBoolean("resumeRequired") &&
+                !policies.awaitingInitialPermit() && !reportTransportWait(generation) &&
+                currentNativeUnderlay(generation) != null
+        }
+
+        private fun bindCandidate() {
+            val run = temporary
+            if (run == null || !run.live() || !intended() || currentTime() >= window.trialDeadlineMs ||
+                !Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()) ||
+                tun == null || localTun != null || ready || retiring || binding || host != null ||
+                epoch != window.networkEpoch || currentNativeUnderlay(generation) == null) {
+                cancelBeforeBind()
+                return
+            }
+            val receipt = dispatchOwner.reserve(generation, epoch)
+            if (receipt == null) {
+                cancelBeforeBind()
+                return
+            }
+            step = TrialStep.TEMPORARY
+            dispatchEpoch = epoch
+            expected = receipt
+            dispatchReceipt = receipt
+            startNetworkEpoch = epoch
+            runningConfigHash = run.hash
+            appliedLeaseDeadline = window.trialDeadlineMs
+            staticManagedReceipt = null
+            runningHasSetup = false
+            runningOverlayMode = ""
+            token = UUID.randomUUID().toString()
+            boundGeneration = generation
+            try {
+                bindReservedHost(generation, receipt)
+                wakeTrial()
+            } catch (_: Exception) {
+                retire(false)
+            }
+        }
+
+        fun permitsBaselineBind() = step == TrialStep.RESTORING && expected == null && !busy &&
+            currentTime() < window.restoreDeadlineMs && intended()
+
+        fun baselineReserved(receipt: DispatchReceipt) {
+            check(permitsBaselineBind() && runningConfigHash == baseline && receipt.generation == generation)
+            expected = receipt
+            dispatchEpoch = epoch
+        }
+
+        fun connected(id: String, receipt: DispatchReceipt) {
+            if (!livePath() || sent || busy || token != id || receipt !== expected) {
+                retire(false)
+                return
+            }
+            when (step) {
+                TrialStep.TEMPORARY -> launch(
+                    { temporary?.candidate?.prepare(receipt) },
+                    { it.close() },
+                ) { start -> start.use { sendCandidate(id, receipt, it) } }
+                TrialStep.RESTORING -> launch({ session.dispatchBaseline(receipt) }) { accepted ->
+                    if (!accepted || !livePath() || runningConfigHash != baseline ||
+                        currentTime() >= window.restoreDeadlineMs ||
+                        currentTime() - session.lastObservationMs !in 0L..1_000L ||
+                        pendingConfig?.routeSelection != "" || pendingConfig?.overlayStamp != null) {
+                        abort()
+                    } else {
+                        sent = true
+                        startOrdinaryConnectedEngine(id, generation, receipt)
+                    }
+                }
+                else -> abort()
+            }
+        }
+
+        private fun sendCandidate(id: String, receipt: DispatchReceipt, start: LocalTrialCandidate.Start<DispatchReceipt>) {
+            val run = checkNotNull(temporary)
+            var accepted = false
+            store.effectCurrent(generation) {
+                if (!livePath() || !run.live() || token != id || epoch != window.networkEpoch ||
+                    !OsIntentGate.allowed(this@TunnelService, store) || store.read().optBoolean("resumeRequired") ||
+                    currentTime() >= start.deadlineMs || start.deadlineMs != window.trialDeadlineMs ||
+                    policies.leaseDeadline(baseline) <= window.restoreDeadlineMs) return@effectCurrent
+                val underlay = currentNativeUnderlay(generation) ?: return@effectCurrent
+                val now = System.currentTimeMillis()
+                var charged = false
+                store.adjustCheckpoint { cp ->
+                    if (!Recovery.current(cp, generation) || !Recovery.replacementReady(cp, now))
+                        cp
+                    else Recovery.heavyAdmission(cp, now).let { (next, ok) -> charged = ok; next }
+                }
+                if (!charged || !livePath() || !run.live() ||
+                    !dispatchOwner.dispatch(receipt, checkNotNull(hostToken), generation, startNetworkEpoch, epoch))
+                    return@effectCurrent
+                nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)
+                if (!livePath() || !run.live()) return@effectCurrent
+                sent = true
+                accepted = start.send(receipt, currentTime()) { bytes ->
+                    checkNotNull(host).startTrial(checkNotNull(tun), bytes, run.hash, id,
+                        underlay.name, underlay.index, start.deadlineMs, generation, startNetworkEpoch, platform)
+                }
+                clearUnderlayWait()
+            }
+            if (!accepted) retire(false)
+        }
+
+        /** An actual READY never promotes the temporary host to ordinary
+         * readiness. Its only allowed probe is the signed management check. */
+        fun event(signal: Int) {
+            if (!attached() || retiring || step == TrialStep.ORIGINAL) return
+            if (signal == EngineHostService.PULSE) {
+                lastPulse = SystemClock.uptimeMillis()
+                return
+            }
+            if (signal != EngineHostService.READY) {
+                if (signal == EngineHostService.FAILED || signal == EngineHostService.LEASE_RESTART ||
+                    signal == EngineHostService.INVALID) retire(false)
+                return
+            }
+            if (!sent || busy || hostReady || !livePath() ||
+                fence.started(checkNotNull(hostToken), SystemClock.uptimeMillis()).snapshot.phase != HostFence.Phase.RUNNING) {
+                retire(false)
+                return
+            }
+            hostReady = true
+            lastPulse = SystemClock.uptimeMillis()
+            val receipt = checkNotNull(expected)
+            when (step) {
+                TrialStep.TEMPORARY -> {
+                    val run = checkNotNull(temporary)
+                    launch({ session.checkRunning(receipt, this@TunnelService, run::live) }) { passed ->
+                        if (!passed || !run.live() || !livePath()) retire(false)
+                        else nextObservation = currentTime() + 1_000L
+                    }
+                }
+                TrialStep.RESTORING -> launch({ session.ready(receipt) }) { proof ->
+                    if (!livePath() || receipt !== staticManagedReceipt || runningConfigHash != baseline) abort()
+                    else verifyRestored(receipt, proof)
+                }
+                else -> abort()
+            }
+        }
+
+        private fun verifyRestored(receipt: DispatchReceipt, proof: LocalTrialRestoreCheck.BatchReceipt) {
+            val owned = checkNotNull(hostToken)
+            val path = checkNotNull(physicalPathContinuity.currentToken)
+            val context = checkNotNull(probeContext)
+            val physical = checkNotNull(network)
+            val current = policies.read()
+            val ticket = checkNotNull(current.ticket)
+            val deadline = appliedLeaseDeadline
+            val targets = policies.internetChecks(baseline, false).toList()
+            val startedAfter = currentTime()
+            val evidence = LocalTrialRestoreEvidence(targets, startedAfter, window.restoreDeadlineMs)
+            fun samePath(): Boolean {
+                if (!livePath() || receipt !== staticManagedReceipt || !dispatchOwner.running(receipt, owned) ||
+                    !fence.snapshot().let { it.phase == HostFence.Phase.RUNNING && it.token === owned } ||
+                    probeContext !== context || network != physical || physicalPathContinuity.currentToken !== path ||
+                    liveUnderlayCandidate(physical) != context.network || runningConfigHash != baseline ||
+                    ticket.receipt != session.journalBinding.baselineEnvelopeHash ||
+                    deadline <= window.restoreDeadlineMs || appliedLeaseDeadline != deadline ||
+                    currentTime() >= window.restoreDeadlineMs || targets.size != window.baselineRequiredCount ||
+                    !OsIntentGate.allowed(this@TunnelService, store) || store.read().optBoolean("resumeRequired"))
+                    return false
+                val latest = policies.read()
+                return latest.enrolled && latest.ticket == ticket && latest.journal.phase == "committed" &&
+                    latest.journal.candidate == null && policies.leaseDeadline(baseline) == deadline &&
+                    policies.internetChecks(baseline, false) == targets
+            }
+            check(healthJob == null && step == TrialStep.RESTORING && samePath())
+            step = TrialStep.CHECKING
+            val job = PolicyChecks(synthetic = false, retryClosedHandshake = true)
+            healthJob = job
+            val accepted = RequiredProbeDispatch.submit(LoginController.get(this@TunnelService).admission, checks) {
+                val began = SystemClock.elapsedRealtime()
+                val batch = try { job.run(targets) } catch (_: Exception) { null }
+                val ended = SystemClock.elapsedRealtime()
+                handler.post {
+                    if (healthJob !== job || !attached() || retiring) return@post
+                    healthJob = null
+                    try {
+                        val verdict = evidence.complete(targets, batch, false, samePath(), began, ended, currentTime())
+                        launch({ session.complete(proof, verdict) }) { result ->
+                            if (result != LocalTrialRestoreCheck.Result.PASSED || verdict == null ||
+                                !verdict.all { it } || !samePath()) abort()
+                            else restored()
+                        }
+                    } catch (_: Exception) { abort() }
+                }
+            }
+            if (!accepted) {
+                job.cancel()
+                if (healthJob === job) healthJob = null
+                abort()
+            }
+        }
+
+        private fun restored() {
+            val id = checkNotNull(token)
+            finish()
+            // Only a new ordinary probe may publish a healthy connection.
+            ready = true
+            retryHeavy = false
+            lastPulse = SystemClock.uptimeMillis()
+            store.observedEngine(io.syn443.observability.EngineSignal.READY, epoch, generation)
+            ReadyConfig.publish(startingConfig)
+            openOverlayReads()
+            finalTcpRecheck.started(id, generation, startNetworkEpoch, epoch, network != null)
+            checkRoutes()
+            probe()
+            wakeTrial()
+        }
+
+        private fun finish() {
+            if (trialMove !== this) return
+            step = TrialStep.ENDED
+            temporary?.close()
+            trialMove = null
+            releaseTrialController(owner)
+        }
+
+        fun stop() {
+            if (trialMove !== this) return
+            finish()
+            if (!destroyed) trialWorkerQueue.submit({ session.stop() }, {}, {})
+        }
+
+        private fun abort() {
+            if (trialMove !== this) return
+            val wanted = intended()
+            val active = dispatchReceipt != null
+            if (wanted && step == TrialStep.TEMPORARY && active &&
+                currentTime() < window.restoreDeadlineMs) {
+                temporary?.close()
+                if (!retiring) retire(false)
+                return
+            }
+            if (wanted) requireTrialResume(generation)
+            stop()
+            if (active && !retiring) retire(false)
+        }
+
+        fun networkUpdated() {
+            if (retiring) return
+            if (expected != null && step != TrialStep.ORIGINAL &&
+                (epoch != dispatchEpoch || network == null)) {
+                abort()
+            } else wakeTrial()
+        }
+
+        fun pump() {
+            if (retiring || trialMove !== this) return
+            try {
+                advance()
+            } catch (_: Exception) {
+                abort()
+            }
+            if (trialMove !== this || retiring || destroyed) return
+            val deadline = if (step == TrialStep.TEMPORARY && expected != null)
+                window.trialDeadlineMs else window.restoreDeadlineMs
+            handler.removeCallbacks(tick)
+            handler.postDelayed(tick, (deadline - currentTime()).coerceIn(1L, 500L))
+        }
+
+        private fun advance() {
+            val at = currentTime()
+            if (!intended() || at >= window.restoreDeadlineMs ||
+                !OsIntentGate.allowed(this@TunnelService, store) || store.read().optBoolean("resumeRequired")) {
+                abort()
+                return
+            }
+            if (waitingExit || step == TrialStep.ORIGINAL) return
+            if (step == TrialStep.WAIT_RESTORE) {
+                if (!busy && canRestore()) {
+                    launch({ session.claimRestore() }) { claimed ->
+                        if (!claimed) abort()
+                        else {
+                            step = TrialStep.RESTORING
+                            retryHeavy = true
+                            wakeTrial()
+                        }
+                    }
+                }
+                return
+            }
+            if (expected == null) {
+                if (permitsBaselineBind() && canRestore()) reconcile()
+                return
+            }
+            if (dispatchReceipt !== expected || epoch != dispatchEpoch || network == null ||
+                step == TrialStep.TEMPORARY && (temporary?.live() != true || at >= window.trialDeadlineMs)) {
+                abort()
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            if (fence.tick(now).effects.any { it is HostFence.Effect.TerminateOwned }) {
+                terminateOwned()
+                abort()
+                return
+            }
+            if (!hostReady && now - startAt > 15_000L || hostReady && now - lastPulse > 35_000L) {
+                abort()
+                return
+            }
+            if (!hostReady) return
+            if (!livePath()) {
+                abort()
+                return
+            }
+            if (now - lastPulse > 8_000L && now - pulseAt > 1_000L) {
+                pulseAt = now
+                checkNotNull(host).pulse(checkNotNull(token), false)
+            }
+            if (step == TrialStep.TEMPORARY && !busy && nextObservation > 0L && at >= nextObservation) {
+                nextObservation = at + 2_000L
+                launch({ session.tick() }) { phase ->
+                    if (phase != TrialPhase.TESTING || temporary?.live() != true || !livePath()) abort()
+                }
+            }
+        }
+    }
+
     private fun reconcile() {
         firstPolicyWakeAt = 0L
         // A persisted Connect can race a final callback on the service that
         // just called stopSelf. Only the instance that accepted a foreground
         // start can initiate a bind. Its replacement will resample the path.
         if (destroyed || latestStartId == 0 || !foreground) return
+        if (inspectingTrial || trialMove?.permitsBaselineBind() == false) return
         val now = System.currentTimeMillis()
         val cp = store.adjustCheckpoint { Recovery.normalizeClock(it, now) }
         if (!cp.desiredOn) return
@@ -2015,6 +2598,7 @@ class TunnelService : VpnService() {
                 }
                 return
             }
+            if (!inspectTrial(cp.generation)) return
             val raw = try {
                 check(nativeUnderlayFixture() != "expired-policy")
                 store.config()
@@ -2062,10 +2646,16 @@ class TunnelService : VpnService() {
             // An expired/invalid config cannot spend the budget while waiting for a replacement.
             val now = System.currentTimeMillis()
             if (now < cp.nextWallMs) { phase("Recovering", "retry_scheduled"); return }
+            trialMove?.let { move ->
+                check(move.permitsBaselineBind() && local == null && transition == null &&
+                    !held && launchStamp == null && runningConfigHash == move.baseline &&
+                    pendingLeaseDeadline > move.window.restoreDeadlineMs)
+            }
             // Reserve pending work before charging or binding. The receipt is
             // retained until this dispatcher is fenced and any bound host exits.
             val dispatch = dispatchOwner.reserve(cp.generation, epoch) ?: return
             dispatchReceipt = dispatch
+            trialMove?.baselineReserved(dispatch)
             firstWifi = store.wifiStarts.bind(cp, epoch, !retryHeavy && transition == null && failoverWifi() &&
                 probeContext?.network?.captive == false, SystemClock.elapsedRealtime())
             if (retryHeavy) {
@@ -2098,19 +2688,7 @@ class TunnelService : VpnService() {
             updateOverlayRoutes(launchRoutes)
             startingConfig = summary?.let { ReadyConfig(cp.generation, it) }
             pendingConfig = PendingConfig(rendered, routeSelection, launchStamp)
-            startAt = SystemClock.uptimeMillis(); lastPulse = startAt
-            val reservation = fence.reserveStart(startAt)
-            check(reservation.rejection == null)
-            hostToken = reservation.snapshot.token
-            check(dispatchOwner.bind(dispatch, checkNotNull(hostToken)))
-            val newConnection = connectionFor(checkNotNull(token), cp.generation, dispatch)
-            connection = newConnection
-            retirementUnbound = false
-            if (!store.updateCurrent(cp.generation) { it.put("engineActive", true) }) { retire(false); return }
-            binding = bindService(Intent(this, EngineHostService::class.java), newConnection, Context.BIND_AUTO_CREATE)
-            awaitingBindIdentity = binding
-            bindingAt = SystemClock.uptimeMillis()
-            if (!binding) failed("native_bind_failed") else phase("Connecting", "native_start", cp.generation)
+            bindReservedHost(cp.generation, dispatch)
         } catch (_: OverlayLaunchPending) {
             if (replacement != null) {
                 discardReplacement()
@@ -2125,6 +2703,23 @@ class TunnelService : VpnService() {
         }
         catch (_: Exception) { failed("start_failed", cp.generation) }
     }
+
+    private fun bindReservedHost(generation: Long, dispatch: DispatchReceipt) {
+        startAt = SystemClock.uptimeMillis(); lastPulse = startAt
+        val reservation = fence.reserveStart(startAt)
+        check(reservation.rejection == null)
+        hostToken = reservation.snapshot.token
+        check(dispatchOwner.bind(dispatch, checkNotNull(hostToken)))
+        val newConnection = connectionFor(checkNotNull(token), generation, dispatch)
+        connection = newConnection
+        retirementUnbound = false
+        if (!store.updateCurrent(generation) { it.put("engineActive", true) }) { retire(false); return }
+        binding = bindService(Intent(this, EngineHostService::class.java), newConnection, Context.BIND_AUTO_CREATE)
+        awaitingBindIdentity = binding
+        bindingAt = SystemClock.uptimeMillis()
+        if (!binding) failed("native_bind_failed") else phase("Connecting", "native_start", generation)
+    }
+
     private class PendingConfig(val engine: String, val routeSelection: String,
                                 val overlayStamp: OverlayRuntimeMaterial.Stamp?)
     private fun abandonUnboundDispatch(receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt) {
@@ -2401,6 +2996,7 @@ class TunnelService : VpnService() {
                 val ownedHost = hostToken ?: return@post
                 if (!dispatchOwner.ready(dispatch, ownedHost)) return@post
             }
+            trialMove?.let { it.event(kind); return@post }
             val observed = when (kind) {
                 EngineHostService.READY -> io.syn443.observability.EngineSignal.READY
                 EngineHostService.FAILED -> io.syn443.observability.EngineSignal.FAILED
@@ -2546,6 +3142,12 @@ class TunnelService : VpnService() {
     private fun startConnectedEngine(session: String, generation: Long,
                                      dispatch: io.syn443.host.NativeDispatchOwner.DispatchReceipt) {
         if (destroyed || session != token || retiring || !dispatchOwner.current(dispatch, generation)) return
+        trialMove?.let { it.connected(session, dispatch); return }
+        startOrdinaryConnectedEngine(session, generation, dispatch)
+    }
+
+    private fun startOrdinaryConnectedEngine(session: String, generation: Long, dispatch: DispatchReceipt) {
+        if (destroyed || session != token || retiring || !dispatchOwner.current(dispatch, generation)) return
         try {
             var authorized = false
             store.effectCurrent(generation) {
@@ -2673,6 +3275,7 @@ class TunnelService : VpnService() {
             if (!ownerReleased() || !NativeRetirement.released(this)) return
         }
         token?.let{LoginController.get(this).overlayStopped(it)}
+        val exitedReceipt = dispatchReceipt
         dispatchReceipt?.let { dispatch ->
             // All dispatch entry points run on this handler and recheck this
             // revoked receipt. Late connection/hold callbacks cannot start.
@@ -2703,6 +3306,7 @@ class TunnelService : VpnService() {
         val stopped = store.checkpoint()
         val refresh = refreshAfterRetirement
         refreshAfterRetirement = false
+        trialMove?.exited(exitedReceipt)
         if (!stopped.desiredOn) {
             localRoutes.reset()
             localTun = null
@@ -2731,6 +3335,7 @@ class TunnelService : VpnService() {
     private fun failed(code: String, expectedGeneration: Long? = null) {
         val cp = store.checkpoint()
         if (!cp.desiredOn || retiring || retireSupersededBind(cp.generation)) return
+        if (trialMove != null) { retire(false); return }
         if (policies.read().journal.phase == "applying") {
             policies.rollback("native_activation_failed"); phase("Recovering", "policy_rollback"); retire(true); return
         }
@@ -3397,6 +4002,11 @@ class TunnelService : VpnService() {
         LoginController.get(this).cancelOptionalNetworkWork()
         finalTcpRecheck.pathChanged()
         destroyed = true; token = null; ready = false
+        trialController.set(null)
+        admittedTrial.getAndSet(null)?.close()
+        trialMove?.temporary?.close()
+        trialMove = null
+        if (trialWorkerOwner.isInitialized()) trialWorkerQueue.close()
         physicalDns.cancelAll()
         stopPolicyObservation?.invoke();stopPolicyObservation=null
         handler.removeCallbacksAndMessages(null)

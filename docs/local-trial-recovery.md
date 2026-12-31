@@ -362,8 +362,36 @@ closed journal is empty. An unchanged candidate claim can yield a session
 waiting for retirement. Reading that session starts no network activity,
 closes no record and supplies no candidate bytes.
 
+## Service handoff and recovery
+
+The VPN controller reserves a single operation before the confirmed handoff.
+It checks the same ordinary dispatch, active policy, generation and network.
+The native dispatcher must fence that receipt, confirm process exit and
+release the identity lock. A lost callback or a null owner in a worker
+snapshot is never proof of exit. Only then can another host take the TUN.
+The time limit and the budget for two starts are checked again before the
+temporary dispatch. The candidate does not become an ordinary ready VPN.
+
+A foreground loss, deadline, path change or failed signed check retires
+the temporary engine. A previous receipt cannot release a new owner. A
+serial worker controls journal claims, and pending deliveries close on
+cancellation. A disappearing owner during a read can keep independently
+verified baseline authority only. It cannot provide temporary authority
+or a positive observation for a retired host.
+
+The ordinary restore waits for a physical path and a restart slot. One
+durable restore claim precedes the new bind. On READY the service runs
+the exact ordered mandatory HTTPS checks on the restored path, with no
+synthetic responses. A different receipt, policy, path, lease or stale
+response prevents a pass. A fully checked restore gives control back to
+normal VPN probes, which must establish health independently.
+
+After process loss, an unresolved record blocks ordinary auto-start.
+When manual resumption is required, the worker can retire the exact
+blocked claim only after the refusal has been saved. A changed record
+remains untouched. This never starts a VPN.
+
 The installation owner still needs to enable the complete server path.
-The engine service can invoke the temporary constructor. The VPN
-controller still needs a distinct confirmation, safe native handoff,
-one-time baseline restoration and recovery while disconnected. None of
-these is proven by a process exit in an emulator.
+The editor check has no permission to enter the confirmed service path.
+These component checks do not prove a live handoff, process recovery
+or radio transitions on a physical device.
