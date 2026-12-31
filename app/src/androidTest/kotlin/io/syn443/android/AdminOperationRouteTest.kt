@@ -698,6 +698,20 @@ class AdminOperationRouteTest {
         val device = bridge.device
         val exact = "admin-access-exact"
         val input = compose.onNodeWithTag("admin-prefix")
+        val ownerPage = Triple(owner, "", "")
+        val ownerCheck = Triple(owner, "", device)
+        val deniedSearches = listOf(ownerPage, ownerCheck, ownerCheck)
+        val pendingSearches = deniedSearches + listOf(ownerPage, ownerCheck)
+        fun lookupOnce() {
+            waitEnabled(panel, "admin-prefix")
+            input.performTextReplacement(device)
+            input.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(device)))
+            waitEnabled(panel, exact)
+            // The IME can move the button during a tap. Activate it once, outside the readiness wait.
+            compose.onNodeWithTag(exact).performScrollTo()
+                .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                .performSemanticsAction(SemanticsActions.OnClick) { click -> assertTrue(click()) }
+        }
         content(bridge, mutableStateOf(true))
         selectExactOwner(bridge, owner)
         waitEnabled(panel, "admin-device-$device")
@@ -706,21 +720,21 @@ class AdminOperationRouteTest {
         scroll(panel, exact)
         compose.onNodeWithTag(exact).assertIsNotEnabled()
         assertTrue(bridge.accessReads.isEmpty())
-        waitEnabled(panel, "admin-prefix")
-        input.performTextReplacement(device)
+        assertEquals(listOf(ownerPage), bridge.scopedSearches.toList())
         bridge.readAccess = {
             bridge.scopedDevices = emptyList()
             AdminAccessView(it, "active", "managed", 3000L)
         }
-        clickInventory(exact)
+        lookupOnce()
         waitNode("admin-access-error")
+        compose.onNodeWithTag("admin-access-error").assertTextEquals(adminErrorText("ACCESS_DENIED"))
         compose.onNodeWithTag("admin-access-receipt").assertDoesNotExist()
+        assertEquals(listOf(device), bridge.accessReads.toList())
         closeAccessDialog()
         waitEnabled(panel, "admin-devices-unknown")
         waitEnabled(panel, "admin-user-scope")
         compose.onNodeWithTag("admin-user-scope").assertTextEquals(owner)
-        assertEquals(listOf(Triple(owner, "", ""), Triple(owner, "", device), Triple(owner, "", device)),
-            bridge.scopedSearches.toList())
+        assertEquals(deniedSearches, bridge.scopedSearches.toList())
         assertEquals(listOf("" to ""), bridge.searches.toList())
 
         bridge.scopedDevices = listOf(device)
@@ -734,16 +748,20 @@ class AdminOperationRouteTest {
             AdminAccessView(it, "active", "confirmed", 3100L)
         }
         try {
-            waitEnabled(panel, "admin-prefix")
-            input.performTextReplacement(device)
-            clickInventory(exact)
+            lookupOnce()
             compose.waitUntil(5000L) { entered.isCompleted }
+            assertEquals(listOf(device, device), bridge.accessReads.toList())
+            assertEquals(pendingSearches, bridge.scopedSearches.toList())
             bridge.status = bridge.status.copy(generation = 9)
             release.complete(Unit)
             waitEnabled(panel, "admin-devices-unknown")
             compose.onNodeWithTag("admin-access-receipt").assertDoesNotExist()
             compose.onNodeWithTag("admin-access-error").assertDoesNotExist()
+            assertNoInventoryNode(hasTestTag("admin-user-scope") or hasTestTag("admin-user-clear") or
+                hasTestTag("admin-device-$device"))
             assertEquals(listOf(device, device), bridge.accessReads.toList())
+            assertEquals(pendingSearches, bridge.scopedSearches.toList())
+            assertEquals(listOf("" to owner), bridge.userSearches.toList())
             assertEquals(listOf("" to ""), bridge.searches.toList())
             assertTrue(bridge.commands.isEmpty())
         } finally {

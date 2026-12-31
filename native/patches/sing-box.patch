@@ -1394,10 +1394,40 @@ index 02b3a5e..59fa8dc 100644
  	Tolerance                 uint16             `json:"tolerance,omitempty"`
  	IdleTimeout               badoption.Duration `json:"idle_timeout,omitempty"`
 diff --git a/protocol/group/selector.go b/protocol/group/selector.go
-index 1cb8b01..58dad43 100644
 --- a/protocol/group/selector.go
 +++ b/protocol/group/selector.go
-@@ -145,7 +145,17 @@
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"net"
++	"sync"
+ 	"time"
+
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -41,6 +42,8 @@
+ 	defaultTag                   string
+ 	outbounds                    map[string]adapter.Outbound
+ 	selected                     common.TypedValue[adapter.Outbound]
++	dnsAccess                    sync.Mutex
++	dnsRevision                  uint64
+ 	interruptGroup               *interrupt.Group
+ 	interruptExternalConnections bool
+ }
+@@ -125,9 +128,13 @@
+ 	if !loaded {
+ 		return false
+ 	}
++	s.dnsAccess.Lock()
+ 	if s.selected.Swap(detour) == detour {
++		s.dnsAccess.Unlock()
+ 		return true
+ 	}
++	s.dnsRevision++
++	s.dnsAccess.Unlock()
+ 	if s.Tag() != "" {
+ 		cacheFile := service.FromContext[adapter.CacheFile](s.ctx)
+ 		if cacheFile != nil {
+@@ -145,7 +152,17 @@
  }
 
  func (s *Selector) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -1416,7 +1446,7 @@ index 1cb8b01..58dad43 100644
  	if err != nil {
  		return nil, err
  	}
-@@ -153,7 +163,16 @@
+@@ -153,7 +170,16 @@
  }
 
  func (s *Selector) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -1434,7 +1464,7 @@ index 1cb8b01..58dad43 100644
  	if err != nil {
  		return nil, err
  	}
-@@ -163,6 +182,7 @@
+@@ -163,6 +189,7 @@
  func (s *Selector) NewConnectionEx(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
  	ctx = interrupt.ContextWithIsExternalConnection(ctx)
  	selected := s.selected.Load()
@@ -1442,7 +1472,7 @@ index 1cb8b01..58dad43 100644
  	if outboundHandler, isHandler := selected.(adapter.ConnectionHandlerEx); isHandler {
  		outboundHandler.NewConnectionEx(ctx, conn, metadata, onClose)
  	} else {
-@@ -173,6 +193,7 @@
+@@ -173,6 +200,7 @@
  func (s *Selector) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
  	ctx = interrupt.ContextWithIsExternalConnection(ctx)
  	selected := s.selected.Load()
@@ -1481,10 +1511,9 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..c400ce2 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -39,6 +39,8 @@ type URLTest struct {
+@@ -39,10 +39,13 @@
  	logger                       log.ContextLogger
  	tags                         []string
  	link                         string
@@ -1493,7 +1522,12 @@ index 730040f..c400ce2 100644
  	interval                     time.Duration
  	tolerance                    uint16
  	idleTimeout                  time.Duration
-@@ -55,6 +57,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 	group                        *URLTestGroup
++	dnsAccess                    sync.Mutex
+ 	interruptExternalConnections bool
+ }
+
+@@ -55,6 +58,7 @@
  		logger:                       logger,
  		tags:                         options.Outbounds,
  		link:                         options.URL,
@@ -1501,19 +1535,19 @@ index 730040f..c400ce2 100644
  		interval:                     time.Duration(options.Interval),
  		tolerance:                    options.Tolerance,
  		idleTimeout:                  time.Duration(options.IdleTimeout),
-@@ -63,6 +66,11 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -62,6 +66,11 @@
+ 	}
  	if len(outbound.tags) == 0 {
  		return nil, E.New("missing tags")
- 	}
++	}
 +	if options.UDPURL != "" {
 +		if err := urltest.ValidateUDPURL(options.UDPURL); err != nil {
 +			return nil, err
 +		}
-+	}
+ 	}
  	return outbound, nil
  }
- 
-@@ -79,6 +87,6 @@ func (s *URLTest) Start() error {
+@@ -79,7 +88,7 @@
  	if err != nil {
  		return err
  	}
@@ -1521,9 +1555,10 @@ index 730040f..c400ce2 100644
 +	s.bindGroup(group)
  	return nil
  }
-@@ -95,10 +103,17 @@ func (s *URLTest) Close() error {
+
+@@ -95,10 +104,17 @@
  }
- 
+
  func (s *URLTest) Now() string {
 -	if s.group.selectedOutboundTCP != nil {
 -		return s.group.selectedOutboundTCP.Tag()
@@ -1543,14 +1578,16 @@ index 730040f..c400ce2 100644
  	}
  	return ""
  }
-@@ -115,47 +130,126 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +131,128 @@
  	s.group.CheckOutbounds(true)
  }
- 
+
 +func (s *URLTest) bindGroup(group *URLTestGroup) {
 +	group.udpLink = s.udpLink
 +	group.preserveTCP = &s.preserveTCP
++	s.dnsAccess.Lock()
 +	s.group = group
++	s.dnsAccess.Unlock()
 +}
 +
 +// PreserveEstablishedTCP is a one-way opt-in for a verified managed final
@@ -1585,19 +1622,13 @@ index 730040f..c400ce2 100644
 -		outbound = s.group.selectedOutboundTCP
 -	case N.NetworkUDP:
 -		outbound = s.group.selectedOutboundUDP
--	default:
 +	if name := N.NetworkName(network); name != N.NetworkTCP && name != N.NetworkUDP {
- 		return nil, E.Extend(N.ErrUnknownNetwork, network)
- 	}
--	if outbound == nil {
--		outbound, _ = s.group.Select(network)
--	}
--	if outbound == nil {
--		return nil, E.New("missing supported outbound")
++		return nil, E.Extend(N.ErrUnknownNetwork, network)
++	}
 +	outbound, generation, err := s.group.selectReady(ctx, N.NetworkName(network))
 +	if err != nil {
 +		return nil, err
- 	}
++	}
 +	if choice != nil {
 +		*choice = outbound.Tag()
 +	}
@@ -1607,7 +1638,6 @@ index 730040f..c400ce2 100644
 +	if earlyTUN(ctx, network, destination) {
 +		earlyStart = time.Now()
 +	}
--	conn, err := outbound.DialContext(ctx, network, destination)
 +	var conn net.Conn
 +	var tag string
 +	switch member := outbound.(type) {
@@ -1615,7 +1645,16 @@ index 730040f..c400ce2 100644
 +		conn, err = member.dialWithChoice(ctx, network, destination, &tag)
 +	case *URLTest:
 +		conn, err = member.dialWithChoice(ctx, network, destination, &tag)
-+	default:
+ 	default:
+-		return nil, E.Extend(N.ErrUnknownNetwork, network)
+-	}
+-	if outbound == nil {
+-		outbound, _ = s.group.Select(network)
+-	}
+-	if outbound == nil {
+-		return nil, E.New("missing supported outbound")
+-	}
+-	conn, err := outbound.DialContext(ctx, network, destination)
 +		tag = outbound.Tag()
 +		conn, err = outbound.DialContext(ctx, network, destination)
 +	}
@@ -1643,7 +1682,7 @@ index 730040f..c400ce2 100644
 +	s.group.forgetFailedDial(ctx, generation, N.NetworkName(network), tag, err)
  	return nil, err
  }
- 
+
  func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 +	return s.listenWithChoice(ctx, destination, nil)
 +}
@@ -1656,15 +1695,16 @@ index 730040f..c400ce2 100644
 -	}
 -	if outbound == nil {
 -		return nil, E.New("missing supported outbound")
+-	}
+-	conn, err := outbound.ListenPacket(ctx, destination)
 +	outbound, generation, err := s.group.selectReady(ctx, N.NetworkUDP)
 +	if err != nil {
 +		return nil, err
- 	}
++	}
 +	if choice != nil {
 +		*choice = outbound.Tag()
 +	}
 +	adapter.ObserveRouteChoice(ctx, s, outbound)
--	conn, err := outbound.ListenPacket(ctx, destination)
 +	var conn net.PacketConn
 +	var tag string
 +	switch member := outbound.(type) {
@@ -1693,9 +1733,9 @@ index 730040f..c400ce2 100644
 +	s.group.forgetFailedDial(ctx, generation, N.NetworkUDP, tag, err)
  	return nil, err
  }
- 
-@@ -171,12 +265,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
- 
+
+@@ -171,12 +268,9 @@
+
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
 -	selected := s.group.selectedOutboundTCP
@@ -1710,7 +1750,7 @@ index 730040f..c400ce2 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +283,25 @@ type URLTestGroup struct {
+@@ -192,14 +286,26 @@
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1722,6 +1762,7 @@ index 730040f..c400ce2 100644
 +	udpHistory                   adapter.URLTestHistoryStorage
  	checking                     atomic.Bool
 +	selectionAccess              sync.RWMutex
++	dnsTCP, dnsUDP               dnsChoice
 +	generation                   atomic.Uint64
 +	completedGeneration          atomic.Uint64
 +	probeCtx                     context.Context
@@ -1736,7 +1777,7 @@ index 730040f..c400ce2 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +331,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +335,8 @@
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1746,7 +1787,7 @@ index 730040f..c400ce2 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,15 +342,28 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,27 +346,41 @@
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1767,7 +1808,7 @@ index 730040f..c400ce2 100644
 +	}
 +	return g, nil
  }
- 
+
  func (g *URLTestGroup) PostStart() {
  	g.access.Lock()
  	defer g.access.Unlock()
@@ -1776,7 +1817,9 @@ index 730040f..c400ce2 100644
 +	}
  	g.started = true
  	g.lastActive.Store(time.Now())
-@@ -257,11 +373,12 @@ func (g *URLTestGroup) PostStart() {
+ 	go g.CheckOutbounds(false)
+ }
+
  func (g *URLTestGroup) Touch() {
 -	if !g.started {
 -		return
@@ -1790,20 +1833,20 @@ index 730040f..c400ce2 100644
  	if g.ticker != nil {
  		g.lastActive.Store(time.Now())
  		return
- 	}
- 	ticker := time.NewTicker(g.interval)
-@@ -271,6 +388,8 @@ func (g *URLTestGroup) Touch() {
+@@ -271,8 +392,10 @@
  }
- 
+
  func (g *URLTestGroup) Close() error {
 +	g.probeCancel()
  	g.access.Lock()
  	defer g.access.Unlock()
 +	g.started = false
  	if g.ticker == nil {
-@@ -285,19 +404,37 @@ func (g *URLTestGroup) Close() error {
+ 		return nil
+ 	}
+@@ -285,19 +408,37 @@
  }
- 
+
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 +	g.selectionAccess.RLock()
 +	defer g.selectionAccess.RUnlock()
@@ -1841,7 +1884,7 @@ index 730040f..c400ce2 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +444,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +448,7 @@
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1850,9 +1893,9 @@ index 730040f..c400ce2 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +500,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +504,35 @@
  }
- 
+
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
 +	scan := g.reserveScan(ctx)
 +	if scan == nil {
@@ -1865,6 +1908,9 @@ index 730040f..c400ce2 100644
  	result := make(map[string]uint16)
 -	if g.checking.Swap(true) {
 -		return result, nil
+-	}
+-	defer g.checking.Store(false)
+-	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](10))
 +	generation := scan.generation
 +	checkCtx := scan.ctx
 +	defer scan.cancel()
@@ -1877,20 +1923,18 @@ index 730040f..c400ce2 100644
 +			g.activeProbe = nil
 +			g.checking.Store(false)
 +		}
-+		g.selectionAccess.Unlock()
++		g.unlockSelection()
 +	}()
 +
 +	concurrency := 10
 +	if g.udpLink != "" {
 +		concurrency = max(concurrency, min(32, len(g.outbounds)*2))
- 	}
--	defer g.checking.Store(false)
--	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](10))
++	}
 +	b, _ := batch.New(checkCtx, batch.WithConcurrencyNum[any](concurrency))
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +537,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +541,102 @@
  		if checked[realTag] {
  			continue
  		}
@@ -1919,6 +1963,9 @@ index 730040f..c400ce2 100644
 -				resultAccess.Lock()
 -				result[tag] = t
 -				resultAccess.Unlock()
+-			}
+-			return nil, nil
+-		})
 +		networks := []string{N.NetworkTCP}
 +		if g.udpLink != "" && common.Contains(p.Network(), N.NetworkUDP) {
 +			networks = append(networks, N.NetworkUDP)
@@ -1928,9 +1975,7 @@ index 730040f..c400ce2 100644
 +			history := histories.LoadURLTestHistory(realTag)
 +			if !force && history != nil && time.Since(history.Time) < g.interval {
 +				continue
- 			}
--			return nil, nil
--		})
++			}
 +			b.Go(realTag+"/"+network, func() (any, error) {
 +				// The batch semaphore admits queued jobs even after cancellation.
 +				// A retired scan must not start another member dial on the new path.
@@ -1951,7 +1996,7 @@ index 730040f..c400ce2 100644
 +					t, err = urltest.URLTest(testCtx, link, p)
 +				}
 +				g.selectionAccess.Lock()
-+				defer g.selectionAccess.Unlock()
++				defer g.unlockSelection()
 +				if generation != g.generation.Load() || g.probeCtx.Err() != nil {
 +					return nil, nil
 +				}
@@ -1983,7 +2028,7 @@ index 730040f..c400ce2 100644
 +	g.performUpdateCheckForGeneration(generation)
  	return result, nil
  }
- 
+
  func (g *URLTestGroup) performUpdateCheck() {
 -	var updated bool
 -	if outbound, exists := g.Select(N.NetworkTCP); outbound != nil && (g.selectedOutboundTCP == nil || (exists && outbound != g.selectedOutboundTCP)) {
@@ -1993,7 +2038,7 @@ index 730040f..c400ce2 100644
 +func (g *URLTestGroup) performUpdateCheckForGeneration(generation uint64) {
 +	g.selectionAccess.Lock()
 +	if generation != g.generation.Load() {
-+		g.selectionAccess.Unlock()
++		g.unlockSelection()
 +		return
 +	}
 +	var updatedTCP, updatedUDP bool
@@ -2014,17 +2059,17 @@ index 730040f..c400ce2 100644
  		g.selectedOutboundUDP = outbound
  	}
 -	if updated {
-+	g.selectionAccess.Unlock()
++	g.unlockSelection()
 +	if updatedTCP && !g.preservesTCP() {
  		g.interruptGroup.Interrupt(g.interruptExternalConnections)
  	}
+-}
 +	if updatedUDP {
 +		g.interruptGroupUDP.Interrupt(g.interruptExternalConnections)
 +	}
- }
++}
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..504e59f
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
 @@ -0,0 +1,529 @@
@@ -2112,7 +2157,7 @@ index 0000000..504e59f
 +// delay a scan for a newer network.
 +func (g *URLTestGroup) reserveScan(ctx context.Context) *urlTestScan {
 +	g.selectionAccess.Lock()
-+	defer g.selectionAccess.Unlock()
++	defer g.unlockSelection()
 +	if g.probeCtx.Err() != nil || g.activeProbe != nil {
 +		return nil
 +	}
@@ -2135,7 +2180,7 @@ index 0000000..504e59f
 +
 +func (g *URLTestGroup) selectVerified(network string) (adapter.Outbound, uint64, bool) {
 +	g.selectionAccess.Lock()
-+	defer g.selectionAccess.Unlock()
++	defer g.unlockSelection()
 +	outbound, verified := g.selectLocked(network)
 +	if verified {
 +		// A managed final group can use a faster confirmed TCP member while
@@ -2238,7 +2283,7 @@ index 0000000..504e59f
 +		g.history.DeleteURLTestHistory(RealTag(member))
 +		g.udpHistory.DeleteURLTestHistory(RealTag(member))
 +	}
-+	g.selectionAccess.Unlock()
++	g.unlockSelection()
 +	g.ensureCheck()
 +}
 +
@@ -2250,7 +2295,7 @@ index 0000000..504e59f
 +		return
 +	}
 +	g.selectionAccess.Lock()
-+	defer g.selectionAccess.Unlock()
++	defer g.unlockSelection()
 +	if ctx.Err() != nil || g.probeCtx.Err() != nil || generation != g.generation.Load() {
 +		return
 +	}
@@ -2377,7 +2422,7 @@ index 0000000..504e59f
 +		}
 +	}
 +	g.selectionAccess.Lock()
-+	defer g.selectionAccess.Unlock()
++	defer g.unlockSelection()
 +	if ctx.Err() != nil || g.probeCtx.Err() != nil || g.generation.Load() != scan.generation ||
 +		!g.reserveScanCurrentLocked(scan) ||
 +		g.selectedOutboundTCP != w.primary || !g.preservesTCP() || g.link != link {
@@ -2427,7 +2472,7 @@ index 0000000..504e59f
 +		return false
 +	}
 +	g.selectionAccess.Lock()
-+	defer g.selectionAccess.Unlock()
++	defer g.unlockSelection()
 +	r := &g.tcpRecheck
 +	now := time.Now()
 +	member := g.selectedOutboundTCP
@@ -2513,7 +2558,7 @@ index 0000000..504e59f
 +			switchAllowed = err != nil
 +		}
 +		g.selectionAccess.Lock()
-+		defer g.selectionAccess.Unlock()
++		defer g.unlockSelection()
 +		if pending != nil {
 +			if scan.waiting == pending {
 +				scan.waiting = nil
@@ -2559,7 +2604,6 @@ index 0000000..504e59f
 +}
 diff --git a/protocol/group/urltest_early_tcp.go b/protocol/group/urltest_early_tcp.go
 new file mode 100644
-index 0000000..2b2c059
 --- /dev/null
 +++ b/protocol/group/urltest_early_tcp.go
 @@ -0,0 +1,257 @@
@@ -2617,7 +2661,7 @@ index 0000000..2b2c059
 +		return false
 +	}
 +	g.selectionAccess.Lock()
-+	defer g.selectionAccess.Unlock()
++	defer g.unlockSelection()
 +	if !g.preservesTCP() || g.probeCtx.Err() != nil || g.tcpRecheck.early != nil || g.tcpRecheck.issued || len(g.outbounds) < 2 || len(g.outbounds) > 64 {
 +		return false
 +	}
@@ -7149,25 +7193,12 @@ diff --git a/dns/client.go b/dns/client.go
  	"strings"
 +	"sync"
  	"time"
- 
+
  	"github.com/sagernet/sing-box/adapter"
-@@ -31,19 +32,32 @@
- 
+@@ -31,19 +32,31 @@
+
  var _ adapter.DNSClient = (*Client)(nil)
- 
--type Client struct {
--	timeout            time.Duration
--	disableCache       bool
--	disableExpire      bool
--	independentCache   bool
--	clientSubnet       netip.Prefix
--	rdrc               adapter.RDRCStore
--	initRDRCFunc       func() adapter.RDRCStore
--	logger             logger.ContextLogger
--	cache              freelru.Cache[dns.Question, *dns.Msg]
--	cacheLock          compatible.Map[dns.Question, chan struct{}]
--	transportCache     freelru.Cache[transportCacheKey, *dns.Msg]
--	transportCacheLock compatible.Map[dns.Question, chan struct{}]
+
 +// Each epoch owns its outstanding questions. Late completion can only
 +// release waiters from that epoch, never a newer request for the same name.
 +type queryEpoch struct {
@@ -7181,7 +7212,19 @@ diff --git a/dns/client.go b/dns/client.go
 +	return &queryEpoch{ctx: ctx, cancel: cancel}
 +}
 +
-+type Client struct {
+ type Client struct {
+-	timeout            time.Duration
+-	disableCache       bool
+-	disableExpire      bool
+-	independentCache   bool
+-	clientSubnet       netip.Prefix
+-	rdrc               adapter.RDRCStore
+-	initRDRCFunc       func() adapter.RDRCStore
+-	logger             logger.ContextLogger
+-	cache              freelru.Cache[dns.Question, *dns.Msg]
+-	cacheLock          compatible.Map[dns.Question, chan struct{}]
+-	transportCache     freelru.Cache[transportCacheKey, *dns.Msg]
+-	transportCacheLock compatible.Map[dns.Question, chan struct{}]
 +	timeout          time.Duration
 +	disableCache     bool
 +	disableExpire    bool
@@ -7190,26 +7233,56 @@ diff --git a/dns/client.go b/dns/client.go
 +	rdrc             adapter.RDRCStore
 +	initRDRCFunc     func() adapter.RDRCStore
 +	logger           logger.ContextLogger
-+	cache            freelru.Cache[dns.Question, *dns.Msg]
 +	transportCache   freelru.Cache[transportCacheKey, *dns.Msg]
 +	cacheMu          sync.RWMutex
 +	epoch            *queryEpoch
  }
- 
+
  type ClientOptions struct {
-@@ -59,6 +73,7 @@
- 
+@@ -59,6 +72,7 @@
+
  func NewClient(options ClientOptions) *Client {
  	client := &Client{
 +		epoch:            newQueryEpoch(),
  		timeout:          options.Timeout,
  		disableCache:     options.DisableCache,
  		disableExpire:    options.DisableExpire,
-@@ -106,7 +121,43 @@
+@@ -72,11 +86,7 @@
+ 	}
+ 	cacheCapacity := max(options.CacheCapacity, 1024)
+ 	if !client.disableCache {
+-		if !client.independentCache {
+-			client.cache = common.Must1(freelru.NewSharded[dns.Question, *dns.Msg](cacheCapacity, maphash.NewHasher[dns.Question]().Hash32))
+-		} else {
+-			client.transportCache = common.Must1(freelru.NewSharded[transportCacheKey, *dns.Msg](cacheCapacity, maphash.NewHasher[transportCacheKey]().Hash32))
+-		}
++		client.transportCache = common.Must1(freelru.NewSharded[transportCacheKey, *dns.Msg](cacheCapacity, maphash.NewHasher[transportCacheKey]().Hash32))
+ 	}
+ 	return client
+ }
+@@ -84,6 +94,18 @@
+ type transportCacheKey struct {
+ 	dns.Question
+ 	transportTag string
++	path         uint64
++}
++
++// The ordinary shared cache still shares one namespace. A routed
++// question belongs to its resolver and one choice revision even when
++// the rest of the cache is shared. In-flight lookups use the same key.
++func (c *Client) cacheKey(transport adapter.DNSTransport, q dns.Question) transportCacheKey {
++	key := transportCacheKey{Question: q, path: dnsPathID(transport)}
++	if c.independentCache || key.path != 0 {
++		key.transportTag = transport.Tag()
++	}
++	return key
+ }
+
+ func (c *Client) Start() {
+@@ -106,7 +128,43 @@
  	return 0, false
  }
- 
--func (c *Client) Exchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (*dns.Msg, error) {
+
 +// An assigned peer or zone may disappear while the physical network and
 +// the resolver instance stay unchanged. Such a transport owns freshness.
 +func requiresLiveDNS(transport adapter.DNSTransport) bool {
@@ -7233,7 +7306,7 @@ diff --git a/dns/client.go b/dns/client.go
 +	return nil
 +}
 +
-+func (c *Client) Exchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (*dns.Msg, error) {
+ func (c *Client) Exchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (*dns.Msg, error) {
 +	return c.exchange(ctx, c.currentEpoch(), transport, message, options, responseChecker)
 +}
 +
@@ -7250,7 +7323,9 @@ diff --git a/dns/client.go b/dns/client.go
  	if len(message.Question) == 0 {
  		if c.logger != nil {
  			c.logger.WarnContext(ctx, "bad question size: ", len(message.Question))
-@@ -138,35 +189,25 @@
+@@ -136,36 +194,23 @@
+ 			message.Extra[0].Header().Ttl == 0 &&
+ 			len(message.Extra[0].(*dns.OPT).Option) == 0) &&
  		!options.ClientSubnet.IsValid()
 -	disableCache := !isSimpleRequest || c.disableCache || options.DisableCache
 +	disableCache := !isSimpleRequest || c.disableCache || options.DisableCache || requiresLiveDNS(transport)
@@ -7283,11 +7358,7 @@ diff --git a/dns/client.go b/dns/client.go
 -					close(cond)
 -				}()
 -			}
--		}
-+		key := transportCacheKey{Question: question}
-+		if c.independentCache {
-+			key.transportTag = transport.Tag()
-+		}
++		key := c.cacheKey(transport, question)
 +		cond, loaded := epoch.pending.LoadOrStore(key, make(chan struct{}))
 +		if loaded {
 +			select {
@@ -7302,17 +7373,22 @@ diff --git a/dns/client.go b/dns/client.go
 +				epoch.pending.Delete(key)
 +				close(cond)
 +			}()
-+		}
+ 		}
  		response, ttl := c.loadResponse(question, transport)
  		if response != nil {
- 			logCachedResponse(c.logger, ctx, response, ttl)
-@@ -187,9 +228,21 @@
+@@ -181,15 +226,27 @@
+ 		return nil, E.New("DNS query loopback in transport[", contextTransport, "]")
+ 	}
+ 	ctx = contextWithTransportTag(ctx, transport.Tag())
+-	if !disableCache && responseChecker != nil && c.rdrc != nil {
++	if !disableCache && responseChecker != nil && c.rdrc != nil && dnsPathID(transport) == 0 {
+ 		rejected := c.rdrc.LoadRDRC(transport.Tag(), question.Name, question.Qtype)
+ 		if rejected {
  			return nil, ErrResponseRejectedCached
  		}
  	}
 -	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 -	response, err := transport.Exchange(ctx, message)
--	cancel()
 +	if err := c.queryError(ctx, epoch); err != nil {
 +		return nil, err
 +	}
@@ -7321,7 +7397,7 @@ diff --git a/dns/client.go b/dns/client.go
 +	response, err := transport.Exchange(transportCtx, message)
 +	stop()
 +	transportErr := transportCtx.Err()
-+	cancel()
+ 	cancel()
 +	if transportErr != nil {
 +		return nil, transportErr
 +	}
@@ -7331,17 +7407,28 @@ diff --git a/dns/client.go b/dns/client.go
  	if err != nil {
  		var rcodeError RcodeError
  		if errors.As(err, &rcodeError) {
-@@ -245,6 +298,9 @@
+@@ -224,7 +281,7 @@
+ 				Name:  queryCNAME,
+ 				Qtype: question.Qtype,
+ 			}}
+-			validResponse, err = c.Exchange(ctx, transport, &exMessage, options, responseChecker)
++			validResponse, err = c.exchange(ctx, epoch, transport, &exMessage, options, responseChecker)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+@@ -245,7 +302,10 @@
  			rejected = !responseChecker(MessageToAddresses(response))
  		}
  		if rejected {
+-			if !disableCache && c.rdrc != nil {
 +			if err := c.queryError(ctx, epoch); err != nil {
 +				return nil, err
 +			}
- 			if !disableCache && c.rdrc != nil {
++			if !disableCache && c.rdrc != nil && dnsPathID(transport) == 0 {
  				c.rdrc.SaveRDRCAsync(transport.Tag(), question.Name, question.Qtype, c.logger)
  			}
-@@ -301,7 +357,13 @@
+ 			logRejectedResponse(c.logger, ctx, response)
+@@ -301,7 +361,13 @@
  		}
  	}
  	if !disableCache {
@@ -7356,14 +7443,20 @@ diff --git a/dns/client.go b/dns/client.go
  	}
  	response.Id = messageId
  	requestEDNSOpt := message.IsEdns0()
-@@ -318,7 +380,14 @@
+@@ -318,7 +384,20 @@
  	return response, nil
  }
- 
+
 -func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, domain string, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
 +func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, domain string, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (addresses []netip.Addr, resultErr error) {
++	return c.lookup(ctx, c.currentEpoch(), transport, domain, options, responseChecker)
++}
++
++func (c *Client) lookup(ctx context.Context, epoch *queryEpoch, transport adapter.DNSTransport, domain string, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (addresses []netip.Addr, resultErr error) {
 +	// Both address families and the direct cache-hit path share one epoch.
-+	epoch := c.currentEpoch()
++	if err := c.queryError(ctx, epoch); err != nil {
++		return nil, err
++	}
 +	defer func() {
 +		if err := c.queryError(ctx, epoch); err != nil {
 +			addresses, resultErr = nil, err
@@ -7372,7 +7465,7 @@ diff --git a/dns/client.go b/dns/client.go
  	domain = FqdnToDomain(domain)
  	dnsName := dns.Fqdn(domain)
  	var strategy C.DomainStrategy
-@@ -333,15 +402,15 @@
+@@ -333,15 +412,15 @@
  	}
  	switch strategy {
  	case C.DomainStrategyIPv4Only:
@@ -7391,7 +7484,7 @@ diff --git a/dns/client.go b/dns/client.go
  		if err != nil {
  			return err
  		}
-@@ -349,7 +418,7 @@
+@@ -349,7 +428,7 @@
  		return nil
  	})
  	group.Append("exchange6", func(ctx context.Context) error {
@@ -7400,35 +7493,63 @@ diff --git a/dns/client.go b/dns/client.go
  		if err != nil {
  			return err
  		}
-@@ -364,11 +433,17 @@
+@@ -364,11 +443,15 @@
  }
- 
+
  func (c *Client) ClearCache() {
+-	if c.cache != nil {
+-		c.cache.Purge()
+-	} else if c.transportCache != nil {
 +	c.cacheMu.Lock()
 +	previous := c.epoch
 +	c.epoch = newQueryEpoch()
- 	if c.cache != nil {
- 		c.cache.Purge()
- 	} else if c.transportCache != nil {
++	if c.transportCache != nil {
  		c.transportCache.Purge()
  	}
 +	c.cacheMu.Unlock()
 +	// Never call cancellation hooks or wait for network I/O under cacheMu.
 +	previous.cancel()
  }
- 
+
  func sortAddresses(response4 []netip.Addr, response6 []netip.Addr, strategy C.DomainStrategy) []netip.Addr {
-@@ -404,7 +479,8 @@
+@@ -383,28 +466,16 @@
+ 	if timeToLive == 0 {
+ 		return
  	}
- }
- 
++	key := c.cacheKey(transport, question)
+ 	if c.disableExpire {
+-		if !c.independentCache {
+-			c.cache.Add(question, message.Copy())
+-		} else {
+-			c.transportCache.Add(transportCacheKey{
+-				Question:     question,
+-				transportTag: transport.Tag(),
+-			}, message.Copy())
+-		}
++		c.transportCache.Add(key, message.Copy())
+ 	} else {
+-		if !c.independentCache {
+-			c.cache.AddWithLifetime(question, message.Copy(), time.Second*time.Duration(timeToLive))
+-		} else {
+-			c.transportCache.AddWithLifetime(transportCacheKey{
+-				Question:     question,
+-				transportTag: transport.Tag(),
+-			}, message.Copy(), time.Second*time.Duration(timeToLive))
+-		}
+-	}
+-}
+-
 -func (c *Client) lookupToExchange(ctx context.Context, transport adapter.DNSTransport, name string, qType uint16, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
++		c.transportCache.AddWithLifetime(key, message.Copy(), time.Second*time.Duration(timeToLive))
++	}
++}
++
 +func (c *Client) lookupToExchange(ctx context.Context, epoch *queryEpoch, transport adapter.DNSTransport, name string, qType uint16, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
 +	options.DisableCache = options.DisableCache || requiresLiveDNS(transport)
  	question := dns.Question{
  		Name:   name,
  		Qtype:  qType,
-@@ -423,7 +499,7 @@
+@@ -423,7 +494,7 @@
  		},
  		Question: []dns.Question{question},
  	}
@@ -7437,15 +7558,58 @@ diff --git a/dns/client.go b/dns/client.go
  	if err != nil {
  		return nil, err
  	}
-@@ -445,6 +521,8 @@
+@@ -445,46 +516,27 @@
  }
- 
+
  func (c *Client) loadResponse(question dns.Question, transport adapter.DNSTransport) (*dns.Msg, int) {
 +	c.cacheMu.RLock()
 +	defer c.cacheMu.RUnlock()
  	var (
  		response *dns.Msg
  		loaded   bool
+ 	)
+ 	if c.disableExpire {
+-		if !c.independentCache {
+-			response, loaded = c.cache.Get(question)
+-		} else {
+-			response, loaded = c.transportCache.Get(transportCacheKey{
+-				Question:     question,
+-				transportTag: transport.Tag(),
+-			})
+-		}
++		response, loaded = c.transportCache.Get(c.cacheKey(transport, question))
+ 		if !loaded {
+ 			return nil, 0
+ 		}
+ 		return response.Copy(), 0
+ 	} else {
+ 		var expireAt time.Time
+-		if !c.independentCache {
+-			response, expireAt, loaded = c.cache.GetWithLifetime(question)
+-		} else {
+-			response, expireAt, loaded = c.transportCache.GetWithLifetime(transportCacheKey{
+-				Question:     question,
+-				transportTag: transport.Tag(),
+-			})
+-		}
++		response, expireAt, loaded = c.transportCache.GetWithLifetime(c.cacheKey(transport, question))
+ 		if !loaded {
+ 			return nil, 0
+ 		}
+ 		timeNow := time.Now()
+ 		if timeNow.After(expireAt) {
+-			if !c.independentCache {
+-				c.cache.Remove(question)
+-			} else {
+-				c.transportCache.Remove(transportCacheKey{
+-					Question:     question,
+-					transportTag: transport.Tag(),
+-				})
+-			}
++			c.transportCache.Remove(c.cacheKey(transport, question))
+ 			return nil, 0
+ 		}
+ 		var originTTL int
 diff --git a/dns/client_network_test.go b/dns/client_network_test.go
 new file mode 100644
 --- /dev/null
@@ -8741,3 +8905,1116 @@ diff --git a/dns/transport/quic/http3.go b/dns/transport/quic/http3.go
  			if dialErr != nil {
  				conn.Close()
  				return nil, dialErr
+diff --git a/protocol/group/dns_choice.go b/protocol/group/dns_choice.go
+new file mode 100644
+--- /dev/null
++++ b/protocol/group/dns_choice.go
+@@ -0,0 +1,70 @@
++package group
++
++import N "github.com/sagernet/sing/common/network"
++
++// DNSChoice never dials or writes a preference. An unchanged selection
++// preserves the lease. A later return to the same member cannot revive it.
++func (s *Selector) DNSChoice(_ string) (string, uint64) {
++	s.dnsAccess.Lock()
++	defer s.dnsAccess.Unlock()
++	selected := s.selected.Load()
++	if selected == nil {
++		return "", s.dnsRevision
++	}
++	return selected.Tag(), s.dnsRevision
++}
++
++type dnsChoice struct {
++	watched  bool
++	member   string
++	revision uint64
++}
++
++func (s *URLTest) DNSChoice(network string) (string, uint64) {
++	s.dnsAccess.Lock()
++	g := s.group
++	s.dnsAccess.Unlock()
++	if g == nil {
++		return "", 0
++	}
++	g.selectionAccess.Lock()
++	defer g.selectionAccess.Unlock()
++	choice := &g.dnsTCP
++	if network == N.NetworkUDP {
++		choice = &g.dnsUDP
++	}
++	choice.watched = true
++	g.refreshDNSChoiceLocked(network, choice)
++	return choice.member, choice.revision
++}
++
++// A cold dial may wait for its first verified member. That first proof
++// does not obsolete the query that triggered it. Once a choice exists,
++// losing all proofs is itself a path change.
++func (g *URLTestGroup) refreshDNSChoiceLocked(network string, c *dnsChoice) {
++	if !c.watched {
++		return
++	}
++	var tag string
++	if g.probeCtx != nil && g.probeCtx.Err() == nil {
++		if member, ok := g.selectLocked(network); ok && member != nil {
++			tag = member.Tag()
++		}
++	}
++	if c.member == tag {
++		return
++	}
++	if c.member != "" {
++		c.revision++
++	}
++	c.member = tag
++}
++
++// Record transitions even if DNS is idle for an entire A -> B -> A
++// sequence. Sampling uses the existing passive, per-protocol selection.
++// No network or transport operation runs under selectionAccess.
++func (g *URLTestGroup) unlockSelection() {
++	g.refreshDNSChoiceLocked(N.NetworkTCP, &g.dnsTCP)
++	g.refreshDNSChoiceLocked(N.NetworkUDP, &g.dnsUDP)
++	g.selectionAccess.Unlock()
++}
+diff --git a/protocol/group/dns_choice_test.go b/protocol/group/dns_choice_test.go
+new file mode 100644
+--- /dev/null
++++ b/protocol/group/dns_choice_test.go
+@@ -0,0 +1,59 @@
++package group
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	N "github.com/sagernet/sing/common/network"
++)
++
++func TestURLTestDNSChoiceColdAndRebound(t *testing.T) {
++	g := newHealthGroup(t, unavailable, unavailable)
++	g.udpLink = "udp://127.0.0.1:53"
++	s := &URLTest{group: g}
++	choice := func(network string, tag string, version uint64) {
++		t.Helper()
++		got, revision := s.DNSChoice(network)
++		if got != tag || revision != version || g.checking.Load() {
++			t.Fatal("unexpected DNS choice or an active scan", network, got, revision)
++		}
++	}
++	change := func(network, tag string) {
++		t.Helper()
++		g.selectionAccess.Lock()
++		defer g.unlockSelection()
++		h := g.historyFor(network)
++		h.DeleteURLTestHistory("a")
++		h.DeleteURLTestHistory("b")
++		if tag != "" {
++			h.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
++		}
++	}
++	choice(N.NetworkTCP, "", 0)
++	choice(N.NetworkUDP, "", 0)
++	change(N.NetworkTCP, "a")
++	change(N.NetworkUDP, "b")
++	choice(N.NetworkTCP, "a", 0)
++	choice(N.NetworkUDP, "b", 0)
++	for n := uint64(1); n <= 2; n++ {
++		// Resolve on a new path while waiting for the first healthy member.
++		change(N.NetworkTCP, "")
++		choice(N.NetworkTCP, "", n)
++		change(N.NetworkTCP, "b")
++		choice(N.NetworkTCP, "b", n)
++		choice(N.NetworkUDP, "b", 0)
++	}
++	// No intervening DNS read, and a refresh of the same proof is a no-op.
++	change(N.NetworkTCP, "b")
++	change(N.NetworkTCP, "a")
++	change(N.NetworkTCP, "b")
++	choice(N.NetworkTCP, "b", 4)
++	choice(N.NetworkUDP, "b", 0)
++	change(N.NetworkUDP, "a")
++	choice(N.NetworkUDP, "a", 1)
++	choice(N.NetworkTCP, "b", 4)
++	if s.NowTCP() != "" || s.NowUDP() != "" {
++		t.Fatal("inspection published a member")
++	}
++}
+diff --git a/dns/resolver_path.go b/dns/resolver_path.go
+new file mode 100644
+--- /dev/null
++++ b/dns/resolver_path.go
+@@ -0,0 +1,350 @@
++package dns
++
++import (
++	"context"
++	"net/netip"
++	"sync"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// A DNS choice can change without a new physical interface. Keep state
++// on the individual remote transport. No credentials, query names or
++// network handles are retained and no background observer is needed.
++type resolverPath struct {
++	detour, bootstrap string
++	defaultRoute      bool
++	mu                sync.Mutex
++	refreshing        chan struct{}
++	stable            bool
++	active            *resolverLease
++}
++
++func newResolverPath(o option.RemoteDNSServerOptions) *resolverPath {
++	var bootstrap string
++	if o.ServerIsDomain() {
++		if o.DomainResolver != nil {
++			bootstrap = o.DomainResolver.Server
++		}
++		if o.LegacyAddressResolver != "" {
++			bootstrap = o.LegacyAddressResolver
++		}
++	}
++	if o.Detour == "" && !o.LegacyDefaultDialer && bootstrap == "" {
++		return nil
++	}
++	return &resolverPath{detour: o.Detour, defaultRoute: o.LegacyDefaultDialer, bootstrap: bootstrap}
++}
++
++func transportPath(t adapter.DNSTransport) *resolverPath {
++	if remote, ok := t.(interface{ resolverPath() *resolverPath }); ok {
++		return remote.resolverPath()
++	}
++	return nil
++}
++
++type dnsChoiceSource interface {
++	DNSChoice(network string) (member string, revision uint64)
++}
++
++const maxDNSPathNodes = 256
++
++// A cold group may select its first member while the triggering question
++// is in flight. Snapshot every possible edge once. After selection follow
++// only the live branch, even for a nested choice that began cold.
++type dnsPathNode struct {
++	index    int
++	tag      string
++	source   dnsChoiceSource
++	network  string
++	revision uint64
++	deps     []*dnsPathNode
++}
++
++func (n *dnsPathNode) current(seen *[maxDNSPathNodes]bool) bool {
++	if seen[n.index] {
++		return true
++	}
++	seen[n.index] = true
++	if n.source != nil {
++		member, revision := n.source.DNSChoice(n.network)
++		if revision != n.revision {
++			return false
++		}
++		if member != "" {
++			for _, child := range n.deps {
++				if child.tag == member {
++					return child.current(seen)
++				}
++			}
++			return false
++		}
++	}
++	for _, child := range n.deps {
++		if !child.current(seen) {
++			return false
++		}
++	}
++	return true
++}
++
++type resolverLease struct {
++	id     uint64
++	ctx    context.Context
++	cancel context.CancelFunc
++	roots  []*dnsPathNode
++}
++
++func (l *resolverLease) current() bool {
++	if l == nil {
++		return true
++	}
++	if l.ctx.Err() != nil {
++		return false
++	}
++	var seen [maxDNSPathNodes]bool
++	for _, root := range l.roots {
++		if !root.current(&seen) {
++			return false
++		}
++	}
++	return l.ctx.Err() == nil
++}
++
++type pathTrace struct {
++	router    *Router
++	resolvers map[*resolverPath]bool
++	nodes     map[[2]string]*dnsPathNode
++	roots     []*dnsPathNode
++	watched   bool
++}
++
++func (g *pathTrace) resolver(t adapter.DNSTransport) bool {
++	path := transportPath(t)
++	if path == nil || g.resolvers[path] {
++		return true
++	}
++	if len(g.resolvers) >= 64 {
++		return false
++	}
++	g.resolvers[path] = true
++	if path.bootstrap != "" {
++		if g.router.transport == nil {
++			return false
++		}
++		parent, ok := g.router.transport.Transport(path.bootstrap)
++		if !ok || parent == nil || !g.resolver(parent) {
++			return false
++		}
++	}
++	if !path.defaultRoute && path.detour == "" {
++		return true
++	}
++	manager := g.router.outbound
++	if manager == nil {
++		return false
++	}
++	var out adapter.Outbound
++	if path.defaultRoute {
++		out = manager.Default()
++	} else {
++		out, _ = manager.Outbound(path.detour)
++	}
++	network := N.NetworkTCP
++	switch t.Type() {
++	case C.DNSTypeUDP, C.DNSTypeQUIC, C.DNSTypeHTTP3:
++		network = N.NetworkUDP
++	}
++	return g.outbound(out, network, &g.roots)
++}
++
++func (g *pathTrace) outbound(out adapter.Outbound, network string, parent *[]*dnsPathNode) bool {
++	if out == nil {
++		return false
++	}
++	key := [2]string{out.Tag(), network}
++	if n, ok := g.nodes[key]; ok {
++		*parent = append(*parent, n)
++		return true
++	}
++	if len(g.nodes) >= maxDNSPathNodes {
++		return false
++	}
++	n := &dnsPathNode{index: len(g.nodes), tag: out.Tag(), network: network}
++	g.nodes[key] = n
++	*parent = append(*parent, n)
++	manager := g.router.outbound
++	source, group := out.(dnsChoiceSource)
++	if group {
++		member, revision := source.DNSChoice(network)
++		g.watched = true
++		n.source, n.revision = source, revision
++		if member != "" {
++			selected, ok := manager.Outbound(member)
++			return ok && g.outbound(selected, network, &n.deps)
++		}
++	}
++	// Until the first verified selection, cover every possible member.
++	// A proxy can carry UDP over TCP or the other way round. Follow both
++	// protocol choices for its lower hop without guessing from a tag.
++	for _, name := range out.Dependencies() {
++		next, ok := manager.Outbound(name)
++		if !ok {
++			return false
++		}
++		if group {
++			if !g.outbound(next, network, &n.deps) {
++				return false
++			}
++		} else if !g.outbound(next, N.NetworkTCP, &n.deps) || !g.outbound(next, N.NetworkUDP, &n.deps) {
++			return false
++		}
++	}
++	return true
++}
++
++// Only the first new caller retires the previous pool. A late reply or a
++// cache hit must still validate its own revision. Do not hold any path
++// or group lock across connection retirement or cancellation callbacks.
++func (r *Router) lease(ctx context.Context, t adapter.DNSTransport) (*resolverLease, error) {
++	p := transportPath(t)
++	if p == nil {
++		return nil, nil
++	}
++	for {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
++		p.mu.Lock()
++		if p.stable {
++			p.mu.Unlock()
++			return nil, nil
++		}
++		if ready := p.refreshing; ready != nil {
++			p.mu.Unlock()
++			select {
++			case <-ready:
++				continue
++			case <-ctx.Done():
++				return nil, ctx.Err()
++			}
++		}
++		prev := p.active
++		if prev != nil && prev.current() {
++			p.mu.Unlock()
++			return prev, nil
++		}
++		ready := make(chan struct{})
++		p.refreshing = ready
++		p.mu.Unlock()
++		if prev != nil {
++			prev.cancel()
++			t.Reset()
++		}
++		trace := pathTrace{router: r, resolvers: make(map[*resolverPath]bool), nodes: make(map[[2]string]*dnsPathNode)}
++		ok := trace.resolver(t)
++		var next *resolverLease
++		if ok && trace.watched {
++			life, cancel := context.WithCancel(context.Background())
++			next = &resolverLease{id: r.paths.serial.Add(1), roots: trace.roots, ctx: life, cancel: cancel}
++		}
++		p.mu.Lock()
++		p.active = next
++		p.stable = ok && next == nil
++		p.refreshing = nil
++		close(ready)
++		p.mu.Unlock()
++		if !ok || !next.current() {
++			return nil, context.Canceled
++		}
++		return next, nil
++	}
++}
++
++type leasedTransport struct {
++	adapter.DNSTransport
++	lease *resolverLease
++}
++
++func (t *leasedTransport) RequiresLiveDNS() bool { return requiresLiveDNS(t.DNSTransport) }
++
++func dnsPathID(transport adapter.DNSTransport) uint64 {
++	if t, ok := transport.(*leasedTransport); ok {
++		return t.lease.id
++	}
++	return 0
++}
++
++func (t *leasedTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++	if !t.lease.current() {
++		return nil, context.Canceled
++	}
++	response, err := t.DNSTransport.Exchange(ctx, message)
++	if !t.lease.current() {
++		return nil, context.Canceled
++	}
++	return response, err
++}
++
++func (l *resolverLease) bind(ctx context.Context, t adapter.DNSTransport) (context.Context, adapter.DNSTransport, func()) {
++	if l == nil {
++		return ctx, t, func() {}
++	}
++	child, cancel := context.WithCancel(ctx)
++	stop := context.AfterFunc(l.ctx, cancel)
++	return child, &leasedTransport{t, l}, func() { stop(); cancel() }
++}
++
++func (r *Router) exchangeOnPath(ctx context.Context, t adapter.DNSTransport, m *mDNS.Msg, o adapter.DNSQueryOptions, check func([]netip.Addr) bool, network uint64, used **resolverLease) (*mDNS.Msg, error) {
++	l, err := r.lease(ctx, t)
++	if err != nil {
++		return nil, err
++	}
++	*used = l
++	ctx, t, release := l.bind(ctx, t)
++	defer release()
++	var message *mDNS.Msg
++	if c, ok := r.client.(*Client); ok {
++		// Capture before the final network check. Even if a reset starts
++		// immediately afterwards, the old work cannot enter the new cache.
++		epoch := c.currentEpoch()
++		if now, available := r.paths.snapshot(); !available || now != network {
++			return nil, context.Canceled
++		}
++		message, err = c.exchange(ctx, epoch, t, m, o, check)
++	} else {
++		message, err = r.client.Exchange(ctx, t, m, o, check)
++	}
++	if !l.current() {
++		return nil, context.Canceled
++	}
++	return message, err
++}
++
++func (r *Router) lookupOnPath(ctx context.Context, t adapter.DNSTransport, domain string, o adapter.DNSQueryOptions, check func([]netip.Addr) bool, network uint64, used **resolverLease) ([]netip.Addr, error) {
++	l, err := r.lease(ctx, t)
++	if err != nil {
++		return nil, err
++	}
++	*used = l
++	ctx, t, release := l.bind(ctx, t)
++	defer release()
++	var addresses []netip.Addr
++	if c, ok := r.client.(*Client); ok {
++		epoch := c.currentEpoch()
++		if now, available := r.paths.snapshot(); !available || now != network {
++			return nil, context.Canceled
++		}
++		addresses, err = c.lookup(ctx, epoch, t, domain, o, check)
++	} else {
++		addresses, err = r.client.Lookup(ctx, t, domain, o, check)
++	}
++	if !l.current() {
++		return nil, context.Canceled
++	}
++	return addresses, err
++}
+diff --git a/dns/router.go b/dns/router.go
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -36,7 +36,8 @@
+ 	client                adapter.DNSClient
+ 	rules                 []adapter.DNSRule
+ 	defaultDomainStrategy C.DomainStrategy
+-	dnsReverseMapping     freelru.Cache[netip.Addr, string]
++	dnsReverseMapping     freelru.Cache[netip.Addr, reverseAnswer]
++	paths                 routerPaths
+ 	platformInterface     adapter.PlatformInterface
+ }
+
+@@ -68,7 +69,7 @@
+ 		Logger: router.logger,
+ 	})
+ 	if options.ReverseMapping {
+-		router.dnsReverseMapping = common.Must1(freelru.NewSharded[netip.Addr, string](1024, maphash.NewHasher[netip.Addr]().Hash32))
++		router.dnsReverseMapping = common.Must1(freelru.NewSharded[netip.Addr, reverseAnswer](1024, maphash.NewHasher[netip.Addr]().Hash32))
+ 	}
+ 	return router
+ }
+@@ -208,6 +209,11 @@
+ }
+
+ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapter.DNSQueryOptions) (*mDNS.Msg, error) {
++	network, available := r.paths.snapshot()
++	if !available {
++		return nil, context.Canceled
++	}
++	var used *resolverLease
+ 	if len(message.Question) != 1 {
+ 		r.logger.WarnContext(ctx, "bad question size: ", len(message.Question))
+ 		responseMessage := mDNS.Msg{
+@@ -250,7 +256,7 @@
+ 		if options.Strategy == C.DomainStrategyAsIS {
+ 			options.Strategy = r.defaultDomainStrategy
+ 		}
+-		response, err = r.client.Exchange(ctx, transport, message, options, nil)
++		response, err = r.exchangeOnPath(ctx, transport, message, options, nil, network, &used)
+ 	} else {
+ 		var (
+ 			rule      adapter.DNSRule
+@@ -285,7 +291,7 @@
+ 			if dnsOptions.Strategy == C.DomainStrategyAsIS {
+ 				dnsOptions.Strategy = r.defaultDomainStrategy
+ 			}
+-			response, err = r.client.Exchange(dnsCtx, transport, message, dnsOptions, responseCheck)
++			response, err = r.exchangeOnPath(dnsCtx, transport, message, dnsOptions, responseCheck, network, &used)
+ 			var rejected bool
+ 			if err != nil {
+ 				if errors.Is(err, ErrResponseRejectedCached) {
+@@ -309,14 +315,22 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if !used.current() {
++		return nil, context.Canceled
++	}
++	r.paths.mu.RLock()
++	defer r.paths.mu.RUnlock()
++	if r.paths.resetting != 0 || network != r.paths.generation || (used != nil && used.ctx.Err() != nil) {
++		return nil, context.Canceled
++	}
+ 	if r.dnsReverseMapping != nil && len(message.Question) > 0 && response != nil && len(response.Answer) > 0 {
+ 		if transport == nil || transport.Type() != C.DNSTypeFakeIP {
+ 			for _, answer := range response.Answer {
+ 				switch record := answer.(type) {
+ 				case *mDNS.A:
+-					r.dnsReverseMapping.AddWithLifetime(M.AddrFromIP(record.A), FqdnToDomain(record.Hdr.Name), time.Duration(record.Hdr.Ttl)*time.Second)
++					r.dnsReverseMapping.AddWithLifetime(M.AddrFromIP(record.A), reverseAnswer{domain: FqdnToDomain(record.Hdr.Name), lease: used}, time.Duration(record.Hdr.Ttl)*time.Second)
+ 				case *mDNS.AAAA:
+-					r.dnsReverseMapping.AddWithLifetime(M.AddrFromIP(record.AAAA), FqdnToDomain(record.Hdr.Name), time.Duration(record.Hdr.Ttl)*time.Second)
++					r.dnsReverseMapping.AddWithLifetime(M.AddrFromIP(record.AAAA), reverseAnswer{domain: FqdnToDomain(record.Hdr.Name), lease: used}, time.Duration(record.Hdr.Ttl)*time.Second)
+ 				}
+ 			}
+ 		}
+@@ -325,6 +339,11 @@
+ }
+
+ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	network, available := r.paths.snapshot()
++	if !available {
++		return nil, context.Canceled
++	}
++	var used *resolverLease
+ 	var (
+ 		responseAddrs []netip.Addr
+ 		err           error
+@@ -363,7 +382,7 @@
+ 		if options.Strategy == C.DomainStrategyAsIS {
+ 			options.Strategy = r.defaultDomainStrategy
+ 		}
+-		responseAddrs, err = r.client.Lookup(ctx, transport, domain, options, nil)
++		responseAddrs, err = r.lookupOnPath(ctx, transport, domain, options, nil, network, &used)
+ 	} else {
+ 		var (
+ 			transport adapter.DNSTransport
+@@ -401,7 +420,18 @@
+ 			if dnsOptions.Strategy == C.DomainStrategyAsIS {
+ 				dnsOptions.Strategy = r.defaultDomainStrategy
+ 			}
+-			responseAddrs, err = r.client.Lookup(dnsCtx, transport, domain, dnsOptions, responseCheck)
++			responseAddrs, err = r.lookupOnPath(dnsCtx, transport, domain, dnsOptions, responseCheck, network, &used)
++			// A retired route must never be treated as a response mismatch and
++			// sent to a different resolver in the next rule.
++			if cause := ctx.Err(); cause != nil {
++				return nil, cause
++			}
++			if errors.Is(err, context.Canceled) {
++				return nil, context.Canceled
++			}
++			if now, ok := r.paths.snapshot(); !ok || now != network {
++				return nil, context.Canceled
++			}
+ 			if responseCheck == nil || err == nil {
+ 				break
+ 			}
+@@ -412,6 +442,12 @@
+ 	printResult()
+ 	if len(responseAddrs) > 0 {
+ 		r.logger.InfoContext(ctx, "lookup succeed for ", domain, ": ", strings.Join(F.MapToString(responseAddrs), " "))
++	}
++	if !used.current() {
++		return nil, context.Canceled
++	}
++	if now, ok := r.paths.snapshot(); !ok || now != network {
++		return nil, context.Canceled
+ 	}
+ 	return responseAddrs, err
+ }
+@@ -438,22 +474,22 @@
+ }
+
+ func (r *Router) ClearCache() {
++	r.beginDNSReset()
++	defer r.endDNSReset()
++	r.clearCache()
++}
++
++func (r *Router) clearCache() {
+ 	r.client.ClearCache()
+ 	if r.platformInterface != nil {
+ 		r.platformInterface.ClearDNSCache()
+ 	}
+ }
+
+-func (r *Router) LookupReverseMapping(ip netip.Addr) (string, bool) {
+-	if r.dnsReverseMapping == nil {
+-		return "", false
+-	}
+-	domain, loaded := r.dnsReverseMapping.Get(ip)
+-	return domain, loaded
+-}
+-
+ func (r *Router) ResetNetwork() {
+-	r.ClearCache()
++	r.beginDNSReset()
++	defer r.endDNSReset()
++	r.clearCache()
+ 	for _, transport := range r.transport.Transports() {
+ 		transport.Reset()
+ 	}
+diff --git a/dns/router_network.go b/dns/router_network.go
+new file mode 100644
+--- /dev/null
++++ b/dns/router_network.go
+@@ -0,0 +1,61 @@
++package dns
++
++import (
++	"net/netip"
++	"sync"
++	"sync/atomic"
++)
++
++// A reply can finish in Client immediately before a network reset.
++// Guard the last publication into the reverse table as well as the
++// client cache. Never retain a reverse answer from an old path.
++type routerPaths struct {
++	serial     atomic.Uint64
++	mu         sync.RWMutex
++	generation uint64
++	resetting  int
++}
++
++type reverseAnswer struct {
++	domain string
++	lease  *resolverLease
++}
++
++func (p *routerPaths) snapshot() (uint64, bool) {
++	p.mu.RLock()
++	defer p.mu.RUnlock()
++	return p.generation, p.resetting == 0
++}
++
++func (r *Router) beginDNSReset() {
++	r.paths.mu.Lock()
++	defer r.paths.mu.Unlock()
++	r.paths.generation++
++	r.paths.resetting++
++	if r.dnsReverseMapping != nil {
++		r.dnsReverseMapping.Purge()
++	}
++}
++
++func (r *Router) endDNSReset() {
++	r.paths.mu.Lock()
++	r.paths.resetting--
++	r.paths.mu.Unlock()
++}
++
++func (r *Router) LookupReverseMapping(ip netip.Addr) (string, bool) {
++	if r.dnsReverseMapping == nil {
++		return "", false
++	}
++	r.paths.mu.RLock()
++	answer, loaded := r.dnsReverseMapping.Get(ip)
++	version := r.paths.generation
++	r.paths.mu.RUnlock()
++	if !loaded || !answer.lease.current() {
++		return "", false
++	}
++	if now, ok := r.paths.snapshot(); !ok || now != version {
++		return "", false
++	}
++	return answer.domain, true
++}
+diff --git a/dns/transport_adapter.go b/dns/transport_adapter.go
+--- a/dns/transport_adapter.go
++++ b/dns/transport_adapter.go
+@@ -12,6 +12,7 @@
+
+ type TransportAdapter struct {
+ 	transportType string
++	path          *resolverPath
+ 	transportTag  string
+ 	dependencies  []string
+ 	strategy      C.DomainStrategy
+@@ -52,10 +53,13 @@
+ 		transportType: transportType,
+ 		transportTag:  transportTag,
+ 		dependencies:  dependencies,
++		path:          newResolverPath(remoteOptions),
+ 		strategy:      C.DomainStrategy(remoteOptions.LegacyStrategy),
+ 		clientSubnet:  remoteOptions.LegacyClientSubnet,
+ 	}
+ }
++
++func (a *TransportAdapter) resolverPath() *resolverPath { return a.path }
+
+ func (a *TransportAdapter) Type() string {
+ 	return a.transportType
+diff --git a/dns/resolver_path_test.go b/dns/resolver_path_test.go
+new file mode 100644
+--- /dev/null
++++ b/dns/resolver_path_test.go
+@@ -0,0 +1,360 @@
++package dns
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	R "github.com/sagernet/sing-box/route/rule"
++)
++
++type pathLeaf struct {
++	adapter.Outbound
++	tag  string
++	deps []string
++}
++
++func (o *pathLeaf) Tag() string            { return o.tag }
++func (o *pathLeaf) Dependencies() []string { return o.deps }
++
++type pathChoice struct {
++	*pathLeaf
++	serial atomic.Uint64
++	block  func()
++}
++
++func (s *pathChoice) DNSChoice(_ string) (string, uint64) {
++	if s.block != nil {
++		s.block()
++	}
++	return "leaf", s.serial.Load()
++}
++
++type pathOutbounds struct {
++	adapter.OutboundManager
++	all map[string]adapter.Outbound
++}
++
++func (m pathOutbounds) Default() adapter.Outbound                  { return m.all["default"] }
++func (m pathOutbounds) Outbound(n string) (adapter.Outbound, bool) { v, ok := m.all[n]; return v, ok }
++
++type pathDNS struct {
++	TransportAdapter
++	calls, resets atomic.Int32
++	answer        func(context.Context, int32, *mDNS.Msg) (*mDNS.Msg, error)
++}
++
++func (t *pathDNS) Start(adapter.StartStage) error { return nil }
++func (t *pathDNS) Close() error                   { return nil }
++func (t *pathDNS) Reset()                         { t.resets.Add(1) }
++func (t *pathDNS) Exchange(ctx context.Context, q *mDNS.Msg) (*mDNS.Msg, error) {
++	n := t.calls.Add(1)
++	if t.answer != nil {
++		return t.answer(ctx, n, q)
++	}
++	return pathReply(q, "192.0.2.1"), nil
++}
++
++type pathServers struct {
++	adapter.DNSTransportManager
++	primary, other *pathDNS
++}
++
++func (s pathServers) Default() adapter.DNSTransport { return s.other }
++func (s pathServers) Transports() []adapter.DNSTransport {
++	return []adapter.DNSTransport{s.primary, s.other}
++}
++func (s pathServers) Transport(n string) (adapter.DNSTransport, bool) {
++	if n == s.primary.Tag() {
++		return s.primary, true
++	}
++	if n == s.other.Tag() {
++		return s.other, true
++	}
++	return nil, false
++}
++
++func pathQuestion() *mDNS.Msg {
++	return new(mDNS.Msg).SetQuestion("choice.example.invalid.", mDNS.TypeA)
++}
++func pathReply(q *mDNS.Msg, ip string) *mDNS.Msg {
++	return FixedResponse(q.Id, q.Question[0], []netip.Addr{netip.MustParseAddr(ip)}, 120)
++}
++func pathWait[T any](t *testing.T, c <-chan T) T {
++	t.Helper()
++	select {
++	case v := <-c:
++		return v
++	case <-time.After(4 * time.Second):
++		t.Fatal("missing route event")
++		var zero T
++		return zero
++	}
++}
++
++func pathRouter(independent, expires bool) (*Router, *pathChoice, *pathDNS, *pathDNS) {
++	opts := option.DNSOptions{}
++	opts.IndependentCache = independent
++	opts.DisableExpire = !expires
++	opts.ReverseMapping = true
++	opts.Strategy = option.DomainStrategy(C.DomainStrategyIPv4Only)
++	r := NewRouter(context.Background(), log.NewNOPFactory(), opts)
++	group := &pathChoice{pathLeaf: &pathLeaf{tag: "choice", deps: []string{"leaf"}}}
++	r.outbound = pathOutbounds{all: map[string]adapter.Outbound{
++		"choice": group, "leaf": &pathLeaf{tag: "leaf"},
++		"default": &pathLeaf{tag: "default", deps: []string{"choice"}},
++	}}
++	var o option.RemoteDNSServerOptions
++	o.Server = "192.0.2.53"
++	o.Detour = "choice"
++	scoped := &pathDNS{TransportAdapter: NewTransportAdapterWithRemoteOptions(C.DNSTypeHTTPS, "scoped", o)}
++	o.Detour = ""
++	direct := &pathDNS{TransportAdapter: NewTransportAdapterWithRemoteOptions(C.DNSTypeUDP, "other", o)}
++	r.transport = pathServers{primary: scoped, other: direct}
++	return r, group, scoped, direct
++}
++
++func pathLookup(t *testing.T, r *Router, s adapter.DNSTransport, ip string) {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	got, err := r.Lookup(ctx, "choice.example.invalid", adapter.DNSQueryOptions{Transport: s})
++	if err != nil || len(got) != 1 || got[0] != netip.MustParseAddr(ip) {
++		t.Fatal("route lookup returned an unexpected answer", err)
++	}
++}
++
++func TestDNSRouteCacheAndPending(t *testing.T) {
++	for _, test := range []struct {
++		name                 string
++		independent, expires bool
++	}{
++		{"shared", false, true}, {"shared_fixed", false, false}, {"independent", true, true}, {"independent_fixed", true, false},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			r, choice, s, direct := pathRouter(test.independent, test.expires)
++			pathLookup(t, r, direct, "192.0.2.1")
++			entered, release := make(chan struct{}), make(chan struct{})
++			var unblock sync.Once
++			defer unblock.Do(func() { close(release) })
++			s.answer = func(ctx context.Context, n int32, q *mDNS.Msg) (*mDNS.Msg, error) {
++				if n == 1 {
++					close(entered)
++					// Ignore cancellation to simulate a reply already in a kernel buffer.
++					<-release
++					return pathReply(q, "192.0.2.2"), nil
++				}
++				return pathReply(q, "192.0.2.3"), nil
++			}
++			late := make(chan error, 1)
++			go func() {
++				_, err := r.Exchange(context.Background(), pathQuestion(), adapter.DNSQueryOptions{Transport: s})
++				late <- err
++			}()
++			pathWait(t, entered)
++			choice.serial.Add(1)
++			pathLookup(t, r, s, "192.0.2.3")
++			unblock.Do(func() { close(release) })
++			if err := pathWait(t, late); !errors.Is(err, context.Canceled) {
++				t.Fatal("late reply escaped its choice")
++			}
++			if _, ok := r.LookupReverseMapping(netip.MustParseAddr("192.0.2.2")); ok {
++				t.Fatal("retired response republished a name")
++			}
++			pathLookup(t, r, s, "192.0.2.3")
++			pathLookup(t, r, direct, "192.0.2.1")
++			if s.calls.Load() != 2 || s.resets.Load() != 1 || direct.calls.Load() != 1 || direct.resets.Load() != 0 {
++				t.Fatal("wrong cache or pool was discarded")
++			}
++		})
++	}
++}
++
++type pathLimitRule struct{ adapter.DNSRule }
++
++func (pathLimitRule) String() string                                 { return "scoped" }
++func (pathLimitRule) WithAddressLimit() bool                         { return true }
++func (pathLimitRule) Match(*adapter.InboundContext) bool             { return true }
++func (pathLimitRule) MatchAddressLimit(*adapter.InboundContext) bool { return true }
++func (pathLimitRule) Action() adapter.RuleAction                     { return &R.RuleActionDNSRoute{Server: "scoped"} }
++
++func TestDNSRouteCancellationDoesNotFallThrough(t *testing.T) {
++	r, choice, s, direct := pathRouter(true, true)
++	r.rules = []adapter.DNSRule{pathLimitRule{}}
++	s.answer = func(ctx context.Context, n int32, q *mDNS.Msg) (*mDNS.Msg, error) {
++		choice.serial.Add(1)
++		return pathReply(q, "192.0.2.4"), nil
++	}
++	got, err := r.Lookup(context.Background(), "choice.example.invalid", adapter.DNSQueryOptions{})
++	if !errors.Is(err, context.Canceled) || len(got) != 0 || s.calls.Load() != 1 || direct.calls.Load() != 0 {
++		t.Fatal("cancelled scoped question reached fallback", err)
++	}
++}
++
++func TestDNSRouteLeaseBeforeNetworkReset(t *testing.T) {
++	for _, lookup := range []bool{false, true} {
++		name := "exchange"
++		if lookup {
++			name = "lookup"
++		}
++		t.Run(name, func(t *testing.T) {
++			r, choice, s, direct := pathRouter(true, true)
++			_, err := r.Exchange(context.Background(), pathQuestion(), adapter.DNSQueryOptions{Transport: direct})
++			ip := netip.MustParseAddr("192.0.2.1")
++			if _, ok := r.LookupReverseMapping(ip); err != nil || !ok {
++				t.Fatal("missing initial mapping", err)
++			}
++			hold, release := make(chan struct{}), make(chan struct{})
++			var once, unblock sync.Once
++			defer unblock.Do(func() { close(release) })
++			choice.block = func() { once.Do(func() { close(hold); <-release }) }
++			done := make(chan error, 1)
++			go func() {
++				var err error
++				if lookup {
++					_, err = r.Lookup(context.Background(), "choice.example.invalid", adapter.DNSQueryOptions{Transport: s})
++				} else {
++					_, err = r.Exchange(context.Background(), pathQuestion(), adapter.DNSQueryOptions{Transport: s})
++				}
++				done <- err
++			}()
++			pathWait(t, hold)
++			// Suspend reset between purging the client and replacing its pools.
++			r.beginDNSReset()
++			r.clearCache()
++			unblock.Do(func() { close(release) })
++			outcome := pathWait(t, done)
++			s.Reset()
++			direct.Reset()
++			r.endDNSReset()
++			if !errors.Is(outcome, context.Canceled) || s.calls.Load() != 0 {
++				t.Fatal("old work joined a new cache epoch", outcome)
++			}
++			if _, ok := r.LookupReverseMapping(ip); ok {
++				t.Fatal("physical reset retained a name")
++			}
++			pathLookup(t, r, s, "192.0.2.1")
++			if s.calls.Load() != 1 {
++				t.Fatal("new path got a pre-reset response")
++			}
++			if _, err := r.Exchange(context.Background(), pathQuestion(), adapter.DNSQueryOptions{Transport: s}); err != nil {
++				t.Fatal(err)
++			}
++			if _, ok := r.LookupReverseMapping(ip); !ok {
++				t.Fatal("missing current mapping")
++			}
++			r.ClearCache()
++			if _, ok := r.LookupReverseMapping(ip); ok {
++				t.Fatal("explicit clear retained a name")
++			}
++		})
++	}
++}
++
++func TestDNSRouteDependencies(t *testing.T) {
++	for _, kind := range []string{"legacy_default", "named_bootstrap", "legacy_bootstrap", "literal_ignores_bootstrap", "typed_direct"} {
++		t.Run(kind, func(t *testing.T) {
++			r, choice, s, _ := pathRouter(true, true)
++			var opts option.RemoteDNSServerOptions
++			opts.Server = "resolver.example.invalid"
++			switch kind {
++			case "legacy_default":
++				opts.Server = "192.0.2.42"
++				opts.LegacyDefaultDialer = true
++			case "named_bootstrap":
++				opts.DomainResolver = &option.DomainResolveOptions{Server: s.Tag()}
++			case "legacy_bootstrap":
++				opts.LegacyAddressResolver = s.Tag()
++			case "literal_ignores_bootstrap":
++				opts.DomainResolver = &option.DomainResolveOptions{Server: s.Tag()}
++				opts.Server = "192.0.2.42"
++			case "typed_direct":
++				opts.Server = "192.0.2.42"
++			}
++			remote := &pathDNS{TransportAdapter: NewTransportAdapterWithRemoteOptions(C.DNSTypeHTTPS, "dependent", opts)}
++			pathLookup(t, r, remote, "192.0.2.1")
++			pathLookup(t, r, remote, "192.0.2.1")
++			choice.serial.Add(2)
++			pathLookup(t, r, remote, "192.0.2.1")
++			want := int32(2)
++			if kind == "literal_ignores_bootstrap" || kind == "typed_direct" {
++				want = 1
++			}
++			if remote.calls.Load() != want || remote.resets.Load() != want-1 || s.calls.Load() != 0 {
++				t.Fatal("resolver followed an incorrect dependency")
++			}
++		})
++	}
++}
++
++type pathCold struct {
++	*pathLeaf
++	selected atomic.Bool
++}
++
++func (c *pathCold) DNSChoice(_ string) (string, uint64) {
++	if c.selected.Load() {
++		return "chosen", 0
++	}
++	return "", 0
++}
++
++func TestDNSRouteColdSibling(t *testing.T) {
++	r, _, s, _ := pathRouter(true, true)
++	group := &pathCold{pathLeaf: &pathLeaf{tag: "choice", deps: []string{"chosen", "backup"}}}
++	chosen := &pathChoice{pathLeaf: &pathLeaf{tag: "chosen", deps: []string{"leaf"}}}
++	backup := &pathChoice{pathLeaf: &pathLeaf{tag: "backup", deps: []string{"leaf"}}}
++	all := r.outbound.(pathOutbounds).all
++	all["choice"], all["chosen"], all["backup"] = group, chosen, backup
++	s.answer = func(_ context.Context, _ int32, q *mDNS.Msg) (*mDNS.Msg, error) {
++		group.selected.Store(true)
++		backup.serial.Add(1)
++		return pathReply(q, "192.0.2.3"), nil
++	}
++	ask := func() {
++		msg, err := r.Exchange(context.Background(), pathQuestion(), adapter.DNSQueryOptions{Transport: s})
++		if err != nil || msg == nil || len(msg.Answer) != 1 {
++			t.Fatal("cold nested exchange", err)
++		}
++	}
++	ask()
++	ip := netip.MustParseAddr("192.0.2.3")
++	backup.serial.Add(1)
++	if _, ok := r.LookupReverseMapping(ip); !ok {
++		t.Fatal("unselected path retired reverse answer")
++	}
++	ask()
++	if s.calls.Load() != 1 || s.resets.Load() != 0 {
++		t.Fatal("unselected path retired cache or pool")
++	}
++	chosen.serial.Add(1)
++	if _, ok := r.LookupReverseMapping(ip); ok {
++		t.Fatal("selected path kept reverse answer")
++	}
++	ask()
++	if s.calls.Load() != 2 || s.resets.Load() != 1 {
++		t.Fatal("selected path kept cache or pool")
++	}
++}
++
++func TestDNSRouteExpiredDeadline(t *testing.T) {
++	r, _, s, direct := pathRouter(true, true)
++	r.rules = []adapter.DNSRule{pathLimitRule{}}
++	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
++	defer cancel()
++	for _, transport := range []adapter.DNSTransport{nil, s} {
++		got, err := r.Lookup(ctx, "choice.example.invalid", adapter.DNSQueryOptions{Transport: transport})
++		if !errors.Is(err, context.DeadlineExceeded) || len(got) != 0 || s.calls.Load() != 0 || direct.calls.Load() != 0 {
++			t.Fatal("deadline lost or scoped question sent", err)
++		}
++	}
++}

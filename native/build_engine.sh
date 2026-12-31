@@ -200,6 +200,21 @@ go test -json -count=1 -timeout=45s -tags=with_gvisor,with_utls,with_quic \
 for test in TestURLTestConcurrentStartupAndRetirement TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate TestURLTestPassiveSelectionFollowsFailedDialsBeforeUpdate/selector/{tcp,udp,packet} TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{success,replied,queued-eof,steady,steady-replied}; do
     jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/early-tcp-tests.jsonl"
 done
+check_dns_path_leases() {
+    local test
+    for test in TestDNSRouteCacheAndPending TestDNSRouteCacheAndPending/{shared,shared_fixed,independent,independent_fixed} \
+        TestDNSRouteCancellationDoesNotFallThrough TestDNSRouteExpiredDeadline TestDNSRouteColdSibling \
+        TestDNSRouteLeaseBeforeNetworkReset TestDNSRouteLeaseBeforeNetworkReset/{exchange,lookup} \
+        TestDNSRouteDependencies TestDNSRouteDependencies/{legacy_default,named_bootstrap,legacy_bootstrap,literal_ignores_bootstrap,typed_direct}; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
+    jq -es '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == "TestURLTestDNSChoiceColdAndRebound" and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Test == "TestSelectorDNSRouteBoundary" and .Action != "output") | .Action] == ["run","pass"]' "$2"
+}
+go test -json -count=1 -timeout=45s -tags=with_gvisor,with_utls,with_quic \
+    -run '^(TestDNSRoute(CacheAndPending|CancellationDoesNotFallThrough|ExpiredDeadline|ColdSibling|LeaseBeforeNetworkReset|Dependencies)|TestURLTestDNSChoiceColdAndRebound)$' \
+    github.com/sagernet/sing-box/dns github.com/sagernet/sing-box/protocol/group | tee "$work/dns-choice-tests.jsonl"
+check_dns_path_leases "$work/dns-choice-tests.jsonl" "$work/native-tests.jsonl"
 if [ "${SYN443_RACE:-0}" = 1 ]; then
     go test -json -race -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl"
@@ -236,6 +251,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns/transport" and
         .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/doh-race-tests.jsonl"
     done
+    check_dns_path_leases "$work/native-patched-race-tests.jsonl" "$work/native-race-tests.jsonl"
     for test in TestDNSCacheHandoverFence TestDNSCacheCancellationFence TestDNSLookupHandoverFence; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done

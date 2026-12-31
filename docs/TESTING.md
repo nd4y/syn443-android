@@ -3034,3 +3034,27 @@ at double font size. The evidence checker requires all 16 named outcomes
 across the three suites. A test from another class cannot replace a missing
 result. No real device, provider response or administrative session is
 included in these tests.
+
+## DNS ownership when a selected outbound changes
+
+The Android native job requires 19 named outcomes in both the ordinary
+and race-enabled runs. The patched DNS tests cover independent and shared
+caches, disabled expiry, a pending answer crossing a selector change and a
+network reset between route acquisition and dispatch. A retired address
+check cannot fall through to a different resolver. An elapsed caller
+deadline remains a deadline. An unused sibling stops affecting a cold
+selection once the first member is known. Bootstrap and default detours
+are checked separately from literal and direct servers.
+
+The group test checks the first usable member, loss of a route and a
+return to a previous member between questions. TCP and UDP are independent.
+The bridge test uses two loopback CONNECT listeners, one DoH endpoint and
+a separate UDP resolver. It counts questions and connections across
+unchanged, switched and restored selections, including a round trip
+between queries. A lookup on the unrelated server must stay cached.
+These checks do not measure carrier recovery or battery use.
+
+The device inventory test invokes the semantic click for exact lookup
+after checking the selected owner. It asserts the exact access and search
+requests before and after the late result, including that changing the
+operator generation discards both the error and the stale receipt.
