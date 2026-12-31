@@ -2051,7 +2051,9 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 105 outcomes for this group. Four check the installed
+Each emulator must report 125 outcomes for this group. Twenty exercise
+controller snapshots, protected storage ownership, one-use delivery and
+the boundary after losing the controller process. Four check the installed
 bootstrap, nine check a foreground editor review and its one-use permission,
 three cover the login worker and six check the active tunnel receipt. The
 next fourteen cover trusted time, the original VPN intent and bounded

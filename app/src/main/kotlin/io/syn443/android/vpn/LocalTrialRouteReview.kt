@@ -115,7 +115,7 @@ internal object LocalTrialRouteReview {
         private val clock = LocalTrialClock(device.session.time)
         private val session = device.session
         private val api = device.protocol
-        private val journal = LocalTrialJournal(context)
+        private val journal = checkNotNull(LocalTrialJournal.open(context))
         private val started = SystemClock.elapsedRealtime()
 
         /** No storage or Binder calls here, including at a proof retry. */

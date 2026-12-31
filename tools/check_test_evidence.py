@@ -2042,6 +2042,26 @@ TRIAL_TRANSPORT_REQUIRED = {
         ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalRevokesOnEofOrDataWithoutConsumingIt"),
         ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalEnforcesAbsoluteDeadlineAndRejectsClockRollback"),
         ("io.syn443.android.LocalTrialLaunchSignalTest", "launchSignalRetiresConcurrentReadersWithoutReopening"),
+        ("io.syn443.android.LocalTrialControllerCallTest", "controllerPointRunsOnlyOnMainAndReturnsToWorker"),
+        ("io.syn443.android.LocalTrialControllerCallTest", "controllerPointRefusesMainBinderAndWrongLooper"),
+        ("io.syn443.android.LocalTrialControllerCallTest", "controllerPointRejectsLostOwnersAndExceptions"),
+        ("io.syn443.android.LocalTrialControllerCallTest", "controllerPointExpiresBeforeDispatchAndDropsLateCallbacks"),
+        ("io.syn443.android.LocalTrialControllerCallTest", "controllerPointPreservesInterruptAndRejectsLateDispatch"),
+        ("io.syn443.android.LocalTrialJournalOwnerTest", "onlyControllerCanOpenTheApplicationJournal"),
+        ("io.syn443.android.LocalTrialJournalOwnerTest", "isolatedOpenRequiresLocalWorkerAndCredentialStorage"),
+        ("io.syn443.android.LocalTrialJournalOwnerTest", "coldOpenUsesApplicationRootAndResumesOnlyAnUnspentClaim"),
+        ("io.syn443.android.LocalTrialJournalOwnerTest", "coldOpenPreservesBusyOrUnconfirmedStorage"),
+        ("io.syn443.android.LocalTrialRestartTest", "restartSkipsFreshForEmptyClosedAndSpentRecords"),
+        ("io.syn443.android.LocalTrialRestartTest", "restartRequiresFencedExitAfterTrialExpiryAndNewerEpoch"),
+        ("io.syn443.android.LocalTrialRestartTest", "restartBlocksLostBaselineOwnerStopAndRegressingBounds"),
+        ("io.syn443.android.LocalTrialRestartTest", "restartReturnsNoAuthorityOnReadOrWorkerFailure"),
+        ("io.syn443.android.LocalTrialRestartTest", "restartAllowsOnlyOneOfTwoPendingRestorations"),
+        ("io.syn443.android.LocalTrialRestartTest", "restartDropsPendingWhenAnotherReaderConsumesDuringInspection"),
+        ("io.syn443.android.LocalTrialCandidateTest", "candidateClaimsOnlyCurrentConsentBytesAndFreshProof"),
+        ("io.syn443.android.LocalTrialCandidateTest", "candidateRevocationClosesOnlyItsOwnClaim"),
+        ("io.syn443.android.LocalTrialCandidateTest", "candidateDispatchesOneVerifiedCopyAndErasesIt"),
+        ("io.syn443.android.LocalTrialCandidateTest", "candidateCannotPrepareAcrossOwnerChangeOrCancellation"),
+        ("io.syn443.android.LocalTrialCandidateTest", "candidateStartRejectsReplaysLateEventsAndClosedOwners"),
         ("io.syn443.android.LocalTrialServiceViewTest", "signedWitnessBuildsFreshEvidenceBeforeAndAfterRetirement"),
         ("io.syn443.android.LocalTrialServiceViewTest", "ordinaryRecoveryNeedsNoSessionOrRunningOwner"),
         ("io.syn443.android.LocalTrialServiceViewTest", "trialLossOrExceptionKeepsOnlyOrdinaryAuthority"),
@@ -2130,7 +2150,7 @@ TRIAL_TRANSPORT_REQUIRED = {
 }
 if mode in TRIAL_TRANSPORT_REQUIRED:
     trial_transport = TRIAL_TRANSPORT_REQUIRED[mode]
-    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 105}[mode], \
+    assert len(trial_transport) == len(set(trial_transport)) == {"identity": 56, "emulator": 125}[mode], \
         "Invalid trial transport inventory"
     assert set(trial_transport) <= set(identities), "Missing trial transport outcomes"
 

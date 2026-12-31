@@ -421,7 +421,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         name = 'TRIAL_TRANSPORT_REQUIRED'
         groups = [
             ('identity', 56, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 105, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 125, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]
         self.assert_named_outcome_gate(name, groups, 'Missing trial transport outcomes')
         root = Path(__file__).resolve().parent.parent
@@ -447,7 +447,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                          'AdminTrialRouteTest': 4, 'AdminTrialUiTest': 3, 'AdminTrialIpcTest': 4,
                          'AdminTrialConsentTest': 4, 'AdminTrialReviewSealTest': 4,
                          'LocalTrialRuntimePinTest': 4, 'LocalTrialHandoffSlotTest': 5,
-                         'LocalTrialBytesTest': 5, 'LocalTrialHandoffWindowTest': 4},
+                         'LocalTrialBytesTest': 5, 'LocalTrialHandoffWindowTest': 4,
+                         'LocalTrialControllerCallTest': 5, 'LocalTrialJournalOwnerTest': 4,
+                         'LocalTrialRestartTest': 6, 'LocalTrialCandidateTest': 5},
         }
         for mode, _, folder in groups:
             expected = []

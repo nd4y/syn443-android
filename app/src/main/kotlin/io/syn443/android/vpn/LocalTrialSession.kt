@@ -50,6 +50,14 @@ internal class LocalTrialSession<O : Any> private constructor(
     val restoreFailure get() = life.restoreFailure
     internal val trialWindow: VerifiedWindow get() = saved.verifiedWindow
     internal val journalBinding: LocalTrialJournal.Binding get() = saved
+    internal var lastObservationMs: Long = saved.verifiedWindow.observedElapsedMs
+        private set
+
+    internal fun copyCandidate(bytes: ByteArray): LocalTrialBytes? {
+        LocalTrialPreflight.worker()
+        val authority = permit ?: return null
+        return LocalTrialBytes.copyOf(bytes, authority.candidateContentHash)
+    }
 
     companion object {
         private fun Frame<*>.hasBaseline(saved: LocalTrialJournal.Binding): Boolean =
@@ -140,6 +148,7 @@ internal class LocalTrialSession<O : Any> private constructor(
     }
 
     private fun current(f: Frame<O> = sample()): Current<O> {
+        lastObservationMs = maxOf(lastObservationMs, f.elapsedMs)
         val live = f.hasBaseline(saved) && lower <= f.lowerMs && upper <= f.upperMs
         val active = live && permit != null && f.binding != null &&
             permit.current(f.binding, f.lowerMs, f.upperMs)
