@@ -31,13 +31,29 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 46, BRIDGE: 5}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 59, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)
 
-    def test_both_live_dns_paths_are_required_for_the_netbird_module(self):
-        for name in ('TestOverlayExchangeUsesCurrentAssignment', 'TestOverlayLookupUsesCurrentAssignment'):
+    def test_resolver_cache_assignment_and_transport_paths_are_required_for_netbird(self):
+        for name in (
+            'TestOverlayExchangeUsesCurrentAssignment',
+            'TestOverlayLookupUsesCurrentAssignment',
+            'TestManagedNamesHonorsExactTTLAndUnknownAddresses',
+            'TestManagedNamesReplacesAnswersAndSeparatesFamilies',
+            'TestManagedNamesRejectsStaleOwnerAndResponses',
+            'TestManagedNamesResetRequiresFreshAnswer',
+            'TestManagedNamesRejectsConflictingLiveAssignments',
+            'TestManagedNamesConcurrentQueriesAndReset',
+            'TestManagedNamesBoundsCanonicalChainLifetime',
+            'TestManagedNamesEnforcesQueryAndAddressLimits',
+            'TestManagedNamesValidatesReplyAndSeparatesFamilies',
+            'TestManagedTransportSharesOnlyPeerAssignments',
+            'TestManagedTransportFencesInterruptedExchange',
+            'TestManagedTransportIgnoresServiceAndLocalQueries',
+            'TestManagedTransportRequiresLiveAssignmentGuard',
+        ):
             self.assertIn(name, MODULE_ROOTS)
             rows = self.rows()
             for candidate in (

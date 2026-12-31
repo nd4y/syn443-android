@@ -8431,7 +8431,7 @@ index 344c798..25b6f31 100644
 +		}
  		packetConn, _, err := N.ListenSerial(ctx, h.client, destination, destinationAddresses)
 diff --git a/route/route.go b/route/route.go
-index af64c1e..997e481 100644
+index af64c1e..0abdb80 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -150,6 +150,11 @@
@@ -8458,6 +8458,30 @@ index af64c1e..997e481 100644
  		conn = tracker.RoutedPacketConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
  	}
  	if r.nekoTracker != nil {
+@@ -415,3 +425,23 @@ func (r *Router) matchRule(
+ ) {
+ 	r.searchProcessInfo(ctx, metadata)
++	// Keep the numeric destination. Only a live, unambiguous managed DNS
++	// assignment may supply a routing name for a TUN connection.
++	if metadata.InboundType == C.TypeTun && metadata.Destination.Addr.IsValid() && r.dnsTransport != nil {
++		for _, transport := range r.dnsTransport.Transports() {
++			resolver, ok := transport.(interface {
++				LookupAssignedDomain(netip.Addr) (string, bool)
++			})
++			if !ok {
++				continue
++			}
++			name, allowed := resolver.LookupAssignedDomain(metadata.Destination.Addr)
++			if !allowed || (name != "" && metadata.Domain != "" && !strings.EqualFold(name, metadata.Domain)) {
++				fatalErr = tun.ErrDrop
++				return
++			}
++			if name != "" {
++				metadata.Domain = name
++			}
++		}
++	}
+ 	if metadata.Destination.Addr.IsValid() && r.dnsTransport.FakeIP() != nil && r.dnsTransport.FakeIP().Store().Contains(metadata.Destination.Addr) {
 diff --git a/route/conn.go b/route/conn.go
 index 4527afd..40e0d10 100644
 --- a/route/conn.go

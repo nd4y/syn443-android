@@ -67,6 +67,17 @@ internal object ManagedMeshDns {
 
     private data class Rule(val names: List<Name>, val privatePath: Boolean, val allTypes: Boolean)
 
+    // CompileNetwork may append one exact drop after all 128 operator rules.
+    // The final path must support exactly the other transport on every branch.
+    private fun requireTerminalDrop(rule: JSONObject, tag: String, paths: TransportPaths.Capabilities) {
+        val tcp = tag in paths.tcpTags
+        val udp = tag in paths.udpTags
+        val network = rule.optJSONArray("network")
+        require(tcp != udp && rule.length() == 3 && rule.opt("action") == "reject" &&
+            rule.opt("method") == "drop" && network != null && network.length() == 1 &&
+            network.opt(0) == (if (tcp) "udp" else "tcp")) { INVALID }
+    }
+
     // Private rules restricted to specific types can protect those queries, but
     // can't establish coverage. A single earlier public exception defeats it.
     private fun covered(name: Name, rules: List<Rule>, privateDefault: Boolean): Boolean {
@@ -104,7 +115,10 @@ internal object ManagedMeshDns {
                 if (type in numericTypes && literal && detour in paths.onlyNetBirdTags) definite.add(tag)
             }
         }
-        for (route in config.optJSONObject("route").items("rules", 128)) {
+        val routing = config.optJSONObject("route")
+        val routes = routing.items("rules", 129)
+        if (routes.size == 129) requireTerminalDrop(routes.last(), routing?.text("final").orEmpty(), paths)
+        for (route in routes) {
             require(route.keys().asSequence().all { it == it.lowercase() } && !route.has("rules")) { INVALID }
             if (route.text("outbound") in paths.overlayTags && route.text("action").ifEmpty { "route" } == "route") {
                 targets.addAll(route.meshPredicates())

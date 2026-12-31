@@ -14,6 +14,7 @@ import (
 
 	mdns "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing/service"
 )
 
@@ -44,10 +45,25 @@ func hostedDNSName(raw string) string {
 	return name
 }
 
+type hostedAssignedNames interface {
+	LookupAssignedDomain(netip.Addr) (string, bool)
+}
+
 type hostedPeerDNS struct {
 	name       string
 	controls   atomic.Int32
 	unexpected atomic.Int32
+	assigned   hostedAssignedNames
+}
+
+func (d *hostedPeerDNS) requireAssignment(t *testing.T, address netip.Addr, name string, allowed bool) {
+	t.Helper()
+	if d.assigned == nil {
+		t.Fatal("managed DNS transport unavailable")
+	}
+	if got, ok := d.assigned.LookupAssignedDomain(address); got != name || ok != allowed {
+		t.Fatal("managed DNS peer identity did not match")
+	}
 }
 
 func newHostedPeerDNS(t *testing.T, name string) *hostedPeerDNS {
@@ -151,9 +167,16 @@ func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Conte
 	if !found || mesh.Type() != "netbird" {
 		t.Fatal("managed DNS transport unavailable")
 	}
+	if mode == "vless" {
+		d.assigned, _ = mesh.(hostedAssignedNames)
+		d.requireAssignment(t, address, "", true)
+	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	routed := func(ctx context.Context, q *mdns.Msg) (*mdns.Msg, error) {
+		// Only the app's routed query owns TUN metadata. Keep the independent
+		// SDK exchanges below on their original, unannotated context.
+		ctx = adapter.WithContext(ctx, &adapter.InboundContext{InboundType: C.TypeTun, Inbound: "tun-in"})
 		return router.Exchange(ctx, q, adapter.DNSQueryOptions{})
 	}
 	if d.controls.Load() != 0 || d.unexpected.Load() != 0 {
@@ -170,8 +193,14 @@ func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Conte
 	if !hostedDNSAnswer(ctx, mesh.Exchange, d.name, mdns.TypeA, address) {
 		t.Fatal("SDK peer DNS A mismatch")
 	}
+	if mode == "vless" {
+		d.requireAssignment(t, address, "", true)
+	}
 	if !hostedDNSAnswer(ctx, mesh.Exchange, d.name, mdns.TypeAAAA, address) {
 		t.Fatal("SDK peer DNS AAAA mismatch")
+	}
+	if mode == "vless" {
+		d.requireAssignment(t, address, "", true)
 	}
 	positive := hostedDNSReply(ctx, routed, d.name, mdns.TypeA, address)
 	if positive == nil {
@@ -181,8 +210,15 @@ func (d *hostedPeerDNS) verifyForPath(t *testing.T, parent, boxCtx context.Conte
 	if !ok || resolved.Unmap() != address {
 		t.Fatal("routed peer DNS A mismatch")
 	}
+	if mode == "vless" {
+		d.requireAssignment(t, address, d.name, true)
+	}
 	if !hostedDNSAnswer(ctx, routed, d.name, mdns.TypeAAAA, address) {
 		t.Fatal("routed peer DNS AAAA mismatch")
+	}
+	if mode == "vless" {
+		// An empty AAAA response must not retire the live A assignment.
+		d.requireAssignment(t, address, d.name, true)
 	}
 	if d.controls.Load() != 1 || d.unexpected.Load() != 0 {
 		t.Fatal("unexpected physical DNS exchange")

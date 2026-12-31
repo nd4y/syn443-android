@@ -22,9 +22,16 @@ import (
 	netbird "io.syn443/engine-netbird"
 )
 
-const (
-	hostedRoutedTCPPort = 18104
-	hostedRoutedUDPPort = 18105
+// The receiver accepts one UDP challenge per listener. Separate pairs keep
+// the cold /32 and the first post-DNS connections independently observable.
+type hostedRoutedPair struct {
+	tcpPort, udpPort int
+	tcpID, udpID     byte
+}
+
+var (
+	hostedRouted = hostedRoutedPair{18104, 18105, 4, 5}
+	hostedNamed  = hostedRoutedPair{18106, 18107, 6, 7}
 )
 
 // Keep the production platform's physical DNS and socket hooks observable.
@@ -154,14 +161,14 @@ func (p *hostedLocalPackets) WritePacket(b *buf.Buffer, source M.Socksaddr) erro
 
 func hostedLocalRouterProbe(t *testing.T, parent context.Context, r *Runtime, ip netip.Addr, udp, deliver bool) {
 	t.Helper()
-	if reason := hostedRouterChallenge(parent, r.box.Router(), ip, udp, deliver); reason != "" {
+	if reason := hostedRouterChallenge(parent, r.box.Router(), ip, hostedRouted, udp, deliver); reason != "" {
 		t.Fatal(reason)
 	}
 }
 
 // Use the same numeric TUN challenge on the local and managed routers. The
 // caller reports failures in its own stage and never includes wire data.
-func hostedRouterChallenge(parent context.Context, router adapter.Router, ip netip.Addr, udp, deliver bool) string {
+func hostedRouterChallenge(parent context.Context, router adapter.Router, ip netip.Addr, pair hostedRoutedPair, udp, deliver bool) string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	client, inbound := net.Pipe()
@@ -173,9 +180,9 @@ func hostedRouterChallenge(parent context.Context, router adapter.Router, ip net
 	if client.SetDeadline(deadline) != nil || ctx.Err() != nil {
 		return "local router challenge unavailable"
 	}
-	port := uint16(hostedRoutedTCPPort)
+	port := uint16(pair.tcpPort)
 	if udp {
-		port = hostedRoutedUDPPort
+		port = uint16(pair.udpPort)
 	}
 	m := adapter.InboundContext{
 		InboundType: C.TypeTun, Inbound: "tun-in",
@@ -214,13 +221,13 @@ func hostedRouterChallenge(parent context.Context, router adapter.Router, ip net
 	var reply [3 + 24 + 1]byte
 	if udp {
 		n, err = client.Read(reply[:])
-		if err != nil || n != 3+len(nonce) || reply[0] != 5 || binary.BigEndian.Uint16(reply[1:3]) == 0 ||
+		if err != nil || n != 3+len(nonce) || reply[0] != pair.udpID || binary.BigEndian.Uint16(reply[1:3]) == 0 ||
 			!bytes.Equal(reply[3:n], nonce[:]) {
 			return "routed keyless UDP delivery failed"
 		}
 	} else {
 		n, err = io.ReadFull(client, reply[:1+len(nonce)])
-		if err != nil || reply[0] != 4 || !bytes.Equal(reply[1:n], nonce[:]) {
+		if err != nil || reply[0] != pair.tcpID || !bytes.Equal(reply[1:n], nonce[:]) {
 			return "routed keyless TCP delivery failed"
 		}
 	}

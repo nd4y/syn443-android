@@ -170,10 +170,10 @@ index 0000000..ed1e1ed
 +}
 diff --git a/client/embed/dns.go b/client/embed/dns.go
 new file mode 100644
-index 0000000..1a40c3b
+index 0000000..7a20a41
 --- /dev/null
 +++ b/client/embed/dns.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,72 @@
 +package embed
 +
 +import (
@@ -184,6 +184,15 @@ index 0000000..1a40c3b
 +
 +	"github.com/miekg/dns"
 +)
++
++// DNSAssignment identifies the live embedded resolver without disclosing its settings.
++func (c *Client) DNSAssignment() interface{ Current() bool } {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil
++	}
++	return engine.DNSAssignment()
++}
 +
 +// LookupIP resolves a name using the overlay's DNS service, never the host resolver.
 +func (c *Client) LookupIP(ctx context.Context, host string) ([]net.IP, error) {
@@ -1297,7 +1306,7 @@ index dc84175..6b95d0a 100644
  		Timeout: dialTimeout,
  		Net:     "udp",
 diff --git a/client/internal/engine.go b/client/internal/engine.go
-index c4bdf51..c2f300f 100644
+index c4bdf51..dca4a3f 100644
 --- a/client/internal/engine.go
 +++ b/client/internal/engine.go
 @@ -65,6 +65,7 @@ import (
@@ -1349,10 +1358,29 @@ index c4bdf51..c2f300f 100644
  func (e *Engine) triggerClientRestart() {
  	e.syncMsgMux.Lock()
  	defer e.syncMsgMux.Unlock()
-@@ -2703,6 +2711,16 @@ func (e *Engine) stopDNSForwarder() {
+@@ -2703,6 +2711,35 @@ func (e *Engine) stopDNSForwarder() {
  	e.dnsForwardMgr = nil
  }
  
++// DNSAssignment is bound to the exact DNS server and embedded network.
++func (e *Engine) DNSAssignment() interface{ Current() bool } {
++	e.syncMsgMux.Lock()
++	server, ok := e.dnsServer.(*dns.DefaultServer)
++	e.syncMsgMux.Unlock()
++	if !ok || server == nil {
++		return nil
++	}
++	stack, err := e.GetNet()
++	if err != nil {
++		return nil
++	}
++	current := server.EmbeddedRouteDNS(stack)
++	if current == nil {
++		return nil
++	}
++	return current
++}
++
 +// DNSAddress returns the internal overlay DNS service address.
 +func (e *Engine) DNSAddress() (netip.Addr, error) {
 +	e.syncMsgMux.Lock()
