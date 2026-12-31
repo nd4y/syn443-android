@@ -367,7 +367,7 @@ class LocalTrialSessionTest {
     @Test fun managementLossRequiresFreshAuthorizedRollbackProof() {
         Fixture().use { f ->
             val session = f.start()
-            assertTrue(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
+            assertTrue(f.confirmRunning(session))
             assertTrue(session.report(f.testing, Report.MANAGEMENT_LOST))
             assertEquals(End.MANAGEMENT_LOST, session.end)
             f.owner = null

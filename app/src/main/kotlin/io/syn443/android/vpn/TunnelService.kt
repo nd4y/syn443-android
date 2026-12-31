@@ -863,21 +863,18 @@ class TunnelService : VpnService() {
             trialHealth, login.assignedRuntime, login::loginIntent, { store.checkpoint() },
             SystemClock::elapsedRealtime, System::currentTimeMillis, ::live, captured::sameUnderlay)
     }
-    /** Capture on the controller, wait and dispatch only on the caller's worker.
-     * Budget completion never sends a request, even if the caller has gone away. */
-    internal fun prepareTrialService(
-        request: LocalTrialPreflight.Request, attached: () -> Boolean,
-    ): TrialServiceDispatch? {
+    private class TrialCheckGrant(
+        val latestStartMs: Long, val current: () -> Boolean, val confirmed: () -> Boolean,
+    )
+
+    /** Only the baseline check can spend a launch on the candidate. A running
+     * candidate must still leave a launch available for restoring service. */
+    private fun authorizeTrialService(
+        request: LocalTrialPreflight.Request, attached: () -> Boolean, slots: Int,
+        sameOwner: () -> Boolean, sameUnderlay: () -> Boolean,
+    ): TrialCheckGrant? {
         val deadline = request.deadlineMs
-        if (!trialWorker() || !attached() || request.startedMs < 0 || deadline !in 1L..io.syn443.decision.Decision.MAX_TIME ||
-            deadline - request.startedMs !in 1L..20_000L || SystemClock.elapsedRealtime() !in request.startedMs until deadline ||
-            request.leaseDeadlineMs < deadline || request.baselineHash.isEmpty() || request.boot < 0) return null
-        val receipt = request.owner as? io.syn443.host.NativeDispatchOwner.DispatchReceipt ?: return null
         val budget = ControllerProbeBudget.get(this)
-        val captured = captureTrialPath(deadline) ?: return null
-        if (captured.receipt !== receipt || receipt.generation != request.generation ||
-            captured.applied.epoch != request.networkEpoch || captured.hash != request.baselineHash ||
-            captured.lease != request.leaseDeadlineMs) return null
         val login = LoginController.get(this)
         val assigned = login.assignedRuntime
         val view = runCatching { assigned.read(login.loginIntent()) }.getOrNull() ?: return null
@@ -890,23 +887,22 @@ class TunnelService : VpnService() {
 
         // No disk or system-service lookup on the polling path. The applied
         // network receipt changes even when a handle is reused after handover.
-        val session = captured.applied.session
         fun current(): Boolean = trialWorker() && attached() && !budget.invalidated() &&
             SystemClock.elapsedRealtime() in request.startedMs until deadline &&
-            assigned.hasDiagnosticPermit(permit) && captured.current()
+            assigned.hasDiagnosticPermit(permit) && sameOwner()
         // The immutable permit checks the current boot in allowed(). File
         // reads and the live network veto run only at effect boundaries.
         fun confirmed(): Boolean = runCatching {
             if (!current()) return@runCatching false
             val checkpoint = store.checkpoint()
             if (!Recovery.current(checkpoint, request.generation) ||
-                !Recovery.replacementReady(checkpoint, System.currentTimeMillis(), slots = 2)) return@runCatching false
+                !Recovery.replacementReady(checkpoint, System.currentTimeMillis(), slots = slots)) return@runCatching false
             val intent = login.loginIntent()
             if (assigned.read(intent) !== view) return@runCatching false
             val payload = assigned.allowed(intent, active)?.payload ?: return@runCatching false
             payload.operation == "configure" && payload.contentHash == request.baselineHash &&
                 payload.algorithmRevision != Policy.ADAPTIVE_ALGORITHM &&
-                captured.sameUnderlay() && current()
+                sameUnderlay() && current()
         }.getOrDefault(false)
 
         if (!current() || !budget.awaitInitial(minOf(1_000L, deadline - SystemClock.elapsedRealtime())) ||
@@ -921,13 +917,83 @@ class TunnelService : VpnService() {
         if (!outcome.allowed || outcome.observedAtMs < now || at !in outcome.observedAtMs..latestStartMs ||
             !TrialServiceHost.validWindow(at, deadline, latestStartMs) || !current()) return null
 
+        return TrialCheckGrant(latestStartMs, ::current, ::confirmed)
+    }
+
+    private fun validTrialRequest(request: LocalTrialPreflight.Request, attached: () -> Boolean): Boolean {
+        val deadline = request.deadlineMs
+        if (!trialWorker() || !attached() || request.startedMs < 0 || deadline !in 1L..io.syn443.decision.Decision.MAX_TIME ||
+            deadline - request.startedMs !in 1L..20_000L || SystemClock.elapsedRealtime() !in request.startedMs until deadline ||
+            request.leaseDeadlineMs < deadline || request.baselineHash.isEmpty() || request.boot < 0) return false
+        return true
+    }
+
+    /** Capture on the controller, wait and dispatch only on the caller's worker.
+     * Budget completion never sends a request, even if the caller has gone away. */
+    internal fun prepareTrialService(
+        request: LocalTrialPreflight.Request, attached: () -> Boolean,
+    ): TrialServiceDispatch? {
+        if (!validTrialRequest(request, attached)) return null
+        val deadline = request.deadlineMs
+        val receipt = request.owner as? io.syn443.host.NativeDispatchOwner.DispatchReceipt ?: return null
+        val captured = captureTrialPath(deadline) ?: return null
+        if (captured.receipt !== receipt || receipt.generation != request.generation ||
+            captured.applied.epoch != request.networkEpoch || captured.hash != request.baselineHash ||
+            captured.lease != request.leaseDeadlineMs) return null
+        val grant = authorizeTrialService(request, attached, 2, captured::current, captured::sameUnderlay) ?: return null
+        val latestStartMs = grant.latestStartMs
+        val session = captured.applied.session
         val used = java.util.concurrent.atomic.AtomicBoolean()
-        return TrialServiceDispatch(current = ::current, begin = { owner, candidate ->
-            if (!used.compareAndSet(false, true) || candidate.size !in 1..262_144 || !confirmed() ||
+        return TrialServiceDispatch(current = grant.current, begin = { owner, candidate ->
+            if (!used.compareAndSet(false, true) || candidate.size !in 1..262_144 || !grant.confirmed() ||
                 !TrialServiceHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) null
             else captured.runtime.beginTrialServiceCheck(session, owner, request.url, request.candidateHash,
                 deadline, latestStartMs, candidate)
-        }, confirmed = ::confirmed)
+        }, confirmed = grant.confirmed)
+    }
+
+    /** A temporary host never becomes the ready managed host. The private
+     * transaction also checks the platform Binder and running candidate hash. */
+    private inner class RunningTrialPath(
+        val runtime: IEngineHost, val owned: HostFence.Token, val session: String,
+        val receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt, val physical: Network,
+        val path: PhysicalPathToken, val context: PhysicalProbeContext,
+        val request: LocalTrialPreflight.Request, val trialDeadline: Long,
+    ) {
+        fun current() = !ready && !retiring && !destroyed && !localRouteSession &&
+            pendingReadyNetwork == null && token == session && host === runtime &&
+            boundGeneration == request.generation && epoch == request.networkEpoch &&
+            network == physical && probeContext === context && physicalPathContinuity.currentToken === path &&
+            runningConfigHash == request.candidateHash && appliedLeaseDeadline == trialDeadline &&
+            dispatchOwner.running(receipt, owned) &&
+            fence.snapshot().let { it.phase == HostFence.Phase.RUNNING && it.token === owned }
+
+        fun sameUnderlay() = liveUnderlayCandidate(physical) == context.network
+    }
+
+    private fun runningTrialPath(request: LocalTrialPreflight.Request, trialDeadline: Long): RunningTrialPath? {
+        val receipt = dispatchReceipt ?: return null
+        val physical = network ?: return null
+        val context = probeContext ?: return null
+        if (staticManagedReceipt != null || receipt !== request.owner || receipt.generation != request.generation ||
+            !context.network.validated || context.network.captive || context.network.handle != physical.networkHandle ||
+            SystemClock.elapsedRealtime() !in request.startedMs until request.deadlineMs) return null
+        return RunningTrialPath(host ?: return null, hostToken ?: return null, token ?: return null, receipt,
+            physical, physicalPathContinuity.currentToken ?: return null, context, request, trialDeadline)
+            .takeIf { it.current() }
+    }
+
+    internal fun prepareRunningTrialService(
+        request: LocalTrialPreflight.Request, trialDeadline: Long, attached: () -> Boolean,
+    ): RunningTrialDispatch? {
+        if (!validTrialRequest(request, attached) || request.candidateHash == request.baselineHash ||
+            request.deadlineMs > trialDeadline || trialDeadline >= request.leaseDeadlineMs) return null
+        val snapshot = java.util.concurrent.CompletableFuture<RunningTrialPath?>()
+        if (!handler.post { snapshot.complete(runningTrialPath(request, trialDeadline)) }) return null
+        val captured = awaitTrial(snapshot, request.deadlineMs) ?: return null
+        val grant = authorizeTrialService(request, attached, 1, captured::current, captured::sameUnderlay) ?: return null
+        return RunningTrialDispatch.fromEngine(captured.runtime, captured.session, platform, request,
+            grant.latestStartMs, grant.current, grant.confirmed)
     }
 
     /** Read-only worker capture of an existing ready runtime. No Binder/native

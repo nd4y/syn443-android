@@ -2155,7 +2155,9 @@ expired clock and a second attempt. Only the authenticated TLS path can
 return a descriptor. A refused hop cannot trigger a direct request. The
 read and cancellation code share one socket close and wait for its result.
 
-Each emulator must report all 34 preflight outcomes. Four exercise the
+Each emulator must report all 48 preflight outcomes. Fourteen cover the
+separate live request and Binder handoff, including real signed receipts,
+cancellation, exhausted deadlines, network changes and replacement owners. Four exercise the
 running host contract, including an expired start, owner loss, a late reply
 and cancellation before native retirement. This covers the host boundary.
 It does not establish that the controller switched the device.

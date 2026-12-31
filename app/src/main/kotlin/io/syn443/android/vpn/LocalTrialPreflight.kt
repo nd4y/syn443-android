@@ -94,6 +94,21 @@ internal class LocalTrialPreflight(
                     Reply(200, mapOf("content-type" to listOf("application/jose")), body))
             }
 
+            internal fun running(
+                request: Request, dispatch: RunningTrialDispatch, attached: () -> Boolean,
+            ): Response? {
+                worker()
+                val body = dispatch.exchange(request, attached) ?: return null
+                return try {
+                    Response(request, request.owner, request.networkEpoch, request.candidateHash,
+                        request.method, request.url, request.headers, false, 0,
+                        Reply(200, mapOf("content-type" to listOf("application/jose")), body))
+                } catch (e: Throwable) {
+                    body.fill(0)
+                    throw e
+                }
+            }
+
             internal fun isolatedForTest(
                 request: Request, reply: Reply, owner: Any = request.owner, networkEpoch: Long = request.networkEpoch,
                 candidateHash: String = request.candidateHash, method: String = request.method, url: String = request.url,
@@ -135,18 +150,21 @@ internal class LocalTrialPreflight(
         return first.binding
     }
 
-    private fun checked(frame: Frame<*>, previous: Request?, handoff: Boolean = false): Request? = try {
+    private fun checked(
+        frame: Frame<*>, previous: Request?, handoff: Boolean = false, running: Any? = null,
+    ): Request? = try {
         val evidence = checkNotNull(frame.evidence)
         val grant = checkNotNull(frame.binding)
         val window = saved.verifiedWindow
-        require(frame.desiredOn && (handoff || frame.owner === owner) && frame.boot == window.boot &&
+        require(frame.desiredOn && (handoff || frame.owner === (running ?: owner)) && frame.boot == window.boot &&
             frame.networkEpoch == window.networkEpoch && frame.elapsedMs in window.observedElapsedMs until window.trialDeadlineMs &&
             permit.current(grant, frame.lowerMs, frame.upperMs))
         require(window.restoreDeadlineMs - window.trialDeadlineMs > RESTORE_MS &&
             evidence.leaseDeadlineMs > window.restoreDeadlineMs &&
-            (handoff || evidence.runningContentHash == permit.baselineContentHash))
+            (handoff || evidence.runningContentHash ==
+                (if (running == null) permit.baselineContentHash else permit.candidateContentHash)))
         require(Recovery.current(evidence.checkpoint, evidence.generation) &&
-            Recovery.replacementReady(evidence.checkpoint, evidence.wallMs, slots = 2))
+            Recovery.replacementReady(evidence.checkpoint, evidence.wallMs, slots = if (running == null) 2 else 1))
         val state = evidence.assignment
         val envelope = checkNotNull(state.active)
         require(state.phase == "committed" && state.candidate == null && state.desired == envelope &&
@@ -165,7 +183,7 @@ internal class LocalTrialPreflight(
             policy.activation.checks.count { it.required } == window.baselineRequiredCount &&
             Policy.internetChecks(true, verified, saved.baselineContentHash).size == window.baselineRequiredCount)
         if (previous == null) {
-            Request(owner, frame.boot, frame.networkEpoch, evidence.generation, state.activationGeneration,
+            Request(running ?: owner, frame.boot, frame.networkEpoch, evidence.generation, state.activationGeneration,
                 permit.baselineContentHash, evidence.leaseDeadlineMs,
                 permit.candidateContentHash, saved.trialHash, saved.permitHash, saved.intentHash,
                 bootstrap.apiOrigin + "/.well-known/syn443/bootstrap/" + bootstrap.serviceId,
@@ -176,6 +194,7 @@ internal class LocalTrialPreflight(
                 evidence.generation == previous.generation && state.activationGeneration == previous.activation &&
                 previous.baselineHash == permit.baselineContentHash &&
                 (handoff || evidence.leaseDeadlineMs == previous.leaseDeadlineMs) &&
+                (running == null || frame.elapsedMs + (permit.trialUntilMs - frame.upperMs) >= previous.deadlineMs) &&
                 authority == previous.authority)
             previous
         }
@@ -192,7 +211,39 @@ internal class LocalTrialPreflight(
         val expected = request ?: return null
         if (answered || response.request !== expected) return null
         answered = true
-        if (checked(frame, expected) == null) return null
+        if (checked(frame, expected) == null || !trusted(expected, response, frame)) return null
+        return Proof().also { proof = it }
+    }
+
+    /** A preflight proof is never evidence about the running candidate.
+     * Use a distinct request, the actual new receipt and the same trust
+     * anchor and activation. One replacement slot remains for restoration. */
+    fun running(owner: Any, frame: Frame<*>): Request? {
+        worker()
+        val before = request ?: return null
+        if (!consumed || owner === before.owner || frame.owner !== owner) return null
+        val live = checked(frame, null, running = owner) ?: return null
+        return live.takeIf {
+            it.generation == before.generation && it.activation == before.activation &&
+                it.startedMs >= before.startedMs && it.leaseDeadlineMs == before.leaseDeadlineMs &&
+                it.url == before.url && it.authority == before.authority && it.deadlineMs > it.startedMs
+        }
+    }
+
+    fun runningCurrent(expected: Request, frame: Frame<*>): Boolean {
+        worker()
+        if (!consumed || expected === request || frame.owner !== expected.owner ||
+            frame.elapsedMs !in expected.startedMs until expected.deadlineMs) return false
+        return checked(frame, expected, running = expected.owner) === expected
+    }
+
+    fun verifyRunning(expected: Request, response: Response, frame: Frame<*>): Boolean {
+        worker()
+        return response.request === expected && runningCurrent(expected, frame) &&
+            trusted(expected, response, frame)
+    }
+
+    private fun trusted(expected: Request, response: Response, frame: Frame<*>): Boolean {
         return try {
             val evidence = checkNotNull(frame.evidence)
             val bootstrap = evidence.bootstrap.copy(roots = evidence.bootstrap.roots.toMap())
@@ -210,8 +261,8 @@ internal class LocalTrialPreflight(
             }
             val received = AdminServiceDiscovery(bootstrap, exchange).fetch(IdentityScope())
             require(evidence.authority(received.raw, frame, bootstrap) == expected.authority)
-            Proof().also { proof = it }
-        } catch (_: Exception) { null }
+            true
+        } catch (_: Exception) { false }
     }
 
     fun consume(value: Proof?, frame: Frame<*>): Boolean {

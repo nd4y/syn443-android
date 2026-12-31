@@ -17,44 +17,62 @@ internal class TrialServiceDispatch(
     ): ByteArray? {
         LocalTrialPreflight.worker()
         val owner = Binder()
-        var last = request.startedMs
-        var pending: ByteArray? = null
-        fun live(): Boolean {
-            if (Thread.currentThread().isInterrupted || !attached() || !current()) return false
-            val now = elapsed()
-            if (now !in last until request.deadlineMs) return false
-            last = now
-            return true
-        }
-        try {
-            if (!live()) return null
-            val check = begin(owner, candidate) ?: return null
-            try {
-                for (poll in 1..240) {
-                    if (!live()) return null
-                    pending = check.take()
-                    if (!live()) return null
-                    val response = pending
-                    if (response != null) {
-                        if (response.size !in 1..request.maxBody) return null
-                        break
-                    }
-                    if (poll == 240) return null
-                    pause(minOf(100L, request.deadlineMs - last))
-                }
-            } finally {
-                check.cancel()
-            }
-            if (!live() || !confirmed() || !live()) return null
-            return pending.also { pending = null }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return null
-        } catch (_: Exception) {
-            return null
+        return try {
+            pollTrialService(request, attached, current, confirmed, elapsed, pause) { begin(owner, candidate) }
         } finally {
-            pending?.fill(0)
             java.lang.ref.Reference.reachabilityFence(owner)
         }
+    }
+}
+
+/** Both callers enforce the worker boundary. A non-null handle is always
+ * cancelled exactly once before returning any bytes to the verifier. */
+internal fun pollTrialService(
+    request: LocalTrialPreflight.Request, attached: () -> Boolean,
+    current: () -> Boolean, confirmed: () -> Boolean,
+    elapsed: () -> Long, pause: (Long) -> Unit,
+    confirmStart: Boolean = false, begin: (Long) -> ITrialServiceCheck?,
+): ByteArray? {
+    var last = request.startedMs
+    var pending: ByteArray? = null
+    fun live(): Boolean {
+        if (Thread.currentThread().isInterrupted || !attached() || !current()) return false
+        val now = elapsed()
+        if (Thread.currentThread().isInterrupted || now !in last until request.deadlineMs) return false
+        last = now
+        return true
+    }
+    try {
+        if (!live() || (confirmStart && (!confirmed() || !live()))) return null
+        val check = begin(last) ?: return null
+        try {
+            for (poll in 1..240) {
+                if (!live()) return null
+                pending = check.take()
+                if (!live()) return null
+                val response = pending
+                if (response != null) {
+                    if (response.size !in 1..request.maxBody) return null
+                    break
+                }
+                if (poll == 240) return null
+                pause(minOf(100L, request.deadlineMs - last))
+            }
+        } catch (_: InterruptedException) {
+            // Preserve an interrupted wait even if cancellation also fails.
+            Thread.currentThread().interrupt()
+            return null
+        } finally {
+            check.cancel()
+        }
+        if (!live() || !confirmed() || !live()) return null
+        return pending.also { pending = null }
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        return null
+    } catch (_: Exception) {
+        return null
+    } finally {
+        pending?.fill(0)
     }
 }
