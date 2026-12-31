@@ -1,6 +1,6 @@
 """Only closed, paired Android and loopback receipts admit the packaged SSH result."""
 import base64
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import run_packaged_ssh as fixture
 
@@ -293,6 +293,73 @@ class PackagedSshTest(unittest.TestCase):
                 observe(body, startup)
         with self.assertRaises(fixture.FixtureError):
             observe(READY, True, -1)
+
+    @patch.dict(os.environ, SYN443_SSH_MATRIX_API="29")
+    def assert_rejection(self, code, output, error, category):
+        @contextmanager
+        def pipe():
+            read, write = os.pipe()
+            with os.fdopen(read, "rb", buffering=0) as source, os.fdopen(write, "wb", buffering=0) as sender:
+                yield source, sender
+
+        rejected = RECEIPT.replace(b"passed-51823", b"failed-invalid-inbound-read-socket").replace(b"-1", b"0")
+        server = Mock()
+        server.poll.return_value = code
+        console, diagnostic = io.StringIO(), io.StringIO()
+        with pipe() as (server.stdout, reply), pipe() as (server.stderr, failures):
+            reply.write(READY)
+
+            def reject(*args, **kwargs):
+                with reply, failures:
+                    reply.write(output)
+                    failures.write(error)
+                return rejected
+
+            with patch.object(fixture, "runner", return_value=None), patch.object(fixture, "fresh") as fresh, \
+                    patch.object(fixture, "peer", return_value=nullcontext(server)), \
+                    patch.object(fixture, "adb", side_effect=reject) as adb, \
+                    redirect_stdout(console), redirect_stderr(diagnostic):
+                self.assertEqual(1, fixture.main(["run"]))
+            adb.assert_called_once()
+            fresh.assert_called_once_with()
+            server.wait.assert_not_called()
+        self.assertEqual("", console.getvalue())
+        self.assertEqual("Packaged SSH failed: device rejected at invalid-inbound-read-socket "
+                         f"(peer={category})\n", diagnostic.getvalue())
+
+    def test_device_rejection_remains_fatal_with_each_terminal_peer_result(self):
+        self.assert_rejection(0, DONE, b"", "pass_unpaired")
+        for category in ("wrong_pin", "wrong_pin_eof", "handshake"):
+            self.assert_rejection(1, b"", category.encode() + b"\n", category)
+
+    def test_rejected_peer_output_cannot_expose_ports_keys_or_arbitrary_lines(self):
+        for code, output, error in (
+            (0, DONE, OTHER), (0, DONE + DONE, b""), (0, READY, b""), (0, b"PASS 65536\n", b""),
+            (1, b"", FIRST), (1, b"", b"wrong_pin\nX"), (1, b"", b"wrong_pin_eof"),
+            (1, b"", b"wrong_pin\n" + OTHER), (1, b"", b"\xff\n"), (1, b"", b"x" * 17),
+            (1, DONE, b"wrong_pin\n"), (0, b"", b"wrong_pin\n"), (1, DONE, b""),
+            (-9, b"", b"wrong_pin_eof\n"), (1, b"", b""),
+        ):
+            self.assert_rejection(code, output, error, "unknown")
+
+    def test_rejected_peer_diagnostics_share_one_bounded_deadline_and_hide_exceptions(self):
+        server = Mock()
+        server.poll.return_value = None
+        with patch.object(time, "monotonic", return_value=100), patch.object(fixture, "read_reply") as read:
+            self.assertEqual("pending", fixture.rejected_peer_result(server, 170, drain=False))
+            self.assertEqual("unknown", fixture.rejected_peer_result(server, 100, drain=True))
+            server.wait.assert_not_called()
+            server.wait.side_effect = subprocess.TimeoutExpired(OTHER, 1)
+            self.assertEqual("pending", fixture.rejected_peer_result(server, 170, drain=True))
+            server.wait.assert_called_once_with(timeout=0.5)
+            read.assert_not_called()
+            server.wait.side_effect = None
+            server.wait.return_value = 1
+            read.side_effect = [b"", OSError(OTHER)]
+            self.assertEqual("unknown", fixture.rejected_peer_result(server, 100.125, drain=True))
+            server.wait.assert_called_with(timeout=0.125)
+            self.assertEqual([call.args for call in read.call_args_list],
+                             [(server.stdout, 100.125, False), (server.stderr, 100.125, False)])
 
     @patch.dict(os.environ, SYN443_SSH_MATRIX_API="37.0")
     def test_tunnel_peer_requires_owned_reverse_and_complete_result_on_all_paths(self):

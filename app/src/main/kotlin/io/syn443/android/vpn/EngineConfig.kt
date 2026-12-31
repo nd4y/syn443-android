@@ -105,6 +105,7 @@ object EngineConfig {
         }
         val tags = mutableSetOf<String>()
         var overlays = 0
+        var managedOverlay: String? = null
         for (i in 0 until outbounds.length()) {
             val item = outbounds.getJSONObject(i)
             require(!item.has("credential_pending") && !item.has("recover_existing")) { "local overlay state cannot be imported" }
@@ -126,6 +127,7 @@ object EngineConfig {
             if (type == "netbird") {
                 OverlayAssignments.validateFieldNames(item.keys().asSequence().toSet())
                 require(++overlays <= 1) { "one NetBird identity per native process" }
+                if (item.has("managed")) managedOverlay = item.getString("tag")
                 require(item.optString("connection_mode", "direct") in setOf("direct", "vless"))
             }
         }
@@ -138,6 +140,7 @@ object EngineConfig {
             val ordinary = JSONObject().put("outbounds", JSONArray().put(node)).put("route", JSONObject().put("final", id))
             validate(ordinary.toString())
         }
+        managedOverlay?.let { ManagedMeshDns.validate(value, paths, it) }
         RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)

@@ -25,6 +25,7 @@ internal object TransportPaths {
         // Mixed groups cannot promise IPv6 on every branch, but some
         // members can still carry it. Only a known IPv4-only exit needs a drop.
         val onlyIPv4: Boolean = !ipv6,
+        val onlyNetBird: Boolean = false,
     )
 
     private fun JSONObject.text(key: String): String =
@@ -288,6 +289,7 @@ internal object TransportPaths {
     class Capabilities(
         val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>,
         val onlyIPv4Tags: Set<String> = emptySet(),
+        val onlyNetBirdTags: Set<String> = emptySet(),
     )
 
     // Only declared bootstrap lookups are dependencies. The resolver for
@@ -586,7 +588,7 @@ internal object TransportPaths {
                     branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels },
                     netBirdExit = branches.any { it.netBirdExit }, ipv6Probe = branches.all { it.ipv6Probe },
                     usesAdaptive = branches.any { it.usesAdaptive },
-                    onlyIPv4 = branches.all { it.onlyIPv4 })
+                    onlyIPv4 = branches.all { it.onlyIPv4 }, onlyNetBird = branches.all { it.onlyNetBird })
             } else {
                 val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
                 var usesAdaptive = type == "syn443-adaptive" || prefix.usesAdaptive
@@ -599,7 +601,7 @@ internal object TransportPaths {
                 }
                 val networks = node.list("network")
                 val result = when (type) {
-                    "direct" -> prefix.copy(vlessExit = false)
+                    "direct" -> prefix.copy(vlessExit = false, onlyNetBird = false)
                     "wireguard" -> {
                         if (!local) error("invalid_transport")
                         require(wireGuard != null && tag == wireGuard.tag &&
@@ -629,7 +631,7 @@ internal object TransportPaths {
                         }
                         require(if (direct && !restricted) detour.isEmpty()
                             else prefix.vlessExit && prefix.tcp && !prefix.usesAdaptive) { "unsafe_overlay_path" }
-                        Path(ipv6 = false, netBirdExit = true)
+                        Path(ipv6 = false, netBirdExit = true, onlyNetBird = true)
                     }
                     "vless", "socks", "http", "ssh" -> {
                         val proxy = proxyHop(node, networks)
@@ -785,6 +787,7 @@ internal object TransportPaths {
             cache.filterValues { it.ipv6Probe }.keys.toSet(),
             cache.filterValues { it.tcp }.keys.toSet(),
             cache.filterValues { it.onlyIPv4 }.keys.toSet(),
+            cache.filterValues { it.onlyNetBird }.keys.toSet(),
         )
     }
 }

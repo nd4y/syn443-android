@@ -8,6 +8,7 @@ import io.syn443.identity.TimeWindow
 import io.syn443.policy.Policy
 import io.syn443.policy.RestrictedNetBirdPolicy
 import java.io.File
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -153,6 +154,224 @@ class HeldOverlayRenderTest {
             assertThrows(IllegalArgumentException::class.java) { EngineConfig.renderManaged(raw, root, material) }
             val launch = EngineConfig.renderHeld(raw, root, material, plan)
             assertThrows(IllegalArgumentException::class.java) { EngineConfig.render(launch, root) }
+        }
+    }
+
+    private val zone = "home.example.invalid"
+    private val hostName = "nas.$zone"
+    private val systemDns = "syn443_dns_system"
+    private val scopeError = "managed_mesh_dns_scope"
+
+    private fun rule(server: String, field: String = "domain_suffix", name: String = zone) =
+        JSONObject().put("action", "route").put("server", server).put(field, JSONArray().put(name))
+
+    private fun OverlayHandoffTest.Fixture.dnsConfig(detour: String, restrictedGraph: Boolean = false): JSONObject {
+        val config = JSONObject(raw)
+        val nodes = config.getJSONArray("outbounds")
+        val mesh = peer(config)
+        if (!restrictedGraph) {
+            mesh.remove("restricted_detour")
+            mesh.remove("direct_return_ipv4")
+            config.remove("adaptive_routes")
+            config.remove("cellular_detection")
+            config.remove("route_checks")
+            val exit = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("tag") == "Exit" }
+            config.put("outbounds", JSONArray().put(mesh).put(exit))
+            config.getJSONObject("route").put("final", "direct")
+        }
+        val paths = config.getJSONArray("outbounds")
+        paths.put(JSONObject().put("type", "direct").put("tag", "direct"))
+        fun selector(tag: String, vararg members: String) {
+            paths.put(JSONObject().put("type", "selector").put("tag", tag).put("default", members.first())
+                .put("outbounds", JSONArray(members.toList())))
+        }
+        selector("alias", "Mesh")
+        selector("nested", "alias", "Mesh")
+        selector("mixed", "nested", "direct")
+        selector("outer", "Exit", "nested")
+        // The numeric route alone cannot declare a protected DNS namespace.
+        config.getJSONObject("route").put("rules", JSONArray().put(JSONObject().put("action", "route")
+            .put("ip_cidr", JSONArray().put("192.0.2.53/32")).put("outbound", "Mesh")))
+        val servers = JSONArray().put(JSONObject().put("type", "local").put("tag", systemDns))
+            .put(JSONObject().put("type", "udp").put("tag", "resolver").put("server", "192.0.2.53")
+                .put("server_port", 53).put("detour", detour))
+            .put(JSONObject().put("type", "netbird").put("tag", "private").put("outbound", "Mesh"))
+        return config.put("dns", JSONObject().put("servers", servers).put("strategy", "prefer_ipv4")
+            .put("rules", JSONArray().put(rule("resolver"))).put("final", systemDns))
+    }
+
+    private fun OverlayHandoffTest.Fixture.checkDns(config: JSONObject, error: String? = null) {
+        val bytes = config.toString()
+        val current = forBytes(bytes)
+        assertEquals(Policy.hash(bytes), current.configHash)
+        current.validateOutbound(peer(config))
+        if (error == null) {
+            EngineConfig.validateAssigned(bytes, current)
+            val rendered = JSONObject(EngineConfig.renderManaged(bytes, root, current))
+            assertEquals(config.getJSONObject("dns").toString(), rendered.getJSONObject("dns").toString())
+            val paths = config.getJSONArray("outbounds")
+            for (i in 0 until paths.length()) {
+                val node = paths.getJSONObject(i)
+                if (node.has("outbounds")) {
+                    assertEquals(node.toString(), rendered.getJSONArray("outbounds").getJSONObject(i).toString())
+                }
+            }
+            // The engine adds its DNS intercept ahead of the approved rules.
+            val expected = config.getJSONObject("route").getJSONArray("rules")
+            val actual = rendered.getJSONObject("route").getJSONArray("rules")
+            assertEquals("hijack-dns", actual.getJSONObject(0).getString("action"))
+            for (i in 0 until expected.length()) {
+                assertEquals(expected.getJSONObject(i).toString(), actual.getJSONObject(i + 1).toString())
+            }
+        } else {
+            assertEquals(error, assertThrows(IllegalArgumentException::class.java) {
+                EngineConfig.validateAssigned(bytes, current)
+            }.message)
+            var published = false
+            assertEquals(error, assertThrows(IllegalArgumentException::class.java) {
+                EngineConfig.renderManaged(bytes, root, current, { published = true }, { published = true })
+            }.message)
+            assertFalse(published)
+        }
+    }
+
+    @Test fun managedNumericDnsRequiresEverySelectorBranch() {
+        with(OverlayHandoffTest.Fixture()) {
+            for (detour in listOf("Exit", "Mesh", "alias", "nested")) checkDns(dnsConfig(detour))
+            for (detour in listOf("mixed", "outer")) checkDns(dnsConfig(detour), scopeError)
+            // Even a mixed route with a non-mesh default can select the peer.
+            val config = dnsConfig("Exit")
+            config.getJSONArray("outbounds").put(JSONObject().put("type", "urltest").put("tag", "probe")
+                .put("outbounds", JSONArray().put("outer").put("direct"))
+                .put("url", "https://health.example.invalid/check").put("interval", "1m"))
+            val target = JSONObject().put("action", "route").put("domain", JSONArray().put(hostName))
+                .put("network", JSONArray().put("tcp")).put("outbound", "Exit")
+            config.getJSONObject("route").getJSONArray("rules").put(target)
+            checkDns(config)
+            target.put("outbound", "probe")
+            checkDns(config, scopeError)
+            config.getJSONObject("dns").put("rules", JSONArray().put(rule("private")))
+            checkDns(config)
+        }
+    }
+
+    @Test fun managedDnsRequiresAllQueryTypesBeforePublicFallback() {
+        with(OverlayHandoffTest.Fixture()) {
+            for ((path, types) in listOf("alias" to listOf("A"), "nested" to listOf("A", "AAAA"))) {
+                val config = dnsConfig("Exit")
+                val dns = config.getJSONObject("dns")
+                dns.getJSONArray("rules").getJSONObject(0).put("query_type", JSONArray(types))
+                checkDns(config)
+                val resolver = dns.getJSONArray("servers").getJSONObject(1)
+                resolver.put("detour", path)
+                checkDns(config, scopeError)
+                dns.getJSONArray("rules").put(rule("private"))
+                checkDns(config)
+                dns.getJSONArray("rules").remove(1)
+                dns.put("final", "private")
+                checkDns(config)
+                dns.put("final", "resolver")
+                checkDns(config)
+                dns.put("final", "private")
+                resolver.put("detour", "mixed")
+                checkDns(config, scopeError)
+            }
+        }
+    }
+
+    @Test fun managedDnsUsesFirstMatchingPrivateNameCoverage() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            val dns = config.getJSONObject("dns")
+            val target = JSONObject().put("action", "route").put("outbound", "Mesh")
+                .put("domain", JSONArray().put(zone).put(hostName))
+            config.getJSONObject("route").getJSONArray("rules").put(target)
+            val covered = rule("resolver")
+            checkDns(config)
+            dns.put("rules", JSONArray())
+            checkDns(config, scopeError)
+            dns.put("final", "resolver")
+            checkDns(config)
+            dns.put("final", systemDns)
+            dns.put("rules", JSONArray().put(rule("resolver", "domain_suffix", ".$zone")))
+            checkDns(config, scopeError)
+            target.put("domain", JSONArray().put(hostName))
+            checkDns(config)
+            target.remove("domain")
+            target.put("domain_suffix", JSONArray().put(zone))
+            dns.put("rules", JSONArray().put(rule("resolver", "domain", hostName)))
+            checkDns(config, scopeError)
+            dns.put("rules", JSONArray().put(rule(systemDns, "domain_suffix", "otherhome.example.invalid")).put(covered))
+            checkDns(config)
+            dns.put("final", "resolver")
+            for (early in listOf(
+                rule(systemDns, "domain", hostName).put("query_type", JSONArray().put("HTTPS")),
+                rule(systemDns, "domain_suffix", "example.invalid"),
+                rule(systemDns, "domain_keyword", "nas"),
+                rule(systemDns, "domain_regex", "^nas[.]"),
+                JSONObject().put("action", "route").put("server", systemDns).put("query_type", JSONArray().put("TXT")),
+            )) {
+                dns.put("rules", JSONArray().put(early).put(covered))
+                checkDns(config, scopeError)
+                dns.put("rules", JSONArray().put(covered).put(early))
+                checkDns(config)
+            }
+        }
+    }
+
+    @Test fun managedDnsRejectsOverlappingBootstrapAndSdkAliases() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("alias")
+            val dns = config.getJSONObject("dns")
+            val servers = dns.getJSONArray("servers")
+            val bootstrap = JSONObject().put("type", "tls").put("tag", "bootstrap")
+                .put("server", "resolver.otherhome.example.invalid").put("server_port", 853)
+                .put("domain_resolver", systemDns).put("tls", JSONObject().put("enabled", true))
+            servers.put(bootstrap)
+            checkDns(config)
+            bootstrap.put("server", "resolver.$zone")
+            checkDns(config, scopeError)
+            bootstrap.put("server", "resolver.otherhome.example.invalid")
+            dns.put("rules", JSONArray().put(rule("private")))
+            checkDns(config)
+            for (alias in listOf("alias", "nested")) {
+                servers.getJSONObject(2).put("outbound", alias)
+                checkDns(config, "invalid_netbird_dns_outbound")
+            }
+        }
+    }
+
+    @Test fun managedDnsValidatesBothRestrictedPathsWithoutRewriting() {
+        with(OverlayHandoffTest.Fixture(allowReturn = true)) {
+            val config = dnsConfig("nested", restrictedGraph = true)
+            val target = JSONObject().put("action", "route").put("outbound", "Mesh")
+                .put("domain", JSONArray().put(hostName))
+            config.getJSONObject("route").put("rules", JSONArray().put(target))
+            val dns = config.getJSONObject("dns")
+            dns.put("rules", JSONArray().put(rule("resolver", "domain", hostName)))
+            val approved = config.toString()
+            val active = forBytes(approved)
+            val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(approved))
+            EngineConfig.validateHeld(approved, active, signed)
+            val held = JSONObject(EngineConfig.renderHeld(approved, root, active, signed))
+            assertEquals("vless", peer(held).getString("connection_mode"))
+            assertEquals(dns.toString(), held.getJSONObject("dns").toString())
+            assertEquals(Policy.hash(approved), active.configHash)
+
+            val resolver = dns.getJSONArray("servers").getJSONObject(1)
+            resolver.put("detour", "mixed")
+            val changed = config.toString()
+            val updated = forBytes(changed)
+            assertNotEquals(active.configHash, updated.configHash)
+            updated.validateOutbound(peer(config))
+            denied(changed, updated, requireNotNull(RestrictedNetBirdPolicy.fromEngine(changed)))
+
+            // Exercise the same adaptive graph without the restricted launch wrapper.
+            peer(config).remove("restricted_detour")
+            peer(config).remove("direct_return_ipv4")
+            checkDns(config, "invalid_adaptive_engine_config")
+            resolver.put("detour", "nested")
+            checkDns(config)
         }
     }
 

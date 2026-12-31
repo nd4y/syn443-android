@@ -97,6 +97,12 @@ def launch_args(data):
             "-e", "packagedSshOther", match[3].decode("ascii"), DRIVER)
 
 
+class DeviceRejection(FixtureError):
+    def __init__(self, step):
+        self.step = step
+        super().__init__("device rejected at " + step)
+
+
 def device_channel(device):
     lines = [s for s in device.replace(b"\r\n", b"\n").split(b"\n") if s] if len(device) <= 4096 else []
     empty = b"INSTRUMENTATION_RESULT: stream="
@@ -110,7 +116,7 @@ def device_channel(device):
             rb"(?:outbound|inbound)(?:-(?:prefix|read(?:-(?:timeout|reset|socket|io|empty|progress|limit))?|"
             rb"write|shutdown))?))", lines[0])
         if failure:
-            raise FixtureError("device rejected at " + failure[1].decode("ascii"))
+            raise DeviceRejection(failure[1].decode("ascii"))
     if len(lines) != 2 or lines[1] != b"INSTRUMENTATION_CODE: -1":
         raise FixtureError("missing device success")
     match = re.fullmatch(rb"INSTRUMENTATION_RESULT: packagedSsh=passed-([0-9]{4,5})", lines[0])
@@ -146,6 +152,36 @@ def read_reply(stream, deadline, startup):
                 return bytes(data)
 
 
+def rejected_peer_result(server, deadline, *, drain):
+    """Diagnose a failed device receipt. Never substitute a host result for it."""
+    try:
+        # A late SYN2 read failure can precede the peer's 300 ms quiet check.
+        # Bound the entire observation, including EOF on both small pipes.
+        cutoff = min(deadline, time.monotonic() + 0.5)
+        code = server.poll()
+        if code is None:
+            if not drain:
+                return "pending"
+            code = server.wait(timeout=remaining(cutoff))
+        result = read_reply(server.stdout, cutoff, False)
+        error = read_reply(server.stderr, cutoff, False)
+        if code == 0 and not error:
+            match = re.fullmatch(rb"PASS ([0-9]{4,5})\n", result)
+            if match:
+                port(match[1])
+                return "pass_unpaired"
+        if code == 1 and not result:
+            return {b"wrong_pin_eof\n": "wrong_pin_eof", b"wrong_pin\n": "wrong_pin",
+                    b"handshake\n": "handshake"}.get(error, "unknown")
+    except subprocess.TimeoutExpired:
+        return "pending"
+    except Exception:
+        # An invalid, excessive or unavailable diagnostic cannot replace the
+        # original failure or disclose any bytes or exception detail.
+        pass
+    return "unknown"
+
+
 @contextmanager
 def peer(base, *, tun=False):
     binary = base / PROGRAM
@@ -155,7 +191,7 @@ def peer(base, *, tun=False):
         raise FixtureError("unverified SSH fixture")
     command = [str(binary), "tun"] if tun else [str(binary)]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          bufsize=0, stderr=subprocess.DEVNULL) as child:
+                          bufsize=0, stderr=subprocess.DEVNULL if tun else subprocess.PIPE) as child:
         try:
             yield child
         finally:
@@ -267,7 +303,11 @@ def run(base):
         args = launch_args(read_reply(server.stdout, time.monotonic() + 5, True))
         reply = adb(*args, timeout=min(54, remaining(deadline)))
         # Do not keep a waiting listener alive on an early device failure.
-        device_channel(reply)
+        try:
+            device_channel(reply)
+        except DeviceRejection as failure:
+            outcome = rejected_peer_result(server, deadline, drain=failure.step.startswith("invalid-inbound-read-"))
+            raise FixtureError(f"{failure} (peer={outcome})") from None
         result = read_reply(server.stdout, deadline, False)
         if server.wait(timeout=remaining(deadline)) != 0:
             raise FixtureError("SSH fixture refused the exchange")

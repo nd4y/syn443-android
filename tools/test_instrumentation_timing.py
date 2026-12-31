@@ -306,7 +306,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         scenarios.extend((1500, index, False) for index in range(len(phases)))
         for seconds, stop, invalid in scenarios:
             with self.subTest(seconds=seconds, stop=stop, invalid=invalid), tempfile.TemporaryDirectory() as temp:
-                budgets = (seconds, 300, 360, 420, 240, 360, 300, 600, 90, 600)
+                budgets = (seconds, 300, 360, 420, 240, 360, 420, 600, 90, 600)
                 argv = ['run_packaged_instrumentation.py', 'run']
                 if seconds != 1200:
                     argv.extend(['--timeout-seconds', str(seconds)])
