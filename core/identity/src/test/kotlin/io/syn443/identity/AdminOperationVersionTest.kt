@@ -70,7 +70,7 @@ class AdminOperationVersionTest {
         fun proposal()=AdminLayerControl.proposal("""{"draftId":"synthetic-draft","draftRevision":1,"targetKind":"device","targetId":"synthetic-device","mode":"wifi","approvalUntilMs":${oauth.wall+600_000},"bundles":[{"device":"synthetic-device","baseRevision":1,"baseHash":"${"a".repeat(64)}","layers":[{"id":"synthetic-template","kind":"template","priority":0,"revision":1,"changes":[],"permissions":[]},{"id":"synthetic-device","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}]}]}""")
     }
     private fun verify(f:Fixture,call:Fixture.Call,session:AdminSession,promotion:Boolean=false,
-                       promotionDraft:Boolean=false,localTrial:Boolean=false) {
+                       promotionDraft:Boolean=false,localTrial:Boolean=false,trialLaunch:Boolean=false) {
         assertEquals("POST",call.method);assertEquals(f.oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals(setOf("Content-Type","Cache-Control","Authorization","DPoP"),call.headers.keys)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("no-store",call.headers["Cache-Control"])
@@ -84,6 +84,7 @@ class AdminOperationVersionTest {
             if(promotion)put("includePromotionPrepare",true)
             if(promotionDraft)put("includePromotionDraftCreate",true)
             if(localTrial)put("includeLocalTrialPreflight",true)
+            if(trialLaunch)put("includeLocalTrialLaunch",true)
         },request["payload"])
         assertEquals(Canonical.encode(request),Policy.utf8(body))
         val parts=call.headers.getValue("DPoP").split('.')
@@ -203,7 +204,100 @@ class AdminOperationVersionTest {
         assertEquals(f.calls.size, f.calls.map { f.claims(it)["jti"] }.toSet().size)
     }
 
+    private val launchDescriptor = """{"version":1,"witnessVersion":2,"admissionVersion":1,"reviewVersion":1,"deliveryVersion":1,"targetKind":"ownDevice","mode":"confirmAfterReview"}"""
+    private fun launchProtocol(version: Int = 2, descriptor: String = launchDescriptor) =
+        """{"version":1,"configurationRequestVersion":$version,"localTrialLaunch":$descriptor}"""
+
+    @Test fun localTrialLaunchRequiresItsOwnVersionTwoReadAfterPreflight() {
+        val f = Fixture()
+        val session = f.login()
+        val oauth = f.oauth.calls.size
+        val access = session.accessUntilElapsedMs
+        val lease = session.sessionUntilElapsedMs
+        f.beforeWrite = { child ->
+            assertTrue(child.hasDispatchCheck)
+            child.admitRequestWrite()
+            child.checkDispatch()
+        }
+        f.handler = { f.reply(trialProtocol()) }
+        assertTrue(f.client.localTrialPreflightSupported(session, IdentityScope()))
+        verify(f, f.calls.single(), session, localTrial = true)
+        val cases = listOf(
+            """{"version":1,"configurationRequestVersion":2}""" to false,
+            launchProtocol() to true,
+            """{"version":1,"configurationRequestVersion":1}""" to false,
+            launchProtocol(version = 1) to false,
+            launchProtocol() to true,
+        )
+        for ((wire, expected) in cases) {
+            f.handler = { f.reply(wire) }
+            assertEquals(expected, f.client.localTrialLaunchSupported(session, IdentityScope()))
+            verify(f, f.calls.last(), session, trialLaunch = true)
+        }
+        assertEquals(cases.size + 1, f.calls.size)
+        assertEquals(f.calls.size, f.calls.map { f.claims(it)["jti"] }.toSet().size)
+        assertEquals(f.calls.size, f.calls.map { Identity.objectJSON(Policy.utf8(checkNotNull(it.body)))["requestId"] }.toSet().size)
+        assertEquals(access, session.accessUntilElapsedMs)
+        assertEquals(lease, session.sessionUntilElapsedMs)
+        assertTrue(session.available())
+        assertEquals(oauth, f.oauth.calls.size)
+    }
+
+    @Test fun localTrialLaunchRejectsMixedAndMalformedDescriptorsWithoutReplay() {
+        val f = Fixture()
+        val session = f.login()
+        val oauth = f.oauth.calls.size
+        fun rejected(reply: Reply) {
+            val before = f.calls.size
+            f.handler = { reply }
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.localTrialLaunchSupported(session, IdentityScope()) }
+            assertEquals(before + 1, f.calls.size)
+            verify(f, f.calls.last(), session, trialLaunch = true)
+        }
+        val d = launchDescriptor
+        for (invalid in listOf(
+            trialDescriptor, "null", "true", "[]", "{}",
+            d.replace("\"version\":1", "\"version\":2"),
+            d.replace("\"witnessVersion\":2", "\"witnessVersion\":1"),
+            d.replace("\"admissionVersion\":1", "\"admissionVersion\":\"1\""),
+            d.replace("\"reviewVersion\":1,", ""),
+            d.replace("\"deliveryVersion\":1", "\"deliveryVersion\":1.0"),
+            d.replace("ownDevice", "device"), d.replace("confirmAfterReview", "apply"),
+            d.replaceFirst("{", """{"mode":"confirmAfterReview","""), d.dropLast(1) + ""","extra":false}""",
+        )) rejected(f.reply(launchProtocol(descriptor = invalid)))
+        val wire = launchProtocol()
+        for (invalid in listOf(
+            trialProtocol(), wire.replaceFirst("\"version\":1", "\"version\":2"),
+            wire.replace("\"configurationRequestVersion\":2", "\"configurationRequestVersion\":\"2\""),
+            wire.dropLast(1) + ""","localTrialLaunch":$d}""",
+            wire.dropLast(1) + ""","localTrialPreflight":$trialDescriptor}""",
+            wire.dropLast(1) + ""","extra":true}""",
+        )) rejected(f.reply(invalid))
+        val nonce = mapOf("DPoP-Nonce" to listOf("synthetic-nonce"))
+        rejected(f.reply(wire, headers = nonce))
+        rejected(f.reply("""{"code":"use_dpop_nonce"}""", 401, headers = nonce))
+
+        // Neither the old feature probe nor the ordinary version read opted into launch.
+        f.handler = { f.reply(wire) }
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.localTrialPreflightSupported(session, IdentityScope()) }
+        verify(f, f.calls.last(), session, localTrial = true)
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.configurationRequestVersion(session, IdentityScope()) }
+        verify(f, f.calls.last(), session)
+        f.handler = { f.reply(trialProtocol(descriptor = d)) }
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.localTrialPreflightSupported(session, IdentityScope()) }
+        assertEquals(oauth, f.oauth.calls.size)
+        assertTrue(session.available())
+    }
+
     @Test fun localTrialPreflightFencesSessionClockCancellationAndMfa() {
+        trialFences(trialProtocol(), AdminProtocol::localTrialPreflightSupported)
+    }
+
+    @Test fun localTrialLaunchFencesSessionClockCancellationAndMfa() {
+        trialFences(launchProtocol(), AdminProtocol::localTrialLaunchSupported)
+    }
+
+    private fun trialFences(wire: String, supported: (AdminProtocol, AdminSession, IdentityScope) -> Boolean) {
         val f = Fixture()
         val session = f.login()
         val oauth = f.oauth.calls.size
@@ -215,7 +309,7 @@ class AdminOperationVersionTest {
         )) {
             val before = f.calls.size
             f.handler = { reply }
-            assertFalse(f.client.localTrialPreflightSupported(session, IdentityScope()))
+            assertFalse(supported(f.client, session, IdentityScope()))
             assertEquals(before + 1, f.calls.size)
         }
         f.handler = { f.reply("""{"version":1,"configurationRequestVersion":2}""") }
@@ -243,10 +337,10 @@ class AdminOperationVersionTest {
                     6 -> peer.discovery = peer.changedDiscovery(false)
                     7 -> peer.oauth.elapsed = active.accessUntilElapsedMs
                 }
-                peer.reply(trialProtocol())
+                peer.reply(wire)
             }
             val reason = if (mode <= 4) AdminFailure.CANCELLED else AdminFailure.REAUTHENTICATE
-            AdminAuthFixture.failure(reason) { peer.client.localTrialPreflightSupported(active, scope) }
+            AdminAuthFixture.failure(reason) { supported(peer.client, active, scope) }
             assertEquals(if (mode <= 3) 0 else 1, peer.calls.size)
             assertEquals(initial, peer.oauth.calls.size)
         }

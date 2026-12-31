@@ -280,7 +280,15 @@ internal class LocalTrialSession<O : Any> private constructor(
     // A health report can stop the attempt. Only the engine exchange below
     // can confirm it. Never let a callback manufacture a successful proof.
     fun report(receipt: O, result: LocalTrialLifecycle.Report): Boolean = transition {
-        result != LocalTrialLifecycle.Report.MANAGEMENT_REACHABLE && life.report(receipt, current(), result)
+        if (phase != Phase.TESTING || runningReceipt !== receipt) return@transition false
+        val now = current()
+        if (result == LocalTrialLifecycle.Report.MANAGEMENT_REACHABLE) {
+            // A rejected assertion still has to observe Stop, loss of authority
+            // and the original deadline. Never turn it into positive evidence.
+            life.tick(now)
+            return@transition false
+        }
+        life.report(receipt, now, result)
     }
 
     private var runningReceipt: O? = null

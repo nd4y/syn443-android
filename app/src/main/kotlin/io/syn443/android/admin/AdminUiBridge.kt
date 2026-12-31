@@ -8,6 +8,7 @@ import androidx.core.net.toUri
 import io.syn443.android.vpn.AdminReturnRoute
 import io.syn443.android.vpn.AdminServiceEntry
 import io.syn443.android.vpn.AdminTrialRequest
+import io.syn443.android.vpn.AdminTrialReply
 import io.syn443.android.vpn.serviceAdminSelection
 import io.syn443.identity.AdminPublicationDelta
 import io.syn443.policy.Canonical
@@ -146,6 +147,12 @@ internal interface AdminUiBridge {
     suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
     suspend fun checkLocalTrial(generation: Long, review: AdminEditorModel, owner: AdvisoryScreen): Boolean =
         throw AdminUiFailure("UNAVAILABLE")
+    suspend fun reviewLocalTrial(
+        generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
+    ): AdminTrialReply = AdminTrialReply.checked(checkLocalTrial(generation, review, owner))
+    suspend fun confirmLocalTrial(
+        generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
+    ): Boolean = false
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun comparison(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.ComparisonCommand):AdminComparisonModel =
@@ -452,6 +459,42 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver,
                 if (!current()) throw AdminUiFailure("REVIEW_EXPIRED")
                 passed
             }.also { if (!current()) throw AdminUiFailure("REVIEW_EXPIRED") }
+        }
+    }
+
+    override suspend fun reviewLocalTrial(
+        generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
+    ): AdminTrialReply = trialReply(generation, review, owner, false, AdminTrialReply.MAX_BYTES) { bytes ->
+        AdminTrialReply.decode(bytes, SystemClock.elapsedRealtime())
+    }
+
+    override suspend fun confirmLocalTrial(
+        generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
+    ): Boolean = trialReply(generation, review, owner, true, 1) { AdminTrialRequest.decode(it) }
+
+    private suspend fun <T> trialReply(
+        generation: Long, review: AdminEditorModel, owner: AdvisoryScreen,
+        confirming: Boolean, limit: Int, decode: (ByteArray) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val began = SystemClock.elapsedRealtime()
+        fun requireLive() {
+            if (service != null || !owner.active || !review.canCheckLocalTrial || review.busy || review.readOnly ||
+                SystemClock.elapsedRealtime() !in began until review.reviewDeadlineElapsed)
+                throw AdminUiFailure("REVIEW_EXPIRED")
+        }
+        requireLive()
+        val method = if (confirming) "admin-local-trial-confirm" else "admin-local-trial-prepare"
+        (if (confirming) owner.confirmationPipe() else owner.pipe()).use { reader ->
+            val input = AdminTrialRequest.bundle(generation, review, owner.token, reader)
+            requireLive()
+            operationReply(generation, method, input, limit) { _, bytes ->
+                try {
+                    requireLive()
+                    decode(bytes)
+                } finally {
+                    bytes.fill(0)
+                }
+            }.also { requireLive() }
         }
     }
 

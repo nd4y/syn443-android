@@ -834,10 +834,15 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
     fun localTrialPreflightSupported(current: AdminSession, scope: IdentityScope): Boolean =
         configurationProtocol(current, scope, ConfigurationFeature.LOCAL_TRIAL).featureSupported
 
-    private enum class ConfigurationFeature(val requestField:String,val replyField:String) {
+    /** Separate capability discovery. The reviewed trial still needs explicit confirmation. */
+    fun localTrialLaunchSupported(current: AdminSession, scope: IdentityScope): Boolean =
+        configurationProtocol(current, scope, ConfigurationFeature.LOCAL_TRIAL_LAUNCH).featureSupported
+
+    private enum class ConfigurationFeature(val requestField: String, val replyField: String, val trialMode: String? = null) {
         PREPARE("includePromotionPrepare","promotionPrepare"),
         CREATE("includePromotionDraftCreate","promotionDraftCreate"),
-        LOCAL_TRIAL("includeLocalTrialPreflight","localTrialPreflight")
+        LOCAL_TRIAL("includeLocalTrialPreflight", "localTrialPreflight", "checkOnly"),
+        LOCAL_TRIAL_LAUNCH("includeLocalTrialLaunch", "localTrialLaunch", "confirmAfterReview")
     }
 
     private class ConfigurationProtocol(val requestVersion: Int, val featureSupported: Boolean)
@@ -845,7 +850,8 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
     private fun configurationProtocol(current: AdminSession, scope: IdentityScope,
                                       feature: ConfigurationFeature? = null): ConfigurationProtocol = checked {
         controlAccess(current)
-        val trial = feature == ConfigurationFeature.LOCAL_TRIAL
+        val trialMode = feature?.trialMode
+        val trial = trialMode != null
         val guard=checkNotNull(admission)
         val body=Canonical.encode(buildJsonObject {
             put("version",1);put("action","configuration.protocol.get")
@@ -910,14 +916,14 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 require(!schema.isString && schema.content=="1" && !selected.isString && selected.content in setOf("1","2"))
                 if (descriptorField!=null) {
                     val descriptor = value.getValue(descriptorField).jsonObject
-                    if (trial) require(descriptor == buildJsonObject {
+                    if (trialMode != null) require(descriptor == buildJsonObject {
                         put("version", 1)
                         put("witnessVersion", 2)
                         put("admissionVersion", 1)
                         put("reviewVersion", 1)
                         put("deliveryVersion", 1)
                         put("targetKind", "ownDevice")
-                        put("mode", "checkOnly")
+                        put("mode", trialMode)
                     }) else require(descriptor.keys == setOf("version", "fields", "targetKinds") &&
                         descriptor["version"] == JsonPrimitive(1) &&
                         descriptor["fields"] == JsonArray(listOf(JsonPrimitive(AdminLayerControl.PROMOTION_FIELD))) &&

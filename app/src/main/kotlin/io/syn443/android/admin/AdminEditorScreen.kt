@@ -43,7 +43,8 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                                promotionDraftStatus:AdminPromotionDraftStatus?=null,
                                promotionSealBinding:String="",
                                trialStatus: AdminTrialStatus = AdminTrialStatus.HIDDEN,
-                               trialOffer: AdminTrialOffer? = null) {
+                               trialOffer: AdminTrialOffer? = null,
+                               endTrialVisit: () -> Unit = {}) {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
@@ -87,7 +88,8 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     }
     SideEffect { pendingCheck.value = checkDraft }
     LaunchedEffect(model.operationBinding,model.canSeal,model.busy) {if(model.canSeal && !model.busy)sealSubmitted=false}
-    val activeBusy=editorBusy(model)
+    val trialRunning = trialStatus == AdminTrialStatus.SUBMITTING || trialStatus == AdminTrialStatus.SUBMITTED
+    val activeBusy = editorBusy(model) || trialRunning
     val editable=editorEditable(model) && !activeBusy && pages.isNotEmpty()
     // A lost reply alone cannot authorize sealing. Only the separate outcome
     // check supplies this binding. Invalidate open prompts even on a busy round trip.
@@ -110,7 +112,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     fun navigate(target:String) {
         if(dirty){leaveTarget=target;leaveConfirmation=true} else proceed(target)
     }
-    BackHandler {if(!activeBusy)navigate("BACK")}
+    BackHandler { if (trialRunning) endTrialVisit() else if (!activeBusy) navigate("BACK") }
     val fullPanel: @Composable () -> Unit = {
         TextButton(shapes = ButtonDefaults.shapes(), onClick = { navigate("WEB") }, enabled = !activeBusy,
             modifier = Modifier.testTag("editor-full-web")) { Text("Полная веб-панель") }
@@ -124,11 +126,20 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     fun reviewAllowed(current: AdminEditorModel, now: Long) = reviewCurrent(current, now) && !editorBusy(current) &&
         when (latestTrial) {
             AdminTrialStatus.HIDDEN -> !trialSubmitted
-            AdminTrialStatus.CHECKING -> false
+            AdminTrialStatus.CHECKING, AdminTrialStatus.SUBMITTING,
+            AdminTrialStatus.SUBMITTED, AdminTrialStatus.REJECTED -> false
             AdminTrialStatus.AVAILABLE -> !trialSubmitted && trialTarget(current)
             AdminTrialStatus.VERIFIED, AdminTrialStatus.FAILED -> trialTarget(current)
         }
-    val consent = remember(trialOffer) { trialOffer?.let { AdminTrialConsent(it, model, elapsed()) } }
+    val leaveTrial by rememberUpdatedState(endTrialVisit)
+    val sentTrial = trialStatus == AdminTrialStatus.SUBMITTING || trialStatus == AdminTrialStatus.SUBMITTED ||
+        trialStatus == AdminTrialStatus.REJECTED
+    if (trialStatus == AdminTrialStatus.CHECKING || trialRunning) {
+        WatchTrialFocus(androidx.compose.ui.platform.LocalView.current) { leaveTrial() }
+    }
+    val consent = remember(trialOffer) {
+        trialOffer?.let { AdminTrialConsent(it, model, elapsed()) { leaveTrial() } }
+    }
     val latestConsent by rememberUpdatedState(consent)
     fun publishAllowed(current: AdminEditorModel, now: Long) =
         latestConsent?.asking != true && reviewAllowed(current, now)
@@ -346,10 +357,12 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 }
             }
             if(model.comparisonBinding.isNotEmpty() && (!initial || editorRecipientsAllowed(model)))item {
-                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if(latestModel === model && !dirty && !editorBusy(latestModel))latestActions.viewComparison()},enabled=!activeBusy && !dirty,
+                OutlinedButton(shapes = ButtonDefaults.shapes(), onClick={if (latestModel === model && !dirty && !editorBusy(latestModel) &&
+                    latestTrial != AdminTrialStatus.SUBMITTED && latestTrial != AdminTrialStatus.SUBMITTING)
+                    latestActions.viewComparison()},enabled=!activeBusy && !dirty,
                     modifier=Modifier.fillMaxWidth().testTag("editor-full-comparison")) {Text("Показать полное сравнение изменений")}
             }
-            if (trialStatus != AdminTrialStatus.HIDDEN && trialTarget(model) && reviewCurrent(model, elapsed())) {
+            if (trialStatus != AdminTrialStatus.HIDDEN && trialTarget(model) && (sentTrial || reviewCurrent(model, elapsed()))) {
                 if (trialStatus == AdminTrialStatus.AVAILABLE && !activeBusy) item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Проверим доступ к панели через предложенный маршрут. Проверка не переключает VPN и не публикует изменения.",
@@ -365,12 +378,23 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                     AdminTrialStatus.CHECKING -> "Проверяем доступ к панели через предложенный маршрут…"
                     AdminTrialStatus.VERIFIED -> "Панель ответила через предложенный маршрут. Маршрут не применён, изменения не опубликованы."
                     AdminTrialStatus.FAILED -> "Не удалось подтвердить доступ к панели. Для повтора проверьте предложение заново."
+                    AdminTrialStatus.SUBMITTING -> "Передаём запрос на временное переключение VPN…"
+                    AdminTrialStatus.SUBMITTED -> "Запрос на пробу принят. Не закрывайте экран. Восстановление ещё не подтверждено."
+                    AdminTrialStatus.REJECTED -> "Запуск пробы не подтверждён. Проверьте состояние VPN перед повтором."
                     else -> null
                 }
                 if (status != null) item {
                     Text(status, Modifier.testTag("editor-trial-status").semantics { liveRegion = LiveRegionMode.Polite },
-                        color = if (trialStatus == AdminTrialStatus.FAILED) MaterialTheme.colorScheme.error
+                        color = if (trialStatus == AdminTrialStatus.FAILED || trialStatus == AdminTrialStatus.REJECTED)
+                            MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            if (trialStatus == AdminTrialStatus.SUBMITTED || trialStatus == AdminTrialStatus.SUBMITTING) item {
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = {
+                    if (latestModel === model && latestTrial == trialStatus) leaveTrial()
+                }, modifier = Modifier.fillMaxWidth().testTag("editor-trial-stop")) {
+                    Text("Завершить пробу и вернуться к прежнему маршруту")
                 }
             }
             if (askForTrial != null) item {

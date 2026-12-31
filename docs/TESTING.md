@@ -2051,7 +2051,10 @@ review and a new delivery under fresh proof, the same original witness,
 the exact permit hash and a conservative time bound across challenges.
 A failed or concurrent attempt cannot reopen the confirmation.
 
-Each emulator must report 150 outcomes for this group. Twenty exercise
+Each emulator must report 170 outcomes for this group. Twenty cover
+the separate offer reply, its retained owner, a second foreground pipe,
+a declined start and the confirmed editor flow. The identity suite also
+requires three independent launch discovery outcomes. Twenty exercise
 controller snapshots, protected storage ownership, one-use delivery and
 the boundary after losing the controller process. Twenty-five more cover
 worker ownership and disposal, exact release receipts, manual resumption,

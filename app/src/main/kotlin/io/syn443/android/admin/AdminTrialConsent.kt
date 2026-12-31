@@ -22,6 +22,7 @@ internal class AdminTrialConsent(
     private val offer: AdminTrialOffer,
     val review: AdminEditorModel,
     private val receivedAt: Long,
+    private val loseVisit: () -> Unit = {},
 ) {
     private class Prompt(val openedAt: Long)
     private val consentUntil = minOf(offer.untilElapsedMs, review.reviewDeadlineElapsed)
@@ -62,7 +63,12 @@ internal class AdminTrialConsent(
         }
         // An app dialog takes focus from the activity. Once open, observe that
         // dialog's own Android window instead, including loss between frames.
-        WatchFocus(host) { if (!asking && !publication()) retire() }
+        WatchTrialFocus(host) {
+            if (!retired && !asking && !publication()) {
+                retire()
+                loseVisit()
+            }
+        }
         val now = clock()
         if (!fresh(now)) {
             SideEffect { retire() }
@@ -84,7 +90,12 @@ internal class AdminTrialConsent(
                     confirmButton = {
                         val dialog = LocalView.current
                         val focused = LocalWindowInfo.current.isWindowFocused
-                        WatchFocus(dialog) { if (prompt === captured) retire() }
+                        WatchTrialFocus(dialog) {
+                            if (prompt === captured) {
+                                retire()
+                                loseVisit()
+                            }
+                        }
                         val accept = rememberDraftConfirmation(captured) {
                             if (prompt === captured) {
                                 val at = clock()
@@ -148,7 +159,7 @@ internal class AdminTrialConsent(
 }
 
 @Composable
-private fun WatchFocus(view: View, lost: () -> Unit) {
+internal fun WatchTrialFocus(view: View, lost: () -> Unit) {
     val onLoss by rememberUpdatedState(lost)
     DisposableEffect(view) {
         val observer = view.viewTreeObserver
