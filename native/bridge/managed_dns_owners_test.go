@@ -107,6 +107,27 @@ func TestManagedDNSOwnerRejectsAmbiguousGraphs(t *testing.T) {
 	}
 }
 
+func TestManagedDNSOwnerAgreesOnUnicodeTagBoundaries(t *testing.T) {
+	peer := dnsOwnerPeer("peer")
+	alias := dnsOwnerSelector("alias", "", "peer")
+	for _, tag := range []string{
+		"", "\u0085", "\u001c", "\u001d", "\u001e", "\u001f", "\u001f \u0085\u00a0\u2003",
+		strings.Repeat("x", 255) + "\u00e9", string([]byte{0xff}),
+	} {
+		nodes := []option.Outbound{peer, alias, {Type: "direct", Tag: tag}}
+		if owners := managedDNSOwnerTags(nodes); owners != nil {
+			t.Fatal("an invalid unrelated tag was accepted")
+		}
+	}
+	for _, tag := range []string{strings.Repeat("\u00e9", 128), "\u001fpeer\u0085", " peer "} {
+		nodes := []option.Outbound{peer, alias, dnsOwnerSelector(tag, "alias", "alias")}
+		owners := managedDNSOwnerTags(nodes)
+		if len(owners) != 3 || owners[tag] != "peer" || owners["alias"] != "peer" {
+			t.Fatal("a valid tag was changed or lost")
+		}
+	}
+}
+
 func TestManagedDNSOwnerBoundsNestedGroups(t *testing.T) {
 	peer := strings.Repeat("é", 128)
 	nodes := []option.Outbound{dnsOwnerPeer(peer)}

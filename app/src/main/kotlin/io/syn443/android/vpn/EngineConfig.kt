@@ -134,6 +134,7 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
+        if (managedOverlay != null) ManagedMeshDns.validateOutbounds(outbounds)
         val paths = TransportPaths.validate(value, adaptive) { id, node ->
             // Validate each normalized profile by itself, including unused
             // profiles, before checking transport compatibility in the graph.

@@ -258,6 +258,139 @@ class HeldOverlayRenderTest {
         assertFalse(result.overlaps(onLink("192.0.2.5"))) // VLESS endpoint
     }
 
+    // The byte limit and group membership are enforced by the shared graph
+    // validator. Check denial at both entry points without binding its wording.
+    private fun OverlayHandoffTest.Fixture.invalidGraph(config: JSONObject) {
+        val bytes = config.toString()
+        val current = forBytes(bytes)
+        assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.validateAssigned(bytes, current)
+        }
+        var published = false
+        assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.renderManaged(bytes, root, current, { published = true }, { published = true })
+        }
+        assertFalse(published)
+    }
+
+    @Test fun managedDnsRejectsBlankTagsAcrossTheWholeGraph() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            config.getJSONObject("route").put("rules", JSONArray())
+            val extra = JSONObject().put("type", "direct")
+            config.getJSONArray("outbounds").put(extra)
+            for (tag in listOf(" ", "\u0085", "\u001c", "\t\u001f\u0085 ", "\u00a0\u2003\u2028\u2029")) {
+                extra.put("tag", tag)
+                checkDns(config, scopeError)
+            }
+            for (tag in listOf("other route", " x ", "\u00e9".repeat(128))) {
+                extra.put("tag", tag)
+                assertResolverHost(checkDns(config))
+            }
+            extra.put("tag", "x".repeat(255) + "\u00e9")
+            invalidGraph(config)
+        }
+    }
+
+    @Test fun managedDnsDistinguishesSelectorAndUrlTestDefaults() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            config.getJSONObject("route").put("rules", JSONArray())
+            val nodes = config.getJSONArray("outbounds")
+            val alias = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("tag") == "alias" }
+            alias.remove("default")
+            assertResolverHost(checkDns(config))
+            for (value in listOf("", "Mesh")) {
+                alias.put("default", value)
+                assertResolverHost(checkDns(config))
+            }
+            alias.put("default", "direct")
+            invalidGraph(config)
+            alias.put("default", "Mesh").put("Default", "direct")
+            invalidGraph(config)
+            alias.remove("Default")
+            alias.put("outbounds", JSONArray().put("Mesh").put("Mesh"))
+            invalidGraph(config)
+            alias.put("outbounds", JSONArray().put("Mesh"))
+            for (value in listOf<Any>(JSONObject.NULL, false, 1)) {
+                alias.put("default", value)
+                checkDns(config, scopeError)
+            }
+            alias.remove("default")
+            alias.put("type", "urltest").put("url", "https://health.example.invalid/check").put("interval", "1m")
+            assertResolverHost(checkDns(config))
+            for (value in listOf<Any>("", "Mesh", JSONObject.NULL, false, 1)) {
+                alias.put("default", value)
+                checkDns(config, scopeError)
+            }
+        }
+    }
+
+    @Test fun managedDnsRequiresTypedDetoursBeforeRendering() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            val nodes = config.getJSONArray("outbounds")
+            val group = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("tag") == "alias" }
+            val extra = JSONObject().put("type", "direct").put("tag", "extra")
+            nodes.put(extra)
+            for (node in listOf(group, extra)) {
+                for (value in listOf<Any>(JSONObject.NULL, 42, false, JSONArray().put("Mesh"))) {
+                    node.put("detour", value)
+                    checkDns(config, scopeError)
+                }
+                node.put("detour", "")
+                checkDns(config)
+                node.remove("detour")
+            }
+            group.put("detour", "direct")
+            checkDns(config, scopeError)
+            group.put("type", "urltest").remove("default")
+            checkDns(config, scopeError)
+            group.remove("detour")
+            group.put("url", "https://health.example.invalid/check").put("interval", "1m")
+            checkDns(config)
+        }
+    }
+
+    @Test fun managedDnsFollowsDirectWrappersWithoutGrantingOwnership() {
+        with(OverlayHandoffTest.Fixture()) {
+            val config = dnsConfig("nested")
+            val nodes = config.getJSONArray("outbounds")
+            val wrapper = JSONObject().put("type", "direct").put("tag", "wrapped")
+            nodes.put(wrapper)
+            val dns = config.getJSONObject("dns")
+            val resolver = dns.getJSONArray("servers").getJSONObject(1)
+            val target = JSONObject().put("action", "route").put("outbound", "wrapped")
+                .put("domain", JSONArray().put(hostName)).put("network", JSONArray().put("tcp"))
+            config.getJSONObject("route").put("rules", JSONArray().put(target))
+            for (via in listOf("Mesh", "mixed")) {
+                wrapper.put("detour", via)
+                resolver.put("detour", "nested")
+                dns.put("rules", JSONArray().put(rule("resolver")))
+                assertResolverHost(checkDns(config))
+                dns.put("rules", JSONArray().put(rule(systemDns)))
+                checkDns(config, scopeError)
+                // The wrapper can dial through Mesh but cannot bind a DNS answer
+                // to the peer. Keep the warning for ordinary default lookups.
+                resolver.put("detour", "wrapped")
+                dns.put("rules", JSONArray().put(rule("resolver")))
+                checkDns(config, scopeError)
+                dns.put("rules", JSONArray().put(rule("private"))).put("final", "resolver")
+                assertResolverHost(checkDns(config))
+                dns.put("final", systemDns)
+            }
+            // An HTTP proxy supplies its own exit. The transparent wrapper
+            // inherits TCP only, even when Mesh carries the proxy connection.
+            nodes.put(JSONObject().put("type", "http").put("tag", "proxy").put("detour", "Mesh")
+                .put("server", "192.0.2.3").put("server_port", 8080))
+            wrapper.put("detour", "proxy")
+            dns.put("rules", JSONArray().put(rule("resolver")))
+            checkDns(config, "dns_udp_unavailable")
+            resolver.put("type", "tcp")
+            assertNull(checkDns(config))
+        }
+    }
+
     @Test fun managedDnsRuleProjectsOnlyTheResolverHost() {
         with(OverlayHandoffTest.Fixture()) {
             for (detour in listOf("Mesh", "alias", "nested", "probe")) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sagernet/sing-box/option"
@@ -43,6 +44,15 @@ func managedDNSOwner(ctx context.Context, detour string, server string) string {
 	}
 }
 
+// Static issuance and Android reject blank tags before handing over a
+// managed peer. Match both Unicode spaces and the JVM separator controls,
+// without changing any byte of a valid tag.
+func validManagedDNSTag(tag string) bool {
+	return len(tag) <= 256 && utf8.ValidString(tag) && strings.TrimFunc(tag, func(r rune) bool {
+		return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f
+	}) != ""
+}
+
 func managedDNSOwnerTags(nodes []option.Outbound) map[string]string {
 	// EngineConfig permits one peer, 64 outbounds and 256 UTF-8 bytes per tag.
 	if len(nodes) == 0 || len(nodes) > 64 {
@@ -52,7 +62,7 @@ func managedDNSOwnerTags(nodes []option.Outbound) map[string]string {
 	seen := make(map[string]bool, len(nodes))
 	groups := make(map[string][]string)
 	for _, node := range nodes {
-		if len(node.Tag) > 256 || !utf8.ValidString(node.Tag) || strings.TrimSpace(node.Tag) == "" || seen[node.Tag] {
+		if !validManagedDNSTag(node.Tag) || seen[node.Tag] {
 			return nil
 		}
 		seen[node.Tag] = true

@@ -1993,8 +1993,16 @@ The bridge derives ownership from decoded, typed outbound options. A
 selector or URL test qualifies only if every possible member ends at that
 peer. Mixed groups, proxies with a mesh prefix and local imports keep their
 own DNS behavior. Six real transport constructors cover UDP, TCP, TLS,
-HTTPS, QUIC and HTTP/3. The 4 additional module and 5 bridge cases require
+HTTPS, QUIC and HTTP/3. The 4 additional module and 6 bridge cases require
 both the normal and race results. Each runtime has a fresh map of owners.
+
+Before handing a managed graph to the bridge, the client checks every
+outbound tag against the same UTF-8 limit and whitespace rules as the
+issuer. It preserves the exact bytes of nonblank tags, including spaces
+at the edges. Four emulator checks cover unrelated blank tags, selection
+defaults, typed detours and direct wrappers. A wrapper can require private
+coverage without providing a verified resolver owner.
+
 The table belongs to a single live owner and is shared by its aliases.
 It accepts one complete A or AAAA response with a bounded CNAME chain, and
 keeps the minimum TTL. Unknown IPs retain the normal policy lookup. An

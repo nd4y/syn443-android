@@ -80,6 +80,7 @@ MODULE_ROOTS = frozenset({
 BRIDGE_ROOTS = frozenset({
     'TestManagedDNSOwnerRequiresExclusiveManagedPath',
     'TestManagedDNSOwnerRejectsAmbiguousGraphs',
+    'TestManagedDNSOwnerAgreesOnUnicodeTagBoundaries',
     'TestManagedDNSOwnerBoundsNestedGroups',
     'TestManagedDNSOwnerShadowsEarlierContexts',
     'TestManagedDNSRemoteRegistryAcrossProtocols',

@@ -90,6 +90,27 @@ internal object ManagedMeshDns {
         return privateDefault
     }
 
+    // The native registry considers every outbound before it can assign a
+    // numeric resolver to one managed peer. A blank unrelated tag invalidates
+    // that assignment too. Match Go Unicode spaces plus the JVM separators.
+    private fun blankTag(tag: String) = tag.all {
+        Character.isSpaceChar(it) || it in '\t'..'\r' || it in '\u001c'..'\u001f' || it == '\u0085'
+    }
+
+    fun validateOutbounds(nodes: JSONArray) {
+        for (index in 0 until nodes.length()) {
+            val node = nodes.getJSONObject(index)
+            require(!blankTag(node.text("tag"))) { INVALID }
+            val detour = node.text("detour")
+            // TransportPaths checks the actual members and the selector's
+            // choice. URL tests have no default member in the native options.
+            when (node.text("type")) {
+                "selector" -> require(detour.isEmpty() && (!node.has("default") || node.opt("default") is String)) { INVALID }
+                "urltest" -> require(detour.isEmpty() && !node.has("default")) { INVALID }
+            }
+        }
+    }
+
     fun validate(config: JSONObject, paths: TransportPaths.Capabilities, peer: String): NetBirdWifiRoutes? {
         val dns = config.optJSONObject("dns")
         require(dns == null || dns.keys().asSequence().all { it == it.lowercase() }) { INVALID }

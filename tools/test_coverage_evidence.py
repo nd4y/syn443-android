@@ -150,7 +150,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_held_peer_needs_an_authorized_first_path(self):
         self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
-            ('emulator', 21, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 25, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing held peer launch outcomes')
 
     def test_wifi_return_requires_fresh_physical_and_management_evidence(self):
