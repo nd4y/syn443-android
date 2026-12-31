@@ -25,9 +25,10 @@ internal class LocalTrialServiceRun private constructor(
     ) {
         fun attached() = service.trialControllerAttached(this)
 
-        fun frame(saved: LocalTrialJournal.Binding, grant: LocalTrialServiceGrant?) =
-            LoginController.get(service).localTrialFrame(saved, generation, grant,
-                { service.localTrialPoint(this, saved.verifiedWindow.restoreDeadlineMs) }, ::attached)
+        fun frame(
+            saved: LocalTrialJournal.Binding, grant: LocalTrialServiceGrant?, prepaid: RunningTrialDispatch? = null,
+        ) = LoginController.get(service).localTrialFrame(saved, generation, grant,
+            { service.localTrialPoint(this, saved.verifiedWindow.restoreDeadlineMs, prepaid) }, ::attached)
 
         fun inspect(journal: LocalTrialJournal): LocalTrialRestart.Result<DispatchReceipt> =
             LocalTrialRestart.inspect(journal, { entry ->
@@ -37,6 +38,9 @@ internal class LocalTrialServiceRun private constructor(
 
     val hash: String get() = grant.permit.candidateContentHash
     fun live() = controller.attached() && grant.current(SystemClock.elapsedRealtime())
+
+    internal fun runningFrame(transport: RunningTrialDispatch) =
+        controller.frame(grant.original, grant, transport)
 
     /** Stop only the temporary capability. The session can still authorize
      * an ordinary restore after cancellation, expiry or network loss. */

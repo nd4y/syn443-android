@@ -1,6 +1,9 @@
 package io.syn443.android
 
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
+import android.system.StructStat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.LocalMeshAttempt
@@ -191,6 +194,39 @@ class LocalMeshAttemptTest {
         }
     }
 
+    private fun Fixture.rejectHardLink(file: File, validate: (StructStat) -> Unit) {
+        // AOSP app_neverallows.te forbids app UIDs to create hard links.
+        // Exercise the real metadata check regardless of filesystem policy.
+        val stat = Os.lstat(file.path)
+        assertEquals(1L, stat.st_nlink.toLong())
+        validate(stat)
+        val aliased = StructStat(stat.st_dev, stat.st_ino, stat.st_mode, 2L, stat.st_uid, stat.st_gid,
+            stat.st_rdev, stat.st_size, stat.st_atim, stat.st_mtim, stat.st_ctim, stat.st_blksize, stat.st_blocks)
+        assertThrows(IllegalArgumentException::class.java) { validate(aliased) }
+
+        val link = File(base, "alias")
+        try {
+            Os.link(file.path, link.path)
+        } catch (e: ErrnoException) {
+            if (e.errno != OsConstants.EACCES && e.errno != OsConstants.EPERM) throw e
+            assertEquals(OsConstants.ENOENT, assertThrows(ErrnoException::class.java) { Os.lstat(link.path) }.errno)
+            assertEquals(1L, Os.lstat(file.path).st_nlink.toLong())
+            assertEquals(evidence, read())
+            return
+        }
+        try {
+            val actual = Os.lstat(link.path)
+            assertEquals(stat.st_dev, actual.st_dev)
+            assertEquals(stat.st_ino, actual.st_ino)
+            assertEquals(2L, actual.st_nlink.toLong())
+            reject()
+        } finally {
+            check(link.delete())
+        }
+        assertEquals(1L, Os.lstat(file.path).st_nlink.toLong())
+        assertEquals(evidence, read())
+    }
+
     @Test fun privateFilesAndDirectoriesCannotBeAliased() {
         Fixture().use { f ->
             f.prepare()
@@ -201,11 +237,15 @@ class LocalMeshAttemptTest {
                 Os.chmod(file.path, 416)
                 f.reject()
                 Os.chmod(file.path, 384)
-                val link = File(f.base, "alias")
-                Files.createLink(link.toPath(), file.toPath())
-                f.reject()
-                check(link.delete())
+                f.rejectHardLink(file, LocalMeshAttempt::requirePrivate)
             }
+            // The SDK chooses the mode of its state file. It must still be a
+            // single regular file owned by the app.
+            val state = File(f.peer, "state.json")
+            f.write(state, "{}")
+            Os.chmod(state.path, 416)
+            assertEquals(f.evidence, f.read())
+            f.rejectHardLink(state, LocalMeshAttempt::requireRegular)
             Os.chmod(f.attempt.path, 256)
             f.reject()
             Os.chmod(f.attempt.path, 384)
@@ -214,7 +254,7 @@ class LocalMeshAttemptTest {
                 f.reject()
                 Os.chmod(dir.path, 448)
             }
-            for (file in listOf(f.root, f.peer, f.manifest, f.attempt, f.config)) {
+            for (file in listOf(f.root, f.peer, f.manifest, f.attempt, f.config, state)) {
                 val original = File(f.base, "original")
                 check(file.renameTo(original))
                 Files.createSymbolicLink(file.toPath(), original.toPath())

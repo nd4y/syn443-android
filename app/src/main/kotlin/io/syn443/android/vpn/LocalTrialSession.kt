@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import io.syn443.host.NativeDispatchOwner.DispatchReceipt
 import io.syn443.policy.LocalTrialBinding
 import io.syn443.policy.TrustedTime
 import io.syn443.policy.VerifiedLocalTrialPermit
@@ -60,6 +61,11 @@ internal class LocalTrialSession<O : Any> private constructor(
     }
 
     companion object {
+        internal fun checkRunning(receipt: DispatchReceipt, run: LocalTrialServiceRun): Boolean =
+            run.session.checkRunningOnce(receipt, run::live, run::runningFrame) { request ->
+                run.controller.service.prepareRunningTrialService(request, run.session.trialWindow.trialDeadlineMs, run::live)
+            }
+
         private fun Frame<*>.hasBaseline(saved: LocalTrialJournal.Binding): Boolean =
             baseline != null && baseline.envelopeHash == saved.baselineEnvelopeHash &&
                 baseline.contentHash == saved.baselineContentHash &&
@@ -305,20 +311,16 @@ internal class LocalTrialSession<O : Any> private constructor(
     }
     private var runningAttempted = false
 
-    fun checkRunning(receipt: O, service: TunnelService, attached: () -> Boolean): Boolean =
-        checkRunningOnce(receipt, attached) { request ->
-            service.prepareRunningTrialService(request, trialWindow.trialDeadlineMs, attached)
-        }
-
     internal fun checkRunningForTest(
-        receipt: O, dispatch: (LocalTrialPreflight.Request) -> RunningTrialDispatch?,
+        receipt: O, observation: ((RunningTrialDispatch) -> Frame<O>)? = null,
+        dispatch: (LocalTrialPreflight.Request) -> RunningTrialDispatch?,
     ): Boolean {
         require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
-        return checkRunningOnce(receipt, { true }, dispatch)
+        return checkRunningOnce(receipt, { true }, observation ?: { _ -> sample() }, dispatch)
     }
 
     private fun checkRunningOnce(
-        receipt: O, attached: () -> Boolean,
+        receipt: O, attached: () -> Boolean, observation: (RunningTrialDispatch) -> Frame<O>,
         dispatch: (LocalTrialPreflight.Request) -> RunningTrialDispatch?,
     ): Boolean = transition {
         LocalTrialPreflight.worker()
@@ -335,8 +337,10 @@ internal class LocalTrialSession<O : Any> private constructor(
         val request = verifier.running(receipt, first) ?: return@transition lost()
         val transport = try { dispatch(request) } catch (_: Exception) { null } ?: return@transition lost()
         // The budget request can block. Read protected state again before handing
-        // control to the single-use Binder. Deadline and UI checks continue there.
-        val before = sample()
+        // control to the single-use Binder. Only the two live platform points
+        // can use the captured path. Trust, credentials, policy and the device
+        // key still come from the full protected read, including after reply.
+        val before = observation(transport)
         if (life.tick(current(before)) != Phase.TESTING) return@transition false
         if (!verifier.runningCurrent(request, before) || !owned() || !attached()) return@transition lost()
         val response = LocalTrialPreflight.Response.running(request, transport, attached) ?: return@transition lost()

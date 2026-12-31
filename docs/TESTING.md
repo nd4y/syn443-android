@@ -2248,7 +2248,10 @@ expired clock and a second attempt. Only the authenticated TLS path can
 return a descriptor. A refused hop cannot trigger a direct request. The
 read and cancellation code share one socket close and wait for its result.
 
-Each emulator must report all 50 preflight outcomes. Two check a bounded
+Each emulator must report all 53 preflight outcomes. Three check live
+platform observations during the prepaid handoff, including a one-second
+boundary, stale owners, mid-read Stop and two simulated 510 ms controller
+queue waits. Two check a bounded
 increase in clock uncertainty and rejection of an earlier cutoff.
 Fourteen cover the
 separate live request and Binder handoff, including real signed receipts,
@@ -2792,7 +2795,11 @@ replace the required evidence for an unavailable chain.
 ## Instrumentation time budgets
 
 The login controller and operation route share a 600-second process.
-Run the four editor and trial UI classes in their own 300-second process.
+Run the four editor and trial UI classes in their own 420-second process.
+The phase grew from 29 to 41 cases. An API 37 run reached 40 completions
+at 300 seconds with only 3.367 seconds observed on the final case.
+This adjustment keeps approximately the original time per case within
+the same ten-phase limit.
 Both must emit exactly the expected methods without retries or skips.
 Require the union of all ten disjoint result sets, including every source
 method in its own class. An incomplete phase fails the run. Actual device

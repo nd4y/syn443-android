@@ -44,7 +44,9 @@ EDITOR_UI_COUNTS = {
     'io.syn443.android.AdminTrialConsentTest': 4,
 }
 EDITOR_UI_CLASSES = tuple(EDITOR_UI_COUNTS)
-EDITOR_UI_SECONDS = 300
+# The editor grew from 29 to 41 UI cases. Keep about ten seconds per
+# case in the shared process without extending the end-to-end ceiling.
+EDITOR_UI_SECONDS = 420
 ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
                        'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN_SECONDS = 600

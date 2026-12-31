@@ -252,7 +252,7 @@ class InstrumentationTimingTest(unittest.TestCase):
         ))
         self.assertEqual(editor_classes, EDITOR_UI_CLASSES)
         self.assertEqual(dict(zip(editor_classes, (18, 3, 16, 4), strict=True)), EDITOR_UI_COUNTS)
-        self.assertEqual(300, EDITOR_UI_SECONDS)
+        self.assertEqual(420, EDITOR_UI_SECONDS)
         state_classes = tuple('io.syn443.android.' + name for name in (
             'AccountNavigationTest', 'NetBirdProfileStateTest', 'PackagedSharedIngressTest', 'AdminEditorRouteTest',
         ))

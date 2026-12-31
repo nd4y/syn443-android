@@ -111,11 +111,13 @@ internal object LocalMeshAttempt {
         if (!appRoot) require((it.st_mode and 511) == 448)
     }
 
-    private fun requireRegular(info: StructStat) {
+    // Metadata-only checks. Android may deny creating a hard link even
+    // inside app storage, so instrumentation also supplies known stat values.
+    internal fun requireRegular(info: StructStat) {
         require(OsConstants.S_ISREG(info.st_mode) && info.st_uid == Process.myUid() && info.st_nlink.toLong() == 1L)
     }
 
-    private fun requirePrivate(info: StructStat) {
+    internal fun requirePrivate(info: StructStat) {
         requireRegular(info)
         require((info.st_mode and 63) == 0)
     }

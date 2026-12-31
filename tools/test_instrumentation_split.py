@@ -571,7 +571,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertEqual(600, LIFECYCLE_SECONDS)
         self.assertEqual(90, TRIAL_HOST_SECONDS)
         self.assertEqual(600, ADMIN_LOGIN_SECONDS)
-        self.assertEqual(300, EDITOR_UI_SECONDS)
+        self.assertEqual(420, EDITOR_UI_SECONDS)
         self.assertEqual(300, STATE_UI_SECONDS)
         self.assertEqual(360, ADMIN_UI_SECONDS)
         self.assertEqual(420, INVITATION_SECONDS)
@@ -593,8 +593,8 @@ class InstrumentationSplitTest(unittest.TestCase):
                 ceilings = (ordinary + STATE_UI_SECONDS + ADMIN_UI_SECONDS + INVITATION_SECONDS +
                             CHAT_STORAGE_SECONDS + LOCAL_ROUTE_SECONDS + EDITOR_UI_SECONDS +
                             ADMIN_LOGIN_SECONDS + TRIAL_HOST_SECONDS + LIFECYCLE_SECONDS)
-                self.assertEqual(4770 if api == 37 else 4470, ceilings)
-                self.assertEqual(870, ceilings - wrapper)
+                self.assertEqual(4890 if api == 37 else 4590, ceilings)
+                self.assertEqual(990, ceilings - wrapper)
                 self.assertGreater(ceilings, wrapper)
 
     def test_actual_case_failure_stops_each_phase_without_an_aggregate(self):

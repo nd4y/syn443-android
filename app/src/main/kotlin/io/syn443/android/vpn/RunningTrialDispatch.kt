@@ -3,6 +3,8 @@ package io.syn443.android.vpn
 import android.os.Build
 import android.os.SystemClock
 import io.syn443.android.BuildConfig
+import io.syn443.recovery.Checkpoint
+import io.syn443.recovery.Recovery
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One observation of the engine already started by the platform owner.
@@ -16,6 +18,26 @@ internal class RunningTrialDispatch private constructor(
     private val pause: (Long) -> Unit,
 ) {
     private val used = AtomicBoolean()
+
+    /** Borrow only the platform fields pinned by this live engine. Re-read
+     * the durable intent on both sides. A mismatch falls back to the full
+     * controller observation, which can still report Stop or a lost network. */
+    internal fun <O : Any> controllerPoint(
+        checkpoint: () -> Checkpoint,
+        read: (Checkpoint) -> LocalTrialServiceView.Point<O>?,
+    ): LocalTrialServiceView.Point<O>? {
+        LocalTrialPreflight.worker()
+        fun live() = !used.get() && !Thread.currentThread().isInterrupted && current() &&
+            elapsed() in expected.startedMs until expected.deadlineMs
+        if (!live()) return null
+        val first = checkpoint()
+        if (!Recovery.current(first, expected.generation) || !live()) return null
+        val point = read(first) ?: return null
+        if (point.owner !== expected.owner || point.networkEpoch != expected.networkEpoch ||
+            point.generation != expected.generation || !point.desiredOn || point.runningHash != expected.candidateHash ||
+            !live() || !Recovery.current(checkpoint(), expected.generation) || !live()) return null
+        return point
+    }
 
     fun exchange(request: LocalTrialPreflight.Request, attached: () -> Boolean): ByteArray? {
         LocalTrialPreflight.worker()
@@ -50,10 +72,13 @@ internal class RunningTrialDispatch private constructor(
         internal fun isolatedForTest(
             request: LocalTrialPreflight.Request, begin: () -> ITrialServiceCheck?,
             current: () -> Boolean, confirmed: () -> Boolean,
-            elapsed: () -> Long, pause: (Long) -> Unit,
+            elapsed: () -> Long, pause: (Long) -> Unit, latestStartMs: Long? = null,
         ): RunningTrialDispatch {
             require(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish"))
-            return RunningTrialDispatch(request, { begin() }, current, confirmed, elapsed, pause)
+            return RunningTrialDispatch(request, { now ->
+                if (latestStartMs != null && !TrialServiceHost.validWindow(now, request.deadlineMs, latestStartMs)) null
+                else begin()
+            }, current, confirmed, elapsed, pause)
         }
     }
 }

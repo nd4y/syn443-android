@@ -159,9 +159,18 @@ class TunnelService : VpnService() {
     }
 
     internal fun localTrialPoint(
-        controller: LocalTrialServiceRun.Controller, deadlineMs: Long,
+        controller: LocalTrialServiceRun.Controller, deadlineMs: Long, prepaid: RunningTrialDispatch? = null,
     ): LocalTrialServiceView.Point<io.syn443.host.NativeDispatchOwner.DispatchReceipt>? {
         if (!trialWorker() || !controller.attached()) return null
+        // Only a prepaid running check holds the exact handler-issued path
+        // and host fence. Use its live veto around volatile observations so
+        // two main-queue waits cannot consume the one-second start grant.
+        prepaid?.controllerPoint({ store.checkpoint() }) { state ->
+            val owner = dispatchReceipt
+            if (owner == null || localRouteSession || owner.generation != controller.generation ||
+                !dispatchOwner.current(owner, controller.generation) || !controller.attached()) null
+            else LocalTrialServiceView.Point(state.generation, epoch, state.desiredOn, owner, runningConfigHash)
+        }?.let { return it }
         val checkpoint = store.checkpoint()
         val point = LocalTrialControllerCall.sample(handler, deadlineMs, controller::attached) {
             val receipt = dispatchReceipt
@@ -2403,7 +2412,8 @@ class TunnelService : VpnService() {
                 TrialStep.TEMPORARY -> {
                     val run = checkNotNull(temporary)
                     owner.progress?.advance(LocalTrialProgress.State.CHECKING_ROUTE)
-                    launch({ session.checkRunning(receipt, this@TunnelService, run::live) }) { passed ->
+                    if (run.session !== session || run.controller !== owner) { abort(); return }
+                    launch({ LocalTrialSession.checkRunning(receipt, run) }) { passed ->
                         if (!passed || !run.live() || !livePath()) retire(false)
                         else {
                             owner.progress?.advance(LocalTrialProgress.State.ROUTE_VERIFIED)
