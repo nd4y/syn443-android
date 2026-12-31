@@ -9,7 +9,7 @@ import struct
 APP = "io/syn443/android/"
 HOST = APP + "vpn/EngineHostService"
 UI = {APP + name for name in ("MainActivity", "admin/AdminActivity", "vpn/EngineConfig", "vpn/TunnelService")}
-DEBUG = {APP + name for name in ("HostProbeService", "EarlyEngineProbeService")}
+DEBUG = {APP + name for name in ("HostProbeService", "EarlyEngineProbeService", "TrialFixtureVpnService")}
 CORE = {
     "decision": "decision/Decision",
     "host-lifecycle": "host/HostFence",

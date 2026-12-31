@@ -18,6 +18,7 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import io.syn443.android.vpn.EngineConfig
 import io.syn443.android.vpn.EngineHostService
 import io.syn443.android.vpn.IEngineHost
 import io.syn443.android.vpn.IPlatform
@@ -42,8 +43,8 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/** The disposable APK pair runs this class alone. No VpnService, packet
- * injection, socket protection, resolver or installed policy. */
+/** Disposable emulator only. Three descriptor cases use socket pairs.
+ * The fourth drives one debug VPN through two loopback proxy listeners. */
 class TrialEngineHostTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val engineName = "${context.packageName}:engine"
@@ -101,45 +102,52 @@ class TrialEngineHostTest {
             check(fixture.permit.matchesCandidate(fixture.candidate))
             // Bind and IPC time consume the original synthetic signed window.
             val signedUntil = captured + (fixture.permit.trialUntilMs - frame.upperMs)
-            val component = ComponentName(context, EngineHostService::class.java)
-            val attached = ArrayBlockingQueue<IBinder>(1)
-            val connection = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                    if (name == component) attached.offer(service)
-                }
-                override fun onServiceDisconnected(name: ComponentName) = Unit
-            }
-            val (remote, result) = try {
-                check(context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE))
-                try {
-                    val binder = checkNotNull(attached.poll(10_000, MILLISECONDS))
-                    check(binder !is Binder && binder.isBinderAlive)
-                    val service = checkNotNull(IEngineHost.Stub.asInterface(binder))
-                    val host = Remote(service, service.pid(), captured, signedUntil)
-                    requireRemoteOwner(host.pid)
-                    binder.linkToDeath(host.death, 0)
-                    host to work(host, fixture)
-                } finally {
-                    context.unbindService(connection)
-                }
+            val result = try {
+                withEngine(captured, signedUntil) { work(it, fixture) }
             } finally {
                 fixture.candidate.fill(0)
-            }
-            // An unclaimed bind exits on unbind. A committed trial must have
-            // died while still bound, before this cleanup can trigger teardown.
-            assertTrue(remote.died.await(10_000, MILLISECONDS))
-            assertFalse(remote.binder.isBinderAlive)
-            val until = SystemClock.elapsedRealtime() + 10_000
-            while (File("/proc/${remote.pid}").exists() || !NativeRetirement.released(context)) {
-                if (SystemClock.elapsedRealtime() >= until) fail("Previous trial process or identity is still held")
-                SystemClock.sleep(50)
             }
             afterExit(result, fixture)
         }
     }
 
-    /** No transport is admitted. A silent socket pair is deliberately not a TUN. */
-    private class Platform : IPlatform.Stub() {
+    /** Observe process death and release of the native identity before a new bind. */
+    private fun <T> withEngine(captured: Long, signedUntil: Long, work: (Remote) -> T): T {
+        check(NativeRetirement.released(context))
+        val component = ComponentName(context, EngineHostService::class.java)
+        val attached = ArrayBlockingQueue<IBinder>(1)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                if (name == component) attached.offer(service)
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        check(context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE))
+        val (remote, result) = try {
+            val binder = checkNotNull(attached.poll(10_000, MILLISECONDS))
+            check(binder !is Binder && binder.isBinderAlive)
+            val service = checkNotNull(IEngineHost.Stub.asInterface(binder))
+            val host = Remote(service, service.pid(), captured, signedUntil)
+            requireRemoteOwner(host.pid)
+            binder.linkToDeath(host.death, 0)
+            host to work(host)
+        } finally {
+            context.unbindService(connection)
+        }
+        // An unclaimed bind exits on unbind. Every committed exchange must
+        // also confirm death while still bound, before this cleanup runs.
+        assertTrue(remote.died.await(10_000, MILLISECONDS))
+        assertFalse(remote.binder.isBinderAlive)
+        val until = SystemClock.elapsedRealtime() + 10_000
+        while (File("/proc/${remote.pid}").exists() || !NativeRetirement.released(context)) {
+            if (SystemClock.elapsedRealtime() >= until) fail("Previous trial process or identity is still held")
+            SystemClock.sleep(50)
+        }
+        return result
+    }
+
+    /** Socket-pair cases reject every socket. Only the exact TUN owner can protect one. */
+    private class Platform(private val tun: TrialFixtureTun? = null, private val pid: Int = -1) : IPlatform.Stub() {
         val token = UUID.randomUUID().toString()
         private val events = ArrayBlockingQueue<Int>(1)
         private val unexpected = AtomicBoolean()
@@ -169,7 +177,13 @@ class TrialEngineHostTest {
         }
 
         private fun deny() = unexpected.set(true)
-        override fun protect(fd: ParcelFileDescriptor, session: String): Boolean = fd.use { deny(); false }
+        override fun protect(fd: ParcelFileDescriptor, session: String): Boolean = fd.use {
+            val current = tun
+            val accepted = current != null && Binder.getCallingUid() == Process.myUid() &&
+                Binder.getCallingPid() == pid && session == token && !stopping.get() && current.protect(it.fd)
+            if (!accepted) deny()
+            accepted
+        }
         override fun exchangeDNS(query: ByteArray, session: String): ByteArray { deny(); return byteArrayOf() }
         override fun physicalInterfaces(session: String): String { deny(); return "" }
         override fun claimPeerStart(session: String, latestStartMs: Long): Boolean { deny(); return false }
@@ -323,6 +337,132 @@ class TrialEngineHostTest {
         assertEquals(Result.PASSED, session.complete(batch, booleanArrayOf(true, true)))
         assertEquals(Phase.RESTORED, session.phase)
         f.assertClosed()
+    }
+
+    /** Every step has a new remote owner. The VPN and the reference descriptor
+     * stay live throughout. No synthetic engine outcome can substitute for READY. */
+    private fun routedHop(
+        remote: Remote, f: LocalTrialSessionTest.Fixture, endpoints: TrialFixtureProxies,
+        tun: TrialFixtureTun, candidate: LocalTrialCandidate<LocalTrialSessionTest.Owner>?,
+        verified: () -> Unit,
+    ) {
+        val loopback = checkNotNull(NetworkInterface.getByName("lo"))
+        check(loopback.isLoopback && loopback.index > 0 && tun.current())
+        val callback = Platform(tun, remote.pid)
+        val deadline = if (candidate == null) f.service.leaseDeadline else remote.signedUntil
+        check(SystemClock.elapsedRealtime() < deadline)
+        ParcelFileDescriptor.dup(tun.descriptor.fileDescriptor).use { send ->
+            if (candidate == null) {
+                val config = EngineConfig.render(f.service.engine, context.noBackupFilesDir)
+                remote.service.start(send, config, "", callback.token, loopback.name, loopback.index,
+                    deadline, f.original.generation, f.epoch, false, callback)
+            } else {
+                checkNotNull(candidate.prepare(f.testing)).use { start ->
+                    assertEquals(deadline, start.deadlineMs)
+                    var delivered: ByteArray? = null
+                    check(start.send(f.testing, SystemClock.elapsedRealtime()) { bytes ->
+                        assertArrayEquals(f.candidate, bytes)
+                        delivered = bytes
+                        remote.service.startTrial(send, bytes, f.permit.candidateContentHash, callback.token,
+                            loopback.name, loopback.index, deadline, f.testing.generation, f.epoch, callback)
+                    })
+                    check(checkNotNull(delivered).all { it == 0.toByte() })
+                    assertFalse(start.send(f.testing, SystemClock.elapsedRealtime()) { fail("Repeated TUN delivery") })
+                }
+            }
+        }
+        assertEquals(EngineHostService.READY, callback.outcome())
+        requireRemoteOwner(remote.pid)
+        requireEngineLock()
+        check(!NativeRetirement.released(context) && tun.current())
+        endpoints.verify(tun.network, candidate = candidate != null)
+        check(remote.binder.isBinderAlive && tun.current() && SystemClock.elapsedRealtime() < deadline)
+        callback.assertQuiet()
+        verified()
+        callback.stop(remote.service)
+        assertTrue(remote.died.await(NativeBindGuard.STOP_GRACE_MS, MILLISECONDS))
+        assertFalse(remote.binder.isBinderAlive)
+        assertTrue(remote.exitMs.get() in remote.captured until deadline)
+        callback.assertQuiet()
+        check(tun.current())
+    }
+
+    private fun roundTrip(tun: TrialFixtureTun, endpoints: TrialFixtureProxies, f: LocalTrialSessionTest.Fixture) {
+        val captured = SystemClock.elapsedRealtime()
+        val signedUntil = captured + (f.permit.trialUntilMs - f.fresh().upperMs)
+        f.clockOffset = f.elapsed - captured
+        f.service.leaseDeadline -= f.clockOffset
+        val pids = mutableSetOf<Int>()
+        fun hop(candidate: LocalTrialCandidate<LocalTrialSessionTest.Owner>? = null, verified: () -> Unit) {
+            check(tun.current())
+            withEngine(captured, signedUntil) { remote ->
+                check(pids.add(remote.pid))
+                routedHop(remote, f, endpoints, tun, candidate, verified)
+            }
+            check(tun.current() && NativeRetirement.released(context))
+            f.owner = null
+        }
+        lateinit var session: LocalTrialSession<LocalTrialSessionTest.Owner>
+        var handoff: LocalTrialCandidate<LocalTrialSessionTest.Owner>? = null
+        try {
+            hop {
+                // Review and the synthetic signed preflight happen with A still
+                // holding the live TUN. Binding and initial traffic spend time.
+                session = checkNotNull(LocalTrialSession.review(f.journal(), f.permit, f.candidate) {
+                    f.elapsed = SystemClock.elapsedRealtime()
+                    f.fresh()
+                })
+                assertEquals(signedUntil, session.trialWindow.trialDeadlineMs)
+                handoff = checkNotNull(LocalTrialCandidate.claim(session, f.proof(session), f.candidate, true) {
+                    f.desired && tun.current() && SystemClock.elapsedRealtime() < signedUntil
+                })
+                assertEquals(Record.CANDIDATE_CLAIMED, f.journal().read()?.record)
+                assertFalse(session.claimRestore())
+            }
+            assertEquals(LocalTrialExit.Next.CANDIDATE, LocalTrialExit.after(session, f.original,
+                original = true, dispatched = false, fenced = true, exited = true, released = true))
+            f.owner = f.testing
+            hop(checkNotNull(handoff)) {
+                // A TCP round trip through B is not a management proof.
+                assertFalse(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
+                assertTrue(session.report(f.testing, Report.MANAGEMENT_LOST))
+                f.binding = null
+                assertEquals(LocalTrialExit.Next.BLOCK, LocalTrialExit.after(session, f.testing,
+                    original = false, dispatched = true, fenced = true, exited = false, released = false))
+                assertFalse(session.claimRestore())
+            }
+            assertEquals(LocalTrialExit.Next.RESTORE, LocalTrialExit.after(session, f.testing,
+                original = false, dispatched = true, fenced = true, exited = true, released = true))
+            assertTrue(session.claimRestore())
+            assertFalse(session.claimRestore())
+            assertEquals(Record.RESTORE_CLAIMED, f.journal().read()?.record)
+            f.owner = f.restored
+            assertTrue(session.dispatchBaseline(f.restored))
+            hop {
+                val batch = checkNotNull(session.ready(f.restored))
+                // The fixture cannot satisfy the two signed HTTPS health checks.
+                // Keep the real data-plane observation separate from controller status.
+                assertEquals(Result.UNVERIFIED, session.complete(batch, null))
+                assertEquals(Phase.UNVERIFIED, session.phase)
+                f.assertClosed()
+            }
+            endpoints.requireComplete()
+            assertEquals(3, pids.size)
+        } finally {
+            handoff?.close()
+            f.candidate.fill(0)
+        }
+    }
+
+    @Test fun oneTunCarriesSignedBaselineCandidateAndRestoredBaseline() {
+        requireDisposableHost()
+        TrialFixtureProxies().use { endpoints ->
+            TrialFixtureTun.open(context).use { tun ->
+                LocalTrialSessionTest.Fixture(baselinePort = endpoints.baselinePort,
+                    candidatePort = endpoints.candidatePort).use { f -> roundTrip(tun, endpoints, f) }
+            }
+        }
+        requireDisposableHost()
     }
 
     @Test fun signedTrialHostCannotOutliveItsOriginalBootDeadline() = isolated { remote, fixture ->

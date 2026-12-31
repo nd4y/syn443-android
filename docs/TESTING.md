@@ -2228,8 +2228,8 @@ These tests do not switch a physical device to a trial policy.
 
 Immediately before the lifecycle tests, the disposable emulator runs
 TrialEngineHostTest alone. Its 90-second trial_host phase must account for
-three methods. Only this invocation receives the syn443CiTrialHost marker.
-A silent socket pair replaces the TUN. Invalid requests must close
+four methods. Only this invocation receives the syn443CiTrialHost marker.
+The first three use silent socket pairs. Invalid requests must close
 descriptors without consuming a host. The next test holds a remote Binder
 and a descriptor open while it attempts a duplicate start and two lease
 changes. It checks for the same process and identity lock before the
@@ -2240,6 +2240,22 @@ restore claim, then rejects a second claim from an older read. Its initial
 owner, management failure and baseline check results are synthetic.
 The test requires no active VPN. It proves neither successful packet
 delivery nor the reason Android assigned to the process death.
+
+The fourth test keeps one Android VPN interface and three successive
+processes. Only the debug APK includes a private, same-UID fixture service.
+The release APK must have the single TunnelService declaration. The debug
+manifest check requires the exact additional service without an intent filter
+or an exported entry point. The fixture refuses to take over another VPN.
+
+Each process receives a duplicate of the same descriptor. An application-only
+/32 targets one documentation address. Two independent loopback proxy ports
+are chosen before signing. With each owner READY, a fresh TCP challenge must
+return from the expected listener in order A, B, A. The test verifies the
+network and interface throughout, checks Binder death, PID disappearance and
+identity release before rebinding and rejects a second restore claim. The
+management loss is injected. Since this test cannot provide the two signed
+HTTPS checks, the final controller status must remain UNVERIFIED even after
+the third TCP delivery.
 
 Both native streams also require 14 trial runtime checks. They use the
 same signed candidate shape as the Android renderer, construct an SDK

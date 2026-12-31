@@ -38,9 +38,19 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 /** Real ES256 signatures with separate in-memory trust and policy keys. */
-internal class TrialService(private val created: Long, adminOrigin: String, panelOrigin: String) {
+internal class TrialService(private val created: Long, adminOrigin: String, panelOrigin: String, baselinePort: Int? = null) {
     companion object {
         const val API = "https://api.example.invalid"
+
+        internal fun proxyEngine(port: Int?): String {
+            val server = if (port == null) "proxy.example.invalid" else "127.0.0.1"
+            val target = port ?: 443
+            require(target in 1..65535)
+            return """{"dns":{"final":"syn443_dns_system","rules":[],"servers":[{"tag":"syn443_dns_system","type":"local"}],""" +
+                """"strategy":"prefer_ipv4"},"outbounds":[{"type":"direct","tag":"direct"},""" +
+                """{"server":"$server","server_port":$target,"tag":"proxy","type":"http"}],""" +
+                """"route":{"final":"proxy","rules":[{"action":"reject","method":"drop","network":["udp"]}]}}"""
+        }
 
         private fun key() = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -75,7 +85,8 @@ internal class TrialService(private val created: Long, adminOrigin: String, pane
     var floor = BootstrapTrust.descriptor(manifest, anchor, ServiceFloor(), created / 1000).second
     val bootstrap = Bootstrap(descriptor.serviceId, descriptor.issuer, descriptor.clientId, descriptor.apiOrigin,
         roots, controlPanelOrigin = descriptor.controlPanelOrigin)
-    val engine = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+    val engine = if (baselinePort == null) """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+        else proxyEngine(baselinePort)
     private val payload = Payload(2, 7, 3, 1, "fixture-device", "syn443-device",
         created - 1_000, created - 1_000, created + 60_000, created + 120_000,
         listOf("engine-config.v1", "tun.lease.v1", "policy.keybound.v2"), Policy.BASELINE_ALGORITHM,
