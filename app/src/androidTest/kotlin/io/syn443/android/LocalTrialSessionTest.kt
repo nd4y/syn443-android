@@ -534,9 +534,27 @@ class LocalTrialSessionTest {
         Fixture().use { f ->
             val session = f.start()
             f.desired = false
+            assertFalse(session.report(f.testing.copy(), Report.MANAGEMENT_REACHABLE))
+            assertEquals(Phase.TESTING, session.phase)
             assertFalse(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
             assertEquals(Phase.STOPPED, session.phase)
             f.assertClosed()
+        }
+        Fixture().use { f ->
+            val session = f.start()
+            assertFalse(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
+            assertEquals(Phase.TESTING, session.phase)
+            f.elapsed = TRIAL_END
+            assertFalse(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
+            assertEquals(Phase.RETIRING, session.phase)
+            assertEquals(End.DEADLINE, session.end)
+        }
+        Fixture().use { f ->
+            val session = f.start()
+            f.epoch++
+            assertFalse(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
+            assertEquals(Phase.RETIRING, session.phase)
+            assertEquals(End.NETWORK_CHANGED, session.end)
         }
     }
 }
