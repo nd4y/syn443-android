@@ -108,7 +108,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		entry, overlay,
 		{"type": "selector", "tag": "inner", "outbounds": []string{"mesh"}},
 		{"type": "selector", "tag": "outer", "outbounds": []string{"inner"}},
-	}, hostedManagedNetwork(t, peerDNS, endpoints[0].Addr()), dnsProtector{exchange: peerDNS.physical})
+	}, hostedManagedNetwork(t, peerDNS, endpoints[0].Addr(), root), dnsProtector{exchange: peerDNS.physical})
 	mesh, ok := box.Outbound().Outbound("mesh")
 	if !ok {
 		t.Fatal("registered NetBird outbound missing")
@@ -194,7 +194,8 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
 		}
 		peerDNS.verifyAfterCut(t, ctx, boxCtx, endpoints[0].Addr())
-		if !routed.counts(root, 6) || hostedDeliveryCount(root, 10) != 3 ||
+		routed.requireNumericCut(t, ctx, boxCtx, root, peerDNS)
+		if !routed.counts(root, hostedRouteCount) || !hostedResolutionComplete(root) ||
 			hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 {
 			t.Fatal("managed route changed after VLESS closed")
 		}
@@ -271,7 +272,7 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		if hostedDeliveryCount(root, 1) != 1 || hostedDeliveryCount(root, 2) != 2 ||
 			!hostedProbe(ctx, direct, endpoints[0], 1) ||
 			hostedDeliveryCount(root, 1) != 2 || hostedDeliveryCount(root, 2) != 2 ||
-			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, 6) || hostedDeliveryCount(root, 10) != 3 ||
+			!ready() || ingress.forwarded.Load() != drained || !routed.counts(root, hostedRouteCount) || !hostedResolutionComplete(root) ||
 			peerDNS.controls.Load() != 1 || peerDNS.unexpected.Load() != 0 {
 			t.Fatal("managed restart did not prove one fresh delivery with VLESS closed")
 		}
@@ -432,7 +433,10 @@ func runHostedReceiver(t *testing.T, role string) {
 		pairs = append(pairs, hostedRouted)
 	}
 	if role == "managed-router-peer" {
-		pairs = append(pairs, hostedNamed, hostedNumericPair)
+		pairs = append(pairs, hostedNamed)
+		for i := range hostedResolvers {
+			pairs = append(pairs, hostedNumericPair(i))
+		}
 	}
 	for _, pair := range pairs {
 		// Independent endpoints on the same assigned SDK peer. Publish ready
@@ -472,16 +476,50 @@ func runHostedReceiver(t *testing.T, role string) {
 		})
 	}
 	if role == "managed-router-peer" {
-		listener, err := peer.ListenTCP(":" + strconv.Itoa(hostedNumericPort))
-		if err != nil {
-			t.Fatal("cannot open userspace overlay listener")
-		}
-		defer listener.Close()
-		_, port, err := net.SplitHostPort(listener.Addr().String())
-		if err != nil || port != strconv.Itoa(hostedNumericPort) || ready.Name == "" {
+		if ready.Name == "" {
 			t.Fatal("invalid managed peer route")
 		}
-		go serveHostedNumericDNS(listener, ready.Name, overlayAddress)
+		cert, _, identity := wireTLS(t)
+		// Only the synthetic certificate crosses the process boundary.
+		writeHostedPrivate(t, "resolver.crt", []byte(cert))
+		for i, protocol := range hostedResolvers {
+			port := hostedResolverPort(i)
+			reply := hostedResolverReply(i, ready.Name, overlayAddress)
+			switch protocol {
+			case "tcp", "tls", "https":
+				listener, err := peer.ListenTCP(":" + strconv.Itoa(port))
+				if err != nil {
+					t.Fatal("cannot open userspace overlay listener")
+				}
+				defer listener.Close()
+				_, bound, err := net.SplitHostPort(listener.Addr().String())
+				if err != nil || bound != strconv.Itoa(port) {
+					t.Fatal("invalid managed peer route")
+				}
+				if protocol == "tcp" {
+					go serveHostedNumericTCP(listener, reply)
+				} else {
+					startHostedEncryptedTCP(t, protocol, listener, identity, reply)
+				}
+			case "udp", "quic", "h3":
+				socket, err := peer.ListenUDP(":" + strconv.Itoa(port))
+				if err != nil {
+					t.Fatal("cannot open userspace overlay UDP listener")
+				}
+				defer socket.Close()
+				bound, ok := socket.LocalAddr().(*net.UDPAddr)
+				if !ok || bound == nil || bound.Port != port {
+					t.Fatal("invalid userspace overlay UDP listener")
+				}
+				if protocol == "udp" {
+					go serveHostedNumericUDP(socket, reply)
+				} else {
+					startHostedEncryptedUDP(t, protocol, socket, identity, reply)
+				}
+			default:
+				t.Fatal("invalid managed peer route")
+			}
+		}
 	}
 	raw, err := json.Marshal(ready)
 	if err != nil {
@@ -505,7 +543,7 @@ func hostedEcho(listener net.Listener, label byte) {
 			deliveries++
 			path := "endpoint." + strconv.Itoa(int(label)) + ".deliveries"
 			if os.WriteFile(path, []byte(strconv.Itoa(deliveries)), 0o600) == nil &&
-				(label != hostedNumericPair.tcpID || hostedNumericSender(conn.RemoteAddr())) {
+				(label < hostedNumericPair(0).tcpID || hostedNumericSender(conn.RemoteAddr())) {
 				_, _ = conn.Write(append([]byte{label}, nonce[:]...))
 			}
 		}

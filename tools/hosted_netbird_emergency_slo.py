@@ -9,8 +9,10 @@ from recovery_slo import ROOT, unique_fields, write
 
 PACKAGE = "io.syn443/netbird-hosted"
 TEST = "TestHostedNetBirdEmergencyRelay"
+DNS_CASES = tuple(TEST + "/managed_peer_dns/resolver_" + name
+                  for name in ("tcp", "udp", "tls", "https", "quic", "h3"))
 CASES = (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
-         TEST + "/managed_peer_dns", TEST + "/closed_vless_no_direct_fallback",
+         *DNS_CASES, TEST + "/managed_peer_dns", TEST + "/closed_vless_no_direct_fallback",
          TEST + "/managed_identity_restart_without_key", TEST)
 SETUP_TIMEOUT_REASONS = {
     "local management did not return a server key over TLS",
@@ -37,6 +39,7 @@ REASONS = SETUP_TIMEOUT_REASONS | {
     "managed numeric DNS assignment mismatch",
     "managed numeric DNS withdrawal did not stop routing",
     "managed numeric DNS route changed delivery counts",
+    "managed numeric DNS cut was not verified",
     "invalid managed peer route",
     "managed router did not reject another assigned address",
     "managed TCP route did not reach the assigned peer over VLESS",

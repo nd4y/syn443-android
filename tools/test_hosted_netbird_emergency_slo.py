@@ -48,19 +48,27 @@ class HostedNetBirdEmergencySloTest(unittest.TestCase):
 
     def test_peer_dns_is_mandatory_between_delivery_and_vless_cut(self):
         dns = TEST + "/managed_peer_dns"
-        self.assertEqual(CASES[1:4], (TEST + "/second_overlay_endpoint", dns,
-                                      TEST + "/closed_vless_no_direct_fallback"))
+        protocols = ("tcp", "udp", "tls", "https", "quic", "h3")
+        numeric = tuple(dns + "/resolver_" + name for name in protocols)
+        self.assertEqual(CASES, (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
+                                 *numeric, dns, TEST + "/closed_vless_no_direct_fallback",
+                                 TEST + "/managed_identity_restart_without_key", TEST))
         expected = [result(case) for case in CASES]
         timing = [marker("start"), marker("measured 5000")]
-        for variant in ([], [result(dns, "fail")], [result(dns, "skip")],
-                        [result(dns)] * 2, [result(dns).replace("netbird-hosted", "other")]):
-            report, _, _ = summarize([*timing, *expected[:2], *variant, *expected[3:]], 0)
-            self.assertFalse(report["fixturePassed"])
-            self.assertIsNone(report["p95Ms"])
-        expected[2], expected[3] = expected[3], expected[2]
-        report, _, _ = summarize([*timing, *expected], 0)
-        self.assertFalse(report["fixturePassed"])
-        self.assertIsNone(report["p95Ms"])
+        for case in (*numeric, dns):
+            with self.subTest(case=case):
+                pos = CASES.index(case)
+                for variant in ([], [result(case, "fail")], [result(case, "skip")],
+                                [result(case)] * 2, [result(case).replace("netbird-hosted", "other")]):
+                    rows = [*expected[:pos], *variant, *expected[pos + 1:]]
+                    report, _, _ = summarize([*timing, *rows], 0)
+                    self.assertFalse(report["fixturePassed"])
+                    self.assertIsNone(report["p95Ms"])
+                swapped = list(expected)
+                swapped[pos], swapped[pos + 1] = swapped[pos + 1], swapped[pos]
+                report, _, _ = summarize([*timing, *swapped], 0)
+                self.assertFalse(report["fixturePassed"])
+                self.assertIsNone(report["p95Ms"])
 
     def test_peer_dns_failures_expose_only_explicit_categories(self):
         for category in (
@@ -69,6 +77,7 @@ class HostedNetBirdEmergencySloTest(unittest.TestCase):
             'managed numeric DNS assignment mismatch',
             'managed numeric DNS withdrawal did not stop routing',
             'managed numeric DNS route changed delivery counts',
+            'managed numeric DNS cut was not verified',
         ):
             message = json.dumps({"Action": "output", "Test": CASES[2],
                                   "Output": category + ", opaque input"})
