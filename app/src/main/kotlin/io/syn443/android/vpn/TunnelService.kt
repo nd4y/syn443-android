@@ -2463,7 +2463,7 @@ class TunnelService : VpnService() {
             check(healthJob == null && step == TrialStep.RESTORING && samePath())
             step = TrialStep.CHECKING
             owner.progress?.advance(LocalTrialProgress.State.CHECKING_BASELINE)
-            val job = PolicyChecks(synthetic = false, retryClosedHandshake = true)
+            val job = PolicyChecks.forPolicyDecision(synthetic = false, retryClosedHandshake = true)
             healthJob = job
             val accepted = RequiredProbeDispatch.submit(LoginController.get(this@TunnelService).admission, checks) {
                 val began = SystemClock.elapsedRealtime()
@@ -3971,7 +3971,11 @@ class TunnelService : VpnService() {
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         finalTcpRecheck.resetSeries()
         if (internetHealthy) { healthJob?.cancel(); healthJob = null }
-        val job = PolicyChecks(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")); policyJob = job
+        val job = PolicyChecks.forPolicyDecision(
+            synthetic = io.syn443.android.BuildConfig.DEBUG &&
+                android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth"),
+        )
+        policyJob = job
         val generation = store.checkpoint().generation; val activation = d.journal.activationGeneration
         val currentEpoch = epoch; val session = token
         val accepted = RequiredProbeDispatch.submit(LoginController.get(this).admission, policyWorker) {

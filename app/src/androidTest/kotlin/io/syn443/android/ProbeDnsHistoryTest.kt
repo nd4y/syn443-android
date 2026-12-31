@@ -2,6 +2,7 @@ package io.syn443.android
 
 import io.syn443.android.vpn.PhysicalPathContinuity
 import io.syn443.android.vpn.PhysicalPathToken
+import io.syn443.android.vpn.PolicyChecks
 import io.syn443.android.vpn.ProbeDnsHistory
 import io.syn443.health.Batch as ProbeResult
 import io.syn443.health.CheckObservation
@@ -53,6 +54,32 @@ class ProbeDnsHistoryTest {
         check(cell, refresh = true)
         check(cell.copy(validated = false), refresh = false)
         check(wifi, refresh = true)
+    }
+
+    @Test fun handoverDnsDecisionDoesNotConsumeConcurrentRefresh() {
+        val history = ProbeDnsHistory()
+        history.answer(history.batch(PhysicalPathToken()))
+        val replacement = PhysicalPathToken()
+        val pending = history.batch(replacement)
+        history.admitted(pending)
+        assertTrue(pending.refresh)
+        val activation = PolicyChecks.forPolicyDecision(synthetic = false)
+        val restore = PolicyChecks.forPolicyDecision(synthetic = false, retryClosedHandshake = true)
+        val simulated = PolicyChecks.forPolicyDecision(synthetic = true)
+        try {
+            assertTrue(activation.refreshesDns)
+            assertTrue(restore.refreshesDns)
+            assertFalse(simulated.refreshesDns)
+            assertTrue(history.batch(replacement).refresh)
+            history.completed(pending, success)
+            assertFalse(history.batch(replacement).refresh)
+            assertTrue(activation.refreshesDns)
+            assertTrue(restore.refreshesDns)
+        } finally {
+            activation.cancel()
+            restore.cancel()
+            simulated.cancel()
+        }
     }
 
     @Test fun handoverDnsRejectedBatchesLeaveLastAdmittedPathIntact() {

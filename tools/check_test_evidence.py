@@ -2305,6 +2305,7 @@ HANDOVER_CONFIRMATION_REQUIRED = {
     "emulator": [
         ("io.syn443.android.HealthChecksTest", "androidDnsHandoverRefreshReplacesStaleAnswerWithoutDisablingCacheWrites"),
         ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsRefreshesOncePerTransportChangeDespiteStableHandle"),
+        ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsDecisionDoesNotConsumeConcurrentRefresh"),
         ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsRejectedBatchesLeaveLastAdmittedPathIntact"),
         ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsCancelledRefreshSurvivesLateCompletionOnSamePath"),
         ("io.syn443.android.ProbeDnsHistoryTest", "handoverDnsIgnoresUnsupervisedAndMissingPaths"),

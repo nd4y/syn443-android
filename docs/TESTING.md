@@ -675,12 +675,14 @@ A second Wi-Fi connection that takes over during status confirmation can no
 longer inherit the first connection's HTTPS latency. A change to the routing
 table must preserve coverage of the actual remote address.
 
-The Android handover gate requires twelve named outcomes. Seven cover DNS
+The Android handover gate requires thirteen named outcomes. Eight cover DNS
 freshness. On the same VPN interface a physical path change or a new policy
 causes the next mandatory batch to bypass the platform DNS lookup cache.
 The resolver still uses the VPN and permits normal cache writes. Admission
 failure, cancellation, a failed lookup or a stale callback cannot clear an
 outstanding refresh. A later TLS failure still confirms that DNS completed.
+Activation and local restoration must also make a fresh DNS lookup per
+independent decision. Neither can consume an in-flight handover refresh.
 Ordinary probes and validation-only updates keep their previous behavior.
 The tests use synthetic links and an injected DNS callback. They verify flag
 selection and state ownership without measuring radio or resolver latency.

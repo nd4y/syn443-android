@@ -40,8 +40,8 @@ internal class AndroidProbeResolver(
             if (!cancel.isCanceled && reply.compareAndSet(null, result)) done.countDown()
         }
         try {
-            // Keep the VPN resolver and normal cache writes. Only the first
-            // confirmed mandatory batch on the new path bypasses old answers.
+            // Keep the VPN resolver and normal cache writes. A new path and
+            // independent policy decisions must not reuse old answers.
             val flags = if (freshDns) DnsResolver.FLAG_NO_CACHE_LOOKUP else DnsResolver.FLAG_EMPTY
             query(host, flags, cancel, object : Answer {
                 override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
