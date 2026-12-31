@@ -9,8 +9,10 @@ from recovery_slo import ROOT, unique_fields, write
 
 PACKAGE = "io.syn443/netbird-hosted"
 TEST = "TestHostedNetBirdEmergencyRelay"
+DNS_CASES = tuple(TEST + "/managed_peer_dns/resolver_" + name
+                  for name in ("tcp", "udp", "tls", "https", "quic", "h3"))
 CASES = (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
-         TEST + "/managed_peer_dns", TEST + "/closed_vless_no_direct_fallback",
+         *DNS_CASES, TEST + "/managed_peer_dns", TEST + "/closed_vless_no_direct_fallback",
          TEST + "/managed_identity_restart_without_key", TEST)
 SETUP_TIMEOUT_REASONS = {
     "local management did not return a server key over TLS",
@@ -34,9 +36,31 @@ REASONS = SETUP_TIMEOUT_REASONS | {
     "managed DNS peer identity did not match",
     "managed DNS transport unavailable",
     "managed numeric DNS exchange failed",
+    "numeric DNS deadline",
+    "numeric DNS packet too large",
+    "numeric DNS certificate error",
+    "numeric DNS transport timeout",
+    "numeric DNS socket error",
+    "numeric DNS transport error",
+    "numeric DNS response identity",
+    "numeric DNS response rejected",
+    "numeric DNS peer counts",
+    "numeric DNS inactive carrier",
+    "numeric DNS network changed",
+    "overlay QUIC datagram limit",
+    "overlay QUIC reply before hello",
+    "overlay QUIC invalid TLS identity",
+    "overlay QUIC stream accepted",
+    "overlay QUIC response written",
+    "overlay QUIC accepted TLS",
+    "overlay QUIC sent datagram",
+    "overlay QUIC received hello",
+    "overlay QUIC received datagram",
+    "overlay QUIC no datagram",
     "managed numeric DNS assignment mismatch",
     "managed numeric DNS withdrawal did not stop routing",
     "managed numeric DNS route changed delivery counts",
+    "managed numeric DNS cut was not verified",
     "invalid managed peer route",
     "managed router did not reject another assigned address",
     "managed TCP route did not reach the assigned peer over VLESS",

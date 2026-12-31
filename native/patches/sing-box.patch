@@ -8634,3 +8634,110 @@ index 0000000..b80bf0a
 +	}
 +	return ctx, flow.Reply
 +}
+diff --git a/dns/transport/quic/quic.go b/dns/transport/quic/quic.go
+--- a/dns/transport/quic/quic.go
++++ b/dns/transport/quic/quic.go
+@@ -30,12 +30,42 @@
+ 	dns.RegisterTransport[option.RemoteTLSDNSServerOptions](registry, C.DNSTypeQUIC, NewQUIC)
+ }
+
++type minimumDatagramsKey struct{}
++
++// WithMinimumDatagrams keeps the encrypted DNS transport within a
++// 1280-byte IP tunnel even when its socket cannot expose a path MTU.
++func WithMinimumDatagrams(ctx context.Context) context.Context {
++	return context.WithValue(ctx, minimumDatagramsKey{}, true)
++}
++
++func limitDatagrams(ctx context.Context) bool {
++	limited, _ := ctx.Value(minimumDatagramsKey{}).(bool)
++	return limited
++}
++
++// Keep all caller settings, including the HTTP/3 protocol parameters.
++// A transport may share its configuration across concurrent dials.
++func datagramConfig(config *quic.Config, limited bool) *quic.Config {
++	if !limited {
++		return config
++	}
++	if config == nil {
++		config = &quic.Config{}
++	} else {
++		config = config.Clone()
++	}
++	config.InitialPacketSize = 1200
++	config.DisablePathMTUDiscovery = true
++	return config
++}
++
+ type Transport struct {
+ 	dns.TransportAdapter
+
+ 	dialer     N.Dialer
+ 	serverAddr M.Socksaddr
+ 	tlsConfig  tls.Config
++	limited    bool
+
+ 	connection *transport.ConnPool[*quic.Conn]
+ }
+@@ -67,6 +97,7 @@
+ 		dialer:           transportDialer,
+ 		serverAddr:       serverAddr,
+ 		tlsConfig:        tlsConfig,
++		limited:          limitDatagrams(ctx),
+ 		connection: transport.NewConnPool(transport.ConnPoolOptions[*quic.Conn]{
+ 			Mode: transport.ConnPoolSingle,
+ 			IsAlive: func(conn *quic.Conn) bool {
+@@ -111,7 +142,7 @@
+ 				bufio.NewUnbindPacketConn(rawConn),
+ 				t.serverAddr.UDPAddr(),
+ 				t.tlsConfig,
+-				nil,
++				datagramConfig(nil, t.limited),
+ 			)
+ 			if err != nil {
+ 				rawConn.Close()
+@@ -144,6 +175,15 @@
+ 		return nil, E.Cause(err, "open stream")
+ 	}
+ 	defer stream.CancelRead(0)
++	if t.limited {
++		// ReadMessage has no context parameter. Do not retain a query
++		// on a stream after the caller has abandoned the old path.
++		stop := context.AfterFunc(ctx, func() {
++			stream.CancelRead(0)
++			stream.CancelWrite(0)
++		})
++		defer stop()
++	}
+ 	err = transport.WriteMessage(stream, 0, message)
+ 	if err != nil {
+ 		stream.Close()
+diff --git a/dns/transport/quic/http3.go b/dns/transport/quic/http3.go
+--- a/dns/transport/quic/http3.go
++++ b/dns/transport/quic/http3.go
+@@ -46,6 +46,7 @@
+ 	headers         http.Header
+ 	serverAddr      M.Socksaddr
+ 	tlsConfig       *tls.STDConfig
++	limited         bool
+ 	transportAccess sync.Mutex
+ 	transport       *http3.Transport
+ }
+@@ -109,6 +110,7 @@
+ 		headers:          headers,
+ 		serverAddr:       serverAddr,
+ 		tlsConfig:        stdConfig,
++		limited:          limitDatagrams(ctx),
+ 	}
+ 	t.transport = t.newTransport()
+ 	return t, nil
+@@ -121,7 +123,7 @@
+ 			if dialErr != nil {
+ 				return nil, dialErr
+ 			}
+-			quicConn, dialErr := quic.DialEarly(ctx, bufio.NewUnbindPacketConn(conn), conn.RemoteAddr(), tlsCfg, cfg)
++			quicConn, dialErr := quic.DialEarly(ctx, bufio.NewUnbindPacketConn(conn), conn.RemoteAddr(), tlsCfg, datagramConfig(cfg, t.limited))
+ 			if dialErr != nil {
+ 				conn.Close()
+ 				return nil, dialErr

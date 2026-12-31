@@ -2013,15 +2013,31 @@ rejects overflow and retains existing entries to prevent unintended fallback.
 The 13 module tests cover the table and real transport boundary under both
 standard and race builds.
 
-After the two SDK-routed deliveries, one synthetic TCP resolver inside the
-second peer receives three identical A queries over two nested selectors.
-It returns the peer address with a positive TTL, an empty successful answer
-and the address again. Each answer requires a fresh upstream receipt. The
-middle answer must prevent both TCP and UDP from falling back to the /32
-rule. The last must allow both transports to deliver two new challenges
-to different receivers. The physical DNS control count must stay fixed.
-The fixture still needs physical network overlap, live handover and retained
-application cache acceptance on Android.
+After the two SDK-routed deliveries, the receiver exposes six resolvers on
+its userspace interface. Each transport runs the same sequence behind two
+nested selectors. TCP, UDP, TLS, HTTPS, QUIC and HTTP/3 each receive three
+identical A queries. Every positive answer has a TTL. An empty successful
+answer in between must prevent TCP and UDP from falling back to the /32.
+After renewal each transport must deliver a new pair of challenges to its
+own two listeners. All 18 queries are counted on the receiving peer. The
+physical DNS control count must stay fixed.
+
+For numeric resolvers reached exclusively through a managed peer, DoQ
+and HTTP/3 use a 1200-byte QUIC Initial. The 1280-byte IP tunnel must
+also carry the IP and UDP headers. The receiving peer checks the first
+datagram and rejects any larger client datagram. Other paths retain the
+library defaults. Cancelling a managed DoQ request interrupts its stream
+without closing the shared connection or changing certificate checks.
+
+Four encrypted listeners share a disposable identity. Its private key
+stays inside the receiving process. Only this fixture trusts its public
+certificate. After closing the VLESS entry, the six questions must yield
+no successful answers, no fourth delivery and no physical fallback. Raw
+network records remain in the isolated container. The report requires all
+six named subtests in order before accepting the emergency timing sample.
+This measures DNS carried inside the overlay. Physical network overlap,
+live handover, provider trust and application cache survival still need
+acceptance on Android.
 
 The limit on operator rules is 128. A possible final drop is separate from
 that budget only for the precise unsupported network of the final transport.

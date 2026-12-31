@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -18,20 +19,34 @@ import (
 
 // The same assigned IP must match the explicit /32 while cold, then the
 // higher-priority assigned name after the TUN DNS answer. No reverse mapping.
-func hostedManagedNetwork(t *testing.T, dns *hostedPeerDNS, peer netip.Addr) map[string]any {
+func hostedManagedNetwork(t *testing.T, dns *hostedPeerDNS, peer netip.Addr, root string) map[string]any {
 	t.Helper()
 	if !peer.Is4() || !peer.IsGlobalUnicast() {
 		t.Fatal("invalid managed peer route")
 	}
 	network := dns.network()
 	settings := network["dns"].(map[string]any)
-	settings["servers"] = append(settings["servers"].([]any), map[string]any{
-		"type": "tcp", "tag": "numeric", "server": peer.String(), "server_port": hostedNumericPort, "detour": "outer",
-	})
+	cert, err := os.ReadFile(filepath.Join(root, "resolver.crt"))
+	if err != nil || len(cert) > 4096 || !strings.HasPrefix(string(cert), "-----BEGIN CERTIFICATE-----") {
+		t.Fatal("managed DNS transport unavailable")
+	}
+	servers := settings["servers"].([]any)
+	rules := make([]any, 0, len(hostedResolvers))
+	for i, protocol := range hostedResolvers {
+		tag := "numeric-" + protocol
+		server := map[string]any{"type": protocol, "tag": tag, "server": peer.String(), "server_port": hostedResolverPort(i), "detour": "outer"}
+		if protocol != "tcp" && protocol != "udp" {
+			server["tls"] = map[string]any{"enabled": true, "server_name": "wire.example.invalid", "certificate": []string{string(cert)}}
+		}
+		if protocol == "h3" || protocol == "https" {
+			server["path"] = "/dns-query"
+		}
+		servers = append(servers, server)
+		rules = append(rules, map[string]any{"inbound": []string{"tun-" + tag}, "domain": []string{dns.name}, "action": "route", "server": tag})
+	}
+	settings["servers"] = servers
 	// Preserve the SDK rule for the original TUN and the unassigned zone.
-	settings["rules"] = append([]any{map[string]any{
-		"inbound": []string{"tun-numeric"}, "domain": []string{dns.name}, "action": "route", "server": "numeric",
-	}}, settings["rules"].([]any)...)
+	settings["rules"] = append(rules, settings["rules"].([]any)...)
 	network["route"] = map[string]any{
 		"final": "exit",
 		"rules": []map[string]any{
@@ -51,7 +66,7 @@ type hostedManagedRoute struct {
 	mesh         adapter.Outbound
 	peer         netip.Addr
 	name         string
-	routed       [6]atomic.Int32 // TCP and UDP after /32, SDK name, then numeric DNS
+	routed       [hostedRouteCount]atomic.Int32 // TCP and UDP after /32, SDK name, then numeric DNS
 	wrong        atomic.Bool
 }
 
@@ -73,8 +88,12 @@ func (r *hostedManagedRoute) record(m adapter.InboundContext, rule adapter.Rule,
 	pair, domain, index := hostedRouted, "", 0
 	if rule == r.byName {
 		pair, domain, index = hostedNamed, r.name, 2
-		if int(m.Destination.Port) == hostedNumericPair.tcpPort || int(m.Destination.Port) == hostedNumericPair.udpPort {
-			pair, index = hostedNumericPair, 4
+		for i := range hostedResolvers {
+			candidate := hostedNumericPair(i)
+			if int(m.Destination.Port) == candidate.tcpPort || int(m.Destination.Port) == candidate.udpPort {
+				pair, index = candidate, 4+2*i
+				break
+			}
 		}
 	} else if rule != r.byIP {
 		r.wrong.Store(true)
@@ -113,7 +132,12 @@ func (r *hostedManagedRoute) counts(root string, completed int) bool {
 	if completed < 0 || completed > len(r.routed) || !deliveries(3, 0) {
 		return false
 	}
-	for index, id := range [...]int{4, 5, 6, 7, 8, 9} {
+	for index := range r.routed {
+		id := index + 4
+		if index >= 4 {
+			pair := hostedNumericPair((index - 4) / 2)
+			id = int(pair.tcpID) + index%2
+		}
 		var want int32
 		if index < completed {
 			want = 1
@@ -132,10 +156,17 @@ func (r *hostedManagedRoute) check(t *testing.T, ctx context.Context, root strin
 	case hostedRouted:
 	case hostedNamed:
 		completed, second, controls = 2, 2, 1
-	case hostedNumericPair:
-		completed, second, controls = 4, 2, 1
 	default:
-		t.Fatal("invalid managed peer route")
+		completed = -1
+		for i := range hostedResolvers {
+			if pair == hostedNumericPair(i) {
+				completed, second, controls = 4+2*i, 2, 1
+				break
+			}
+		}
+		if completed == -1 {
+			t.Fatal("invalid managed peer route")
+		}
 	}
 	if !sender.Is4() || !sender.IsGlobalUnicast() || sender == address || address != r.peer || !r.counts(root, completed) {
 		t.Fatal("invalid managed peer route")
