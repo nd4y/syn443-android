@@ -2261,10 +2261,13 @@
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ProbeDnsHistory.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/ProbeDnsHistoryTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ProbeDnsHistoryTest.kt",
+        "native/patches/sing-box.patch",
+        "native/bridge/selector_dns_boundary_test.go",
+        "native/build_engine.sh"
       ],
-      "implementationScope": "Android distinguishes platform-reported NXDOMAIN, SERVFAIL, REFUSED, NOERROR without addresses, other response codes, resolver errors and deadline expiry. The current Internet health result is scoped to its VPN generation, network and policy activation. Support export retains fixed counts. In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode. A retained VPN interface requests fresh DNS on the next mandatory batch after a physical path, generation, activation or engine configuration change. Ordinary periodic health checks keep normal caching.",
-      "remainingScope": "DNS cache ownership and in-flight requests across selector changes, production route timing and raw protocol metrics remain to be verified."
+      "implementationScope": "Android distinguishes platform-reported NXDOMAIN, SERVFAIL, REFUSED, NOERROR without addresses, other response codes, resolver errors and deadline expiry. The current Internet health result is scoped to its VPN generation, network and policy activation. Support export retains fixed counts. In optional local TLS mode an expired physical-network proof closes the direct projection across sleep. A new success cannot extend the original deadline of an outstanding physical DNS request. SSID-only import is a distinct compatibility mode. A retained VPN interface requests fresh DNS on the next mandatory batch after a physical path, generation, activation or engine configuration change. Ordinary periodic health checks keep normal caching. Detoured DNS tracks nested group revisions per protocol, retires obsolete pools and scopes pending work, cached answers and reverse mappings. Tests cover cold selection, late answers, stale lookups and unchanged direct paths.",
+      "remainingScope": "Physical route changes during real DNS traffic, production route timing and raw protocol metrics remain to be verified."
     },
     {
       "id": "ROUTE-05",
