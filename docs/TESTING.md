@@ -2406,6 +2406,15 @@ returns. Deterministic barriers cover the order, short writes and errors.
 EOF before the first write, a reset or an invalid disconnect still fails the
 attempt. Both half-closes and the original deadline remain mandatory.
 
+The standalone rejected upload carries bounded records from the emulator
+to its loopback peer. Android emits a terminal record only after reading
+the real local client's EOF. The peer validates the disconnect and sends
+its TCP FIN. Android drains the raw download through real EOF before
+half-closing the TCP upload. The peer must observe physical EOF with no
+trailing bytes. This keeps the two FINs ordered across the emulator.
+A reset, missing record, timeout or extra dial still fails the check.
+Neither the accepted exchange nor the TUN fixture uses these records.
+
 ## Lost session reply during chat
 
 The emulator drops a refresh response after the synthetic server rotates the

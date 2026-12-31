@@ -318,8 +318,11 @@ func attempt(listener *net.TCPListener, host ssh.Signer, pin, marker string) uin
 	}
 
 	if marker == "SYN2" {
-		authenticatePeer(c, host, pin, false, end, c.CloseWrite)
-		// Keep the half-closed socket until the existing extra-dial check ends.
+		upload := &refusalFrames{Conn: c}
+		authenticatePeer(upload, host, pin, false, end, c.CloseWrite)
+		if upload.finish() != nil || !time.Now().Before(end) {
+			fail("wrong_pin_eof")
+		}
 		checkQuiet(listener)
 		return 0
 	}
