@@ -88,6 +88,7 @@ func wireNetworkBoxWithResolver(t *testing.T, listeners, nodes []map[string]any,
 	if err = options.UnmarshalJSONContext(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
+	ctx = withManagedDNSOwners(ctx, options.Outbounds)
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		t.Fatal(err)

@@ -1987,7 +1987,14 @@ and receiver counter. Nothing can be delivered after VLESS closes or during
 keyless restart. Closing the old router must retire its address binding.
 The local router fixture applies the Android VPN override only on Android.
 
-Only the managed NetBird SDK DNS transport publishes this routing hint.
+Only the managed NetBird SDK DNS transport and numeric DNS resolvers
+whose entire detour ends at that same peer publish these routing hints.
+The bridge derives ownership from decoded, typed outbound options. A
+selector or URL test qualifies only if every possible member ends at that
+peer. Mixed groups, proxies with a mesh prefix and local imports keep their
+own DNS behavior. Six real transport constructors cover UDP, TCP, TLS,
+HTTPS, QUIC and HTTP/3. The 4 additional module and 5 bridge cases require
+both the normal and race results. Each runtime has a fresh map of owners.
 The table belongs to a single live owner and is shared by its aliases.
 It accepts one complete A or AAAA response with a bounded CNAME chain, and
 keeps the minimum TTL. Unknown IPs retain the normal policy lookup. An
@@ -1996,9 +2003,17 @@ that address arrives or the runtime ends. A new DNS generation, interface
 reset or owner retirement invalidates outstanding work. The bounded table
 rejects overflow and retains existing entries to prevent unintended fallback.
 The 13 module tests cover the table and real transport boundary under both
-standard and race builds. This fixture does not establish physical overlap
-behavior, mappings for external DNS servers detoured through a group or the
-behavior of applications caching an address across process death.
+standard and race builds.
+
+After the two SDK-routed deliveries, one synthetic TCP resolver inside the
+second peer receives three identical A queries over two nested selectors.
+It returns the peer address with a positive TTL, an empty successful answer
+and the address again. Each answer requires a fresh upstream receipt. The
+middle answer must prevent both TCP and UDP from falling back to the /32
+rule. The last must allow both transports to deliver two new challenges
+to different receivers. The physical DNS control count must stay fixed.
+The fixture still needs physical network overlap, live handover and retained
+application cache acceptance on Android.
 
 The limit on operator rules is 128. A possible final drop is separate from
 that budget only for the precise unsupported network of the final transport.

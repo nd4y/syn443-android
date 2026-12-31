@@ -101,13 +101,33 @@ func (t *dnsTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.M
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	table := t.assignments()
-	metadata := adapter.ContextFrom(ctx)
-	if table == nil || metadata == nil || metadata.InboundType != C.TypeTun || len(message.Question) != 1 {
+	if message == nil {
+		return nil, errAssignment
+	}
+	if table == nil || !assignedAddressQuery(ctx, message) {
 		return exchangeDNS(ctx, client, message)
 	}
-	question := message.Question[0]
-	if question.Qtype != mDNS.TypeA && question.Qtype != mDNS.TypeAAAA {
-		return exchangeDNS(ctx, client, message)
+	return recordAssignedAnswer(ctx, table, client, message.Question[0], func() (*mDNS.Msg, error) { return exchangeDNS(ctx, client, message) })
+}
+
+func assignedAddressQuery(ctx context.Context, message *mDNS.Msg) bool {
+	metadata := adapter.ContextFrom(ctx)
+	if metadata == nil || metadata.InboundType != C.TypeTun || len(message.Question) != 1 || message.Response {
+		return false
+	}
+	switch message.Question[0].Qtype {
+	case mDNS.TypeA, mDNS.TypeAAAA:
+		return true
+	}
+	return false
+}
+
+// A protocol such as DoH may use ID zero on the wire. Its transport owns
+// transaction matching. We still require the exact original question and
+// the same live peer generation on both sides of that exchange.
+func recordAssignedAnswer(ctx context.Context, table *managedNames, client peerClient, question mDNS.Question, send func() (*mDNS.Msg, error)) (*mDNS.Msg, error) {
+	if ctx.Err() != nil {
+		return nil, errAssignment
 	}
 	source, ok := client.(interface{ DNSAssignment() assignmentGuard })
 	if !ok {
@@ -119,7 +139,7 @@ func (t *dnsTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.M
 		return nil, errAssignment
 	}
 	defer table.discard(pending)
-	response, err := exchangeDNS(ctx, client, message)
+	response, err := send()
 	if err != nil {
 		return nil, err
 	}
