@@ -2022,6 +2022,13 @@ After renewal each transport must deliver a new pair of challenges to its
 own two listeners. All 18 queries are counted on the receiving peer. The
 physical DNS control count must stay fixed.
 
+For numeric resolvers reached exclusively through a managed peer, DoQ
+and HTTP/3 use a 1200-byte QUIC Initial. The 1280-byte IP tunnel must
+also carry the IP and UDP headers. The receiving peer checks the first
+datagram and rejects any larger client datagram. Other paths retain the
+library defaults. Cancelling a managed DoQ request interrupts its stream
+without closing the shared connection or changing certificate checks.
+
 Four encrypted listeners share a disposable identity. Its private key
 stays inside the receiving process. Only this fixture trusts its public
 certificate. After closing the VLESS entry, the six questions must yield

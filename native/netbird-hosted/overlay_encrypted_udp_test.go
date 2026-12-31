@@ -23,16 +23,24 @@ import (
 // socket. Neither server binds a system port or forwards to another resolver.
 type hostedEncryptedSocket struct {
 	net.PacketConn
-	started          chan struct{}
-	once, seen, sent sync.Once
-	protocol         string
+	started                    chan struct{}
+	once, seen, sent, oversize sync.Once
+	protocol                   string
 }
 
 func (s *hostedEncryptedSocket) ReadFrom(p []byte) (int, net.Addr, error) {
 	s.once.Do(func() { close(s.started) })
 	n, from, err := s.PacketConn.ReadFrom(p)
 	if err == nil && n > 0 {
-		s.seen.Do(func() { hostedResolverStage(s.protocol, "arrival") })
+		s.seen.Do(func() {
+			if n == 1200 {
+				hostedResolverStage(s.protocol, "minimum")
+			}
+			hostedResolverStage(s.protocol, "arrival")
+		})
+		if n > 1200 {
+			s.oversize.Do(func() { hostedResolverStage(s.protocol, "oversize") })
+		}
 	}
 	return n, from, err
 }
@@ -48,13 +56,30 @@ func hostedReadStage(t *testing.T, root, protocol string) {
 	if protocol != "quic" && protocol != "h3" {
 		return
 	}
+	seen := func(stage string) bool {
+		_, err := os.Stat(filepath.Join(root, "dns-"+protocol+"-"+stage))
+		return err == nil
+	}
+	_, err := os.Stat(filepath.Join(root, "dns-"+protocol+"-oversize"))
+	if !seen("minimum") || !os.IsNotExist(err) {
+		t.Error("overlay QUIC datagram limit")
+	}
+	if !t.Failed() {
+		return
+	}
+	if seen("replied") && !seen("hello") {
+		t.Log("overlay QUIC reply before hello")
+	}
 	for _, stage := range []struct{ file, reason string }{
+		{"response", "overlay QUIC response written"},
+		{"stream", "overlay QUIC stream accepted"},
+		{"invalid", "overlay QUIC invalid TLS identity"},
 		{"accepted", "overlay QUIC accepted TLS"},
 		{"replied", "overlay QUIC sent datagram"},
 		{"hello", "overlay QUIC received hello"},
 		{"arrival", "overlay QUIC received datagram"},
 	} {
-		if _, err := os.Stat(filepath.Join(root, "dns-"+protocol+"-"+stage.file)); err == nil {
+		if seen(stage.file) {
 			t.Log(stage.reason)
 			return
 		}
@@ -120,6 +145,7 @@ func startHostedEncryptedUDP(t *testing.T, protocol string, socket net.PacketCon
 					return
 				}
 				if !hostedEncryptedSession(peer.ConnectionState().TLS, "doq") {
+					hostedResolverStage(protocol, "invalid")
 					_ = peer.CloseWithError(2, "")
 					continue
 				}
@@ -133,6 +159,7 @@ func startHostedEncryptedUDP(t *testing.T, protocol string, socket net.PacketCon
 						if err != nil {
 							return
 						}
+						hostedResolverStage(protocol, "stream")
 						if stream.SetDeadline(time.Now().Add(4*time.Second)) != nil ||
 							!hostedDoQExchange(stream, peer.RemoteAddr(), reply) {
 							stream.CancelRead(2)
@@ -140,7 +167,9 @@ func startHostedEncryptedUDP(t *testing.T, protocol string, socket net.PacketCon
 							continue
 						}
 						// FIN is asynchronous. Keep accepting streams after the reply.
-						_ = stream.Close()
+						if stream.Close() == nil {
+							hostedResolverStage(protocol, "response")
+						}
 					}
 				})
 			}
@@ -206,6 +235,8 @@ func hostedH3DNS(reply func(net.Addr, []byte) []byte) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(answer)
+		if sent, err := w.Write(answer); err == nil && sent == len(answer) {
+			hostedResolverStage("h3", "response")
+		}
 	})
 }

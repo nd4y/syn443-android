@@ -32,10 +32,6 @@ type remoteOptions interface {
 // may share the peer's routing assignments.
 func ownedRemote[T remoteOptions](makeTransport dns.TransportConstructorFunc[T]) dns.TransportConstructorFunc[T] {
 	return func(ctx context.Context, logger log.ContextLogger, tag string, options T) (adapter.DNSTransport, error) {
-		transport, err := makeTransport(ctx, logger, tag, options)
-		if err != nil {
-			return nil, err
-		}
 		var server option.RemoteDNSServerOptions
 		switch v := any(options).(type) {
 		case option.RemoteDNSServerOptions:
@@ -46,6 +42,15 @@ func ownedRemote[T remoteOptions](makeTransport dns.TransportConstructorFunc[T])
 			server = v.RemoteDNSServerOptions
 		}
 		owner := managedDNSOwner(ctx, server.Detour, server.Server)
+		if owner != "" {
+			// A proven userspace overlay cannot report a physical path
+			// MTU. Only DoQ and HTTP/3 read this constructor setting.
+			ctx = quic.WithMinimumDatagrams(ctx)
+		}
+		transport, err := makeTransport(ctx, logger, tag, options)
+		if err != nil {
+			return nil, err
+		}
 		if owner == "" {
 			return transport, nil
 		}

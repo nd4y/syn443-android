@@ -56,11 +56,7 @@ func (r *hostedManagedRoute) verifyResolver(t *testing.T, parent, boxCtx context
 		t.Fatal("managed DNS transport unavailable")
 	}
 	protocol := hostedResolvers[index]
-	defer func() {
-		if t.Failed() {
-			hostedReadStage(t, root, protocol)
-		}
-	}()
+	defer hostedReadStage(t, root, protocol)
 	pair := hostedNumericPair(index)
 	completed := 4 + 2*index
 	transport, found := manager.Transport("numeric-" + protocol)
