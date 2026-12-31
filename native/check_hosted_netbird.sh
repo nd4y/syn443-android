@@ -89,3 +89,18 @@ go tool test2json -t -p io.syn443/netbird-hosted \
     >"$temporary/interruption.jsonl" 2>&1 || status=$?
 
 python3 "$root/tools/hosted_netbird_interruption.py" "$temporary/interruption.jsonl" "$status"
+
+# Repeat independently for the local profile, without a managed assignment.
+# Validate only named outcomes. Do not retain logs or transient provider data.
+status=0
+go tool test2json -t -p io.syn443/netbird-hosted \
+    docker run --rm --name "$container" --network none --cap-drop ALL \
+        --security-opt no-new-privileges --read-only --pids-limit 96 \
+        --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+        --env HOME=/tmp --env USER=fixture --env GOMAXPROCS=2 \
+        --env NB_DISABLE_GEOLOCATION=true \
+        --env SYN443_HOSTED_NETBIRD_FIXTURE=1 "$image" \
+        -test.v=test2json -test.run '^TestHostedNetBirdLocalRegistrationInterruption$' -test.timeout=115s \
+    >"$temporary/local-interruption.jsonl" 2>&1 || status=$?
+
+python3 "$root/tools/hosted_netbird_interruption.py" --local "$temporary/local-interruption.jsonl" "$status"

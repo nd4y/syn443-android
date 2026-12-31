@@ -49,6 +49,61 @@ class HostedNetBirdInterruptionTest(unittest.TestCase):
         self.assertIsNone(verify(rows))
         self.assertIsNone(verify(RUN))
 
+    def test_local_recovery_requires_every_step_and_its_own_exit(self):
+        local = "TestHostedNetBirdLocalRegistrationInterruption"
+        cases = (
+            local + "/accepted_before_start_commit",
+            local + "/process_stopped_with_attempt_only",
+            local + "/same_peer_keyless_recovery",
+            local + "/local_peer_dns",
+            local + "/local_peer_tcp_udp",
+            local + "/same_assignments_after_retirement",
+        )
+        rows = (event("start"), event("run", local),
+                *(event(action, case) for case in cases for action in ("run", "pass")),
+                event("pass", local), event("pass"))
+
+        def check(events, status=0):
+            return proof.failure(io.BytesIO(b"".join(events)), status, local=True)
+
+        self.assertIsNone(check(rows))
+        stage = cases[4]
+        label = "overlay_local_interruption_test.go:117: keyless UDP delivery failed"
+        diagnostic = event("output", stage, Output=label)
+        self.assertIsNone(check(rows[:11] + (diagnostic,) + rows[11:]))
+        self.assertEqual(check(rows[:11] + (diagnostic, event("fail", stage)), 1), stage + " udp")
+        self.assertEqual(check(rows[:11] + (event("output", stage, Output=label + " detail"),
+                                            event("fail", stage)), 1), stage)
+        self.assertIsNotNone(verify(rows))
+        self.assertIsNotNone(check(RUN))
+        self.assertEqual(check(rows, 1), "process")
+        for i, row in enumerate(rows):
+            with self.subTest(index=i):
+                self.assertIsNotNone(check(rows[:i] + rows[i + 1:]))
+                self.assertIsNotNone(check(rows[:i] + (row,) + rows[i:]))
+                if i:
+                    self.assertIsNotNone(check(rows[:i - 1] + (row, rows[i - 1]) + rows[i + 1:]))
+        for i, case in enumerate(cases):
+            pos = 3 + i * 2
+            for action in ("skip", "fail", "output"):
+                substitute = event(action, case, Output=case + " PASS") if action == "output" else event(action, case)
+                self.assertIsNotNone(check(rows[:pos] + (substitute,) + rows[pos + 1:]))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "local-report"
+            path.write_bytes(b"".join(rows))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(proof.main(("--local", str(path), "0")), 0)
+            self.assertEqual(out.getvalue(), "".join(name + " PASS\n" for name in (*cases, local)))
+            for invalid in (RUN, rows[:-1], (*rows, event("output", Output="opaque"))):
+                path.write_bytes(b"".join(invalid))
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(proof.main(("--local", str(path), "0")), 1)
+                self.assertNotIn("PASS", out.getvalue())
+                self.assertNotIn("opaque", out.getvalue())
+
     def test_each_event_is_required_once_and_in_order(self):
         for index, row in enumerate(RUN):
             with self.subTest(index=index):

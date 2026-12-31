@@ -14,12 +14,28 @@ CASES = (
     TEST + "/process_stopped_with_attempt_only",
     TEST + "/same_peer_keyless_delivery",
 )
-# -test.v=test2json flushes sequential subtests as each one finishes.
-EXPECTED = (
-    ("start", None), ("run", TEST),
-    *((action, case) for case in CASES for action in ("run", "pass")),
-    ("pass", TEST), ("pass", None),
+LOCAL = "TestHostedNetBirdLocalRegistrationInterruption"
+LOCAL_CASES = (
+    LOCAL + "/accepted_before_start_commit",
+    LOCAL + "/process_stopped_with_attempt_only",
+    LOCAL + "/same_peer_keyless_recovery",
+    LOCAL + "/local_peer_dns",
+    LOCAL + "/local_peer_tcp_udp",
+    LOCAL + "/same_assignments_after_retirement",
 )
+
+
+def _expected(root, cases):
+    # -test.v=test2json flushes sequential subtests as each one finishes.
+    return (
+        ("start", None), ("run", root),
+        *((action, case) for case in cases for action in ("run", "pass")),
+        ("pass", root), ("pass", None),
+    )
+
+
+EXPECTED = _expected(TEST, CASES)
+LOCAL_EXPECTED = _expected(LOCAL, LOCAL_CASES)
 MAX_BYTES = 4 * 1024 * 1024
 MAX_LINE = 16 * 1024
 MAX_EVENTS = 16_384
@@ -57,6 +73,22 @@ def _event(line):
 # The following labels can narrow a failed stage. They cannot establish
 # success, and no free-form text is ever copied to the report.
 PROBLEMS = {
+    LOCAL_CASES[0]: {
+        "sender exited during registration": "sender_exit",
+        "sender did not report acceptance": "sender_timeout",
+        "provider did not record two unique peer assignments and one use each": "provider_assignment",
+        "missing local setup attempt": "attempt_missing",
+        "local owner was not interrupted before registration commit": "late_interruption",
+    },
+    LOCAL_CASES[2]: {
+        "existing peer did not reconnect without setup": "keyless_reconnect",
+        "local recovery did not commit the original owner using IP-only bootstrap": "owner_commit",
+    },
+    LOCAL_CASES[4]: {
+        "keyless TCP delivery failed": "tcp",
+        "keyless UDP delivery failed": "udp",
+        "unexpected final delivery count or path": "delivery",
+    },
     CASES[0]: {
         "sender exited during registration": "sender_exit",
         "sender did not report acceptance": "sender_timeout",
@@ -74,8 +106,9 @@ PROBLEMS = {
 }
 
 
-def failure(stream, exit_code):
+def failure(stream, exit_code, *, local=False):
     """Return only a fixed failure label, or None once the entire run is verified."""
+    expected = LOCAL_EXPECTED if local else EXPECTED
     step = size = count = 0
     active = []
     details = {}
@@ -85,21 +118,22 @@ def failure(stream, exit_code):
             count += 1
             if len(line) > MAX_LINE or size > MAX_BYTES or count > MAX_EVENTS:
                 return "size_limit"
-            if step == len(EXPECTED) or not line.endswith(b"\n"):
+            if step == len(expected) or not line.endswith(b"\n"):
                 return "invalid_report"
             action, case, output = _event(line)
             if action == "output":
                 if step == 0 or (case is not None and case not in active):
                     return "invalid_report"
                 if case in PROBLEMS:
-                    frame = re.fullmatch(r"overlay_interruption_test[.]go:[1-9][0-9]{0,5}: (.{1,96})", output.strip())
+                    source = r"overlay_(?:local_)?interruption_test" if local else r"overlay_interruption_test"
+                    frame = re.fullmatch(source + r"[.]go:[1-9][0-9]{0,5}: (.{1,96})", output.strip())
                     if frame and frame[1] in PROBLEMS[case]:
                         details[case] = PROBLEMS[case][frame[1]] if case not in details else None
                 continue
-            if action == "fail" and EXPECTED[step] == ("pass", case) and details.get(case):
+            if action == "fail" and expected[step] == ("pass", case) and details.get(case):
                 return case + " " + details[case]
-            if (action, case) != EXPECTED[step]:
-                return EXPECTED[step][1] or "package"
+            if (action, case) != expected[step]:
+                return expected[step][1] or "package"
             if case is not None:
                 if action == "run":
                     active.append(case)
@@ -108,27 +142,31 @@ def failure(stream, exit_code):
             step += 1
     except (ValueError, OverflowError, RecursionError, OSError):
         return "invalid_report"
-    if step != len(EXPECTED):
-        return EXPECTED[step][1] or "package"
+    if step != len(expected):
+        return expected[step][1] or "package"
     if type(exit_code) is not int or exit_code != 0:
         return "process"
     return None
 
 
 def main(args):
+    local = bool(args) and args[0] == "--local"
+    if local:
+        args = args[1:]
     reason = "invalid_input"
     try:
         if len(args) == 2 and re.fullmatch(r"0|[1-9][0-9]{0,2}", args[1]):
             path = Path(args[0])
             if not path.is_symlink() and path.is_file() and path.stat().st_size <= MAX_BYTES:
                 with path.open("rb") as stream:
-                    reason = failure(stream, int(args[1]))
+                    reason = failure(stream, int(args[1]), local=local)
     except (OSError, ValueError, OverflowError):
         reason = "invalid_input"
     if reason is not None:
         print("FAILED", reason)
         return 1
-    for case in (*CASES, TEST):
+    cases, root = (LOCAL_CASES, LOCAL) if local else (CASES, TEST)
+    for case in (*cases, root):
         print(case, "PASS")
     return 0
 

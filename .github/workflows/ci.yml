@@ -86,7 +86,9 @@ jobs:
           packages: 'platform-tools ndk;27.3.13750724'
       - run: SYN443_RACE=1 GOMEMLIMIT=3GiB ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" bash native/build_engine.sh
       - name: Test NetBird direct recovery and emergency relay through local VLESS
-        timeout-minutes: 10
+        # The second interruption runs in a new container. Per-process and
+        # data-plane limits remain independent of this outer setup budget.
+        timeout-minutes: 12
         run: SYN443_HOSTED_NETBIRD_DIRECT_TEST=1 bash native/check_hosted_netbird.sh
       - name: Preserve the planned Linux VLESS emergency timing sample
         id: netbird-emergency-slo

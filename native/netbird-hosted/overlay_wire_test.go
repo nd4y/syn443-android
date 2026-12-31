@@ -294,7 +294,9 @@ func TestHostedNetBirdChild(t *testing.T) {
 			t.Fatal("combined server exited unsuccessfully")
 		}
 	case "peer":
-		runHostedReceiver(t)
+		runHostedReceiver(t, false)
+	case "local-peer":
+		runHostedReceiver(t, true)
 	default:
 		t.Fatal("unknown fixture child role")
 	}
@@ -344,7 +346,7 @@ func hostedNetBirdChild(t *testing.T, ctx context.Context, dir, role string) {
 	})
 }
 
-func runHostedReceiver(t *testing.T) {
+func runHostedReceiver(t *testing.T, local bool) {
 	key, err := os.ReadFile("peer.key")
 	if err != nil || len(key) != 36 {
 		t.Fatal("invalid disposable receiver registration")
@@ -392,6 +394,19 @@ func runHostedReceiver(t *testing.T) {
 		}
 		ready.Endpoints[index] = netip.AddrPortFrom(overlayAddress, uint16(listeningPort))
 		go hostedEcho(listener, byte(index+1))
+	}
+	if local {
+		packet, err := peer.ListenUDP(":" + strconv.Itoa(hostedUDPPort))
+		if err != nil {
+			t.Fatal("cannot open userspace overlay UDP listener")
+		}
+		defer packet.Close()
+		addr, ok := packet.LocalAddr().(*net.UDPAddr)
+		if !ok || addr == nil || addr.Port != hostedUDPPort || !overlayAddress.IsGlobalUnicast() {
+			t.Fatal("invalid userspace overlay UDP listener")
+		}
+		ready.UDP = netip.AddrPortFrom(overlayAddress, hostedUDPPort)
+		go hostedUDPEcho(packet, overlayAddress)
 	}
 	// Publish only an assignment from the receiver's own SDK recorder.
 	// The sender independently checks the matching live peer in its roster.
