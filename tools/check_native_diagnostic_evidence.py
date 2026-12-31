@@ -51,11 +51,14 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredProxyDNSAAAAIPv6',
     'TestRegisteredDNSAAAAIPv6ThroughSSHToXHTTP',
     'TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP',
+    'TestRegisteredDNSAAAAIPv6ThroughSOCKS5ToH3XHTTP',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
     'TestRegisteredDNSAAAAThroughXHTTP',
     'TestRegisteredDNSAAAAThroughH3XHTTP',
 }
+TRANSPORT_REQUIRED.update('TestRegisteredDNSAAAAIPv6ThroughSOCKS5ToH3XHTTP/' + case for case in (
+    'valid', 'wrong-password', 'wrong-exit-uuid'))
 TRANSPORT_REQUIRED.update('TestRegisteredDNSAAAAIPv6ThroughVLESSToH3XHTTP/' + case for case in (
     'valid', 'wrong-carrier-uuid', 'wrong-exit-uuid'))
 TRANSPORT_REQUIRED.update('TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH/' + case for case in (

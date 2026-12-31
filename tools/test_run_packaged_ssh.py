@@ -441,7 +441,8 @@ class PackagedSshTest(unittest.TestCase):
             yield server
 
         class Peer:
-            stdout = None
+            stdout = object()
+            stderr = object()
             code = 0
 
             def wait(self, *, timeout):
@@ -450,10 +451,12 @@ class PackagedSshTest(unittest.TestCase):
         server = Peer()
         with patch.object(fixture, "fresh") as fresh, patch.object(fixture, "peer", peer), \
                 patch.object(fixture, "read_reply") as read, patch.object(fixture, "adb", return_value=RECEIPT) as adb:
-            for failure in ("none", "host", "device", "channel", "after"):
+            for failure in ("none", "host", "device", "channel", "after", "noisy"):
                 console = io.StringIO()
                 server.code = int(failure == "host")
-                read.side_effect = [READY, DONE if failure != "channel" else b"PASS 51824\n"]
+                read.reset_mock()
+                read.side_effect = [READY, DONE if failure != "channel" else b"PASS 51824\n",
+                                    b"warning\n" if failure == "noisy" else b""]
                 adb.return_value = RECEIPT if failure != "device" else b""
                 fresh.side_effect = [None, fixture.FixtureError("denied") if failure == "after" else None]
                 with redirect_stdout(console):
@@ -465,5 +468,9 @@ class PackagedSshTest(unittest.TestCase):
                         with self.assertRaises(fixture.FixtureError):
                             fixture.run(None)
                         self.assertFalse(console.getvalue())
+                if failure not in ("host", "device"):
+                    self.assertEqual([server.stdout, server.stdout, server.stderr],
+                                     [call.args[0] for call in read.call_args_list])
+                    self.assertEqual(read.call_args_list[1].args[1], read.call_args_list[2].args[1])
                 self.assertEqual(1, adb.call_count)
                 adb.reset_mock()

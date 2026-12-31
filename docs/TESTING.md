@@ -2416,6 +2416,11 @@ half-closing the TCP upload. The peer must observe physical EOF with no
 trailing bytes. This keeps the two FINs ordered across the emulator.
 A reset, missing record, timeout or extra dial still fails the check.
 Neither the accepted exchange nor the TUN fixture uses these records.
+The upload FIN for a rejected pin follows both completed relays and need
+not wait for Android runtime teardown. Android still requires the completed
+runtime and its exact failure report before continuing. A standalone success
+requires an empty diagnostic stream through EOF under the original receipt
+deadline. The runner never prints peer bytes.
 
 ## Lost session reply during chat
 
@@ -2527,7 +2532,14 @@ ordinary and race suites as the native build in CI. It uses no deployment
 credentials and publishes no binaries. Full pull request CI still requires
 the separate hosted NetBird, APK and emulator jobs.
 
-The native transport matrix requires 241 Go run/pass pairs in each of the
+The SOCKS5 carrier test sends QUIC for the VLESS XHTTP/3 exit over an
+authenticated UDP association. The exit carries a separate DNS question to
+an IPv6 UDP listener. The test requires the AAAA answer, then checks two
+independent failures. A wrong SOCKS password must stop traffic before the
+HTTP/3 listener. A wrong VLESS identifier must stop it before the resolver.
+The Android path validator checks this combination for UDP and TLS DNS.
+
+The native transport matrix requires 246 Go run/pass pairs in each of the
 ordinary and race streams. Thirty-one cover local routing. They include two real
 binary rule sets served over loopback HTTPS through nested VLESS exits.
 The test compares TUN decisions with bytes received and independent hop

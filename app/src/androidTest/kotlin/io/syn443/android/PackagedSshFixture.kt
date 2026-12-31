@@ -305,11 +305,15 @@ internal class PackagedSshFixture {
                         inbound.completeExceptionally(failure)
                     }
                 }
-                val status = await(result)
-                stage = "$side-outcome"
-                check(status.opt("ok") == correct)
-                check(status.opt("code") == if (correct) "ok" else "dial_failed")
-                check(!status.has("cause")) // Timeouts and connection refusals do not prove a pin rejection.
+                fun requireResult() {
+                    stage = "$side-check"
+                    val status = await(result)
+                    stage = "$side-outcome"
+                    check(status.opt("ok") == correct)
+                    check(status.opt("code") == if (correct) "ok" else "dial_failed")
+                    check(!status.has("cause")) // A timeout or connection refusal does not establish a pin rejection.
+                }
+                if (correct) requireResult()
                 stage = "$side-outbound"
                 await(outbound)
                 stage = "$side-inbound"
@@ -321,6 +325,11 @@ internal class PackagedSshFixture {
                     remaining()
                     server.shutdownOutput()
                     remaining()
+                    // The peer has a shorter deadline than Android. A slow
+                    // core.close must not postpone the physical EOF. Still
+                    // require the finished runtime and its exact rejection.
+                    requireResult()
+                    stage = "$side-close"
                 }
             }
         }

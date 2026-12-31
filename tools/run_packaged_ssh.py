@@ -311,6 +311,8 @@ def run(base):
         result = read_reply(server.stdout, deadline, False)
         if server.wait(timeout=remaining(deadline)) != 0:
             raise FixtureError("SSH fixture refused the exchange")
+        if read_reply(server.stderr, deadline, False):
+            raise FixtureError("unexpected SSH fixture diagnostics")
         verify_receipts(reply, result)
     with stage("retirement"):
         fresh()
