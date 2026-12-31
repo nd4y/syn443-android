@@ -6,6 +6,9 @@ import io.syn443.android.LocalTrialSessionTest.Owner
 import io.syn443.android.vpn.ITrialServiceCheck
 import io.syn443.android.vpn.LocalTrialPreflight.Request
 import io.syn443.android.vpn.LocalTrialSession
+import io.syn443.android.vpn.LocalTrialServiceView.Point
+import io.syn443.decision.AdaptiveProbeBudget
+import io.syn443.recovery.Checkpoint
 import io.syn443.android.vpn.RunningTrialDispatch
 import io.syn443.identity.BootstrapTrust
 import io.syn443.identity.TrustedTime
@@ -30,6 +33,8 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
     private var cancels = 0
     private var returned: ByteArray? = null
     var confirmed = true
+    var live = true
+    var observe: ((RunningTrialDispatch) -> LocalTrialSession.Frame<Owner>)? = null
     var reserve: (Request) -> Unit = {}
     var receive: (Request) -> ByteArray? = { f.service.reply().body }
     var onCancel: () -> Unit = {}
@@ -44,7 +49,7 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
         onCancel()
     }
 
-    fun exchange() = session.checkRunningForTest(f.testing) { r ->
+    fun exchange() = session.checkRunningForTest(f.testing, observe) { r ->
         dispatches++
         request = r
         assertSame(f.testing, r.owner)
@@ -66,7 +71,8 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
                 starts++
                 this
             },
-            current = { true },
+            current = { live },
+            latestStartMs = minOf(r.deadlineMs - 1L, f.elapsed + AdaptiveProbeBudget.MAX_HANDOFF_MS),
             confirmed = {
                 if (starts == 0) startConfirmed = true
                 confirmed
@@ -79,7 +85,7 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
         ).also { dispatch = it }
     }
 
-    fun checkCalls(expected: Int = 1, expectedTakes: Int = expected) {
+    fun checkCalls(expected: Int = 1, expectedTakes: Int = expected, expectedStarts: Int = expected) {
         assertEquals(expected, dispatches)
         if (expected > 0) {
             var consulted = false
@@ -89,9 +95,9 @@ private class RunningCheck(private val f: Fixture, private val session: LocalTri
             })
             assertFalse(consulted)
         }
-        assertEquals(expected, starts)
+        assertEquals(expectedStarts, starts)
         assertEquals(expectedTakes, takes)
-        assertEquals(expected, cancels)
+        assertEquals(expectedStarts, cancels)
         returned?.let { bytes -> assertTrue(bytes.isNotEmpty() && bytes.all { it == 0.toByte() }) }
     }
 }
@@ -165,6 +171,103 @@ class RunningTrialProofTest {
             assertEquals(Result.PASSED, session.complete(batch, booleanArrayOf(true, true)))
             assertEquals(Phase.RESTORED, session.phase)
             f.assertClosed()
+        }
+    }
+
+    @Test fun prepaidProofUsesTwoLivePointsWithoutSpendingTheGrantOnControllerQueues() {
+        Fixture().use { f ->
+            val session = f.start()
+            f.service.runningHash = f.evidence.candidateContentHash
+            val cp = Checkpoint(desiredOn = true, generation = f.testing.generation)
+            val original = f.elapsed
+            var points = 0
+            var reads = 0
+            var queued = 0
+            lateinit var active: RunningTrialDispatch
+            val check = RunningCheck(f, session).apply {
+                reserve = { f.elapsed += 6_000L }
+                observe = { transport ->
+                    active = transport
+                    repeat(2) {
+                        val point = transport.controllerPoint({ reads++; cp }) { state ->
+                            points++
+                            Point(state.generation, f.epoch, state.desiredOn, f.owner, f.evidence.candidateContentHash)
+                        }
+                        if (point == null) {
+                            // Two otherwise legal main-queue waits exceed a one second handoff.
+                            queued++
+                            f.elapsed += 510L
+                        }
+                    }
+                    f.elapsed += 125L
+                    f.fresh()
+                }
+            }
+            assertTrue(check.exchange())
+            check.checkCalls()
+            assertEquals(2, points)
+            assertEquals(4, reads)
+            assertEquals(0, queued)
+            assertEquals(original + 6_125L, f.elapsed)
+            assertNull(active.controllerPoint<Owner>({ error("read after use") }) { error("used transport") })
+            assertEquals(Phase.TESTING, session.phase)
+            noRetry(f, session)
+        }
+    }
+
+    @Test fun prepaidPointRejectsStaleOwnersNetworksAndMidReadRevocation() {
+        Fixture().use { f ->
+            val session = f.start()
+            f.service.runningHash = f.evidence.candidateContentHash
+            val cp = Checkpoint(desiredOn = true, generation = f.testing.generation)
+            val check = RunningCheck(f, session).apply {
+                observe = { transport ->
+                    fun point(owner: Owner? = f.owner, epoch: Long = f.epoch, state: Checkpoint = cp,
+                              hash: String = f.evidence.candidateContentHash) =
+                        Point(state.generation, epoch, state.desiredOn, owner, hash)
+                    for (invalid in listOf(
+                        point(f.testing.copy()), point(null), point(epoch = f.epoch + 1L),
+                        point(state = cp.copy(desiredOn = false)), point(state = cp.copy(generation = cp.generation + 1)),
+                        point(hash = f.evidence.baselineContentHash),
+                    )) assertNull(transport.controllerPoint({ cp }) { invalid })
+                    for (changed in listOf(cp.copy(generation = cp.generation + 1), cp.copy(desiredOn = false))) {
+                        var reads = 0
+                        assertNull(transport.controllerPoint({ if (++reads == 1) cp else changed }) { point() })
+                        assertEquals(2, reads)
+                        assertNull(transport.controllerPoint<Owner>({ changed }) { error("stale intent") })
+                    }
+                    assertNull(transport.controllerPoint({ cp }) {
+                        live = false
+                        point()
+                    })
+                    f.fresh()
+                }
+            }
+            assertFalse(check.exchange())
+            check.checkCalls(expectedTakes = 0, expectedStarts = 0)
+            rollback(f, session, End.MANAGEMENT_LOST)
+        }
+    }
+
+    @Test fun prepaidValidationCannotExtendTheOneSecondStartCutoff() {
+        for (delay in listOf(1_000L, 1_001L)) Fixture().use { f ->
+            val session = f.start()
+            f.service.runningHash = f.evidence.candidateContentHash
+            val check = RunningCheck(f, session).apply {
+                observe = {
+                    f.elapsed += delay
+                    f.fresh()
+                }
+            }
+            if (delay == 1_000L) {
+                assertTrue(check.exchange())
+                check.checkCalls()
+                noRetry(f, session)
+            } else {
+                assertFalse(check.exchange())
+                check.checkCalls(expectedTakes = 0, expectedStarts = 0)
+                rollback(f, session, End.MANAGEMENT_LOST)
+            }
         }
     }
 

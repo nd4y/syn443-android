@@ -356,7 +356,15 @@ During TESTING the approved owner gets one fresh, signed service request.
 Only the engine already running the candidate may service it. The controller
 checks the actual host, session, platform Binder, network epoch, boot, lease,
 candidate digest, live underlay and the remaining restart budget. The
-ordinary host and its preflight reply cannot supply this proof. The
+ordinary host and its preflight reply cannot supply this proof.
+
+During the one-second prepaid handoff, the worker can take both platform
+observations directly from the path captured by the controller. It checks
+the live engine and reads the durable intent before and after each point.
+A missing or inconsistent point returns to the ordinary controller for a
+fresh observation. The protected session, device key, signed assignment
+and trust checks still run. Neither a slow read nor a queued callback can
+extend the start deadline. The
 controller rechecks the signed response after the transport returns and
 clears the response buffer on all paths. A missing proof triggers recovery.
 A successful proof records management reachability only. Restoration still

@@ -879,6 +879,9 @@ class LocalRoutePlanTest {
         observed
     }
 
+    // document() uses bytes 0..31 for the home TLS pin. Keep the recovery evidence distinct.
+    private fun recoveryProof(namespace: String, keyless: Boolean = true) = proof(namespace, keyless, seed = 64)
+
     private fun LocalMeshMaterial.assertRecoveryOnly(namespace: String, pin: String, vararg discarded: String) {
         assertTrue(hasMesh && !enrolled && registration == LocalMeshMaterial.Registration.RECOVERY)
         assertFalse(document.contains(pin) || toString().contains(pin) || review().toString().contains(pin))
@@ -899,7 +902,7 @@ class LocalRoutePlanTest {
         val node = JSONObject(candidate.raw).mesh()
         val namespace = LocalRoutePlan.namespace(node)
         val grant = node.getString("setup_key")
-        val evidence = proof(namespace, true).getString("identityEvidence")
+        val evidence = recoveryProof(namespace).getString("identityEvidence")
         val first = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, null))
         val pending = LocalMeshMaterial.prepareImport(candidate, null, first.review(), recoveryRead(namespace, null))
         val legacy = "\u0000SYN443-local-mesh-v1\n" + grant + "\n" + pending.document
@@ -966,7 +969,7 @@ class LocalRoutePlanTest {
         val node = JSONObject(candidate.raw).mesh()
         val namespace = LocalRoutePlan.namespace(node)
         val original = node.getString("setup_key")
-        val pin = proof(namespace, true).getString("identityEvidence")
+        val pin = recoveryProof(namespace).getString("identityEvidence")
         val pending = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, pin))
         val selected = pending.selectAndReopen(6)
         selected.assertRecoveryOnly(namespace, pin, original)
@@ -1007,12 +1010,12 @@ class LocalRoutePlanTest {
         val candidate = plan()
         val node = JSONObject(candidate.raw).mesh()
         val namespace = LocalRoutePlan.namespace(node)
-        val receipt = proof(namespace, true)
+        val receipt = recoveryProof(namespace)
         val pin = receipt.getString("identityEvidence")
         val saved = LocalMeshMaterial.prepareImport(candidate, null, recovery = recoveryRead(namespace, pin))
             .selectAndReopen(6)
-        for (bad in listOf(proof(namespace, false), proof(namespace, true, 5),
-                proof("netbird/" + "f".repeat(64), true), proof(namespace, true).put("keyless", "true"))) {
+        for (bad in listOf(recoveryProof(namespace, keyless = false), proof(namespace, true, 5),
+                recoveryProof("netbird/" + "f".repeat(64)), recoveryProof(namespace).put("keyless", "true"))) {
             assertThrows(IllegalArgumentException::class.java) { saved.confirmed(bad.toString()) }
         }
         saved.assertRecoveryOnly(namespace, pin, node.getString("setup_key"))
