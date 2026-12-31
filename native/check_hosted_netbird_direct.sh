@@ -4,7 +4,27 @@ set -euo pipefail
 # Takes the scratch image already compiled by check_hosted_netbird.sh.
 # The direct test never builds a second image or consumes external inputs.
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux ]]
-[[ "$#" == 1 ]]
+[[ "$#" == 1 || ( "$#" == 2 && "${2-}" == default ) ]]
+schedule="${2:-accelerated}"
+process_limit=255s
+isolation_seconds=15
+return_budget=60
+relay_budget=65
+ice=(--env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10)
+monitor=(--env NB_ICE_MONITOR_PERIOD=2)
+if [[ "$schedule" == default ]]; then
+    # Cover two full candidate monitoring intervals on an isolated link.
+    # No application dial deadline or SDK setting is extended in this run.
+    process_limit=24m
+    isolation_seconds=613
+    return_budget=420
+    relay_budget=120
+    ice=()
+    monitor=()
+fi
+monotonic_ms() {
+    python3 -c 'import time; print(time.monotonic_ns() // 1000000)'
+}
 runner_uid="$(id -u)"
 runner_gid="$(id -g)"
 [[ "$runner_uid" =~ ^[1-9][0-9]*$ && "$runner_gid" =~ ^[0-9]+$ ]]
@@ -19,7 +39,7 @@ umask 077
 
 emit_direct_diagnostics() {
     local marker kind phase stage
-    local markers=(
+    local markers=(a.defaults b.defaults b.relay-held-ready a.relay-held b.relay-held
         a.diag-mgmt-rpc a.diag-outbound-ready a.diag-overlay-target a.diag-sdk-started
         a.diag-management-connected a.diag-signal-connected a.diag-peer-observed
         a.diag-transport-p2p a.diag-transport-relayed a.diag-status-unavailable
@@ -42,7 +62,7 @@ emit_direct_diagnostics() {
     done
     markers+=("b.diag-proof-p2p-shared-bridge-endpoints"
         "b.diag-proof-return-ready-shared-bridge-endpoints" "b.diag-proof-returned-shared-bridge-endpoints")
-    for phase in p2p relay returned cycle-vless cycle-failover cycle-direct; do
+    for phase in p2p relay relay-held returned cycle-vless cycle-failover cycle-direct; do
         for stage in sender-ready exact-deliveries status control-connected single-peer transport \
             handshake bidirectional-bytes owned-endpoints identity-valid; do
             markers+=("b.diag-proof-$phase-$stage")
@@ -146,11 +166,14 @@ common=(
     --env HOME=/tmp --env USER=fixture --env GOMAXPROCS=2
     --env NB_DISABLE_GEOLOCATION=true --env SYN443_HOSTED_NETBIRD_FIXTURE=1
 )
+if [[ "$schedule" == default ]]; then
+    common+=(--env SYN443_NETBIRD_DEFAULT_SCHEDULE=1)
+fi
 new_fixture_node() {
     local role="$1"
     shift
     docker create --name "$scope-$role" "${common[@]}" --env "SYN443_NETBIRD_DIRECT_ROLE=$role" "$@" \
-        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout=255s
+        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout="$process_limit"
 }
 
 prepare_id="$(new_fixture_node prepare --network none \
@@ -171,17 +194,15 @@ peer_a="$(new_fixture_node a --network "$control_a_name" --ip 192.0.2.3 \
     --add-host syn443-fixture-control:192.0.2.2 \
     --workdir /fixture/state --mount "type=bind,source=$scratch/a,target=/fixture/state" \
     --mount "type=bind,source=$scratch/exchange,target=/fixture/exchange" \
-    --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10)"
+    "${ice[@]}")"
 [[ "$peer_a" =~ ^[0-9a-f]{64}$ ]]
 owned_containers+=("$peer_a")
-# Use the SDK candidate monitor on B to detect the restored link. Its default
-# five-minute cadence would leave the test at the mercy of the retry backoff.
+# Only the accelerated scenario changes the monitor on the receiver.
 peer_b="$(new_fixture_node b --network "$control_b_name" --ip 198.51.100.3 \
     --add-host syn443-fixture-control:198.51.100.2 \
     --workdir /fixture/state --mount "type=bind,source=$scratch/b,target=/fixture/state" \
     --mount "type=bind,source=$scratch/exchange,target=/fixture/exchange" \
-    --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10 \
-    --env NB_ICE_MONITOR_PERIOD=2)"
+    "${ice[@]}" "${monitor[@]}")"
 [[ "$peer_b" =~ ^[0-9a-f]{64}$ ]]
 owned_containers+=("$peer_b")
 
@@ -227,7 +248,8 @@ wait_direct_proof() {
     local phase="$1" budget="${2:-65}"
     local deadline=$((SECONDS+budget))
     while (( SECONDS < deadline )); do
-        if [[ -f "$scratch/exchange/a.$phase" && -f "$scratch/exchange/b.$phase" ]] &&
+        if [[ -f "$scratch/exchange/a.$phase" && ! -L "$scratch/exchange/a.$phase" &&
+              -f "$scratch/exchange/b.$phase" && ! -L "$scratch/exchange/b.$phase" ]] &&
             [[ "$(<"$scratch/exchange/a.$phase")" == ok && "$(<"$scratch/exchange/b.$phase")" == ok ]]; then
             return
         fi
@@ -261,15 +283,21 @@ topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b" "$direct_bridge"
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
 printf 'Direct fixture: secondary memberships and actors verified\n'
+if [[ "$schedule" == default ]]; then
+    wait_direct_proof defaults 12
+fi
 release_phase topology.ready
 printf 'Direct fixture: released workers on verified topology\n'
 wait_direct_proof before-isolation
 wait_direct_proof p2p
-printf 'TestHostedNetBirdDirectBridge/confirmed_p2p_before_loss PASS\n'
+if [[ "$schedule" == accelerated ]]; then
+    printf 'TestHostedNetBirdDirectBridge/confirmed_p2p_before_loss PASS\n'
+fi
 
 # Detach only the receiver's owned direct endpoint. Peer A, both control
 # interfaces and all three processes remain live.
 timeout 12s docker network disconnect "$direct_bridge" "$peer_b"
+detached_ms="$(monotonic_ms)"
 detached_at=$SECONDS
 topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
@@ -277,55 +305,93 @@ topology "$peer_b" "$control_b"
 release_phase direct.detached
 printf 'Direct fixture: detached only the receiver direct bridge\n'
 wait_direct_proof after-isolation
-printf 'TestHostedNetBirdDirectBridge/isolated_p2p_loss_preserves_control PASS\n'
-wait_direct_proof relay
+if [[ "$schedule" == accelerated ]]; then
+    printf 'TestHostedNetBirdDirectBridge/isolated_p2p_loss_preserves_control PASS\n'
+fi
+wait_direct_proof relay "$relay_budget"
+relay_ms="$(monotonic_ms)"
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
-printf 'TestHostedNetBirdDirectBridge/same_peers_deliver_through_local_relay PASS\n'
+if [[ "$schedule" == accelerated ]]; then
+    printf 'TestHostedNetBirdDirectBridge/same_peers_deliver_through_local_relay PASS\n'
+fi
 
 # Allow two candidate-monitor intervals plus two bounded gathers to observe
 # the detached link before restoring the very same address on B.
 # SECONDS is integral, so give it one extra second for rounding.
-while (( SECONDS < detached_at + 15 )); do
+while (( SECONDS < detached_at + isolation_seconds )); do
+    if [[ "$schedule" == default ]] && (( (SECONDS-detached_at) % 30 == 0 )); then
+        [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+    fi
     sleep 1
 done
+if [[ "$schedule" == default ]]; then
+    # Both original peers must still be able to communicate on the
+    # relay after the long outage. Earlier proof markers are insufficient.
+    topology "$server_id" "$control_a" "$control_b"
+    topology "$peer_a" "$control_a" "$direct_bridge"
+    topology "$peer_b" "$control_b"
+    held_ms="$(monotonic_ms)"
+    (( held_ms-detached_ms >= 612000 ))
+    release_phase direct.hold
+    wait_direct_proof relay-held 60
+fi
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
 verify_bridge "$direct_bridge" "$direct_name"
+restore_ms="$(monotonic_ms)"
 timeout 12s docker network connect --ip 203.0.113.3 "$direct_bridge" "$peer_b"
 topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b" "$direct_bridge"
 release_phase direct.restored
 wait_direct_proof after-restoration 12
-wait_direct_proof returned 60
+wait_direct_proof returned "$return_budget"
+returned_ms="$(monotonic_ms)"
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
-# Only A replaces its SDK. Keep the same live control server, receiver, P2P
-# bridge and process identities through the VLESS outage and return to Direct.
-release_phase cycle.start
-wait_direct_proof cycle-vless
-# Only A has the mobile URLTest group. Require its post-delivery SDK
-# observation in addition to the receiver's independent nonce proof.
-proof="$scratch/exchange/a.cycle-urltest"
-[[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
-# Both nodes must have already recorded this proof before cycle-vless.
-wait_direct_proof cycle-diagnostics 2
-# The same VLESS-bound SDK must deliver a new nonce through the surviving
-# group member before both working inputs are withdrawn.
-wait_direct_proof cycle-failover
-wait_direct_proof cycle-blocked
-wait_direct_proof cycle-direct
-for phase in interface registered vless restored; do
-    proof="$scratch/exchange/a.diag-local-$phase"
+if [[ "$schedule" == accelerated ]]; then
+    # Only A replaces its SDK. Keep the same live control server, receiver, P2P
+    # bridge and process identities through the VLESS outage and return to Direct.
+    release_phase cycle.start
+    wait_direct_proof cycle-vless
+    # Only A has the mobile URLTest group. Require its post-delivery SDK
+    # observation in addition to the receiver's independent nonce proof.
+    proof="$scratch/exchange/a.cycle-urltest"
     [[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
-done
+    # Both nodes must have already recorded this proof before cycle-vless.
+    wait_direct_proof cycle-diagnostics 2
+    # The same VLESS-bound SDK must deliver a new nonce through the surviving
+    # group member before both working inputs are withdrawn.
+    wait_direct_proof cycle-failover
+    wait_direct_proof cycle-blocked
+    wait_direct_proof cycle-direct
+    for phase in interface registered vless restored; do
+        proof="$scratch/exchange/a.diag-local-$phase"
+        [[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
+    done
+else
+    for phase in interface registered; do
+        proof="$scratch/exchange/a.diag-local-$phase"
+        [[ -f "$proof" && ! -L "$proof" && "$(<"$proof")" == ok ]]
+    done
+fi
 topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b" "$direct_bridge"
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
 release_phase runner.done
 [[ "$(timeout 30s docker wait "$peer_a")" == 0 && "$(timeout 30s docker wait "$peer_b")" == 0 ]]
-printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PASS\n'
-printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallback PASS\n'
-printf 'TestHostedNetBirdDirectBridge/local_registration_persists_without_setup PASS\n'
-printf 'TestHostedNetBirdDirectBridge/all_assigned_peers_and_service_over_vless PASS\n'
-printf 'TestHostedNetBirdDirectBridge/active_urltest_member_after_relay_delivery PASS\n'
-printf 'TestHostedNetBirdDirectBridge/same_sdk_urltest_failover_keeps_peer PASS\n'
+if [[ "$schedule" == accelerated ]]; then
+    printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PASS\n'
+    printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallback PASS\n'
+    printf 'TestHostedNetBirdDirectBridge/local_registration_persists_without_setup PASS\n'
+    printf 'TestHostedNetBirdDirectBridge/all_assigned_peers_and_service_over_vless PASS\n'
+    printf 'TestHostedNetBirdDirectBridge/active_urltest_member_after_relay_delivery PASS\n'
+    printf 'TestHostedNetBirdDirectBridge/same_sdk_urltest_failover_keeps_peer PASS\n'
+else
+    [[ "$(running_actor "$server_id")" == "$server_actor" ]]
+    (( relay_ms > detached_ms && relay_ms <= held_ms && returned_ms > restore_ms && restore_ms > held_ms ))
+    printf 'TestHostedNetBirdDefaultSchedule/relay_after_loss PASS\n'
+    printf 'TestHostedNetBirdDefaultSchedule/relay_still_delivers PASS\n'
+    printf 'TestHostedNetBirdDefaultSchedule/same_peers_back_on_p2p PASS\n'
+    printf 'Default SDK isolated topology: relay_ms=%d held_ms=%d restored_ms=%d\n' \
+        "$((relay_ms-detached_ms))" "$((held_ms-detached_ms))" "$((returned_ms-restore_ms))"
+fi

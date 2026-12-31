@@ -1899,7 +1899,7 @@ test rejects control addresses and server-reflexive local candidates even
 if the SDK reports P2P. This exercise covers bridge loss and return.
 NAT traversal with a reachable STUN service needs separate coverage.
 
-The fixture sets B's SDK candidate poll interval to two seconds and keeps the
+The fast run sets B's SDK candidate poll interval to two seconds and keeps the
 link detached for at least 14 seconds so the monitor can observe loss before
 restoration. Both peers verify their owned direct UDP path and still-isolated
 control paths. They observe active P2P and exchange one fresh TCP nonce while
@@ -1908,6 +1908,24 @@ The fixture exercises the SDK's automatic reoffer with a shortened poll
 interval. Real NetBird Cloud assignments and physical Wi-Fi and LTE
 acceptance remain open.
 
+The native job then starts two new peers on fresh isolated control and
+direct bridges from the same scratch image. Both reject any of the four
+accelerated ICE settings, including an override with an empty value. The
+pinned SDK uses five minutes between candidate checks and five seconds
+for a gather. The second run keeps the direct bridge detached for at least
+612 seconds, covering two monitor periods plus two gathers. It does not
+assume that a particular timer caused the transition.
+
+The receiver requires one delivery over P2P, the second over relay, a third
+over relay after the hold and exactly four after restoring the same address.
+The sender checks fresh relay samples on both sides of the third transfer.
+The runner also checks process identity, the isolated networks and both
+peer exit codes. It publishes only fixed stage names and monotonic elapsed
+times. These durations include topology and polling overhead. They are
+separate from the emergency VLESS timing sample and phone handover SLO.
+
+The fast run still exercises VLESS. The long run does not repeat that
+cycle or create a second registration for either running peer.
 The local-profile sender starts in an empty namespace. It supplies the
 actual shared interface through the callback format used on Android.
 Only the receiver is preconfigured to exclude its control interface.

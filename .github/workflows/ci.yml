@@ -63,7 +63,7 @@ jobs:
   native:
     needs: public-data
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 73
     outputs:
       engine_artifact_id: ${{ steps.engine-upload.outputs.artifact-id }}
       sbom_artifact_id: ${{ steps.sbom-upload.outputs.artifact-id }}
@@ -88,7 +88,9 @@ jobs:
       - name: Test NetBird direct recovery and emergency relay through local VLESS
         # The second interruption runs in a new container. Per-process and
         # data-plane limits remain independent of this outer setup budget.
-        timeout-minutes: 12
+        # A second pair uses the unmodified SDK ICE cadence and stays
+        # detached across two full monitor intervals in fresh bridges.
+        timeout-minutes: 39
         run: SYN443_HOSTED_NETBIRD_DIRECT_TEST=1 bash native/check_hosted_netbird.sh
       - name: Preserve the planned Linux VLESS emergency timing sample
         id: netbird-emergency-slo

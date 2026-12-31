@@ -690,6 +690,10 @@ func hostedPeerOnPath(address netip.Addr, mode, proxy string, relayed bool, name
 	if status.Phase != "Started" || peerState.Mode != mode || peerState.SelectedProxy != proxy || !peerState.Management || !peerState.Signal {
 		return false
 	}
+	// Bind freshness and the selected transport to the very same SDK view.
+	if !after.IsZero() && (!peerState.Active || !peerState.Sampled.After(after)) {
+		return false
+	}
 	if group != "" && (!peerState.Active || peerState.Tag != "mesh" || peerState.ProxyGroup != group || !peerState.Sampled.After(after)) {
 		return false
 	}

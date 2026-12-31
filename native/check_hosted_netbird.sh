@@ -73,6 +73,7 @@ python3 "$root/tools/hosted_netbird_emergency_slo.py" --consume "$temporary/runn
 
 if [[ "${SYN443_HOSTED_NETBIRD_DIRECT_TEST:-0}" == 1 ]]; then
     bash "$root/native/check_hosted_netbird_direct.sh" "$image"
+    bash "$root/native/check_hosted_netbird_direct.sh" "$image" default
 fi
 
 # The registration crash uses a fresh network-disabled container and tmpfs.
