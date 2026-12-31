@@ -3,10 +3,12 @@ package bridge
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/netip"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,6 +56,11 @@ func (r *hostedManagedRoute) verifyResolver(t *testing.T, parent, boxCtx context
 		t.Fatal("managed DNS transport unavailable")
 	}
 	protocol := hostedResolvers[index]
+	defer func() {
+		if t.Failed() {
+			hostedReadStage(t, root, protocol)
+		}
+	}()
 	pair := hostedNumericPair(index)
 	completed := 4 + 2*index
 	transport, found := manager.Transport("numeric-" + protocol)
@@ -93,9 +100,37 @@ func (r *hostedManagedRoute) verifyResolver(t *testing.T, parent, boxCtx context
 		reply, err := router.Exchange(ctx, q, adapter.DNSQueryOptions{})
 		expired := ctx.Err() != nil
 		cancel()
-		if err != nil || expired || !hostedDNSMatches(reply, id, question) || reply.Rcode != mdns.RcodeSuccess ||
-			!hostedResolverCounts(root, index, step) || ingress.forwarded.Load() <= before || !stable() {
-			t.Fatal("managed numeric DNS exchange failed")
+		// Keep the first cause. A raw SDK or TLS error can include the
+		// hostname or payload and must never enter a public report.
+		switch {
+		case expired:
+			t.Fatal("numeric DNS deadline")
+		case err != nil:
+			var certificate *tls.CertificateVerificationError
+			var block *net.OpError
+			var timeout net.Error
+			switch {
+			case errors.Is(err, syscall.EMSGSIZE):
+				t.Fatal("numeric DNS packet too large")
+			case errors.As(err, &certificate):
+				t.Fatal("numeric DNS certificate error")
+			case errors.As(err, &timeout) && timeout.Timeout():
+				t.Fatal("numeric DNS transport timeout")
+			case errors.As(err, &block):
+				t.Fatal("numeric DNS socket error")
+			default:
+				t.Fatal("numeric DNS transport error")
+			}
+		case reply == nil || reply.Id != id:
+			t.Fatal("numeric DNS response identity")
+		case !hostedDNSMatches(reply, id, question) || reply.Rcode != mdns.RcodeSuccess:
+			t.Fatal("numeric DNS response rejected")
+		case !hostedResolverCounts(root, index, step):
+			t.Fatal("numeric DNS peer counts")
+		case ingress.forwarded.Load() <= before:
+			t.Fatal("numeric DNS inactive carrier")
+		case !stable():
+			t.Fatal("numeric DNS network changed")
 		}
 		if step == 2 {
 			if len(reply.Answer) != 0 {

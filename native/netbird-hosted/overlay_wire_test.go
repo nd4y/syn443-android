@@ -181,6 +181,10 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 		routed.check(t, ctx, root, sender, resolved, peerDNS, ingress, hostedNamed)
 		routed.verifyNumericDNS(t, ctx, boxCtx, root, sender, peerDNS, ingress)
 	})
+	if t.Failed() {
+		// A partial matrix cannot satisfy the post-cut delivery counts.
+		return
+	}
 	// Capture live registration before cutting the control transport. The
 	// emergency timing interval already ended with the first verified echo.
 	evidence := hostedManagedEvidence(t, ctx, namespace)
