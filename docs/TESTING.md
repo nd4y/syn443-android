@@ -2287,9 +2287,20 @@ are chosen before signing. With each owner READY, a fresh TCP challenge must
 return from the expected listener in order A, B, A. The test verifies the
 network and interface throughout, checks Binder death, PID disappearance and
 identity release before rebinding and rejects a second restore claim. The
-management loss is injected. Since this test cannot provide the two signed
-HTTPS checks, the final controller status must remain UNVERIFIED even after
-the third TCP delivery.
+management loss is injected.
+
+After the third delivery, verify the baseline envelope again and derive
+both required HTTPS checks from that signed plan. The production probe
+runs on sockets bound to the retained VPN. Both CONNECT requests must
+reach the restored port. The listener terminates TLS with a test-only
+identity, checks the exact paths and responds with two HTTP 204 results.
+Only this probe trusts the fixture certificate. Only the test name maps
+to the synthetic /32. There is no external DNS or live control request.
+
+The same current owner must present fresh evidence once. A successful
+batch restores the session, closes the journal and rejects replay. A
+separate session with missing evidence must remain UNVERIFIED. The test
+does not exercise publication from the live editor or real network loss.
 
 Both native streams also require 14 trial runtime checks. They use the
 same signed candidate shape as the Android renderer, construct an SDK

@@ -387,17 +387,20 @@ class TrialEngineHostTest {
         check(tun.current())
     }
 
-    private fun roundTrip(tun: TrialFixtureTun, endpoints: TrialFixtureProxies, f: LocalTrialSessionTest.Fixture) {
+    private fun roundTrip(
+        tun: TrialFixtureTun, endpoints: TrialFixtureProxies, f: LocalTrialSessionTest.Fixture,
+        health: RestoredTrialProbe,
+    ) {
         val captured = SystemClock.elapsedRealtime()
         val signedUntil = captured + (f.permit.trialUntilMs - f.fresh().upperMs)
         f.clockOffset = f.elapsed - captured
         f.service.leaseDeadline -= f.clockOffset
         val pids = mutableSetOf<Int>()
-        fun hop(candidate: LocalTrialCandidate<LocalTrialSessionTest.Owner>? = null, verified: () -> Unit) {
+        fun hop(candidate: LocalTrialCandidate<LocalTrialSessionTest.Owner>? = null, verified: (Remote) -> Unit) {
             check(tun.current())
             withEngine(captured, signedUntil) { remote ->
                 check(pids.add(remote.pid))
-                routedHop(remote, f, endpoints, tun, candidate, verified)
+                routedHop(remote, f, endpoints, tun, candidate) { verified(remote) }
             }
             check(tun.current() && NativeRetirement.released(context))
             f.owner = null
@@ -438,12 +441,20 @@ class TrialEngineHostTest {
             assertEquals(Record.RESTORE_CLAIMED, f.journal().read()?.record)
             f.owner = f.restored
             assertTrue(session.dispatchBaseline(f.restored))
-            hop {
+            hop { remote ->
+                assertNull(session.ready(f.testing))
                 val batch = checkNotNull(session.ready(f.restored))
-                // The fixture cannot satisfy the two signed HTTPS health checks.
-                // Keep the real data-plane observation separate from controller status.
-                assertEquals(Result.UNVERIFIED, session.complete(batch, null))
-                assertEquals(Phase.UNVERIFIED, session.phase)
+                assertNull(session.ready(f.restored))
+                val values = health.verify(f, session, tun, endpoints) {
+                    remote.binder.isBinderAlive && remote.died.count == 1L && session.phase == Phase.VERIFYING
+                }
+                requireRemoteOwner(remote.pid)
+                requireEngineLock()
+                check(remote.binder.isBinderAlive && tun.current() && f.owner === f.restored)
+                assertEquals(Result.PASSED, session.complete(batch, values))
+                assertEquals(Phase.RESTORED, session.phase)
+                assertEquals(Result.STALE, session.complete(batch, values))
+                assertEquals(Phase.RESTORED, session.phase)
                 f.assertClosed()
             }
             endpoints.requireComplete()
@@ -456,10 +467,23 @@ class TrialEngineHostTest {
 
     @Test fun oneTunCarriesSignedBaselineCandidateAndRestoredBaseline() {
         requireDisposableHost()
+        // Exercise the no-evidence terminal path on a separate journal. A failed
+        // or missing batch must never be resubmitted to the positive session.
+        LocalTrialSessionTest.Fixture().use { f ->
+            val session = f.pendingRestore()
+            assertTrue(session.claimRestore())
+            f.owner = f.restored
+            assertTrue(session.dispatchBaseline(f.restored))
+            val batch = checkNotNull(session.ready(f.restored))
+            assertEquals(Result.UNVERIFIED, session.complete(batch, null))
+            assertEquals(Phase.UNVERIFIED, session.phase)
+            f.assertClosed()
+        }
+        val health = RestoredTrialProbe()
         TrialFixtureProxies().use { endpoints ->
             TrialFixtureTun.open(context).use { tun ->
                 LocalTrialSessionTest.Fixture(baselinePort = endpoints.baselinePort,
-                    candidatePort = endpoints.candidatePort).use { f -> roundTrip(tun, endpoints, f) }
+                    candidatePort = endpoints.candidatePort).use { f -> roundTrip(tun, endpoints, f, health) }
             }
         }
         requireDisposableHost()

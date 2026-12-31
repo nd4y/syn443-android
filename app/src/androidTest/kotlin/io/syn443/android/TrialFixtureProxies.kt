@@ -28,6 +28,7 @@ internal class TrialFixtureProxies : Closeable {
     val candidatePort: Int get() = trial.localPort
     private var completed = 0
     private var failed = false
+    private var checkedRestoration = false
 
     init {
         val args = InstrumentationRegistry.getArguments()
@@ -151,8 +152,22 @@ internal class TrialFixtureProxies : Closeable {
         failed = false
     }
 
+    /** Only the third owner can receive health traffic, once, on the signed A port. */
+    fun <T> onRestoredBaseline(network: Network, block: (ServerSocket) -> T): T {
+        check(!failed && completed == 3 && !checkedRestoration)
+        failed = true
+        quiet()
+        requireTunnel(network)
+        val result = block(baseline)
+        requireTunnel(network)
+        quiet()
+        checkedRestoration = true
+        failed = false
+        return result
+    }
+
     fun requireComplete() {
-        check(!failed && completed == 3)
+        check(!failed && completed == 3 && checkedRestoration)
         failed = true
         quiet()
         failed = false
