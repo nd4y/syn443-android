@@ -190,6 +190,7 @@ class TunnelService : VpnService() {
             latest.desiredOn == checkpoint.desiredOn && controller.attached() }
     }
     private var internetHealthy = false
+    private var telemetryProbeScope: RouteScope? = null
     private val localWifiReview = PhysicalNetworkSelection.WifiReview()
     private var networkWaitReason = "network_unavailable"
     private data class PendingFailover(val scope: RouteScope, val receipt: String, val decision: RouteDecisionStamp)
@@ -1628,6 +1629,7 @@ class TunnelService : VpnService() {
             OverlaySnapshot.clear()
             reviewOverlayLink()
             internetHealthy=false
+            telemetryProbeScope = null
             pendingFailover = null
             failoverMeasurements = null
             RouteSnapshot.cancelled(true)
@@ -3321,6 +3323,7 @@ class TunnelService : VpnService() {
         OverlaySnapshot.clear()
         localWifiReview.reset()
         RouteSnapshot.cancelled();RouteSnapshot.owner(null);internetHealthy=false
+        telemetryProbeScope = null
         if (retiring) return
         token?.let { runCatching { host?.leaseDeadline(it, 1L) } }
         ready = false; retiring = true; retryHeavy = heavy || retryHeavy || store.checkpoint().attempt > 0
@@ -3676,6 +3679,11 @@ class TunnelService : VpnService() {
                     phase("Recovering", "health_check_" + checkNotNull(result.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation)
                     return@post
                 }
+                // A failed DNS/TLS check also completes startup for reporting.
+                // This scope cannot establish connectivity or authorize traffic.
+                if (currentPolicy.enrolled && host === currentHost && runningConfigHash == reportHash && network == selected) {
+                    telemetryProbeScope = routeScope(currentPolicy)
+                }
                 // Only a completed, current, real mandatory batch can annotate an
                 // existing state transition. Transport alone never proves home or restricted LTE.
                 val measurement = if (synthetic) null else probeContext?.network?.transport
@@ -3856,8 +3864,13 @@ class TunnelService : VpnService() {
             val upcoming = host != null && !retiring && periodicProbeDue(now) && pendingReadyNetwork == null &&
                 healthJob == null && (policyJob == null || !internetHealthy) &&
                 (requiredHealthBackoff.ready(now) || cellularTickDue(now)) && Recovery.current(current, boundGeneration)
+            val initialTelemetryReady = host != null && ownsReadyEngine(current.generation) &&
+                healthJob == null && policyJob == null && telemetryProbeScope != null &&
+                telemetryProbeScope == routeScope(d) && d.journal.active != null && d.journal.candidate == null &&
+                d.journal.phase in setOf("committed", "degraded", "rolled_back")
             val refreshed = LoginController.get(this).admission.beforePeriodicProbe(lastProbe.takeIf { upcoming }) {
-                policies.refreshAssigned(forcePolicyFetch, physical.networkHandle, current.generation)
+                policies.refreshAssigned(forcePolicyFetch, physical.networkHandle, current.generation,
+                    initialTelemetryReady = initialTelemetryReady)
             }
             if (refreshed) forcePolicyFetch = false
         }

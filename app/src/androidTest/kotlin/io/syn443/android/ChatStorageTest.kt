@@ -707,16 +707,33 @@ class ChatStorageTest {
         }
     }
 
-    @Test fun chatCancellingActiveVideoExportRemovesPrivateTemporaryFiles()=runBlocking {
-        val input=videoFixture()
-        val before=mediaScratch();var started=false
+    @Test fun chatCancellingActiveVideoExportRemovesPrivateTemporaryFiles() = runBlocking {
+        val input = videoFixture()
+        val before = mediaScratch()
         try {
-            val job=launch {
-                ChatMedia.prepare(context,FileProvider.getUriForFile(context,"io.syn443.chat.fixture",input),true) {value->
-                    if(value.contains("0%")) {started=true;cancel()}
-                }.close()
+            val original = input.readBytes()
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            val percentages = mutableListOf<String>()
+            var prepared = false
+            var cancelled = false
+            val job = launch {
+                try {
+                    ChatMedia.prepare(context, uri, true) { status ->
+                        if (status.endsWith("%")) percentages += status
+                        if (status == "Сжатие видео: 0%") cancel()
+                    }.use { prepared = true }
+                } catch (failure: CancellationException) {
+                    cancelled = true
+                    throw failure
+                }
             }
-            withTimeout(30_000) {job.join()};assertTrue(started);assertTrue(job.isCancelled);assertEquals(before,mediaScratch())
-        } finally {input.delete()}
+            withTimeout(30_000) { job.join() }
+            assertEquals(listOf("Сжатие видео: 0%"), percentages)
+            assertTrue(job.isCancelled)
+            assertTrue(cancelled)
+            assertFalse(prepared)
+            assertArrayEquals(original, input.readBytes())
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
     }
 }

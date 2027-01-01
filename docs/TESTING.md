@@ -3097,3 +3097,28 @@ The device inventory test invokes the semantic click for exact lookup
 after checking the selected owner. It asserts the exact access and search
 requests before and after the late result, including that changing the
 operator generation discards both the error and the stale receipt.
+
+### First telemetry report during tunnel startup
+
+The first foreground report waits for a completed mandatory probe on the
+current engine and physical network and a terminal policy state. A completed
+DNS or TLS failure also allows reporting. This gate keeps the initial probe
+from consuming the first attempt without a network send. An existing attempt
+keeps the original retry spacing and quota, and the stopped worker retains
+its separate schedule. The Android regression checks the first admission and
+both retry thresholds against a real local queue of 32 events. The emulator
+pressure and rollback scenarios still exercise the actual HTTPS exchange.
+
+The narrow invitation test validates the expiry and confirms that removing
+the screen releases the composition exactly once. It then invokes the retired
+application callback and requires that it cannot copy the invitation again.
+
+### Cancellation during short video export
+
+A cancelled owner waits for Media3 to release the early encoder when the
+video lasts up to five seconds. The drain targets twelve seconds from export
+startup, with a minimum remaining wait of 1.5 seconds. After that, a stalled
+encoder is cancelled once. The longer wait only applies before positive
+progress. Neither a late completion nor a codec error delivers an attachment
+to the cancelled owner. The tests verify terminal callbacks beyond the old
+deadline, unchanged input bytes and removal of private temporary files.

@@ -875,8 +875,10 @@ class LoginControllerTest {
     @Test fun periodicProbeDeferralLeavesBothReportDeadlinesDue() {
         val caller = Thread.currentThread()
         val advance = AtomicLong()
-        // The worker sees VPN off so a successful admission never opens a socket.
-        fixture(reportVpnOn = { Thread.currentThread() === caller },
+        val loadBatch = AtomicBoolean()
+        val workerChecks = AtomicInteger()
+        // Let the worker read the real queue, then stop it before opening a socket.
+        fixture(reportVpnOn = { Thread.currentThread() === caller || loadBatch.get() && workerChecks.incrementAndGet() == 1 },
             monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
             f.server.policyReady = true
             f.server.technicalTelemetry = true
@@ -889,17 +891,52 @@ class LoginControllerTest {
             admission.beforePeriodicProbe(10_000) {
                 assertFalse(f.controller.syncTechnicalTelemetry())
                 assertFalse(f.controller.syncRuntimeObservation())
-                assertTrue(f.controller.refreshAssignment(true))
+                assertTrue(f.controller.refreshAssignment(true, initialTelemetryReady = false))
             }
             f.idle()
             assertTrue(f.server.paths.drop(paths).contains("/v1/device/policy"))
             val requests = f.server.paths.toList()
+            val capture = TelemetryCapture(context, f.namespace + "-consent")
+            val consent = checkNotNull(capture.activeConsent())
+            val key = Identity.hash(("syn443/telemetry-queue/" + consent.scope + "/" + consent.session)
+                .toByteArray(Charsets.US_ASCII))
+            val disk = TechnicalTelemetryDisk(context, f.namespace + "-telemetry")
+            val now = System.currentTimeMillis() + advance.get()
+            val batchKey = TechnicalTelemetry.Key(consent.session, 52, 1, 1)
+            val queued = TechnicalTelemetry.Snapshot(1, key, List(TechnicalTelemetry.MAX_BATCH) {
+                TechnicalTelemetry.Queued(batchKey,
+                    TechnicalTelemetry.Event(Identity.random(), now, 1, 1, "probe", "dns_timeout", "wifi"))
+            })
+            disk.write(key, queued)
+            val batch = checkNotNull(queued.peek(key))
+            assertEquals(32, batch.events.size)
+            repeat(2) { assertFalse(f.controller.syncTechnicalTelemetry(initialTelemetryReady = false)) }
+            assertFalse(f.controller.status().getBoolean("busy"))
+            assertEquals(consent, capture.activeConsent())
+            assertEquals(queued, disk.read(key))
+
             admission.beginRecovery().close()
             // No advance to either channel's ordinary 60/300 s deadline.
-            assertTrue(f.controller.syncTechnicalTelemetry())
+            loadBatch.set(true)
+            assertTrue(f.controller.syncTechnicalTelemetry(initialTelemetryReady = true))
             f.idle()
+            loadBatch.set(false)
+            assertEquals(2, workerChecks.get())
+            assertEquals(batch, disk.read(key).peek(key))
+            assertEquals(consent, capture.activeConsent())
+            assertFalse(f.controller.syncTechnicalTelemetry())
             assertTrue(f.controller.syncRuntimeObservation())
             f.idle()
+
+            // A persisted retry still gets its pressure check but cannot resend the
+            // same head after only one minute.
+            assertTrue(capture.attempted(consent, now, batch, urgent = true))
+            val attempted = checkNotNull(capture.activeConsent())
+            f.server.clockAdvanceMs = advance.addAndGet(TelemetryCapture.URGENT_MS)
+            assertTrue(f.controller.syncTechnicalTelemetry(initialTelemetryReady = false))
+            f.idle()
+            assertFalse(capture.attempted(attempted, now + TelemetryCapture.URGENT_MS, batch, urgent = true))
+            assertEquals(attempted, capture.activeConsent())
             assertEquals(requests, f.server.paths.toList())
         }
     }
