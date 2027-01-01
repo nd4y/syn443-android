@@ -1095,9 +1095,12 @@
         "native/netbird-hosted/overlay_direct_test.go",
         "docs/TESTING.md",
         "app/src/main/kotlin/io/syn443/android/vpn/LocalRoutePlan.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalRoutePlanTest.kt",
+        "native/check_hosted_netbird.sh",
+        "native/check_hosted_netbird_direct.sh",
+        "native/netbird-hosted/overlay_wire_test.go"
       ],
-      "implementationScope": "Direct SDK control, ICE priority, delayed relay, retry limits and a return to P2P on the hosted bridge. The virtual clock exercises the default timer, configured limits, active ICE, cancellation and an early loss signal. A local profile accepts a direct ICE timeout of 2 to 30 whole seconds. A VLESS handover drops that option until direct use resumes and preserves the peer identity.",
+      "implementationScope": "Direct SDK control, ICE priority, delayed relay, retry limits and a return to P2P on the hosted bridge. The virtual clock exercises the default timer, configured limits, active ICE, cancellation and an early loss signal. A local profile accepts a direct ICE timeout of 2 to 30 whole seconds. A VLESS handover drops that option until direct use resumes and preserves the peer identity. A separate hosted run uses the default SDK ICE timers and two long-lived peers. It requires four deliveries across direct, relay, sustained relay after a ten-minute outage and restored P2P with unchanged identities and restored interface addresses. The accelerated VLESS cycle remains independent.",
       "remainingScope": "Real-device ICE timing and reconnection with default scheduling, provider provisioning and physical access checks remain open."
     },
     {
@@ -4403,10 +4406,11 @@
         "tools/hosted_netbird_emergency_slo.py",
         "tools/test_hosted_netbird_emergency_slo.py",
         "native/netbird-hosted/overlay_urltest_test.go",
-        "native/netbird-hosted/overlay_diagnostics_test.go"
+        "native/netbird-hosted/overlay_diagnostics_test.go",
+        "native/check_hosted_netbird.sh"
       ],
-      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The isolated SDK gate requires an unavailable URLTest member and two working VLESS entrances. After losing the observed winner, the same SDK must deliver a new nonce through the survivor with independent receiver progress. Removing both must block delivery until Direct is explicitly selected.",
-      "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed. Virtual-clock tests check relay admission at the default eight-second boundary and configured limits separately from the hosted data path. The isolated SDK fixture requires live registration over VLESS, retirement and a direct restart without a setup key using the same managed identity. The direct bridge also requires a fresh local registration and the same live identity after keyless VLESS and direct replacements. Both embedded interface entry points honor an explicit physical source in direct mode. The isolated SDK gate requires an unavailable URLTest member and two working VLESS entrances. After losing the observed winner, the same SDK must deliver a new nonce through the survivor with independent receiver progress. Removing both must block delivery until Direct is explicitly selected. A separate hosted run uses the default SDK ICE timers and two long-lived peers. It requires four deliveries across direct, relay, sustained relay after a ten-minute outage and restored P2P with unchanged identities and restored interface addresses. The accelerated VLESS cycle remains independent.",
+      "remainingScope": "Real provider provisioning, physical recovery timing with default intervals and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {
       "id": "AC15",

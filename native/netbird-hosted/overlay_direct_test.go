@@ -23,6 +23,7 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/client/iface"
 	combined "github.com/netbirdio/netbird/combined/cmd"
+	"github.com/pion/stun/v3"
 	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	netbird "io.syn443/engine-netbird"
@@ -38,6 +39,7 @@ const (
 	directProfileDir      = directFixtureState + "/sdk"
 	directFixtureExchange = "/fixture/exchange"
 	directCanaryPort      = 17901
+	directSTUNAddress     = "127.0.0.1:3478"
 )
 
 var directFixtureSubnet = netip.MustParsePrefix("203.0.113.0/28")
@@ -53,9 +55,20 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 	if os.Getenv(hostedFixtureEnv) != "1" || os.Geteuid() == 0 || os.Getenv("NB_ICE_FORCE_RELAY_CONN") != "" {
 		t.Fatal("direct fixture requires an unprivileged isolated runner without forced relay")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
+	schedule, defaults := os.LookupEnv("SYN443_NETBIRD_DEFAULT_SCHEDULE")
+	if defaults && schedule != "1" {
+		t.Fatal("invalid fixture schedule")
+	}
+	budget := 240 * time.Second
+	if defaults {
+		budget = 23 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	role := os.Getenv(directFixtureRole)
+	if role == "a" || role == "b" {
+		requireDirectSchedule(t, role, defaults)
+	}
 	if role == "server" || role == "a" || role == "b" {
 		waitDirect(t, ctx, "runner did not verify the initial owned bridges", func() bool { return hasDirectMarker("topology.ready") })
 	}
@@ -76,11 +89,39 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 			t.Fatal("combined direct fixture server failed")
 		}
 	case "a":
-		runDirectFixturePeer(t, ctx, directA)
+		runDirectFixturePeer(t, ctx, directA, defaults)
 	case "b":
-		runDirectFixturePeer(t, ctx, directB)
+		runDirectFixturePeer(t, ctx, directB, defaults)
 	default:
 		t.Fatal("invalid isolated fixture role")
+	}
+}
+
+// The long run must use the SDK defaults, including its initial detector
+// settings. The fast run must keep the original overrides on the right peer.
+func requireDirectSchedule(t *testing.T, role string, defaults bool) {
+	t.Helper()
+	monitor := ""
+	if role == "b" {
+		monitor = "2"
+	}
+	for name, fast := range map[string]string{
+		"NB_ICE_KEEP_ALIVE_INTERVAL_SEC":  "1",
+		"NB_ICE_DISCONNECTED_TIMEOUT_SEC": "5",
+		"NB_ICE_FAILED_TIMEOUT_SEC":       "10",
+		"NB_ICE_MONITOR_PERIOD":           monitor,
+	} {
+		value, present := os.LookupEnv(name)
+		if defaults || fast == "" {
+			if present {
+				t.Fatal("unexpected SDK scheduling override", name)
+			}
+		} else if !present || value != fast {
+			t.Fatal("missing or changed quick fixture setting", name)
+		}
+	}
+	if defaults {
+		writeDirectMarker(t, role+".defaults")
 	}
 }
 
@@ -91,8 +132,8 @@ func prepareDirectFixture(t *testing.T, ctx context.Context) {
 	// both control links. That lets STUN reflect a control address even
 	// though host discovery already excludes the control interface. Give
 	// peers an explicit loopback-only STUN target in their own namespaces.
-	// Neither peer runs a STUN server. Keep actual control and relay intact.
-	stuns := []map[string]string{{"uri": "stun:127.0.0.1:3478"}}
+	// Only the default-schedule run answers this address inside each peer.
+	stuns := []map[string]string{{"uri": "stun:" + directSTUNAddress}}
 	_, keyA, keyB := prepareHostedNetBirdOn(t, ctx, server, directFixtureState, "0.0.0.0:17001", directControlURL, directControlHost, stuns)
 	var selected struct {
 		Server struct {
@@ -102,7 +143,7 @@ func prepareDirectFixture(t *testing.T, ctx context.Context) {
 	}
 	config, err := os.ReadFile(filepath.Join(server, "combined.json"))
 	if err != nil || json.Unmarshal(config, &selected) != nil || len(selected.Server.StunPorts) != 0 ||
-		len(selected.Server.Stuns) != 1 || selected.Server.Stuns[0].URI != "stun:127.0.0.1:3478" {
+		len(selected.Server.Stuns) != 1 || selected.Server.Stuns[0].URI != "stun:"+directSTUNAddress {
 		t.Fatal("unexpected direct fixture STUN configuration")
 	}
 	ca, err := os.ReadFile(filepath.Join(server, "server.crt"))
@@ -116,7 +157,7 @@ func prepareDirectFixture(t *testing.T, ctx context.Context) {
 	}
 }
 
-func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide) {
+func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide, defaults bool) {
 	t.Helper()
 	interfaces := requireDirectAddresses(t, side.controlIP, side.directIP)
 	controlInterface := interfaces[side.controlIP]
@@ -159,14 +200,84 @@ func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide) {
 	writeDirectMarker(t, side.name+".diag-mgmt-rpc")
 
 	if side.name == "a" {
-		directFixtureSYN443(t, ctx, side, ca, string(key))
+		directFixtureSYN443(t, ctx, side, ca, string(key), defaults)
 		return
 	}
-	directFixtureReceiver(t, ctx, side, ca, string(key))
+	directFixtureReceiver(t, ctx, side, ca, string(key), defaults)
 }
 
-func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string) {
+// A silent STUN server consumes the same five seconds that the pinned SDK
+// gives its entire candidate monitor. Answer locally so the monitor can
+// compare the actual host addresses without changing any ICE timers.
+func startDirectLoopbackSTUN(t *testing.T, side directSide, defaults bool) func() {
 	t.Helper()
+	if !defaults {
+		return func() {}
+	}
+	local := netip.MustParseAddrPort(directSTUNAddress)
+	if !local.Addr().Is4() || !local.Addr().IsLoopback() || local.Port() == 0 {
+		t.Fatal("STUN requires an isolated IPv4 loopback endpoint")
+	}
+	conn, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(local))
+	if err != nil {
+		t.Fatal("cannot start isolated loopback STUN")
+	}
+	first := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- serveDirectLoopbackSTUN(conn, local.Addr(), first) }()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		if err := <-done; !errors.Is(err, net.ErrClosed) {
+			t.Error("isolated loopback STUN stopped unexpectedly")
+		}
+	})
+	return func() {
+		t.Helper()
+		select {
+		case <-first:
+			writeDirectMarker(t, side.name+".loopback-stun")
+		case <-time.After(5 * time.Second):
+			t.Fatal("no local SDK binding request answered before direct link loss")
+		}
+	}
+}
+
+func serveDirectLoopbackSTUN(conn *net.UDPConn, local netip.Addr, first chan<- struct{}) error {
+	// The SDK's UDP mux sends a bare Binding Request. The extra byte
+	// rejects truncated longer datagrams and ICE connectivity checks.
+	const bareRequest = 20
+	var packet [bareRequest + 1]byte
+	for {
+		n, from, err := conn.ReadFromUDPAddrPort(packet[:])
+		if err != nil {
+			return err
+		}
+		if from.Addr() != local || !from.Addr().IsLoopback() || from.Port() == 0 || n != bareRequest {
+			continue
+		}
+		request := stun.Message{Raw: packet[:n]}
+		// The message decoder masks the two reserved high bits of the type.
+		if packet[0]&0xc0 != 0 || request.Decode() != nil || request.Type != stun.BindingRequest || request.Length != 0 {
+			continue
+		}
+		response, err := stun.Build(stun.BindingSuccess, stun.NewTransactionIDSetter(request.TransactionID),
+			stun.XORMappedAddress{IP: from.Addr().AsSlice(), Port: int(from.Port())})
+		if err != nil {
+			return err
+		}
+		if _, err := conn.WriteToUDPAddrPort(response.Raw, from); err != nil {
+			return err
+		}
+		if first != nil {
+			close(first)
+			first = nil
+		}
+	}
+}
+
+func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string, defaults bool) {
+	t.Helper()
+	confirmSTUN := startDirectLoopbackSTUN(t, side, defaults)
 	previousResolver := netbird.PhysicalResolver
 	t.Cleanup(func() { netbird.PhysicalResolver = previousResolver })
 	// Run the same resolver adapter as the app. Docker's /etc/hosts entry serves
@@ -213,6 +324,7 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	writeDirectMarker(t, "a.diag-local-interface")
 	owner.confirm(t, ctx, false)
 	writeDirectMarker(t, "a.diag-local-registered")
+	confirmSTUN()
 	writeDirectMarker(t, "a.p2p")
 	requireDirectLoss(t, ctx, side, ca)
 	waitDirect(t, ctx, "same direct mode did not deliver a fresh nonce through relay", func() bool {
@@ -223,6 +335,23 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	waitDirect(t, ctx, "receiver did not verify unchanged identity and new delivery", func() bool {
 		return hasDirectMarker("b.relay")
 	})
+	if defaults {
+		requireDirectHold(t, ctx, side, ca)
+		waitDirect(t, ctx, "receiver did not confirm the held relay", func() bool {
+			return hasDirectMarker("b.relay-held-ready")
+		})
+		requireFreshHeldRelay(t, ctx, endpoint.Addr())
+		// Never repeat an ambiguous delivery. Only the status samples may wait.
+		if !hostedProbe(ctx, mesh, endpoint, 1) {
+			t.Fatal("single held relay delivery failed")
+		}
+		requireFreshHeldRelay(t, ctx, endpoint.Addr())
+		owner.confirm(t, ctx, false)
+		writeDirectMarker(t, "a.relay-held")
+		waitDirect(t, ctx, "receiver did not verify the third delivery over relay", func() bool {
+			return hasDirectMarker("b.relay-held")
+		})
+	}
 	requireDirectRestoration(t, ctx, side, ca)
 	waitDirect(t, ctx, "restored host ICE did not become the active transport on both peers", func() bool {
 		return hasDirectMarker("b.returned-ready") && hostedPeerTransport(endpoint.Addr(), "direct", "", false)
@@ -234,6 +363,12 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	}
 	owner.confirm(t, ctx, false)
 	writeDirectMarker(t, "a.returned")
+	if defaults {
+		waitDirect(t, ctx, "runner did not verify the restored peers", func() bool { return hasDirectMarker("runner.done") })
+		requireStoppedOverlay(t, box.Close)
+		owner.retired(t)
+		return
+	}
 	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
 	recordDirectDiagnostic(t, "a.diag-cycle-start")
 	requireStoppedOverlay(t, box.Close)
@@ -652,8 +787,9 @@ type directIdentity struct {
 	localKey, remoteKey, localIP, remoteIP string
 }
 
-func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string) {
+func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string, defaults bool) {
 	t.Helper()
+	confirmSTUN := startDirectLoopbackSTUN(t, side, defaults)
 	wgPort, lazy := 0, false
 	client, err := embed.New(embed.Options{
 		DeviceName: "direct-fixture-b", SetupKey: key, ManagementURL: directControlURL,
@@ -672,7 +808,9 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		_ = client.Stop(stop)
+		if err := client.Stop(stop); defaults && err != nil {
+			t.Error("receiver SDK shutdown was not confirmed")
+		}
 	}()
 	listener, err := client.ListenTCP(":18101")
 	if err != nil {
@@ -706,6 +844,7 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		}
 		return ok
 	})
+	confirmSTUN()
 	writeDirectMarker(t, "b.p2p")
 	requireDirectLoss(t, ctx, side, ca)
 	relayStage := directProofStages(t, "relay")
@@ -718,17 +857,38 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		return true
 	})
 	writeDirectMarker(t, "b.relay")
+	beforeReturn := 2
+	if defaults {
+		requireDirectHold(t, ctx, side, ca)
+		ready := directProofStages(t, "relay-held-ready")
+		waitDirect(t, ctx, "receiver did not retain the original peer on relay", func() bool {
+			id, ok := directReceiverTransport(client, side, true, ready)
+			return ok && id == original && hostedDeliveryCount(directFixtureState, 1) == 2
+		})
+		writeDirectMarker(t, "b.relay-held-ready")
+		held := directProofStages(t, "relay-held")
+		waitDirect(t, ctx, "receiver did not verify three deliveries and unchanged identity on relay", func() bool {
+			id, ok := directReceiverProof(client, side, "relay-held", 3, true, held)
+			if !ok || id != original {
+				return false
+			}
+			held("identity-unchanged")
+			return true
+		})
+		writeDirectMarker(t, "b.relay-held")
+		beforeReturn = 3
+	}
 	requireDirectRestoration(t, ctx, side, ca)
-	// Keep readiness observations separate from the final three-delivery proof.
+	// Readiness must precede the final P2P nonce on both schedules.
 	returnReadyStage := directProofStages(t, "return-ready")
 	waitDirect(t, ctx, "receiver did not switch to the original peer over restored host ICE", func() bool {
 		id, ok := directReceiverTransport(client, side, false, returnReadyStage)
-		return ok && id == original && hostedDeliveryCount(directFixtureState, 1) == 2
+		return ok && id == original && hostedDeliveryCount(directFixtureState, 1) == beforeReturn
 	})
 	writeDirectMarker(t, "b.returned-ready")
 	returnedStage := directProofStages(t, "returned")
-	waitDirect(t, ctx, "receiver did not verify the third delivery and unchanged identity over P2P", func() bool {
-		id, ok := directReceiverProof(client, side, "returned", 3, false, returnedStage)
+	waitDirect(t, ctx, "receiver did not verify the final delivery and unchanged identity over P2P", func() bool {
+		id, ok := directReceiverProof(client, side, "returned", beforeReturn+1, false, returnedStage)
 		if !ok || id != original {
 			return false
 		}
@@ -736,6 +896,10 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		return true
 	})
 	writeDirectMarker(t, "b.returned")
+	if defaults {
+		waitDirect(t, ctx, "runner did not verify the restored peers", func() bool { return hasDirectMarker("runner.done") })
+		return
+	}
 	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
 	service := openCycleService(t, client, original)
 	defer service.close(t)
@@ -1102,6 +1266,20 @@ func requireDirectLoss(t *testing.T, ctx context.Context, side directSide, ca *x
 	waitDirect(t, ctx, "runner did not remove exactly the shared direct bridge from B", func() bool {
 		return hasDirectMarker("direct.detached")
 	})
+	requireDetachedTopology(t, ctx, side, ca)
+	writeDirectMarker(t, side.name+".after-isolation")
+}
+
+func requireDirectHold(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool) {
+	t.Helper()
+	waitDirect(t, ctx, "runner did not release the default-schedule hold", func() bool {
+		return hasDirectMarker("direct.hold")
+	})
+	requireDetachedTopology(t, ctx, side, ca)
+}
+
+func requireDetachedTopology(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool) {
+	t.Helper()
 	if side.name == "a" {
 		requireDirectAddresses(t, side.controlIP, side.directIP)
 	} else {
@@ -1110,7 +1288,16 @@ func requireDirectLoss(t *testing.T, ctx context.Context, side directSide, ca *x
 	if directUDPProbe(side.peerDirectIP) || directUDPProbe(side.peerControlIP) || !hostedManagementAt(ctx, ca, directControlAddress) {
 		t.Fatal("controlled P2P loss changed the wrong path or still permits direct UDP")
 	}
-	writeDirectMarker(t, side.name+".after-isolation")
+}
+
+// DeferredStatus publishes periodic snapshots. A report saved before the hold
+// or before the reply cannot confirm the relay on the other side of that event.
+func requireFreshHeldRelay(t *testing.T, ctx context.Context, endpoint netip.Addr) {
+	t.Helper()
+	after := time.Now()
+	waitDirect(t, ctx, "sender did not report a fresh relay path", func() bool {
+		return hostedPeerOnPath(endpoint, "direct", "", true, "", "", after)
+	})
 }
 
 func requireDirectRestoration(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool) {

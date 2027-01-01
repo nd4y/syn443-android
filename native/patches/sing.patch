@@ -20,3 +20,79 @@ diff --git a/common/udpnat2/service.go b/common/udpnat2/service.go
  	packet := N.NewPacketBuffer()
  	*packet = N.PacketBuffer{
  		Buffer:      buffer,
+diff --git a/protocol/socks/packet.go b/protocol/socks/packet.go
+--- a/protocol/socks/packet.go
++++ b/protocol/socks/packet.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"bytes"
+ 	"net"
++	"sync"
+
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/buf"
+@@ -23,6 +24,7 @@
+ type AssociatePacketConn struct {
+ 	N.AbstractConn
+ 	conn       N.ExtendedConn
++	remoteMu   sync.Mutex
+ 	remoteAddr M.Socksaddr
+ 	underlying net.Conn
+ }
+@@ -49,7 +51,7 @@
+ 	if err != nil {
+ 		return
+ 	}
+-	c.remoteAddr = destination
++	c.setRemoteAddr(destination)
+ 	addr = destination.UDPAddr()
+ 	index := 3 + int(reader.Size()) - reader.Len()
+ 	n = copy(p, p[index:n])
+@@ -85,7 +87,7 @@
+ 	if err != nil {
+ 		return
+ 	}
+-	c.remoteAddr = destination
++	c.setRemoteAddr(destination)
+ 	return destination, nil
+ }
+
+@@ -105,11 +107,25 @@
+ }
+
+ func (c *AssociatePacketConn) Write(b []byte) (n int, err error) {
+-	return c.WriteTo(b, c.remoteAddr)
++	return c.WriteTo(b, c.currentRemoteAddr())
+ }
+
+ func (c *AssociatePacketConn) RemoteAddr() net.Addr {
+-	return c.remoteAddr.UDPAddr()
++	return c.currentRemoteAddr().UDPAddr()
++}
++
++// Read and write may run concurrently. Snapshot the address before any I/O.
++func (c *AssociatePacketConn) currentRemoteAddr() M.Socksaddr {
++	c.remoteMu.Lock()
++	addr := c.remoteAddr
++	c.remoteMu.Unlock()
++	return addr
++}
++
++func (c *AssociatePacketConn) setRemoteAddr(addr M.Socksaddr) {
++	c.remoteMu.Lock()
++	c.remoteAddr = addr
++	c.remoteMu.Unlock()
+ }
+
+ func (c *AssociatePacketConn) Upstream() any {
+diff --git a/protocol/socks/packet_wait.go b/protocol/socks/packet_wait.go
+--- a/protocol/socks/packet_wait.go
++++ b/protocol/socks/packet_wait.go
+@@ -43,6 +43,6 @@
+ 		buffer.Release()
+ 		return
+ 	}
+-	w.conn.remoteAddr = destination
++	w.conn.setRemoteAddr(destination)
+ 	return
+ }
