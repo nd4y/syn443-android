@@ -2851,6 +2851,7 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     internal fun refreshAssignment(
         force: Boolean, visibleGeneration: Long? = null, networkHandle: Long? = null, vpnGeneration: Long? = null,
+        initialTelemetryReady: Boolean = true,
     ): Boolean {
         val s=journal.snapshot()
         if(s.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING) || refreshReplayExpired(s))return false
@@ -2887,7 +2888,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         if(interrupted==null && !assignmentRefreshDue(now-previous,remaining,force))return !force && visibleGeneration==null &&
             (refreshOverlayCredential() || retryOverlayAck(s) || reportActivation() || syncDeviceSubscription() ||
-                syncTechnicalTelemetry() || syncRuntimeObservation())
+                syncTechnicalTelemetry(initialTelemetryReady) || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous &&
             (interrupted==null || interruptedRefreshFor(s)===interrupted && !refreshReplayExpired(s))},
@@ -3000,7 +3001,7 @@ class LoginController private constructor(private val context:android.app.Applic
             true
         }
     }.also { changed -> if (changed && enabled) reconcileTelemetrySchedule(true) }
-    internal fun syncTechnicalTelemetry():Boolean {
+    internal fun syncTechnicalTelemetry(initialTelemetryReady: Boolean = true): Boolean {
         val owner = admission.reportTicket() ?: return false
         val snapshot = state().read()
         if (!(testReportVpnOn?.invoke() ?: snapshot.optBoolean("desiredOn"))) return false
@@ -3012,6 +3013,9 @@ class LoginController private constructor(private val context:android.app.Applic
             val active=telemetryFor(state)
             val preference=active?.let {runCatching {telemetryCapture.consent(it.scope)}.getOrNull()}
             if (!admission.current(owner) || active == null || preference == null) return@submitIfIdle false
+            // The first mandatory probe can cancel a queued report before any bytes
+            // leave. Preserve both deadlines and let persisted retries run as usual.
+            if (!initialTelemetryReady && preference.attemptedAt == 0L) return@submitIfIdle false
             val now = elapsed()
             if (now < nextTelemetryElapsed) {
                 if (now < nextTelemetryPressureElapsed) return@submitIfIdle false

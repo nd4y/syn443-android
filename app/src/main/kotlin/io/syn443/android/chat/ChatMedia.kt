@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -87,16 +88,24 @@ object ChatMedia {
             }
         }
 
-    /**
-     * The owner has already cancelled delivery. Keep the application looper
-     * responsive to terminal callbacks while the first surface buffers drain.
-     * A completed or failed transformer has already released its encoder.
-     */
-    internal suspend fun closeExport(done:CompletableDeferred<Unit>, cancellingStartup:Boolean,
-                                     cancel:()->Unit) {
+    // A short clip can finish naturally while the first surface buffers drain.
+    // Charge startup time to that budget and retain the original minimum wait.
+    internal fun startupDrainMillis(durationMs: Long, elapsedMs: Long): Long {
+        if (durationMs !in 1L..5_000L) return 1_500L
+        return (12_000L - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(1_500L)
+    }
+
+    internal suspend fun closeExport(
+        done: CompletableDeferred<Unit>, cancellingStartup: Boolean,
+        durationMs: Long, elapsedMs: Long, cancel: () -> Unit,
+    ) {
         if (done.isCompleted) return
         withContext(NonCancellable) {
-            if (cancellingStartup) withTimeoutOrNull(1_500) { done.join() }
+            // join suspends on the application looper so both terminal callbacks
+            // can release the encoder without replacing the owner's cancellation.
+            if (cancellingStartup) {
+                withTimeoutOrNull(startupDrainMillis(durationMs, elapsedMs)) { done.join() }
+            }
             if (!done.isCompleted) {
                 try { cancel() } finally { done.cancel() }
             }
@@ -185,14 +194,14 @@ object ChatMedia {
                             }
                         }).build()
                     var failed = false
-                    var exportRequested = false
+                    var exportStartedAt: Long? = null
                     var frameProgress = false
                     try {
                         val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(raw)))
                             .setEffects(Effects(emptyList(), listOf(BoundedVideoFrame(),
                                 FrameDropEffect.createDefaultFrameDropEffect(30f)))).build()
                         ensureActive()
-                        exportRequested = true
+                        exportStartedAt = SystemClock.elapsedRealtime()
                         startExport(transformer, edited, output)
                         // Cancellation may have arrived during synchronous codec startup.
                         ensureActive()
@@ -212,9 +221,10 @@ object ChatMedia {
                         throw failure
                     } finally {
                         // Cleanup must not mask cancellation or storage exhaustion.
-                        if (exportRequested) {
+                        exportStartedAt?.let { startedAt ->
                             try {
-                                closeExport(done, !frameProgress && !currentCoroutineContext().isActive) {
+                                closeExport(done, !frameProgress && !currentCoroutineContext().isActive,
+                                    duration, SystemClock.elapsedRealtime() - startedAt) {
                                     transformer.cancel()
                                 }
                             } catch (cleanup: Exception) {

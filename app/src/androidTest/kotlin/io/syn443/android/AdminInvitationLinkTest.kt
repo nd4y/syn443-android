@@ -93,15 +93,30 @@ class AdminInvitationLinkTest {
     @Test fun narrowLinkRequiresAnExplicitTapAndRejectsLateOrRepeatedCopies() {
         var clock = 10L
         val enabled = mutableStateOf(false)
+        val frame = mutableStateOf(true)
+        val taps = mutableMapOf<String, () -> Unit>()
         val writes = mutableListOf<String>()
         var hidden = 0
+        var mounted = 0
+        var disposed = 0
         compose.setContent {
-            val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
-                MaterialTheme {
-                    Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                        AdminInvitationLink(link, 120_000L, enabled.value, { hidden++ }, { clock }) {
-                            writes.add(it)
+            Box {
+                if (frame.value) {
+                    val base = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(base.density, 2f),
+                        LocalInvitationActions provides taps,
+                    ) {
+                        MaterialTheme {
+                            DisposableEffect(LocalView.current) {
+                                mounted++
+                                onDispose { disposed++ }
+                            }
+                            Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                                AdminInvitationLink(link, 120_000L, enabled.value, { hidden++ }, { clock }) {
+                                    writes.add(it)
+                                }
+                            }
                         }
                     }
                 }
@@ -114,26 +129,52 @@ class AdminInvitationLinkTest {
         copy.performScrollTo().assertIsNotEnabled()
         compose.runOnIdle {
             assertTrue(writes.isEmpty())
+            assertFalse(taps.containsKey("admin-invite-copy"))
             enabled.value = true
         }
         awaitCopy()
         copy.assertIsEnabled().assertIsDisplayed()
         val press = checkNotNull(copy.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-        compose.runOnIdle { press(); press() }
+        val first = compose.runOnIdle {
+            val action = taps.getValue("admin-invite-copy")
+            press()
+            press()
+            action
+        }
         compose.onNodeWithTag("admin-invite-copy-status").assertTextEquals("Ссылка скопирована.")
         assertPrivate()
         val late = checkNotNull(copy.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-        compose.runOnIdle {
+        val retired = compose.runOnIdle {
             assertTrue(writes.single() == link)
             assertEquals(0, hidden)
+            val action = taps.getValue("admin-invite-copy")
+            assertNotSame(first, action)
             clock = 120_000L
             late()
+            action
         }
+        // Expiry must retire the controls before the screen itself is removed.
         compose.onNodeWithTag("admin-invite-qr").assertDoesNotExist()
         copy.assertDoesNotExist()
+        compose.onNodeWithTag("admin-invite-copy-status").assertDoesNotExist()
+        compose.onNodeWithTag("admin-invite-conceal").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(1, hidden)
             assertEquals(1, writes.size)
+            assertTrue(taps.isEmpty())
+            assertEquals(1, mounted)
+            assertEquals(0, disposed)
+            frame.value = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals(1, mounted)
+            assertEquals(1, disposed)
+            // Only the application callback may be replayed after its view is gone.
+            retired()
+            assertTrue(taps.isEmpty())
+            assertEquals(1, hidden)
+            assertTrue(writes.single() == link)
         }
     }
 
