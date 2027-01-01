@@ -2555,7 +2555,10 @@ authenticated UDP association. The exit carries a separate DNS question to
 an IPv6 UDP listener. The test requires the AAAA answer, then checks two
 independent failures. A wrong SOCKS password must stop traffic before the
 HTTP/3 listener. A wrong VLESS identifier must stop it before the resolver.
-The Android path validator checks this combination for UDP and TLS DNS.
+The Android path validator checks this combination for UDP and TLS DNS. The
+race-enabled case also runs SOCKS receive and send together during QUIC.
+The native adapter snapshots the latest datagram destination under the same
+lock for both receive and send. It releases the lock before socket I/O.
 
 The native transport matrix requires 246 Go run/pass pairs in each of the
 ordinary and race streams. Thirty-one cover local routing. They include two real
