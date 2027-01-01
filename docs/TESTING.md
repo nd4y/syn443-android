@@ -1894,7 +1894,10 @@ The return phase restores only B's original bridge membership and IPv4 address.
 The direct fixture isolates host ICE on that bridge. The pinned combined
 server defaults an empty STUN port list to port 3478. An explicit loopback
 STUN target in each peer namespace prevents the management bridge from
-supplying a reflected candidate. Neither peer runs a STUN server. The
+supplying a reflected candidate. The fast scenario leaves it unanswered.
+The default-schedule scenario has a responder in each peer namespace.
+It returns a loopback address, so it cannot make either control bridge
+usable for P2P. The
 test rejects control addresses and server-reflexive local candidates even
 if the SDK reports P2P. This exercise covers bridge loss and return.
 NAT traversal with a reachable STUN service needs separate coverage.
@@ -1912,7 +1915,10 @@ The native job then starts two new peers on fresh isolated control and
 direct bridges from the same scratch image. Both reject any of the four
 accelerated ICE settings, including an override with an empty value. The
 pinned SDK uses five minutes between candidate checks and five seconds
-for a gather. The second run keeps the direct bridge detached for at least
+for a gather. A silent STUN endpoint can spend that entire gather budget.
+The local responders confirm a Binding Success before the test removes
+the direct link. Their reflection is never used to satisfy the shared
+bridge check. The second run keeps the direct bridge detached for at least
 612 seconds, covering two monitor periods plus two gathers. It does not
 assume that a particular timer caused the transition.
 

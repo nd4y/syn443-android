@@ -39,7 +39,7 @@ umask 077
 
 emit_direct_diagnostics() {
     local marker kind phase stage
-    local markers=(a.defaults b.defaults b.relay-held-ready a.relay-held b.relay-held
+    local markers=(a.defaults b.defaults a.loopback-stun b.loopback-stun b.relay-held-ready a.relay-held b.relay-held
         a.diag-mgmt-rpc a.diag-outbound-ready a.diag-overlay-target a.diag-sdk-started
         a.diag-management-connected a.diag-signal-connected a.diag-peer-observed
         a.diag-transport-p2p a.diag-transport-relayed a.diag-status-unavailable
@@ -290,6 +290,9 @@ release_phase topology.ready
 printf 'Direct fixture: released workers on verified topology\n'
 wait_direct_proof before-isolation
 wait_direct_proof p2p
+if [[ "$schedule" == default ]]; then
+    wait_direct_proof loopback-stun 5
+fi
 if [[ "$schedule" == accelerated ]]; then
     printf 'TestHostedNetBirdDirectBridge/confirmed_p2p_before_loss PASS\n'
 fi

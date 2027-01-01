@@ -23,6 +23,7 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/client/iface"
 	combined "github.com/netbirdio/netbird/combined/cmd"
+	"github.com/pion/stun/v3"
 	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	netbird "io.syn443/engine-netbird"
@@ -38,6 +39,7 @@ const (
 	directProfileDir      = directFixtureState + "/sdk"
 	directFixtureExchange = "/fixture/exchange"
 	directCanaryPort      = 17901
+	directSTUNAddress     = "127.0.0.1:3478"
 )
 
 var directFixtureSubnet = netip.MustParsePrefix("203.0.113.0/28")
@@ -130,8 +132,8 @@ func prepareDirectFixture(t *testing.T, ctx context.Context) {
 	// both control links. That lets STUN reflect a control address even
 	// though host discovery already excludes the control interface. Give
 	// peers an explicit loopback-only STUN target in their own namespaces.
-	// Neither peer runs a STUN server. Keep actual control and relay intact.
-	stuns := []map[string]string{{"uri": "stun:127.0.0.1:3478"}}
+	// Only the default-schedule run answers this address inside each peer.
+	stuns := []map[string]string{{"uri": "stun:" + directSTUNAddress}}
 	_, keyA, keyB := prepareHostedNetBirdOn(t, ctx, server, directFixtureState, "0.0.0.0:17001", directControlURL, directControlHost, stuns)
 	var selected struct {
 		Server struct {
@@ -141,7 +143,7 @@ func prepareDirectFixture(t *testing.T, ctx context.Context) {
 	}
 	config, err := os.ReadFile(filepath.Join(server, "combined.json"))
 	if err != nil || json.Unmarshal(config, &selected) != nil || len(selected.Server.StunPorts) != 0 ||
-		len(selected.Server.Stuns) != 1 || selected.Server.Stuns[0].URI != "stun:127.0.0.1:3478" {
+		len(selected.Server.Stuns) != 1 || selected.Server.Stuns[0].URI != "stun:"+directSTUNAddress {
 		t.Fatal("unexpected direct fixture STUN configuration")
 	}
 	ca, err := os.ReadFile(filepath.Join(server, "server.crt"))
@@ -204,8 +206,78 @@ func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide, de
 	directFixtureReceiver(t, ctx, side, ca, string(key), defaults)
 }
 
+// A silent STUN server consumes the same five seconds that the pinned SDK
+// gives its entire candidate monitor. Answer locally so the monitor can
+// compare the actual host addresses without changing any ICE timers.
+func startDirectLoopbackSTUN(t *testing.T, side directSide, defaults bool) func() {
+	t.Helper()
+	if !defaults {
+		return func() {}
+	}
+	local := netip.MustParseAddrPort(directSTUNAddress)
+	if !local.Addr().Is4() || !local.Addr().IsLoopback() || local.Port() == 0 {
+		t.Fatal("STUN requires an isolated IPv4 loopback endpoint")
+	}
+	conn, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(local))
+	if err != nil {
+		t.Fatal("cannot start isolated loopback STUN")
+	}
+	first := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- serveDirectLoopbackSTUN(conn, local.Addr(), first) }()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		if err := <-done; !errors.Is(err, net.ErrClosed) {
+			t.Error("isolated loopback STUN stopped unexpectedly")
+		}
+	})
+	return func() {
+		t.Helper()
+		select {
+		case <-first:
+			writeDirectMarker(t, side.name+".loopback-stun")
+		case <-time.After(5 * time.Second):
+			t.Fatal("no local SDK binding request answered before direct link loss")
+		}
+	}
+}
+
+func serveDirectLoopbackSTUN(conn *net.UDPConn, local netip.Addr, first chan<- struct{}) error {
+	// The SDK's UDP mux sends a bare Binding Request. The extra byte
+	// rejects truncated longer datagrams and ICE connectivity checks.
+	const bareRequest = 20
+	var packet [bareRequest + 1]byte
+	for {
+		n, from, err := conn.ReadFromUDPAddrPort(packet[:])
+		if err != nil {
+			return err
+		}
+		if from.Addr() != local || !from.Addr().IsLoopback() || from.Port() == 0 || n != bareRequest {
+			continue
+		}
+		request := stun.Message{Raw: packet[:n]}
+		// The message decoder masks the two reserved high bits of the type.
+		if packet[0]&0xc0 != 0 || request.Decode() != nil || request.Type != stun.BindingRequest || request.Length != 0 {
+			continue
+		}
+		response, err := stun.Build(stun.BindingSuccess, stun.NewTransactionIDSetter(request.TransactionID),
+			stun.XORMappedAddress{IP: from.Addr().AsSlice(), Port: int(from.Port())})
+		if err != nil {
+			return err
+		}
+		if _, err := conn.WriteToUDPAddrPort(response.Raw, from); err != nil {
+			return err
+		}
+		if first != nil {
+			close(first)
+			first = nil
+		}
+	}
+}
+
 func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string, defaults bool) {
 	t.Helper()
+	confirmSTUN := startDirectLoopbackSTUN(t, side, defaults)
 	previousResolver := netbird.PhysicalResolver
 	t.Cleanup(func() { netbird.PhysicalResolver = previousResolver })
 	// Run the same resolver adapter as the app. Docker's /etc/hosts entry serves
@@ -252,6 +324,7 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	writeDirectMarker(t, "a.diag-local-interface")
 	owner.confirm(t, ctx, false)
 	writeDirectMarker(t, "a.diag-local-registered")
+	confirmSTUN()
 	writeDirectMarker(t, "a.p2p")
 	requireDirectLoss(t, ctx, side, ca)
 	waitDirect(t, ctx, "same direct mode did not deliver a fresh nonce through relay", func() bool {
@@ -716,6 +789,7 @@ type directIdentity struct {
 
 func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string, defaults bool) {
 	t.Helper()
+	confirmSTUN := startDirectLoopbackSTUN(t, side, defaults)
 	wgPort, lazy := 0, false
 	client, err := embed.New(embed.Options{
 		DeviceName: "direct-fixture-b", SetupKey: key, ManagementURL: directControlURL,
@@ -770,6 +844,7 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		}
 		return ok
 	})
+	confirmSTUN()
 	writeDirectMarker(t, "b.p2p")
 	requireDirectLoss(t, ctx, side, ca)
 	relayStage := directProofStages(t, "relay")
